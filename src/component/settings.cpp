@@ -24,6 +24,8 @@ constexpr GUID kAlbumGuid = {0xa132a10b, 0x4863, 0x4546, {0x9d, 0x42, 0x10, 0x3a
 constexpr GUID kCoverArtGuid = {0xee63b895, 0xf602, 0x49ef, {0x92, 0xc9, 0xf0, 0x25, 0x82, 0xe0, 0x30, 0xa4}};
 constexpr GUID kAppIdGuid = {0x3c545941, 0x4c75, 0x416b, {0x91, 0x39, 0x5c, 0x4d, 0x21, 0x7f, 0x27, 0x7a}};
 constexpr GUID kPerTrackGuid = {0x23972972, 0x03cc, 0x42e6, {0xb5, 0x9b, 0xaf, 0x5f, 0x5d, 0x68, 0x2a, 0x78}};
+constexpr GUID kSendIntervalGuid = {
+    0x62121c48, 0x1eb6, 0x45c8, {0x99, 0xfe, 0xb6, 0x99, 0xbc, 0x66, 0xa4, 0x3e}};
 constexpr GUID kDeviceVolumeGuid = {
     0x8ae84cf9, 0xd60e, 0x44de, {0xad, 0x8a, 0x7d, 0x8f, 0x69, 0x43, 0x94, 0xc5}};
 constexpr GUID kStopAppGuid = {0x274faa45, 0x253d, 0x4fb4, {0x92, 0xfd, 0x44, 0x3d, 0x9b, 0x00, 0x5f, 0xcb}};
@@ -33,12 +35,16 @@ constexpr std::uint64_t kMaxPort = std::numeric_limits<std::uint16_t>::max();
 constexpr std::uint64_t kDefaultLeadMs = 3000;
 constexpr std::uint64_t kMaxLeadMs = 30000;
 constexpr std::uint64_t kMaxSampleRate = 192000;
+constexpr std::uint64_t kDefaultSendIntervalMs = 50;
+constexpr std::uint64_t kMinSendIntervalMs = 10;
+constexpr std::uint64_t kMaxSendIntervalMs = 500;
 
 // Sort order of the entries within the branch.
 constexpr double kPriorityManual = 0;
 constexpr double kPriorityHttpPort = 1;
 constexpr double kPriorityLead = 2;
 constexpr double kPrioritySampleRate = 3;
+constexpr double kPrioritySendInterval = 2.5;
 constexpr double kPriorityDeviceVolume = 4;
 constexpr double kPriorityStopApp = 5;
 constexpr double kPriorityTitle = 6;
@@ -55,37 +61,39 @@ constexpr double kPriorityDebug = 12;
 advconfig_branch_factory g_branch("Chromecast output", kBranchGuid, advconfig_branch::guid_branch_playback,
                                   0);
 
-advconfig_string_factory g_manual("Additional devices: [Name=]host[:port]; ...",
+advconfig_string_factory g_manual("Extra devices ([Name=]host[:port]; ...)",
                                   "foo_out_chromecast.manual_devices", kManualGuid, kBranchGuid,
                                   kPriorityManual, "");
-advconfig_integer_factory g_http_port("HTTP stream port (0 = automatic)", "foo_out_chromecast.http_port",
+advconfig_integer_factory g_http_port("HTTP port (0 = automatic)", "foo_out_chromecast.http_port",
                                       kHttpPortGuid, kBranchGuid, kPriorityHttpPort, 0, 0, kMaxPort);
-advconfig_integer_factory g_lead("Device buffer lead in ms (0 = unlimited)", "foo_out_chromecast.lead_ms",
+advconfig_integer_factory g_lead("Device buffer lead (ms, 0 = unlimited)", "foo_out_chromecast.lead_ms",
                                  kLeadGuid, kBranchGuid, kPriorityLead, kDefaultLeadMs, 0, kMaxLeadMs);
-advconfig_integer_factory g_sample_rate("Convert everything to this sample rate in Hz (0 = keep source rate)",
+advconfig_integer_factory g_sample_rate("Force sample rate (Hz, 0 = keep source)",
                                         "foo_out_chromecast.sample_rate", kSampleRateGuid, kBranchGuid,
                                         kPrioritySampleRate, 0, 0, kMaxSampleRate);
-advconfig_checkbox_factory g_device_volume("Volume slider controls the device's own volume",
+advconfig_integer_factory g_send_interval("Send interval (ms, 10-500)", "foo_out_chromecast.send_interval_ms",
+                                          kSendIntervalGuid, kBranchGuid, kPrioritySendInterval,
+                                          kDefaultSendIntervalMs, kMinSendIntervalMs, kMaxSendIntervalMs);
+advconfig_checkbox_factory g_device_volume("Volume slider sets device volume",
                                            "foo_out_chromecast.device_volume", kDeviceVolumeGuid, kBranchGuid,
                                            kPriorityDeviceVolume, false);
-advconfig_checkbox_factory g_stop_app("Return the device to its idle screen when playback stops",
-                                      "foo_out_chromecast.stop_app", kStopAppGuid, kBranchGuid,
-                                      kPriorityStopApp, true);
-advconfig_string_factory g_title("On-screen title (title formatting)", "foo_out_chromecast.title_format",
+advconfig_checkbox_factory g_stop_app("Close receiver app when playback stops", "foo_out_chromecast.stop_app",
+                                      kStopAppGuid, kBranchGuid, kPriorityStopApp, true);
+advconfig_string_factory g_title("Screen title (title formatting)", "foo_out_chromecast.title_format",
                                  kTitleGuid, kBranchGuid, kPriorityTitle, "%title%");
-advconfig_string_factory g_artist("On-screen artist (title formatting)", "foo_out_chromecast.artist_format",
+advconfig_string_factory g_artist("Screen artist (title formatting)", "foo_out_chromecast.artist_format",
                                   kArtistGuid, kBranchGuid, kPriorityArtist, "%artist%");
-advconfig_string_factory g_album("On-screen album (title formatting)", "foo_out_chromecast.album_format",
+advconfig_string_factory g_album("Screen album (title formatting)", "foo_out_chromecast.album_format",
                                  kAlbumGuid, kBranchGuid, kPriorityAlbum, "%album%");
-advconfig_checkbox_factory g_cover_art("On-screen cover art", "foo_out_chromecast.cover_art", kCoverArtGuid,
+advconfig_checkbox_factory g_cover_art("Show cover art", "foo_out_chromecast.cover_art", kCoverArtGuid,
                                        kBranchGuid, kPriorityCoverArt, true);
-advconfig_checkbox_factory g_per_track(
-    "Update the screen on every track change (about half a second of silence between tracks)",
-    "foo_out_chromecast.per_track", kPerTrackGuid, kBranchGuid, kPriorityPerTrack, false);
-advconfig_string_factory g_app_id("Receiver application ID (default CC1AD845)", "foo_out_chromecast.app_id",
+advconfig_checkbox_factory g_per_track("Update screen on track change (~0.5s silence between tracks)",
+                                       "foo_out_chromecast.per_track", kPerTrackGuid, kBranchGuid,
+                                       kPriorityPerTrack, false);
+advconfig_string_factory g_app_id("Receiver app ID (default CC1AD845)", "foo_out_chromecast.app_id",
                                   kAppIdGuid, kBranchGuid, kPriorityAppId, "CC1AD845");
-advconfig_checkbox_factory g_debug("Log protocol details to the console", "foo_out_chromecast.debug",
-                                   kDebugGuid, kBranchGuid, kPriorityDebug, false);
+advconfig_checkbox_factory g_debug("Log protocol details to console", "foo_out_chromecast.debug", kDebugGuid,
+                                   kBranchGuid, kPriorityDebug, false);
 
 std::string text_of(advconfig_string_factory& entry) {
   return {entry.get().c_str()};
@@ -99,6 +107,11 @@ std::uint16_t http_port() {
 
 std::uint32_t lead_ms() {
   return static_cast<std::uint32_t>(std::min<std::uint64_t>(g_lead.get(), kMaxLeadMs));
+}
+
+std::uint32_t send_interval_ms() {
+  return static_cast<std::uint32_t>(
+      std::clamp<std::uint64_t>(g_send_interval.get(), kMinSendIntervalMs, kMaxSendIntervalMs));
 }
 
 unsigned forced_sample_rate() {

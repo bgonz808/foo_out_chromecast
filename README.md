@@ -4,7 +4,7 @@ A foobar2000 output component that plays to Google Cast devices on the local
 network: Chromecast, Chromecast Audio, Nest speakers and displays, Cast-enabled TVs
 and speakers, and speaker groups.
 
-Version 0.0.4 ([Semantic Versioning](https://semver.org)). Compiled C++ only; no
+Version 0.0.5 ([Semantic Versioning](https://semver.org)). Compiled C++ only; no
 script runtime in the component.
 
 ## Status
@@ -21,7 +21,7 @@ script runtime in the component.
 
 ## Install
 
-Open `dist/foo_out_chromecast-0.0.4.fb2k-component` with foobar2000 (or drag it onto
+Open `dist/foo_out_chromecast-0.0.5.fb2k-component` with foobar2000 (or drag it onto
 *Preferences > Components*) and restart. Requires foobar2000 2.0 or newer on
 Windows 10 or newer.
 
@@ -47,17 +47,18 @@ foobar2000 on Public networks. The component reports this itself after ten secon
 
 | Setting | Default | Meaning |
 |---|---|---|
-| Additional devices | empty | Devices discovery cannot see: `[Name=]host[:port]; ...` |
-| HTTP stream port | 0 | Port the device fetches audio from; 0 picks one automatically. Set a fixed port if you write firewall rules by hand. |
-| Device buffer lead in ms | 3000 | How far ahead of real time the device may buffer. Larger rides out Wi-Fi hiccups; smaller reacts faster. 0 removes the limit. |
-| Convert everything to this sample rate | 0 | 0 keeps each track's rate. Set 48000 if a device rejects high-resolution audio. |
-| Volume slider controls the device's own volume | off | Off: the slider attenuates the stream and the device's volume is untouched. On: the slider moves the device volume. |
-| Return the device to its idle screen when playback stops | on | Off leaves the idle player on screen. |
-| On-screen title / artist / album | `%title%` / `%artist%` / `%album%` | foobar2000 title-formatting patterns for devices with a screen. |
-| On-screen cover art | on | Sends the track's front cover. |
-| Update the screen on every track change | off | Off: one continuous stream; playback is gapless and the screen stays on the first track. On: one stream per track, queued on the device, so title, artwork and progress bar follow the track, with about half a second of silence at each track change (0.3-0.5 s measured on one device). The device stays in the same session either way. |
-| Receiver application ID | `CC1AD845` | The application the device runs. The default is Google's Default Media Receiver; enter the ID of your own registered Styled or Custom Media Receiver to replace it (and the name the device shows). |
-| Log protocol details to the console | off | Diagnostics in *View > Console*. |
+| Extra devices | empty | Devices discovery cannot see: `[Name=]host[:port]; ...` |
+| HTTP port | 0 | Port the device fetches audio from; 0 picks one. Fix it if you write firewall rules by hand. |
+| Device buffer lead (ms) | 3000 | How far ahead of real time the device may buffer. Larger rides out Wi-Fi hiccups; smaller reacts faster. 0 removes the limit. |
+| Send interval (ms) | 50 | Playing time per network send. Longer means fewer wakeups; keep it well below the lead. |
+| Force sample rate (Hz) | 0 | 0 keeps each track's rate. Set 48000 if a device rejects high-resolution audio. |
+| Volume slider sets device volume | off | Off: the slider attenuates the stream; the device's volume is untouched. On: the slider moves the device volume. |
+| Close receiver app when playback stops | on | Off leaves the idle player on screen. |
+| Screen title / artist / album | `%title%` / `%artist%` / `%album%` | Title-formatting patterns for devices with a screen. |
+| Show cover art | on | Sends the track's front cover. |
+| Update screen on track change | off | Off: one continuous stream; gapless, screen stays on the first track. On: one stream per track, queued on the device, so title, artwork and progress bar follow the track, with ~0.5 s of silence between tracks (measured on one device). Same session either way. |
+| Receiver app ID | `CC1AD845` | The app the device runs. Default is Google's Default Media Receiver; enter your own registered receiver's ID to replace it and the name shown. |
+| Log protocol details to console | off | Diagnostics in *View > Console*. |
 
 Bit depth (16 or 24) is the standard setting on the Output page.
 

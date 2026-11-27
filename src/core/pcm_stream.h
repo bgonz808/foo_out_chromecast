@@ -7,7 +7,7 @@
 //  * pacing  - bytes are released no faster than real time plus a fixed lead, so the
 //              device's own buffer (and with it the audible latency) stays bounded
 //              instead of growing to whatever the receiver is willing to read ahead.
-//              Released in batches of about 50 ms: the device buffers seconds, so it
+//              Released in batches (50 ms by default): the device buffers seconds, so it
 //              cannot tell, and the sending thread wakes ~20 times a second instead
 //              of once per write;
 //  * takeover - a device may reconnect mid-stream; the newest connection becomes the
@@ -54,6 +54,10 @@ void convert_float_to_pcm(std::span<const float> samples, unsigned bits_per_samp
 void convert_float_to_pcm(std::span<const double> samples, unsigned bits_per_sample,
                           std::vector<std::byte>& out, double gain = 1.0);
 
+// Small enough to be invisible next to the seconds a device buffers, large enough
+// that the sending thread wakes about 20 times a second.
+inline constexpr std::chrono::milliseconds kDefaultSendInterval{50};
+
 class PcmStream {
  public:
   using Clock = std::chrono::steady_clock;
@@ -63,6 +67,9 @@ class PcmStream {
     std::size_t capacity_frames = 0;
     // How far ahead of real time the reader may run, in frames. 0 disables pacing.
     std::size_t lead_frames = 0;
+    // Playing time released per send while pacing. Longer means fewer wakeups and
+    // sends; it must stay well below the lead.
+    std::chrono::milliseconds send_interval = kDefaultSendInterval;
   };
 
   enum class ReadStatus : std::uint8_t {

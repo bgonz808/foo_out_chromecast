@@ -344,8 +344,10 @@ class OutputChromecast : public output_impl {
         (std::uint64_t{settings::lead_ms()} * format_.sample_rate) / kMillisecondsPerSecond;
     Segment segment;
     segment.stream = std::make_shared<PcmStream>(
-        format_, PcmStream::Options{.capacity_frames = capacity_frames(),
-                                    .lead_frames = static_cast<std::size_t>(lead_frames)});
+        format_,
+        PcmStream::Options{.capacity_frames = capacity_frames(),
+                           .lead_frames = static_cast<std::size_t>(lead_frames),
+                           .send_interval = std::chrono::milliseconds(settings::send_interval_ms())});
     segment.stream->set_paused(paused_);
     segment.path = server_->publish(segment.stream);
     if (segment.path.empty()) {

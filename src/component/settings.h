@@ -12,6 +12,8 @@ namespace foc::settings {
 [[nodiscard]] std::uint16_t http_port();
 // How far ahead of real time the device may buffer, in milliseconds (0 = unlimited).
 [[nodiscard]] std::uint32_t lead_ms();
+// Playing time sent to the device per network send, in milliseconds.
+[[nodiscard]] std::uint32_t send_interval_ms();
 // Sample rate every stream is converted to; 0 keeps the source rate.
 [[nodiscard]] unsigned forced_sample_rate();
 // Extra devices entered by hand: "[Name=]host[:port]; ...".

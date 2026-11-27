@@ -22,10 +22,6 @@ void put_tag(std::vector<std::byte>& out, std::string_view tag) {
   std::ranges::transform(tag, std::back_inserter(out), [](char ch) { return static_cast<std::byte>(ch); });
 }
 
-// Audio is released to the device in batches of this much playing time. Small
-// enough to be invisible next to the seconds the device buffers, large enough that
-// the sending thread (and the network stack under it) wakes about 20 times a second.
-constexpr std::chrono::milliseconds kPacingBatch{50};
 constexpr std::chrono::milliseconds kOneSecond{1000};
 
 template <std::floating_point Sample>
@@ -90,11 +86,13 @@ PcmStream::PcmStream(const PcmFormat& format, const Options& options)
     : format_(format),
       capacity_bytes_(std::max<std::size_t>(options.capacity_frames, 1) * format.bytes_per_frame()),
       lead_frames_(options.lead_frames),
-      batch_frames_(options.lead_frames == 0
-                        ? 1
-                        : std::max<std::size_t>(1, (static_cast<std::size_t>(format.sample_rate) *
-                                                    static_cast<std::size_t>(kPacingBatch.count())) /
-                                                       static_cast<std::size_t>(kOneSecond.count()))),
+      batch_frames_(
+          options.lead_frames == 0
+              ? 1
+              : std::max<std::size_t>(1, (static_cast<std::size_t>(format.sample_rate) *
+                                          static_cast<std::size_t>(std::max<std::chrono::milliseconds::rep>(
+                                              options.send_interval.count(), 1))) /
+                                             static_cast<std::size_t>(kOneSecond.count()))),
       ring_(capacity_bytes_) {}
 
 std::size_t PcmStream::writable_frames() const {

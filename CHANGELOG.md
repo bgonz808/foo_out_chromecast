@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.5
+
+- Added: "Send interval (ms)" setting (default 50, range 10-500), the playing time
+  sent to the device per network send.
+- Changed: shorter setting labels.
+
 ## 0.0.4
 
 - Added: "Update the screen on every track change" setting. When on, each track is
