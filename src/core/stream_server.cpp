@@ -512,7 +512,9 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
   const PcmFormat& format = stream.format();
   trace::stream_start(format.sample_rate, format.channels, format.bits_per_sample);
   StreamTraceStats stats;
-  std::vector<std::byte> buffer(kSendChunkBytes);
+  // Room for one whole paced batch, so the send interval - not this buffer - decides
+  // how often the thread wakes (16 KB is only 93 ms of CD audio, 14 ms of 24/192).
+  std::vector<std::byte> buffer(std::max(kSendChunkBytes, stream.batch_bytes()));
   while (keep_going()) {
     const PcmStream::ReadResult result = stream.read(token, buffer, kReadTick);
     switch (result.status) {

@@ -111,6 +111,8 @@ struct DisplayMetadata {
   std::string image_path;
 };
 
+inline constexpr std::uint32_t kDefaultSteadyStatusPollSeconds = 30;
+
 class CastSession {
  public:
   struct Options {
@@ -121,6 +123,11 @@ class CastSession {
     // Receiver; a registered Styled or Custom Media Receiver id replaces it (and
     // with it the application name the device shows).
     std::string app_id = std::string(kDefaultMediaReceiverAppId);
+    // How often to ask the device for its position during steady playback. The
+    // device reports every state change unasked, and position is extrapolated
+    // from the clock in between, so this is only a guard against silent drift.
+    // In seconds; a 32-bit count keeps this struct free of padding on x86.
+    std::uint32_t steady_status_poll_seconds = kDefaultSteadyStatusPollSeconds;
   };
 
   explicit CastSession(CastEndpoint endpoint);

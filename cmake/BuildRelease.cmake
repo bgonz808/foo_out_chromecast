@@ -49,7 +49,10 @@ endforeach()
 # ---------------------------------------------------------------- stage
 set(DIST "${ROOT}/dist")
 set(STAGE "${ROOT}/build/package")
-file(REMOVE_RECURSE "${STAGE}" "${DIST}")
+# Remove only what this script produces: dist/ may hold other files of the user's.
+file(GLOB _foc_old_outputs "${DIST}/foo_out_chromecast-*.fb2k-component" "${DIST}/foo_out_chromecast-*-symbols.zip"
+     "${DIST}/SHA256SUMS.txt")
+file(REMOVE_RECURSE "${STAGE}" ${_foc_old_outputs})
 file(MAKE_DIRECTORY "${STAGE}/component/x64" "${STAGE}/component/arm64ec" "${DIST}")
 file(MAKE_DIRECTORY "${STAGE}/symbols/x86" "${STAGE}/symbols/x64" "${STAGE}/symbols/arm64ec")
 

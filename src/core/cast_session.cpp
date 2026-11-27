@@ -38,7 +38,14 @@ constexpr auto kLaunchTimeout = 20s;
 constexpr auto kLoadAckTimeout = 20s;
 constexpr auto kPingInterval = 5s;
 constexpr auto kLivenessTimeout = 20s;
-constexpr auto kStatusPollInterval = 1s;
+// Position checks: frequent while playback is settling (after a load, a pause or
+// resume, or any state change the device reports), rare once it is steady.
+constexpr auto kSettlingStatusPoll = 1s;
+constexpr auto kSettlingWindow = 5s;
+// A position report within this many seconds of the running estimate nudges it by
+// kPositionBlend of the difference; a larger disagreement replaces it.
+constexpr double kPositionTolerance = 0.25;
+constexpr double kPositionBlend = 0.25;
 constexpr auto kCloseFlushBudget = 500ms;
 // A seek arrives as "stop" immediately followed by "load". Holding the stop back
 // this long lets the load replace it, so the device does one thing instead of two.
@@ -50,7 +57,7 @@ constexpr auto kSupersedeWait = 750ms;
 // Granularity of the waits during connection set-up, and the longest the event loop
 // sleeps when no deadline is nearer.
 constexpr DWORD kLoopTickMs = 250;
-constexpr auto kMaxIdleWait = 1000ms;
+constexpr auto kMaxIdleWait = 5000ms;
 constexpr DWORD kCloseTickMs = 25;
 constexpr std::size_t kReceiveChunk = std::size_t{16} * 1024;
 // Volume steps smaller than this are not worth a message.
@@ -342,6 +349,17 @@ class CastSession::Worker {
   // How long the loop may sleep: until the nearest thing service_timers() would act
   // on. Socket activity and requests from the owner interrupt the wait through
   // their events, so no periodic tick is needed just to notice them.
+  [[nodiscard]] Clock::duration status_poll_interval(Clock::time_point now) const {
+    if (now < settling_until_) {
+      return kSettlingStatusPoll;
+    }
+    return std::max<Clock::duration>(std::chrono::seconds(options_.steady_status_poll_seconds),
+                                     kSettlingStatusPoll);
+  }
+
+  // Playback is about to change or just did: check the position often for a while.
+  void watch_closely() { settling_until_ = Clock::now() + kSettlingWindow; }
+
   [[nodiscard]] DWORD idle_wait() const {
     const Clock::time_point now = Clock::now();
     Clock::time_point next = now + kMaxIdleWait;
@@ -353,7 +371,7 @@ class CastSession::Worker {
         next = std::min(next, deadline_);
       }
       if (media_session_id_) {
-        next = std::min(next, last_status_poll_ + kStatusPollInterval);
+        next = std::min(next, last_status_poll_ + status_poll_interval(now));
       }
       if (awaiting_ack_) {
         next = std::min(next, load_sent_ + (deferred_load_ ? kSupersedeWait : kLoadAckTimeout));
@@ -520,7 +538,7 @@ class CastSession::Worker {
       last_ping_ = now;
       send_simple(kNamespaceHeartbeat, kPlatformReceiverId, "PING");
     }
-    if (media_session_id_ && now - last_status_poll_ >= kStatusPollInterval) {
+    if (media_session_id_ && now - last_status_poll_ >= status_poll_interval(now)) {
       last_status_poll_ = now;
       send_json(kNamespaceMedia, transport_id_,
                 json::ObjectBuilder()
@@ -749,6 +767,7 @@ class CastSession::Worker {
     }
     log(LogLevel::Info, "{}: now playing queued stream {}", endpoint_.host, next->request.path);
     trace::load(endpoint_.host, next->request.path);
+    watch_closely();
     local_.media = MediaSnapshot{};
     local_.media.load_id = next->request.load_id;
     local_.media.acknowledged = true;
@@ -770,6 +789,7 @@ class CastSession::Worker {
                   .build());
     log(LogLevel::Info, "{}: loading {}", endpoint_.host, request.path);
     trace::load(endpoint_.host, request.path);
+    watch_closely();
     loaded_ = request;
     current_item_id_.reset();
 
@@ -856,6 +876,7 @@ class CastSession::Worker {
     }
     applied_paused_ = paused;
     send_media_command(paused ? "PAUSE" : "PLAY");
+    watch_closely();
   }
 
   // ------------------------------------------------------------------ receiving
@@ -1037,13 +1058,27 @@ class CastSession::Worker {
 
     MediaSnapshot& media = local_.media;
     const std::string_view state_text = entry.string_at("playerState").value_or("");
+    const PlayerState previous_state = media.player_state;
     media.player_state = parse_player_state(state_text);
+    if (media.player_state != previous_state) {
+      watch_closely();
+    }
     media.idle_reason = parse_idle_reason(entry.string_at("idleReason").value_or(""));
-    if (const std::optional<double> position = entry.number_at("currentTime"); position) {
+    // Each report is good to a few tens of milliseconds only (network timing, the
+    // device's rounding). During steady playback, taking it at face value would
+    // jerk the position on every report; move a fraction of the way instead, and
+    // re-anchor outright only on a real disagreement or a change of state.
+    const Clock::time_point now = Clock::now();
+    const std::optional<double> position = entry.number_at("currentTime");
+    const double expected = media.position_at(now);
+    const bool steady = previous_state == PlayerState::Playing && media.player_state == PlayerState::Playing;
+    if (steady && (!position || std::fabs(*position - expected) < kPositionTolerance)) {
+      media.position_seconds = expected + ((position.value_or(expected) - expected) * kPositionBlend);
+    } else if (position) {
       media.position_seconds = *position;
     }
-    media.position_time = Clock::now();
-    trace::media_status(endpoint_.host, state_text, media.position_seconds);
+    media.position_time = now;
+    trace::media_status(endpoint_.host, state_text, position.value_or(media.position_seconds));
     if (const json::Value* info = entry.find("media"); info != nullptr) {
       media.duration_seconds = info->number_at("duration").value_or(media.duration_seconds);
     }
@@ -1132,6 +1167,7 @@ class CastSession::Worker {
   Clock::time_point last_receive_;
   Clock::time_point last_ping_;
   Clock::time_point last_status_poll_;
+  Clock::time_point settling_until_;
   Clock::time_point load_sent_;
 
   // Declared last: the thread must start after, and stop before, everything above.

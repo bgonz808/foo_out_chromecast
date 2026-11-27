@@ -109,10 +109,11 @@ class OutputChromecast : public output_impl {
     }
     device_name_ = info->name;
     server_ = acquire_stream_server();
-    session_ =
-        std::make_unique<CastSession>(CastEndpoint{.host = info->host, .port = info->port},
-                                      CastSession::Options{.stop_app_on_close = settings::stop_app_on_close(),
-                                                           .app_id = settings::receiver_app_id()});
+    session_ = std::make_unique<CastSession>(
+        CastEndpoint{.host = info->host, .port = info->port},
+        CastSession::Options{.stop_app_on_close = settings::stop_app_on_close(),
+                             .app_id = settings::receiver_app_id(),
+                             .steady_status_poll_seconds = settings::position_check_seconds()});
     refresh_settings();
     log(LogLevel::Info, "connecting to \"{}\" at {}:{}", device_name_, info->host, info->port);
 

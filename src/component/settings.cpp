@@ -32,6 +32,8 @@ constexpr GUID kVolumeLimitGuid = {
     0x3efb8c26, 0x24d7, 0x48dc, {0xaf, 0x3e, 0xf7, 0x83, 0x8e, 0xb7, 0xb7, 0x04}};
 constexpr GUID kAttenuationGuid = {
     0x0b046379, 0x484b, 0x4c75, {0xa9, 0xb1, 0xa6, 0x34, 0xfb, 0xeb, 0x24, 0xee}};
+constexpr GUID kPositionCheckGuid = {
+    0x743e9012, 0x420a, 0x4bed, {0xb1, 0xa9, 0x00, 0x97, 0x71, 0x61, 0xc1, 0xdb}};
 constexpr GUID kStopAppGuid = {0x274faa45, 0x253d, 0x4fb4, {0x92, 0xfd, 0x44, 0x3d, 0x9b, 0x00, 0x5f, 0xcb}};
 constexpr GUID kDebugGuid = {0xdd043e9b, 0xc61d, 0x450d, {0x8a, 0x1b, 0x17, 0xd2, 0x1b, 0xf8, 0xce, 0xcf}};
 
@@ -44,6 +46,8 @@ constexpr std::uint64_t kMaxAttenuationDb = 60;
 constexpr std::uint64_t kDefaultSendIntervalMs = 50;
 constexpr std::uint64_t kMinSendIntervalMs = 10;
 constexpr std::uint64_t kMaxSendIntervalMs = 1000;
+constexpr std::uint64_t kDefaultPositionCheckSeconds = 30;
+constexpr std::uint64_t kMaxPositionCheckSeconds = 300;
 
 // Sort order of the entries within the branch.
 constexpr double kPriorityManual = 0;
@@ -51,6 +55,7 @@ constexpr double kPriorityHttpPort = 1;
 constexpr double kPriorityLead = 2;
 constexpr double kPrioritySampleRate = 3;
 constexpr double kPrioritySendInterval = 2.5;
+constexpr double kPriorityPositionCheck = 2.7;
 constexpr double kPriorityDeviceVolume = 4;
 constexpr double kPriorityVolumeLimit = 4.5;
 constexpr double kPriorityAttenuation = 4.7;
@@ -93,6 +98,10 @@ advconfig_integer_factory g_volume_limit("Device volume limit (step, 0-100)",
 advconfig_integer_factory g_attenuation("Stream attenuation (dB, 0-60)", "foo_out_chromecast.attenuation_db",
                                         kAttenuationGuid, kBranchGuid, kPriorityAttenuation, 0, 0,
                                         kMaxAttenuationDb);
+advconfig_integer_factory g_position_check("Position check interval (s, 1-300)",
+                                           "foo_out_chromecast.position_check_s", kPositionCheckGuid,
+                                           kBranchGuid, kPriorityPositionCheck, kDefaultPositionCheckSeconds,
+                                           1, kMaxPositionCheckSeconds);
 advconfig_checkbox_factory g_stop_app("Close receiver app when playback stops", "foo_out_chromecast.stop_app",
                                       kStopAppGuid, kBranchGuid, kPriorityStopApp, true);
 advconfig_string_factory g_title("Screen title (title formatting)", "foo_out_chromecast.title_format",
@@ -123,6 +132,11 @@ std::uint16_t http_port() {
 
 std::uint32_t lead_ms() {
   return static_cast<std::uint32_t>(std::min<std::uint64_t>(g_lead.get(), kMaxLeadMs));
+}
+
+std::uint32_t position_check_seconds() {
+  return static_cast<std::uint32_t>(
+      std::clamp<std::uint64_t>(g_position_check.get(), 1, kMaxPositionCheckSeconds));
 }
 
 std::uint32_t send_interval_ms() {

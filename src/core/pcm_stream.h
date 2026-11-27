@@ -114,6 +114,8 @@ class PcmStream {
   [[nodiscard]] std::uint64_t frames_written() const FOC_EXCLUDES(mutex_);
   // Frames handed to a reader so far (i.e. sent towards the device).
   [[nodiscard]] std::uint64_t frames_read() const FOC_EXCLUDES(mutex_);
+  // Size of one paced send, in bytes.
+  [[nodiscard]] std::size_t batch_bytes() const noexcept { return batch_frames_ * format_.bytes_per_frame(); }
 
   // ---- consumer side
 
@@ -138,7 +140,7 @@ class PcmStream {
   const std::size_t capacity_bytes_;
   const std::size_t lead_frames_;
   // Frames released per send while pacing; 1 when pacing is off.
-  const std::size_t batch_frames_;
+  const std::size_t batch_frames_;  // frames per paced send
 
   mutable Mutex mutex_;
   // Signalled when audio is written. A reader waits here only when it has nothing

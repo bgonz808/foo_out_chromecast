@@ -2,6 +2,18 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.13
+
+- Changed: the device's position is polled adaptively - every second while
+  playback settles (start, seek, pause, resume, any reported state change), then
+  every "Position check interval" (default 30 s). It used to be every second.
+- Changed: position reports no longer snap the playback position during steady
+  playback; they nudge it (each report is only good to about +/-40 ms, which showed
+  as jumps in visualisations).
+- Fixed: sends were capped at 16 KB, so a send interval above ~93 ms (CD audio;
+  far less for high-resolution audio) had no effect.
+- Changed: the session thread sleeps up to 5 s when nothing is due (was 1 s).
+
 ## 0.0.12
 
 - Changed: "Volume slider sets device volume" now uses foobar2000's volume-control

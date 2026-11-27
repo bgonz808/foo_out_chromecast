@@ -4,7 +4,7 @@ A foobar2000 output component that plays to Google Cast devices on the local
 network: Chromecast, Chromecast Audio, Nest speakers and displays, Cast-enabled TVs
 and speakers, and speaker groups.
 
-Version 0.0.12 ([Semantic Versioning](https://semver.org)). Compiled C++ only; no
+Version 0.0.13 ([Semantic Versioning](https://semver.org)). Compiled C++ only; no
 script runtime in the component.
 
 ## Status
@@ -21,7 +21,7 @@ script runtime in the component.
 
 ## Install
 
-Open `dist/foo_out_chromecast-0.0.12.fb2k-component` with foobar2000 (or drag it onto
+Open `dist/foo_out_chromecast-0.0.13.fb2k-component` with foobar2000 (or drag it onto
 *Preferences > Components*) and restart. Requires foobar2000 2.0 or newer on
 Windows 10 or newer.
 
@@ -51,6 +51,7 @@ foobar2000 on Public networks. The component reports this itself after ten secon
 | HTTP port | 0 | Port the device fetches audio from; 0 picks one. Fix it if you write firewall rules by hand. |
 | Device buffer lead (ms) | 3000 | How far ahead of real time the device may buffer while it is playing. Larger rides out Wi-Fi hiccups; smaller reacts faster. 0 removes the limit. The limit is lifted automatically whenever the device is buffering. |
 | Send interval (ms) | 50 | Playing time per network send, 10-1000. Longer means fewer wakeups; keep it well below the lead. |
+| Position check interval (s) | 30 | How often the device is asked for its position during steady playback. It is asked every second for a few seconds after a start, seek, pause or any state change; in between the position is extrapolated from the clock. Read when the output connects to the device. |
 | Force sample rate (Hz) | 0 | 0 keeps each track's rate. Set 48000 if a device rejects high-resolution audio. |
 | Volume slider sets device volume | off | Off: the slider attenuates the stream (heard after the device's buffer has played out); the device's volume is untouched. On: foobar2000's volume control shows and steps the device's own volume, 0-100, with mute. The plugin never sets a volume by itself: the device's level is read when a session starts, and changes made on the device show up in foobar2000. |
 | Device volume limit (step) | 100 | Highest volume step (1 step = 1% of the device's range) the plugin will ever send. Lower it if the device feeds an amplifier. |

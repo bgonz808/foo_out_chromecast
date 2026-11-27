@@ -14,6 +14,8 @@ namespace foc::settings {
 [[nodiscard]] std::uint32_t lead_ms();
 // Playing time sent to the device per network send, in milliseconds.
 [[nodiscard]] std::uint32_t send_interval_ms();
+// Seconds between position checks during steady playback.
+[[nodiscard]] std::uint32_t position_check_seconds();
 // Sample rate every stream is converted to; 0 keeps the source rate.
 [[nodiscard]] unsigned forced_sample_rate();
 // Extra devices entered by hand: "[Name=]host[:port]; ...".
