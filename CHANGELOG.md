@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.4
+
+- Added: "Update the screen on every track change" setting. When on, each track is
+  its own stream, queued on the device, so title, artwork and progress bar follow
+  the track; the device stays in one session and moves on by itself. Costs a short
+  silence between tracks (0.3-0.5 s measured on one device). Off by default:
+  one continuous gapless stream, as before.
+- Added: `cast_probe queue`, which measures that hand-over on a real device.
+
 ## 0.0.3
 
 - Changed: audio is released to the device in ~50 ms batches instead of on every

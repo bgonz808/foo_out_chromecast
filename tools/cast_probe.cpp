@@ -280,7 +280,7 @@ void print_queue_timeline(const QueueTimeline& timeline, int seconds) {
 
 // Plays two tones of different pitch as two queue items and times how the device
 // gets from one to the other.
-int queue_test(const foc::CastEndpoint& endpoint, int seconds) {
+int queue_test(const foc::CastEndpoint& endpoint, int seconds, bool declare_duration) {
   constexpr foc::PcmFormat kFormat{.sample_rate = 44100, .channels = 2, .bits_per_sample = 16};
   constexpr std::size_t kLeadSeconds = 3;
   constexpr auto kQueuePoll = 20ms;
@@ -302,7 +302,8 @@ int queue_test(const foc::CastEndpoint& endpoint, int seconds) {
                     .generated = 0};
   const std::uint64_t total_frames =
       static_cast<std::uint64_t>(kFormat.sample_rate) * static_cast<std::uint64_t>(seconds);
-  const auto request_for = [&server, seconds](const QueueTrack& track, std::uint64_t id, const char* title) {
+  const auto request_for = [&server, seconds, declare_duration](const QueueTrack& track, std::uint64_t id,
+                                                                const char* title) {
     return foc::LoadRequest{.load_id = id,
                             .http_port = server.port(),
                             .path = track.path,
@@ -311,7 +312,7 @@ int queue_test(const foc::CastEndpoint& endpoint, int seconds) {
                             .artist = "queue test",
                             .album = {},
                             .image_path = {},
-                            .duration_seconds = static_cast<double>(seconds)};
+                            .duration_seconds = declare_duration ? static_cast<double>(seconds) : 0.0};
   };
 
   foc::CastSession session(endpoint);
@@ -345,7 +346,8 @@ int queue_test(const foc::CastEndpoint& endpoint, int seconds) {
     QueueTimeline::mark(timeline.first_drained, first.stream->frames_read() >= total_frames);
     QueueTimeline::mark(timeline.switched, media.load_id == 2);
     QueueTimeline::mark(timeline.second_playing, media.load_id == 2 && playing);
-    QueueTimeline::mark(timeline.finished, media.idle_reason == foc::IdleReason::Finished);
+    QueueTimeline::mark(timeline.finished,
+                        media.load_id == 2 && media.idle_reason == foc::IdleReason::Finished);
     std::this_thread::sleep_for(kQueuePoll);
   }
   print_queue_timeline(timeline, seconds);
@@ -392,8 +394,11 @@ int run(std::span<const std::string_view> arguments) {
                 update_metadata);
   }
   if (command == "queue") {
-    return queue_test(
-        endpoint, arguments.size() > 3 ? parse_or(arguments[3], kDefaultQueueSeconds) : kDefaultQueueSeconds);
+    // A fifth argument "noduration" withholds the stream length from the device.
+    const bool declare_duration = arguments.size() <= 4 || arguments[4] != "noduration";
+    const int seconds =
+        arguments.size() > 3 ? parse_or(arguments[3], kDefaultQueueSeconds) : kDefaultQueueSeconds;
+    return queue_test(endpoint, seconds, declare_duration);
   }
   return usage();
 }

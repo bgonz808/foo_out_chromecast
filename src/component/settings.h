@@ -21,6 +21,10 @@ namespace foc::settings {
 [[nodiscard]] std::string title_format();
 [[nodiscard]] std::string artist_format();
 [[nodiscard]] std::string album_format();
+// true: one stream per track, so the device's screen (title, artwork, progress bar)
+// follows the track, with a short silence at each track change.
+// false: one continuous gapless stream; the screen stays on the first track.
+[[nodiscard]] bool stream_per_track();
 // Send the track's front cover to devices with a screen.
 [[nodiscard]] bool show_cover_art();
 

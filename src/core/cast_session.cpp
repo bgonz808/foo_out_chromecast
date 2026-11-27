@@ -688,10 +688,10 @@ class CastSession::Worker {
   }
 
   // The device moved on to another queue item: from now on its status describes
-  // that stream.
-  void on_item_changed(std::int64_t item_id) {
+  // that stream. Returns false if no stream of ours is waiting in the queue.
+  bool on_item_changed(std::int64_t item_id) {
     if (upcoming_.empty()) {
-      return;
+      return false;
     }
     auto next = std::ranges::find_if(
         upcoming_, [item_id](const Upcoming& upcoming) { return upcoming.item_id == item_id; });
@@ -705,6 +705,7 @@ class CastSession::Worker {
     local_.media.acknowledged = true;
     loaded_ = std::move(next->request);
     upcoming_.erase(upcoming_.begin(), std::next(next));
+    return true;
   }
 
   void send_load(const LoadRequest& request, bool paused) {
@@ -945,9 +946,21 @@ class CastSession::Worker {
 
   void update_media(const json::Value& entry) {
     map_queue_items(entry);
+
+    // End of one queue item with another one lined up: the device reports the old
+    // item as finished and names the item it is loading. That is a hand-over inside
+    // the same media session, not the end of playback.
+    const std::optional<std::int64_t> loading = entry.integer_at("loadingItemId");
+    if (loading && loading != current_item_id_ && on_item_changed(*loading)) {
+      current_item_id_ = loading;
+      local_.media.player_state = PlayerState::Buffering;
+      local_.media.position_time = Clock::now();
+      return;
+    }
+
     const std::optional<std::int64_t> item = entry.integer_at("currentItemId");
     if (item && current_item_id_ && *item != *current_item_id_) {
-      on_item_changed(*item);
+      (void)on_item_changed(*item);
     }
     if (item) {
       current_item_id_ = item;

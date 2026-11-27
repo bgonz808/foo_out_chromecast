@@ -4,7 +4,7 @@ A foobar2000 output component that plays to Google Cast devices on the local
 network: Chromecast, Chromecast Audio, Nest speakers and displays, Cast-enabled TVs
 and speakers, and speaker groups.
 
-Version 0.0.3 ([Semantic Versioning](https://semver.org)). Compiled C++ only; no
+Version 0.0.4 ([Semantic Versioning](https://semver.org)). Compiled C++ only; no
 script runtime in the component.
 
 ## Status
@@ -21,7 +21,7 @@ script runtime in the component.
 
 ## Install
 
-Open `dist/foo_out_chromecast-0.0.3.fb2k-component` with foobar2000 (or drag it onto
+Open `dist/foo_out_chromecast-0.0.4.fb2k-component` with foobar2000 (or drag it onto
 *Preferences > Components*) and restart. Requires foobar2000 2.0 or newer on
 Windows 10 or newer.
 
@@ -55,6 +55,7 @@ foobar2000 on Public networks. The component reports this itself after ten secon
 | Return the device to its idle screen when playback stops | on | Off leaves the idle player on screen. |
 | On-screen title / artist / album | `%title%` / `%artist%` / `%album%` | foobar2000 title-formatting patterns for devices with a screen. |
 | On-screen cover art | on | Sends the track's front cover. |
+| Update the screen on every track change | off | Off: one continuous stream; playback is gapless and the screen stays on the first track. On: one stream per track, queued on the device, so title, artwork and progress bar follow the track, with about half a second of silence at each track change (0.3-0.5 s measured on one device). The device stays in the same session either way. |
 | Receiver application ID | `CC1AD845` | The application the device runs. The default is Google's Default Media Receiver; enter the ID of your own registered Styled or Custom Media Receiver to replace it (and the name the device shows). |
 | Log protocol details to the console | off | Diagnostics in *View > Console*. |
 
@@ -90,9 +91,11 @@ Notes on design choices:
 
 ## Known limitations
 
-- Metadata and cover art are sent when a stream is loaded (play, seek, manual track
-  change). A gapless automatic advance keeps the same stream, so the screen keeps
-  showing the previous track until the next load.
+- Google's stock receiver takes metadata and cover art only when a stream is loaded
+  or queued; it accepts but ignores an in-place update (tested). So there is a
+  choice, made by the "Update the screen on every track change" setting: gapless
+  audio with a screen that stays on the first track, or a screen that follows the
+  track with a short silence between tracks.
 - Seeking and manual track changes reload the stream on the device, which takes a
   second or two.
 - A device paused for many minutes may drop the stream connection.

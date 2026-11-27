@@ -17,11 +17,13 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 #include "core/cast_session.h"
 #include "core/log.h"
@@ -101,7 +103,8 @@ class OutputChromecast : public output_impl {
   OutputChromecast(const GUID& device, double buffer_length, bool /*dither*/, t_uint32 bit_depth)
       : buffer_seconds_(std::clamp(buffer_length, kMinBufferSeconds, kMaxBufferSeconds)),
         bits_per_sample_(bit_depth > kDefaultBitDepth ? kMaxBitDepth : kDefaultBitDepth),
-        device_volume_(settings::control_device_volume()) {
+        device_volume_(settings::control_device_volume()),
+        per_track_(settings::stream_per_track()) {
     DeviceDirectory& directory = DeviceDirectory::instance();
     directory.refresh_manual_devices();
     const std::optional<DeviceInfo> info =
@@ -115,10 +118,11 @@ class OutputChromecast : public output_impl {
         std::make_unique<CastSession>(CastEndpoint{.host = info->host, .port = info->port},
                                       CastSession::Options{.stop_app_on_close = settings::stop_app_on_close(),
                                                            .app_id = settings::receiver_app_id()});
-    log(LogLevel::Info, "connecting to \"{}\" at {}:{}", device_name_, info->host, info->port);
+    log(LogLevel::Info, "connecting to \"{}\" at {}:{} ({})", device_name_, info->host, info->port,
+        per_track_ ? "one stream per track" : "continuous gapless stream");
   }
 
-  ~OutputChromecast() { drop_stream(); }
+  ~OutputChromecast() { drop_streams(); }
 
   OutputChromecast(const OutputChromecast&) = delete;
   OutputChromecast& operator=(const OutputChromecast&) = delete;
@@ -130,8 +134,8 @@ class OutputChromecast : public output_impl {
   void pause(bool state) override {
     paused_ = state;
     session_->set_paused(state);
-    if (stream_) {
-      stream_->set_paused(state);
+    for (const Segment& segment : segments_) {
+      segment.stream->set_paused(state);
     }
   }
 
@@ -159,18 +163,24 @@ class OutputChromecast : public output_impl {
     metadb_handle_ptr track;
     // `&=` is the SDK's service-query operator: it yields whether `source` is a track.
     // NOLINTNEXTLINE(bugprone-assignment-in-if-condition)
-    if (track &= source) {
-      title_ = format_with(track, settings::title_format());
-      artist_ = format_with(track, settings::artist_format());
-      album_ = format_with(track, settings::album_format());
-      // foobar2000 may announce the same track more than once; keep the lookup (and
-      // the image it published) rather than starting over.
-      if (!settings::show_cover_art()) {
-        cover_art_.reset();
-      } else if (!cover_art_ || cover_track_ != track) {
-        cover_art_ = std::make_shared<CoverArtRequest>(track, server_);
-      }
-      cover_track_ = track;
+    if (!(track &= source)) {
+      return;
+    }
+    // foobar2000 may announce the same track more than once; only a different
+    // track is a boundary, and only then is the cover looked up again.
+    const bool changed = track_ != track;
+    if (per_track_ && changed && track_.is_valid() && !segments_.empty()) {
+      boundary_pending_ = true;
+    }
+    track_ = track;
+    title_ = format_with(track, settings::title_format());
+    artist_ = format_with(track, settings::artist_format());
+    album_ = format_with(track, settings::album_format());
+    track_seconds_ = std::max(0.0, track->get_length());
+    if (!settings::show_cover_art()) {
+      cover_art_.reset();
+    } else if (!cover_art_ || changed) {
+      cover_art_ = std::make_shared<CoverArtRequest>(track, server_);
     }
   }
 
@@ -178,7 +188,7 @@ class OutputChromecast : public output_impl {
   // ---- output_impl
 
   void on_update() override {
-    send_pending_load(false);
+    send_pending(false);
     const SessionSnapshot snapshot = session_->snapshot();
     if (snapshot.phase == SessionPhase::Failed) {
       if (snapshot.failure == SessionFailure::Interrupted) {
@@ -187,10 +197,12 @@ class OutputChromecast : public output_impl {
       throw pfc::exception(("Chromecast \"" + device_name_ + "\": " + snapshot.error).c_str());
     }
     const MediaSnapshot& media = snapshot.media;
-    if (!stream_ || media.load_id != load_id_) {
-      return;
+    retire_played_segments(media.load_id);
+    const Segment* current = find_segment(media.load_id);
+    if (current == nullptr) {
+      return;  // the device has not been told about any of our streams yet
     }
-    check_stream_was_fetched();
+    check_stream_was_fetched(*current->stream);
     if (media.load_failed || media.idle_reason == IdleReason::Error) {
       throw pfc::exception(("Chromecast \"" + device_name_ +
                             "\" could not play the stream. Check that Windows Firewall lets the device reach "
@@ -208,121 +220,202 @@ class OutputChromecast : public output_impl {
     if (spec.chanCount == 0 || spec.chanCount > kMaxChannels) {
       throw exception_output_unsupported_stream_format();
     }
-    drop_stream();
+    drop_streams();
     format_ = PcmFormat{.sample_rate = spec.sampleRate,
                         .channels = static_cast<std::uint16_t>(spec.chanCount),
                         .bits_per_sample = static_cast<std::uint16_t>(bits_per_sample_)};
   }
 
-  t_size can_write_samples() override { return stream_ ? stream_->writable_frames() : capacity_frames(); }
+  t_size can_write_samples() override {
+    // At a track boundary the next write opens a fresh, empty stream.
+    if (segments_.empty() || boundary_pending_) {
+      return capacity_frames();
+    }
+    return segments_.back().stream->writable_frames();
+  }
 
   void write(const audio_chunk& chunk) override {
-    ensure_stream();
-    send_pending_load(false);
+    if (segments_.empty()) {
+      start_segment(RequestKind::Load);
+    } else if (std::exchange(boundary_pending_, false)) {
+      // A new track begins with these samples: close the previous track's stream and
+      // queue a new one. The device finishes the old one, then moves on by itself,
+      // taking the new title, artwork and duration with it.
+      send_pending(true);
+      segments_.back().stream->finish();
+      start_segment(RequestKind::Enqueue);
+    }
+    send_pending(false);
     const std::span<const audio_sample> samples(chunk.get_data(), chunk.get_used_size());
-    stream_->write(samples, gain_);
+    segments_.back().stream->write(samples, gain_);
   }
 
   t_size get_latency_samples() override { return get_latency_samples_v2().soft; }
 
-  // Latency = what foobar2000 has handed over minus what the device has played.
+  // Latency = what foobar2000 has handed over minus what the device has played,
+  // summed over every stream the device has not finished yet.
   latencySamples_t get_latency_samples_v2() override {
-    if (!stream_) {
+    if (segments_.empty()) {
       return {.soft = 0, .hard = 0};
     }
-    const std::uint64_t written = stream_->frames_written();
     const MediaSnapshot media = session_->snapshot().media;
-    if (media.load_id != load_id_ || !media.acknowledged) {
-      // The device has not started on this stream; everything is still queued.
-      return {.soft = static_cast<std::size_t>(written), .hard = 0};
+    const Segment* current = find_segment(media.load_id);
+    std::uint64_t queued = 0;
+    bool reached_current = current == nullptr;  // none playing yet: everything is queued
+    for (const Segment& segment : segments_) {
+      if (&segment == current) {
+        reached_current = true;
+        queued += unplayed_frames(segment, media);
+      } else if (reached_current) {
+        queued += segment.stream->frames_written();  // waiting behind the playing stream
+      }
+      // Streams before the playing one have been played out completely.
     }
-    if (media.player_state == PlayerState::Idle && media.idle_reason == IdleReason::Finished) {
-      return {.soft = 0, .hard = 0};
-    }
-    const double seconds = std::max(0.0, media.position_at(std::chrono::steady_clock::now()));
-    // The device cannot have played more than it has been sent.
-    const std::uint64_t played =
-        std::min(static_cast<std::uint64_t>(seconds * format_.sample_rate), stream_->frames_read());
-    const auto queued = static_cast<std::size_t>(written - std::min(written, played));
-    return {.soft = queued, .hard = media.player_state == PlayerState::Playing ? queued : 0};
+    const auto total = static_cast<std::size_t>(queued);
+    const bool progressing = current != nullptr && media.player_state == PlayerState::Playing;
+    return {.soft = total, .hard = progressing ? total : 0};
   }
 
-  void on_flush() override { drop_stream(); }
+  void on_flush() override { drop_streams(); }
 
   void on_force_play() override {
     // A very short stream may end before the cover lookup does; do not hold it up.
-    send_pending_load(true);
-    if (stream_) {
+    send_pending(true);
+    if (!segments_.empty()) {
       // End of the stream: the device plays out its buffer, then reports FINISHED.
-      stream_->finish();
+      segments_.back().stream->finish();
     }
   }
 
  private:
+  // One HTTP stream handed (or about to be handed) to the device. In continuous
+  // mode there is only ever one; in per-track mode the device may still be playing
+  // one while the next is already being filled.
+  struct Segment {
+    std::shared_ptr<PcmStream> stream;
+    std::string path;
+    std::uint64_t load_id = 0;
+    // Kept alive (and so published) for as long as the device may still fetch it.
+    std::shared_ptr<CoverArtRequest> cover_art;
+  };
+
+  enum class RequestKind : std::uint8_t {
+    Load,    // replace whatever the device is playing
+    Enqueue  // play after the stream before it
+  };
+
+  // A request to the device that is held back briefly for the cover-art lookup.
+  struct PendingRequest {
+    LoadRequest request;
+    RequestKind kind = RequestKind::Load;
+    std::chrono::steady_clock::time_point deadline;
+  };
+
   [[nodiscard]] std::size_t capacity_frames() const {
     return static_cast<std::size_t>(buffer_seconds_ * format_.sample_rate);
   }
 
-  // Starts a new HTTP stream and tells the device to play it.
-  void ensure_stream() {
-    if (stream_) {
-      return;
+  [[nodiscard]] const Segment* find_segment(std::uint64_t load_id) const {
+    const auto found = std::ranges::find_if(
+        segments_, [load_id](const Segment& segment) { return segment.load_id == load_id; });
+    return found != segments_.end() ? &*found : nullptr;
+  }
+
+  // Frames of the stream the device is on that it has not played yet.
+  [[nodiscard]] std::uint64_t unplayed_frames(const Segment& segment, const MediaSnapshot& media) const {
+    const std::uint64_t written = segment.stream->frames_written();
+    if (!media.acknowledged) {
+      return written;
     }
+    if (media.player_state == PlayerState::Idle && media.idle_reason == IdleReason::Finished) {
+      return 0;
+    }
+    const double seconds = std::max(0.0, media.position_at(std::chrono::steady_clock::now()));
+    // The device cannot have played more than it has been sent.
+    const std::uint64_t played =
+        std::min(static_cast<std::uint64_t>(seconds * format_.sample_rate), segment.stream->frames_read());
+    return written - std::min(written, played);
+  }
+
+  // Opens a new HTTP stream and prepares the request that tells the device about it.
+  void start_segment(RequestKind kind) {
     constexpr std::uint64_t kMillisecondsPerSecond = 1000;
     const std::uint64_t lead_frames =
         (std::uint64_t{settings::lead_ms()} * format_.sample_rate) / kMillisecondsPerSecond;
-    stream_ = std::make_shared<PcmStream>(
+    Segment segment;
+    segment.stream = std::make_shared<PcmStream>(
         format_, PcmStream::Options{.capacity_frames = capacity_frames(),
                                     .lead_frames = static_cast<std::size_t>(lead_frames)});
-    stream_->set_paused(paused_);
-    stream_path_ = server_->publish(stream_);
-    if (stream_path_.empty()) {
+    segment.stream->set_paused(paused_);
+    segment.path = server_->publish(segment.stream);
+    if (segment.path.empty()) {
       throw pfc::exception("Chromecast: cannot publish the audio stream");
     }
-    load_id_ = next_load_id();
-    pending_load_ =
-        PendingLoad{.request = LoadRequest{.load_id = load_id_,
-                                           .http_port = server_->port(),
-                                           .path = stream_path_,
-                                           .content_type = std::string(PcmStream::content_type()),
-                                           .title = title_.empty() ? std::string("foobar2000") : title_,
-                                           .artist = artist_,
-                                           .album = album_,
-                                           .image_path = {},
-                                           .duration_seconds = 0.0},
-                    .deadline = std::chrono::steady_clock::now() + kCoverArtWait};
-    send_pending_load(false);
+    segment.load_id = next_load_id();
+    pending_ = PendingRequest{
+        .request = LoadRequest{.load_id = segment.load_id,
+                               .http_port = server_->port(),
+                               .path = segment.path,
+                               .content_type = std::string(PcmStream::content_type()),
+                               .title = title_.empty() ? std::string("foobar2000") : title_,
+                               .artist = artist_,
+                               .album = album_,
+                               .image_path = {},
+                               // Only a stream that starts exactly at a track boundary is known
+                               // to run for the track's whole length.
+                               .duration_seconds = kind == RequestKind::Enqueue ? track_seconds_ : 0.0},
+        .kind = kind,
+        .deadline = std::chrono::steady_clock::now() + kCoverArtWait};
+    segments_.push_back(std::move(segment));
   }
 
-  // Tells the device to load the new stream. Held back briefly while the cover-art
-  // lookup is still running, so the picture can go out with the request (the device
-  // only takes metadata at load time). Audio keeps filling the ring meanwhile.
-  void send_pending_load(bool force) {
-    if (!pending_load_) {
+  // Sends the held-back request for the newest stream. It waits briefly while the
+  // cover-art lookup is still running, so the picture can go out with it (the device
+  // only takes metadata when a stream is loaded or queued). Audio keeps filling the
+  // ring meanwhile.
+  void send_pending(bool force) {
+    if (!pending_ || segments_.empty()) {
       return;
     }
     const bool art_ready = !cover_art_ || cover_art_->done();
-    if (!force && !art_ready && std::chrono::steady_clock::now() < pending_load_->deadline) {
+    if (!force && !art_ready && std::chrono::steady_clock::now() < pending_->deadline) {
       return;
     }
     if (cover_art_) {
-      pending_load_->request.image_path = cover_art_->path();
+      pending_->request.image_path = cover_art_->path();
     }
-    // The device fetches the picture some time after this request. Hold on to it
-    // until the next load, so a later track announcement cannot withdraw the image
-    // while the device is still about to ask for it.
-    loaded_cover_art_ = cover_art_;
-    session_->load(std::move(pending_load_->request));
-    pending_load_.reset();
+    // The device fetches the picture some time after this request; the stream keeps
+    // the lookup (and with it the published image) alive until it is retired.
+    segments_.back().cover_art = cover_art_;
+    if (pending_->kind == RequestKind::Enqueue) {
+      session_->enqueue(std::move(pending_->request));
+    } else {
+      session_->load(std::move(pending_->request));
+    }
+    pending_.reset();
   }
 
-  // Called once the device has been told to load the current stream. A Cast device
-  // pulls its audio from this computer; if it never connects, playback would sit
-  // there forever with nothing to explain why. The usual cause is Windows Firewall:
+  // Forgets streams the device has finished: once it reports playing a later one,
+  // everything before that has been played out.
+  void retire_played_segments(std::uint64_t playing_load_id) {
+    const auto playing = std::ranges::find_if(
+        segments_, [playing_load_id](const Segment& segment) { return segment.load_id == playing_load_id; });
+    if (playing == segments_.end()) {
+      return;
+    }
+    while (segments_.begin() != playing && segments_.size() > 1) {
+      server_->withdraw(segments_.front().path);
+      segments_.pop_front();
+    }
+  }
+
+  // Called once the device has been told to load `stream`. A Cast device pulls its
+  // audio from this computer; if it never connects, playback would sit there
+  // forever with nothing to explain why. The usual cause is Windows Firewall:
   // foobar2000 is typically allowed on Private networks only, so a home network
   // that Windows has classified as Public silently drops the device's request.
-  void check_stream_was_fetched() {
-    if (paused_ || stream_->has_had_reader()) {
+  void check_stream_was_fetched(const PcmStream& stream) {
+    if (paused_ || stream.has_had_reader()) {
       load_announced_.reset();
       return;
     }
@@ -344,52 +437,52 @@ class OutputChromecast : public output_impl {
                              .c_str());
   }
 
-  // Ends the current stream immediately (seek, track change, format change, stop).
-  void drop_stream() {
-    if (!stream_) {
+  // Ends every stream immediately (seek, manual track change, format change, stop).
+  void drop_streams() {
+    pending_.reset();
+    boundary_pending_ = false;
+    load_announced_.reset();
+    if (segments_.empty()) {
       return;
     }
-    stream_->abort();
-    server_->withdraw(stream_path_);
-    stream_.reset();
-    stream_path_.clear();
-    load_id_ = 0;
-    pending_load_.reset();
-    load_announced_.reset();
+    for (const Segment& segment : segments_) {
+      segment.stream->abort();
+      server_->withdraw(segment.path);
+    }
+    segments_.clear();
     session_->unload();
   }
 
   const double buffer_seconds_;
   const unsigned bits_per_sample_;
   const bool device_volume_;
+  // true: a new stream per track, so the device's screen follows the track.
+  // false: one continuous stream, gapless, with the screen fixed at its first track.
+  const bool per_track_;
   std::string device_name_;
 
   std::shared_ptr<StreamServer> server_;
   std::unique_ptr<CastSession> session_;
 
   PcmFormat format_;
-  std::shared_ptr<PcmStream> stream_;
-  std::string stream_path_;
-  std::uint64_t load_id_ = 0;
+  // Oldest first; the last one is the stream being written.
+  std::deque<Segment> segments_;
+  std::optional<PendingRequest> pending_;
+  // A different track was announced; the next write starts its stream.
+  bool boundary_pending_ = false;
 
   bool paused_ = false;
   // Digital volume (stays 1.0 when the device's own volume is being controlled).
   double gain_ = 1.0;
 
+  // The track most recently announced by foobar2000 and what to show for it.
+  metadb_handle_ptr track_;
   std::string title_;
   std::string artist_;
   std::string album_;
-  // Cover of the most recently announced track, and the track it belongs to.
+  double track_seconds_ = 0.0;
   std::shared_ptr<CoverArtRequest> cover_art_;
-  metadb_handle_ptr cover_track_;
-  // Cover that went out with the last load request; kept published until the next.
-  std::shared_ptr<CoverArtRequest> loaded_cover_art_;
 
-  struct PendingLoad {
-    LoadRequest request;
-    std::chrono::steady_clock::time_point deadline;
-  };
-  std::optional<PendingLoad> pending_load_;
   // When on_update() first saw that the device had been told about the current stream.
   std::optional<std::chrono::steady_clock::time_point> load_announced_;
 };
