@@ -2,6 +2,13 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.7
+
+- Fixed: "could not play the stream" while seeking quickly. A status report about
+  an earlier, already withdrawn stream could be taken for the current one, so its
+  failure stopped playback. A status now counts for a load only if it is the
+  device's direct reply to that load.
+
 ## 0.0.6
 
 - Fixed: multi-second hangs after seeking repeatedly. The device, having stumbled

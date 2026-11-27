@@ -747,7 +747,6 @@ class CastSession::Worker {
 
     // From here on, status for any earlier media session is stale.
     load_request_id_ = request_id;
-    load_floor_ = highest_media_session_id_;
     media_session_id_.reset();
     awaiting_ack_ = true;
     abandon_on_ack_ = false;
@@ -961,11 +960,12 @@ class CastSession::Worker {
       if (!id) {
         continue;
       }
-      highest_media_session_id_ = std::max(highest_media_session_id_, *id);
       if (awaiting_ack_) {
-        // Normally the reply to our LOAD; failing that, any session newer than
-        // everything that existed when the LOAD was sent must be ours.
-        if (!reply_to_load && *id <= load_floor_) {
+        // Only the device's direct reply to our LOAD identifies its media session.
+        // Guessing from "a session newer than any seen before" is wrong while the
+        // user scrubs: an earlier, already withdrawn load can still produce a new
+        // session, and its failure would be blamed on the current stream.
+        if (!reply_to_load) {
           continue;
         }
         awaiting_ack_ = false;
@@ -1093,8 +1093,6 @@ class CastSession::Worker {
   std::vector<LoadRequest> waiting_;
   std::vector<Upcoming> upcoming_;
   std::optional<std::int64_t> load_request_id_;
-  std::int64_t highest_media_session_id_ = 0;
-  std::int64_t load_floor_ = 0;
   bool awaiting_ack_ = false;
   bool abandon_on_ack_ = false;
   std::optional<bool> applied_paused_;
