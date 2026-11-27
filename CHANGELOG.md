@@ -4,8 +4,8 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ## 0.0.2
 
-- Fixed: cover art could be withdrawn before the device fetched it when foobar2000
-  announced a track more than once; the image now stays available until the next
+- Hardened: cover art can no longer be withdrawn before the device fetches it if foobar2000
+  announces a track more than once (a suspected race, not observed); the image stays available until the next
   stream is loaded.
 - Added: playback stops with an explanatory error when a device is told to play but
   never connects back for the audio within ten seconds (typically Windows Firewall

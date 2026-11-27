@@ -1,0 +1,4 @@
+# Sources are LF everywhere: line endings are part of the bytes a reproducible
+# build hashes (they reach debug information), so they must not vary by platform.
+* text=auto eol=lf
+*.lib binary
