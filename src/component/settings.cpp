@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <limits>
 
+#include "core/cast_session.h"
+
 namespace foc::settings {
 namespace {
 
@@ -20,6 +22,7 @@ constexpr GUID kTitleGuid = {0xf87eb3fd, 0x8437, 0x4ef4, {0xb3, 0xfb, 0xe7, 0xca
 constexpr GUID kArtistGuid = {0x5560e47b, 0xa725, 0x448a, {0xa5, 0xe2, 0xe4, 0xfe, 0xa8, 0xe7, 0x22, 0xaa}};
 constexpr GUID kAlbumGuid = {0xa132a10b, 0x4863, 0x4546, {0x9d, 0x42, 0x10, 0x3a, 0xad, 0x0d, 0x9e, 0x9b}};
 constexpr GUID kCoverArtGuid = {0xee63b895, 0xf602, 0x49ef, {0x92, 0xc9, 0xf0, 0x25, 0x82, 0xe0, 0x30, 0xa4}};
+constexpr GUID kAppIdGuid = {0x3c545941, 0x4c75, 0x416b, {0x91, 0x39, 0x5c, 0x4d, 0x21, 0x7f, 0x27, 0x7a}};
 constexpr GUID kDeviceVolumeGuid = {
     0x8ae84cf9, 0xd60e, 0x44de, {0xad, 0x8a, 0x7d, 0x8f, 0x69, 0x43, 0x94, 0xc5}};
 constexpr GUID kStopAppGuid = {0x274faa45, 0x253d, 0x4fb4, {0x92, 0xfd, 0x44, 0x3d, 0x9b, 0x00, 0x5f, 0xcb}};
@@ -41,7 +44,8 @@ constexpr double kPriorityTitle = 6;
 constexpr double kPriorityArtist = 7;
 constexpr double kPriorityAlbum = 8;
 constexpr double kPriorityCoverArt = 9;
-constexpr double kPriorityDebug = 10;
+constexpr double kPriorityAppId = 10;
+constexpr double kPriorityDebug = 11;
 
 // guid_branch_playback is a constant-initialised GUID in the SDK, so reading it
 // during static initialisation has no ordering hazard.
@@ -73,6 +77,8 @@ advconfig_string_factory g_album("On-screen album (title formatting)", "foo_out_
                                  kAlbumGuid, kBranchGuid, kPriorityAlbum, "%album%");
 advconfig_checkbox_factory g_cover_art("On-screen cover art", "foo_out_chromecast.cover_art", kCoverArtGuid,
                                        kBranchGuid, kPriorityCoverArt, true);
+advconfig_string_factory g_app_id("Receiver application ID (default CC1AD845)", "foo_out_chromecast.app_id",
+                                  kAppIdGuid, kBranchGuid, kPriorityAppId, "CC1AD845");
 advconfig_checkbox_factory g_debug("Log protocol details to the console", "foo_out_chromecast.debug",
                                    kDebugGuid, kBranchGuid, kPriorityDebug, false);
 
@@ -116,6 +122,17 @@ bool show_cover_art() {
 
 bool control_device_volume() {
   return g_device_volume.get();
+}
+
+std::string receiver_app_id() {
+  // Application ids are short alphanumeric tokens; anything else falls back to the
+  // stock receiver rather than sending the device something it cannot launch.
+  constexpr std::size_t kMaxLength = 16;
+  std::string id = text_of(g_app_id);
+  const bool valid = !id.empty() && id.size() <= kMaxLength && std::ranges::all_of(id, [](char ch) {
+    return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+  });
+  return valid ? id : std::string(kDefaultMediaReceiverAppId);
 }
 
 bool stop_app_on_close() {

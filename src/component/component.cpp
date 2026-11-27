@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include "core/log.h"
+#include "core/trace.h"
 #include "device_directory.h"
 #include "foc_version.h"
 #include "settings.h"
@@ -51,11 +52,13 @@ class Lifetime : public initquit {
         console::print(line.c_str());
       }
     });
+    trace::start();
     DeviceDirectory::instance().start();
   }
 
   void on_quit() override {
     DeviceDirectory::instance().stop();
+    trace::stop();
     // The console is going away; make sure no worker thread logs into it.
     set_log_sink({});
   }

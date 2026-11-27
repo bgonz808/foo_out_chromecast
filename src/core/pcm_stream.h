@@ -6,7 +6,10 @@
 //
 //  * pacing  - bytes are released no faster than real time plus a fixed lead, so the
 //              device's own buffer (and with it the audible latency) stays bounded
-//              instead of growing to whatever the receiver is willing to read ahead;
+//              instead of growing to whatever the receiver is willing to read ahead.
+//              Released in batches of about 50 ms: the device buffers seconds, so it
+//              cannot tell, and the sending thread wakes ~20 times a second instead
+//              of once per write;
 //  * takeover - a device may reconnect mid-stream; the newest connection becomes the
 //              sole reader and the older one is told to stop.
 #pragma once
@@ -44,10 +47,12 @@ struct PcmFormat {
 // little-endian signed PCM, appending to `out`. Out-of-range input is clipped; NaN
 // becomes silence. Both widths exist because foobar2000 uses 32-bit samples in its
 // x86 build and 64-bit samples in its x64/ARM64EC builds.
+// `gain` is applied in the same pass (1.0 = unchanged), so a digital volume control
+// costs nothing extra.
 void convert_float_to_pcm(std::span<const float> samples, unsigned bits_per_sample,
-                          std::vector<std::byte>& out);
+                          std::vector<std::byte>& out, double gain = 1.0);
 void convert_float_to_pcm(std::span<const double> samples, unsigned bits_per_sample,
-                          std::vector<std::byte>& out);
+                          std::vector<std::byte>& out, double gain = 1.0);
 
 class PcmStream {
  public:
@@ -84,8 +89,9 @@ class PcmStream {
   [[nodiscard]] std::size_t writable_frames() const FOC_EXCLUDES(mutex_);
   // Appends interleaved samples; whole frames beyond the free space are dropped and
   // the number of frames actually accepted is returned.
-  std::size_t write(std::span<const float> interleaved) FOC_EXCLUDES(mutex_);
-  std::size_t write(std::span<const double> interleaved) FOC_EXCLUDES(mutex_);
+  // `gain` scales the samples during conversion (1.0 = unchanged).
+  std::size_t write(std::span<const float> interleaved, double gain = 1.0) FOC_EXCLUDES(mutex_);
+  std::size_t write(std::span<const double> interleaved, double gain = 1.0) FOC_EXCLUDES(mutex_);
   // No more data will be written; readers get End once the ring drains.
   void finish() FOC_EXCLUDES(mutex_);
   // Discards buffered data and makes every reader stop immediately.
@@ -112,16 +118,23 @@ class PcmStream {
 
  private:
   template <typename Sample>
-  std::size_t write_samples(std::span<const Sample> interleaved) FOC_EXCLUDES(mutex_);
+  std::size_t write_samples(std::span<const Sample> interleaved, double gain) FOC_EXCLUDES(mutex_);
   [[nodiscard]] std::size_t paced_allowance_frames(Clock::time_point now) const FOC_REQUIRES(mutex_);
   [[nodiscard]] std::size_t buffered_bytes() const FOC_REQUIRES(mutex_) { return size_; }
 
   const PcmFormat format_;
   const std::size_t capacity_bytes_;
   const std::size_t lead_frames_;
+  // Frames released per send while pacing; 1 when pacing is off.
+  const std::size_t batch_frames_;
 
   mutable Mutex mutex_;
+  // Signalled when audio is written. A reader waits here only when it has nothing
+  // to send.
   CondVar data_available_;
+  // Signalled on finish/abort/pause/takeover only. A reader held back by pacing waits
+  // here, so that the producer's steady stream of writes does not wake it each time.
+  CondVar state_changed_;
   std::vector<std::byte> ring_ FOC_GUARDED_BY(mutex_);
   std::size_t head_ FOC_GUARDED_BY(mutex_) = 0;  // read position
   std::size_t size_ FOC_GUARDED_BY(mutex_) = 0;  // bytes buffered

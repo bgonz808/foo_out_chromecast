@@ -49,6 +49,15 @@ FOC_TEST(float_conversion_scales_and_clips) {
   FOC_CHECK(sample16(out, 5) == -32768);
   FOC_CHECK(sample16(out, 6) == 0);
 
+  // Gain is applied in the same pass; double input works like float input.
+  out.clear();
+  const std::array<double, 3> halved{1.0, -1.0, 0.5};
+  foc::convert_float_to_pcm(halved, 16, out, 0.5);
+  FOC_CHECK(sample16(out, 0) == 16384 && sample16(out, 1) == -16384 && sample16(out, 2) == 8192);
+  out.clear();
+  foc::convert_float_to_pcm(halved, 16, out, 0.0);
+  FOC_CHECK(sample16(out, 0) == 0 && sample16(out, 1) == 0 && sample16(out, 2) == 0);
+
   out.clear();
   const std::array<float, 2> full{-1.0F, 0.5F};
   foc::convert_float_to_pcm(full, 24, out);
@@ -150,7 +159,7 @@ FOC_TEST(stream_paces_to_real_time_plus_lead) {
     const PcmStream::ReadResult result = stream.read(reader, out, 20ms);
     during_pause += result.status == PcmStream::ReadStatus::Data ? result.count / 2 : 0;
   }
-  FOC_CHECK(during_pause <= 25);  // at most the slice that was in flight
+  FOC_CHECK(during_pause <= 60);  // at most one batch that was already due
   FOC_CHECK(stream.frames_read() == at_pause + during_pause);
 }
 

@@ -22,19 +22,25 @@ void put_tag(std::vector<std::byte>& out, std::string_view tag) {
   std::ranges::transform(tag, std::back_inserter(out), [](char ch) { return static_cast<std::byte>(ch); });
 }
 
-// How long a reader sleeps when pacing (not data) is what holds it back.
-constexpr std::chrono::milliseconds kPacingSlice{10};
+// Audio is released to the device in batches of this much playing time. Small
+// enough to be invisible next to the seconds the device buffers, large enough that
+// the sending thread (and the network stack under it) wakes about 20 times a second.
+constexpr std::chrono::milliseconds kPacingBatch{50};
+constexpr std::chrono::milliseconds kOneSecond{1000};
 
 template <std::floating_point Sample>
-void convert_samples(std::span<const Sample> samples, unsigned bits_per_sample, std::vector<std::byte>& out) {
+void convert_samples(std::span<const Sample> samples, unsigned bits_per_sample, std::vector<std::byte>& out,
+                     double gain) {
   const unsigned bytes_per_sample = bits_per_sample / kBitsPerByte;
   const double full_scale = std::ldexp(1.0, static_cast<int>(bits_per_sample) - 1);
+  // Volume and scaling to integer range are one multiplication.
+  const double scale = full_scale * gain;
   out.reserve(out.size() + (samples.size() * bytes_per_sample));
   for (const Sample sample : samples) {
     // NaN would poison std::clamp and std::lrint; it becomes silence.
     double scaled = 0.0;
     if (!std::isnan(sample)) {
-      scaled = std::clamp(static_cast<double>(sample) * full_scale, -full_scale, full_scale - 1.0);
+      scaled = std::clamp(static_cast<double>(sample) * scale, -full_scale, full_scale - 1.0);
     }
     const auto value = static_cast<std::int32_t>(std::lrint(scaled));
     put_le(out, static_cast<std::uint32_t>(value), bytes_per_sample);
@@ -71,19 +77,24 @@ std::vector<std::byte> make_wav_header(const PcmFormat& format) {
 }
 
 void convert_float_to_pcm(std::span<const float> samples, unsigned bits_per_sample,
-                          std::vector<std::byte>& out) {
-  convert_samples(samples, bits_per_sample, out);
+                          std::vector<std::byte>& out, double gain) {
+  convert_samples(samples, bits_per_sample, out, gain);
 }
 
 void convert_float_to_pcm(std::span<const double> samples, unsigned bits_per_sample,
-                          std::vector<std::byte>& out) {
-  convert_samples(samples, bits_per_sample, out);
+                          std::vector<std::byte>& out, double gain) {
+  convert_samples(samples, bits_per_sample, out, gain);
 }
 
 PcmStream::PcmStream(const PcmFormat& format, const Options& options)
     : format_(format),
       capacity_bytes_(std::max<std::size_t>(options.capacity_frames, 1) * format.bytes_per_frame()),
       lead_frames_(options.lead_frames),
+      batch_frames_(options.lead_frames == 0
+                        ? 1
+                        : std::max<std::size_t>(1, (static_cast<std::size_t>(format.sample_rate) *
+                                                    static_cast<std::size_t>(kPacingBatch.count())) /
+                                                       static_cast<std::size_t>(kOneSecond.count()))),
       ring_(capacity_bytes_) {}
 
 std::size_t PcmStream::writable_frames() const {
@@ -94,16 +105,16 @@ std::size_t PcmStream::writable_frames() const {
   return (capacity_bytes_ - size_) / format_.bytes_per_frame();
 }
 
-std::size_t PcmStream::write(std::span<const float> interleaved) {
-  return write_samples(interleaved);
+std::size_t PcmStream::write(std::span<const float> interleaved, double gain) {
+  return write_samples(interleaved, gain);
 }
 
-std::size_t PcmStream::write(std::span<const double> interleaved) {
-  return write_samples(interleaved);
+std::size_t PcmStream::write(std::span<const double> interleaved, double gain) {
+  return write_samples(interleaved, gain);
 }
 
 template <typename Sample>
-std::size_t PcmStream::write_samples(std::span<const Sample> interleaved) {
+std::size_t PcmStream::write_samples(std::span<const Sample> interleaved, double gain) {
   const std::size_t frame_bytes = format_.bytes_per_frame();
   const MutexLock lock(mutex_);
   if (finished_ || aborted_) {
@@ -116,7 +127,7 @@ std::size_t PcmStream::write_samples(std::span<const Sample> interleaved) {
   }
 
   scratch_.clear();
-  convert_float_to_pcm(interleaved.first(frames * format_.channels), format_.bits_per_sample, scratch_);
+  convert_float_to_pcm(interleaved.first(frames * format_.channels), format_.bits_per_sample, scratch_, gain);
 
   // Copy into the ring, wrapping at the end.
   const std::span<const std::byte> source(scratch_);
@@ -136,6 +147,7 @@ void PcmStream::finish() {
   const MutexLock lock(mutex_);
   finished_ = true;
   data_available_.notify_all();
+  state_changed_.notify_all();
 }
 
 void PcmStream::abort() {
@@ -143,6 +155,7 @@ void PcmStream::abort() {
   aborted_ = true;
   size_ = 0;
   data_available_.notify_all();
+  state_changed_.notify_all();
 }
 
 void PcmStream::set_paused(bool paused) {
@@ -160,6 +173,7 @@ void PcmStream::set_paused(bool paused) {
     clock_running_ = true;
   }
   data_available_.notify_all();
+  state_changed_.notify_all();
 }
 
 std::uint64_t PcmStream::frames_written() const {
@@ -184,7 +198,9 @@ std::uint64_t PcmStream::attach_reader() {
     clock_started_ = Clock::now();
     clock_running_ = true;
   }
-  data_available_.notify_all();  // wake a superseded reader
+  // Wake a superseded reader, wherever it is waiting.
+  data_available_.notify_all();
+  state_changed_.notify_all();
   return reader_token_;
 }
 
@@ -223,9 +239,15 @@ PcmStream::ReadResult PcmStream::read(std::uint64_t reader_token, std::span<std:
 
     const Clock::time_point now = Clock::now();
     const std::size_t buffered_frames = buffered_bytes() / frame_bytes;
-    const std::size_t frames =
-        std::min({buffered_frames, paced_allowance_frames(now), out.size() / frame_bytes});
-    if (frames > 0) {
+    const std::size_t allowance = paced_allowance_frames(now);
+    const std::size_t room = out.size() / frame_bytes;
+    const std::size_t frames = std::min({buffered_frames, allowance, room});
+    // When pacing (not data) is the limit, hold back until a whole batch may go:
+    // many small sends cost far more than a few larger ones. When data is the limit
+    // (start of a stream, its tail) send what there is without delay.
+    const std::size_t batch = std::min(batch_frames_, room);
+    const bool pacing_limited = allowance < buffered_frames;
+    if (frames > 0 && (!pacing_limited || frames >= batch)) {
       const std::size_t bytes = frames * frame_bytes;
       const std::span<const std::byte> ring(ring_);
       const std::size_t first = std::min(bytes, capacity_bytes_ - head_);
@@ -243,11 +265,17 @@ PcmStream::ReadResult PcmStream::read(std::uint64_t reader_token, std::span<std:
     if (now >= deadline) {
       return {.status = ReadStatus::Timeout, .count = 0};
     }
-    // Data is buffered but pacing holds it back: nobody will signal the condition
-    // variable when the allowance grows, so sleep a short slice instead.
-    const bool pacing_limited = buffered_frames > 0;
-    const Clock::time_point wake = pacing_limited ? std::min(deadline, now + kPacingSlice) : deadline;
-    (void)data_available_.wait_until(lock, wake);
+    if (pacing_limited) {
+      // Sleep exactly until the allowance has grown to a batch. Nothing signals
+      // that, and the producer's writes must not cut the sleep short, hence the
+      // separate condition variable. While paused the allowance does not grow; the
+      // deadline bounds the wait.
+      const auto missing = static_cast<std::chrono::milliseconds::rep>(batch - std::min(batch, frames));
+      const std::chrono::milliseconds needed{((missing * kOneSecond.count()) / format_.sample_rate) + 1};
+      (void)state_changed_.wait_until(lock, std::min(deadline, now + needed));
+    } else {
+      (void)data_available_.wait_until(lock, deadline);
+    }
   }
 }
 

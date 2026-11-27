@@ -3,9 +3,12 @@
 //   cast_probe discover [seconds]            list Cast devices on the network (passive)
 //   cast_probe connect <host> [port]         connect and start the receiver application
 //   cast_probe tone <host> [port] [seconds]  play a quiet 440 Hz test tone
+//   cast_probe meta <host> [port] [seconds]  same tone; a third of the way in, ask the device to
+//                                            change the on-screen title in place
 //
 // `connect` and `tone` change what the device is doing (a TV may switch input or
 // power on); `discover` only listens.
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -15,6 +18,7 @@
 #include <iostream>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -26,6 +30,7 @@
 #include "core/log.h"
 #include "core/pcm_stream.h"
 #include "core/stream_server.h"
+#include "core/trace.h"
 
 namespace {
 
@@ -34,6 +39,7 @@ using namespace std::chrono_literals;
 constexpr std::uint16_t kDefaultPort = 8009;
 constexpr int kDefaultDiscoverSeconds = 5;
 constexpr int kDefaultToneSeconds = 5;
+constexpr int kDefaultMetaSeconds = 25;
 constexpr auto kReadyTimeout = 30s;
 constexpr auto kPollInterval = 100ms;
 
@@ -122,12 +128,32 @@ int connect(const foc::CastEndpoint& endpoint) {
   return wait_ready(session) ? 0 : 1;
 }
 
-int tone(const foc::CastEndpoint& endpoint, int seconds) {
-  constexpr foc::PcmFormat kFormat{.sample_rate = 44100, .channels = 2, .bits_per_sample = 16};
+// Tops the stream up with a quiet sine tone, finishing it once `total_frames` have
+// been written. Returns the new count of frames generated.
+std::uint64_t feed_tone(foc::PcmStream& stream, std::uint64_t generated, std::uint64_t total_frames) {
   constexpr double kFrequency = 440.0;
-  constexpr float kAmplitude = 0.05F;  // about -26 dBFS
+  constexpr float kAmplitude = 0.01F;  // -40 dBFS: audible, not intrusive
   constexpr std::size_t kBlockFrames = 4410;
+  const foc::PcmFormat& format = stream.format();
+  std::vector<float> block;
+  while (generated < total_frames && stream.writable_frames() >= kBlockFrames) {
+    block.clear();
+    for (std::size_t frame = 0; frame < kBlockFrames; ++frame) {
+      const double phase = 2.0 * std::numbers::pi * kFrequency * static_cast<double>(generated + frame) /
+                           static_cast<double>(format.sample_rate);
+      const float sample = kAmplitude * static_cast<float>(std::sin(phase));
+      block.insert(block.end(), format.channels, sample);
+    }
+    generated += stream.write(block);
+    if (generated >= total_frames) {
+      stream.finish();
+    }
+  }
+  return generated;
+}
 
+int tone(const foc::CastEndpoint& endpoint, int seconds, bool update_metadata) {
+  constexpr foc::PcmFormat kFormat{.sample_rate = 44100, .channels = 2, .bits_per_sample = 16};
   foc::StreamServer server(0);
   if (!server.ok()) {
     std::cout << "error: " << server.error() << '\n';
@@ -147,31 +173,22 @@ int tone(const foc::CastEndpoint& endpoint, int seconds) {
                                 .http_port = server.port(),
                                 .path = path,
                                 .content_type = std::string(foc::PcmStream::content_type()),
-                                .title = "cast_probe test tone",
-                                .artist = {},
-                                .album = {},
+                                .title = update_metadata ? "ONE - before the update" : "cast_probe test tone",
+                                .artist = update_metadata ? "first artist" : "",
+                                .album = update_metadata ? "first album" : "",
                                 .image_path = {}});
 
   const std::uint64_t total_frames =
       static_cast<std::uint64_t>(kFormat.sample_rate) * static_cast<std::uint64_t>(seconds);
   std::uint64_t generated = 0;
-  std::vector<float> block;
   foc::PlayerState last_state = foc::PlayerState::Unknown;
+  // A third of the way in, so even a short run shows a clear before and after.
+  const std::chrono::seconds update_after{std::max(seconds / 3, 2)};
+  std::optional<std::chrono::steady_clock::time_point> playing_since;
+  bool update_sent = !update_metadata;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds) + kReadyTimeout;
   while (std::chrono::steady_clock::now() < deadline) {
-    while (generated < total_frames && stream->writable_frames() >= kBlockFrames) {
-      block.clear();
-      for (std::size_t frame = 0; frame < kBlockFrames; ++frame) {
-        const double phase = 2.0 * std::numbers::pi * kFrequency * static_cast<double>(generated + frame) /
-                             static_cast<double>(kFormat.sample_rate);
-        const float sample = kAmplitude * static_cast<float>(std::sin(phase));
-        block.insert(block.end(), kFormat.channels, sample);
-      }
-      generated += stream->write(block);
-      if (generated >= total_frames) {
-        stream->finish();
-      }
-    }
+    generated = feed_tone(*stream, generated, total_frames);
     const foc::SessionSnapshot snapshot = session.snapshot();
     if (snapshot.phase == foc::SessionPhase::Failed) {
       std::cout << "error: " << snapshot.error << '\n';
@@ -180,6 +197,17 @@ int tone(const foc::CastEndpoint& endpoint, int seconds) {
     if (snapshot.media.load_failed) {
       std::cout << "error: the device rejected the stream\n";
       return 1;
+    }
+    if (snapshot.media.player_state == foc::PlayerState::Playing && !playing_since) {
+      playing_since = std::chrono::steady_clock::now();
+    }
+    if (!update_sent && playing_since && std::chrono::steady_clock::now() - *playing_since >= update_after) {
+      update_sent = true;
+      std::cout << "==== sending in-place metadata update now: watch the screen ====\n";
+      session.update_metadata(foc::DisplayMetadata{.title = "TWO - after the update",
+                                                   .artist = "second artist",
+                                                   .album = "second album",
+                                                   .image_path = {}});
     }
     if (snapshot.media.player_state != last_state) {
       last_state = snapshot.media.player_state;
@@ -201,11 +229,13 @@ int usage() {
   std::cout << "usage:\n"
                "  cast_probe discover [seconds]\n"
                "  cast_probe connect <host> [port]\n"
-               "  cast_probe tone <host> [port] [seconds]\n";
+               "  cast_probe tone <host> [port] [seconds]\n"
+               "  cast_probe meta <host> [port] [seconds]\n";
   return 2;
 }
 
 int run(std::span<const std::string_view> arguments) {
+  foc::trace::start();
   foc::set_log_level(foc::LogLevel::Debug);
   foc::set_log_sink(
       [](foc::LogLevel /*level*/, std::string_view message) { std::clog << "  [log] " << message << '\n'; });
@@ -227,9 +257,11 @@ int run(std::span<const std::string_view> arguments) {
   if (command == "connect") {
     return connect(endpoint);
   }
-  if (command == "tone") {
-    return tone(endpoint,
-                arguments.size() > 3 ? parse_or(arguments[3], kDefaultToneSeconds) : kDefaultToneSeconds);
+  if (command == "tone" || command == "meta") {
+    const bool update_metadata = command == "meta";
+    const int fallback = update_metadata ? kDefaultMetaSeconds : kDefaultToneSeconds;
+    return tone(endpoint, arguments.size() > 3 ? parse_or(arguments[3], fallback) : fallback,
+                update_metadata);
   }
   return usage();
 }

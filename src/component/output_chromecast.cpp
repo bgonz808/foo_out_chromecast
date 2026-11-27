@@ -111,9 +111,10 @@ class OutputChromecast : public output_impl {
     }
     device_name_ = info->name;
     server_ = acquire_stream_server();
-    session_ = std::make_unique<CastSession>(
-        CastEndpoint{.host = info->host, .port = info->port},
-        CastSession::Options{.stop_app_on_close = settings::stop_app_on_close()});
+    session_ =
+        std::make_unique<CastSession>(CastEndpoint{.host = info->host, .port = info->port},
+                                      CastSession::Options{.stop_app_on_close = settings::stop_app_on_close(),
+                                                           .app_id = settings::receiver_app_id()});
     log(LogLevel::Info, "connecting to \"{}\" at {}:{}", device_name_, info->host, info->port);
   }
 
@@ -140,11 +141,11 @@ class OutputChromecast : public output_impl {
           decibels <= kMuteDecibels ? 0.0 : std::pow(kDecibelBase, decibels / kDeviceVolumeDecibelsPerDecade);
       session_->set_volume(level);
     } else {
-      // Applied to the samples in write(); the device's own volume is left alone.
-      attenuate_ = decibels < 0.0;
+      // Applied while the samples are converted in write(), in the same pass; the
+      // device's own volume is left alone. 0 dB is exactly 1.0, i.e. no change.
       gain_ = decibels <= kMuteDecibels
-                  ? audio_sample{0}
-                  : static_cast<audio_sample>(std::pow(kDecibelBase, decibels / kDecibelsPerDecade));
+                  ? 0.0
+                  : std::pow(kDecibelBase, std::min(decibels, 0.0) / kDecibelsPerDecade);
     }
   }
 
@@ -219,15 +220,7 @@ class OutputChromecast : public output_impl {
     ensure_stream();
     send_pending_load(false);
     const std::span<const audio_sample> samples(chunk.get_data(), chunk.get_used_size());
-    if (!attenuate_) {
-      stream_->write(samples);
-      return;
-    }
-    scaled_.assign(samples.begin(), samples.end());
-    for (audio_sample& sample : scaled_) {
-      sample *= gain_;
-    }
-    stream_->write(scaled_);
+    stream_->write(samples, gain_);
   }
 
   t_size get_latency_samples() override { return get_latency_samples_v2().soft; }
@@ -379,10 +372,8 @@ class OutputChromecast : public output_impl {
   std::uint64_t load_id_ = 0;
 
   bool paused_ = false;
-  // Digital volume (used unless the device's own volume is being controlled).
-  bool attenuate_ = false;
-  audio_sample gain_ = 1;
-  std::vector<audio_sample> scaled_;
+  // Digital volume (stays 1.0 when the device's own volume is being controlled).
+  double gain_ = 1.0;
 
   std::string title_;
   std::string artist_;

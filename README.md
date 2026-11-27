@@ -4,7 +4,7 @@ A foobar2000 output component that plays to Google Cast devices on the local
 network: Chromecast, Chromecast Audio, Nest speakers and displays, Cast-enabled TVs
 and speakers, and speaker groups.
 
-Version 0.0.2 ([Semantic Versioning](https://semver.org)). Compiled C++ only; no
+Version 0.1.0 ([Semantic Versioning](https://semver.org)). Compiled C++ only; no
 script runtime in the component.
 
 ## Status
@@ -21,7 +21,7 @@ script runtime in the component.
 
 ## Install
 
-Open `dist/foo_out_chromecast-0.0.2.fb2k-component` with foobar2000 (or drag it onto
+Open `dist/foo_out_chromecast-0.1.0.fb2k-component` with foobar2000 (or drag it onto
 *Preferences > Components*) and restart. Requires foobar2000 2.0 or newer on
 Windows 10 or newer.
 
@@ -55,6 +55,7 @@ foobar2000 on Public networks. The component reports this itself after ten secon
 | Return the device to its idle screen when playback stops | on | Off leaves the idle player on screen. |
 | On-screen title / artist / album | `%title%` / `%artist%` / `%album%` | foobar2000 title-formatting patterns for devices with a screen. |
 | On-screen cover art | on | Sends the track's front cover. |
+| Receiver application ID | `CC1AD845` | The application the device runs. The default is Google's Default Media Receiver; enter the ID of your own registered Styled or Custom Media Receiver to replace it (and the name the device shows). |
 | Log protocol details to the console | off | Diagnostics in *View > Console*. |
 
 Bit depth (16 or 24) is the standard setting on the Output page.

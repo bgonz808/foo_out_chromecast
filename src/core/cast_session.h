@@ -15,10 +15,14 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "cast_message.h"
 
 namespace foc {
+
+// Google's stock player application; plays any URL the device can decode.
+inline constexpr std::string_view kDefaultMediaReceiverAppId = "CC1AD845";
 
 struct CastEndpoint {
   // Numeric address or host name.
@@ -84,12 +88,25 @@ struct LoadRequest {
   std::string image_path;
 };
 
+// What a device with a screen shows for a stream.
+struct DisplayMetadata {
+  std::string title;
+  std::string artist;
+  std::string album;
+  // Path of cover art on the stream's HTTP server; empty for none.
+  std::string image_path;
+};
+
 class CastSession {
  public:
   struct Options {
     // Stop the receiver application when the session ends, returning the device to
     // its idle screen instead of leaving an idle player on it.
     bool stop_app_on_close = true;
+    // Receiver application to launch. The default is Google's stock Default Media
+    // Receiver; a registered Styled or Custom Media Receiver id replaces it (and
+    // with it the application name the device shows).
+    std::string app_id = std::string(kDefaultMediaReceiverAppId);
   };
 
   explicit CastSession(CastEndpoint endpoint);
@@ -103,6 +120,10 @@ class CastSession {
 
   // Replaces whatever is playing (or pending) with this stream.
   void load(LoadRequest request);
+  // Asks the device to replace what it shows for the stream that is playing, without
+  // reloading it (the audio continues untouched). Sent as an update of the playing
+  // queue item; a receiver that does not support that leaves the display as it was.
+  void update_metadata(DisplayMetadata metadata);
   // Stops the current media and cancels a pending load.
   void unload();
   void set_paused(bool paused);

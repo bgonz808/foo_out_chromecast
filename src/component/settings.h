@@ -27,6 +27,9 @@ namespace foc::settings {
 // true: the foobar2000 volume slider sets the device's own volume.
 // false: the slider attenuates the stream and the device volume is left alone.
 [[nodiscard]] bool control_device_volume();
+// Receiver application the device runs; Google's Default Media Receiver unless the
+// user registered their own.
+[[nodiscard]] std::string receiver_app_id();
 // Return the device to its idle screen when playback stops.
 [[nodiscard]] bool stop_app_on_close();
 [[nodiscard]] bool debug_logging();

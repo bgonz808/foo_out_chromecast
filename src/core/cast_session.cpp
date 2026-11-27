@@ -15,6 +15,7 @@
 #include "net.h"
 #include "sync.h"
 #include "tls_client.h"
+#include "trace.h"
 
 namespace foc {
 namespace {
@@ -29,8 +30,6 @@ constexpr std::string_view kNamespaceMedia = "urn:x-cast:com.google.cast.media";
 
 constexpr std::string_view kSenderId = "sender-0";
 constexpr std::string_view kPlatformReceiverId = "receiver-0";
-// Google's stock player application; plays any URL the device can decode.
-constexpr std::string_view kDefaultMediaReceiverAppId = "CC1AD845";
 
 constexpr auto kConnectTimeout = 5s;
 constexpr auto kHandshakeTimeout = 10s;
@@ -40,7 +39,10 @@ constexpr auto kPingInterval = 5s;
 constexpr auto kLivenessTimeout = 20s;
 constexpr auto kStatusPollInterval = 1s;
 constexpr auto kCloseFlushBudget = 500ms;
+// Granularity of the waits during connection set-up, and the longest the event loop
+// sleeps when no deadline is nearer.
 constexpr DWORD kLoopTickMs = 250;
+constexpr auto kMaxIdleWait = 1000ms;
 constexpr DWORD kCloseTickMs = 25;
 constexpr std::size_t kReceiveChunk = std::size_t{16} * 1024;
 // Volume steps smaller than this are not worth a message.
@@ -60,6 +62,20 @@ PlayerState parse_player_state(std::string_view text) noexcept {
     return PlayerState::Idle;
   }
   return PlayerState::Unknown;
+}
+
+std::string_view phase_name(SessionPhase phase) noexcept {
+  switch (phase) {
+    case SessionPhase::Connecting:
+      return "connecting";
+    case SessionPhase::Launching:
+      return "launching";
+    case SessionPhase::Ready:
+      return "ready";
+    case SessionPhase::Failed:
+      return "failed";
+  }
+  return "unknown";
 }
 
 IdleReason parse_idle_reason(std::string_view text) noexcept {
@@ -92,6 +108,7 @@ struct CastSession::Shared {
   Mutex mutex;
   // --- desired state, written by the owner
   std::optional<LoadRequest> pending_load FOC_GUARDED_BY(mutex);
+  std::optional<DisplayMetadata> pending_metadata FOC_GUARDED_BY(mutex);
   bool pending_unload FOC_GUARDED_BY(mutex) = false;
   bool paused FOC_GUARDED_BY(mutex) = false;
   std::optional<double> volume FOC_GUARDED_BY(mutex);
@@ -105,8 +122,8 @@ struct CastSession::Shared {
 
 class CastSession::Worker {
  public:
-  Worker(std::shared_ptr<Shared> shared, CastEndpoint endpoint, const Options& options)
-      : shared_(std::move(shared)), endpoint_(std::move(endpoint)), options_(options) {
+  Worker(std::shared_ptr<Shared> shared, CastEndpoint endpoint, Options options)
+      : shared_(std::move(shared)), endpoint_(std::move(endpoint)), options_(std::move(options)) {
     thread_ = std::thread([this] { run(); });
   }
 
@@ -130,6 +147,7 @@ class CastSession::Worker {
   // What the owner currently wants, copied out under the lock.
   struct Desired {
     std::optional<LoadRequest> load;
+    std::optional<DisplayMetadata> metadata;
     bool unload = false;
     bool paused = false;
     std::optional<double> volume;
@@ -181,6 +199,10 @@ class CastSession::Worker {
   }
 
   void publish() {
+    if (traced_phase_ != local_.phase) {
+      traced_phase_ = local_.phase;
+      trace::session_phase(endpoint_.host, phase_name(local_.phase));
+    }
     const MutexLock lock(shared_->mutex);
     shared_->snapshot = local_;
   }
@@ -298,11 +320,35 @@ class CastSession::Worker {
         return;
       }
       const DWORD signalled =
-          WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, kLoopTickMs);
+          WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, idle_wait());
       if (signalled == WAIT_OBJECT_0 && !on_socket_event()) {
         return;
       }
     }
+  }
+
+  // How long the loop may sleep: until the nearest thing service_timers() would act
+  // on. Socket activity and requests from the owner interrupt the wait through
+  // their events, so no periodic tick is needed just to notice them.
+  [[nodiscard]] DWORD idle_wait() const {
+    const Clock::time_point now = Clock::now();
+    Clock::time_point next = now + kMaxIdleWait;
+    if (tls_.state() != TlsClient::State::Established) {
+      next = std::min(next, deadline_);
+    } else {
+      next = std::min({next, last_ping_ + kPingInterval, last_receive_ + kLivenessTimeout});
+      if (local_.phase == SessionPhase::Launching) {
+        next = std::min(next, deadline_);
+      }
+      if (media_session_id_) {
+        next = std::min(next, last_status_poll_ + kStatusPollInterval);
+      }
+      if (awaiting_ack_) {
+        next = std::min(next, load_sent_ + kLoadAckTimeout);
+      }
+    }
+    const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(next - now).count() + 1;
+    return static_cast<DWORD>(std::clamp<std::chrono::milliseconds::rep>(wait, 1, kMaxIdleWait.count()));
   }
 
   [[nodiscard]] bool on_socket_event() {
@@ -436,7 +482,7 @@ class CastSession::Worker {
     send_json(kNamespaceReceiver, kPlatformReceiverId,
               json::ObjectBuilder()
                   .add("type", "LAUNCH")
-                  .add("appId", kDefaultMediaReceiverAppId)
+                  .add("appId", options_.app_id)
                   .add("requestId", next_request_id())
                   .build());
     last_ping_ = Clock::now();
@@ -481,6 +527,7 @@ class CastSession::Worker {
   [[nodiscard]] Desired take_desired() {
     const MutexLock lock(shared_->mutex);
     Desired desired{.load = std::exchange(shared_->pending_load, std::nullopt),
+                    .metadata = std::exchange(shared_->pending_metadata, std::nullopt),
                     .unload = std::exchange(shared_->pending_unload, false),
                     .paused = shared_->paused,
                     .volume = shared_->volume};
@@ -520,17 +567,22 @@ class CastSession::Worker {
       return;
     }
     if (desired.load) {
+      queued_metadata_.reset();  // a load carries its own metadata
       send_load(*desired.load, desired.paused);
     } else if (desired.unload) {
+      queued_metadata_.reset();
       stop_media();
+    } else if (desired.metadata) {
+      queued_metadata_ = std::move(desired.metadata);
     }
+    send_queued_metadata();
     apply_pause(desired.paused);
   }
 
-  void send_load(const LoadRequest& request, bool paused) {
+  // The MediaInformation object describing `request`: where the stream is and what
+  // to show for it.
+  [[nodiscard]] json::Value build_media(const LoadRequest& request) const {
     const std::string base = "http://" + local_address_.url_host() + ":" + std::to_string(request.http_port);
-    const std::string url = base + request.path;
-    const std::int64_t request_id = next_request_id();
 
     // MusicTrackMediaMetadata: what a device with a screen shows while playing.
     constexpr int kMetadataTypeMusicTrack = 3;
@@ -550,22 +602,29 @@ class CastSession::Worker {
       images.push_back(json::ObjectBuilder().add("url", base + request.image_path).build());
       metadata.add("images", json::Value(std::move(images)));
     }
+    return json::ObjectBuilder()
+        .add("contentId", base + request.path)
+        .add("contentType", request.content_type)
+        .add("streamType", "BUFFERED")
+        .add("metadata", metadata.build())
+        .build();
+  }
 
+  void send_load(const LoadRequest& request, bool paused) {
+    const std::int64_t request_id = next_request_id();
     send_json(kNamespaceMedia, transport_id_,
               json::ObjectBuilder()
                   .add("type", "LOAD")
                   .add("requestId", request_id)
                   .add("sessionId", app_session_id_)
-                  .add("media", json::ObjectBuilder()
-                                    .add("contentId", url)
-                                    .add("contentType", request.content_type)
-                                    .add("streamType", "BUFFERED")
-                                    .add("metadata", metadata.build())
-                                    .build())
+                  .add("media", build_media(request))
                   .add("autoplay", !paused)
                   .add("currentTime", 0)
                   .build());
-    log(LogLevel::Info, "{}: loading {}", endpoint_.host, url);
+    log(LogLevel::Info, "{}: loading {}", endpoint_.host, request.path);
+    trace::load(endpoint_.host, request.path);
+    loaded_ = request;
+    current_item_id_.reset();
 
     // From here on, status for any earlier media session is stale.
     load_request_id_ = request_id;
@@ -578,6 +637,34 @@ class CastSession::Worker {
     local_.media = MediaSnapshot{};
     local_.media.load_id = request.load_id;
     local_.media.position_time = load_sent_;
+  }
+
+  // Replaces the metadata of the playing queue item in place. A plain load is a
+  // queue of one item, and QUEUE_UPDATE takes "queue items to be updated"; whether a
+  // given receiver applies new media information to the item it is playing is up to
+  // that receiver, so this is a request, not a guarantee.
+  void send_queued_metadata() {
+    if (!queued_metadata_ || !media_session_id_ || !current_item_id_ || !loaded_) {
+      return;  // not possible yet; retried as status arrives
+    }
+    LoadRequest& loaded = *loaded_;
+    loaded.title = std::move(queued_metadata_->title);
+    loaded.artist = std::move(queued_metadata_->artist);
+    loaded.album = std::move(queued_metadata_->album);
+    loaded.image_path = std::move(queued_metadata_->image_path);
+    queued_metadata_.reset();
+
+    json::Array items;
+    items.push_back(
+        json::ObjectBuilder().add("itemId", *current_item_id_).add("media", build_media(loaded)).build());
+    send_json(kNamespaceMedia, transport_id_,
+              json::ObjectBuilder()
+                  .add("type", "QUEUE_UPDATE")
+                  .add("mediaSessionId", *media_session_id_)
+                  .add("requestId", next_request_id())
+                  .add("items", json::Value(std::move(items)))
+                  .build());
+    log(LogLevel::Info, "{}: updating on-screen metadata to \"{}\"", endpoint_.host, loaded.title);
   }
 
   void send_media_command(std::string_view type) {
@@ -675,8 +762,8 @@ class CastSession::Worker {
     const json::Value* ours = nullptr;
     if (const json::Value* applications = status->find("applications"); applications != nullptr) {
       if (const json::Array* list = applications->as_array(); list != nullptr) {
-        const auto found = std::ranges::find_if(*list, [](const json::Value& application) {
-          return application.string_at("appId") == kDefaultMediaReceiverAppId;
+        const auto found = std::ranges::find_if(*list, [this](const json::Value& application) {
+          return application.string_at("appId") == options_.app_id;
         });
         ours = found != list->end() ? &*found : nullptr;
       }
@@ -761,12 +848,17 @@ class CastSession::Worker {
 
   void update_media(const json::Value& entry) {
     MediaSnapshot& media = local_.media;
-    media.player_state = parse_player_state(entry.string_at("playerState").value_or(""));
+    const std::string_view state_text = entry.string_at("playerState").value_or("");
+    media.player_state = parse_player_state(state_text);
     media.idle_reason = parse_idle_reason(entry.string_at("idleReason").value_or(""));
     if (const std::optional<double> position = entry.number_at("currentTime"); position) {
       media.position_seconds = *position;
     }
     media.position_time = Clock::now();
+    trace::media_status(endpoint_.host, state_text, media.position_seconds);
+    if (const std::optional<std::int64_t> item = entry.integer_at("currentItemId"); item) {
+      current_item_id_ = item;
+    }
     if (media.player_state == PlayerState::Idle && media.idle_reason != IdleReason::None) {
       // Terminal: the device has discarded this media session.
       media_session_id_.reset();
@@ -819,11 +911,16 @@ class CastSession::Worker {
   std::size_t out_sent_ = 0;
 
   SessionSnapshot local_;
+  std::optional<SessionPhase> traced_phase_;
   std::int64_t request_id_ = 0;
   std::string transport_id_;
   std::string app_session_id_;
 
   std::optional<std::int64_t> media_session_id_;
+  // Queue item the device is playing, and the request that produced it.
+  std::optional<std::int64_t> current_item_id_;
+  std::optional<LoadRequest> loaded_;
+  std::optional<DisplayMetadata> queued_metadata_;
   std::optional<std::int64_t> load_request_id_;
   std::int64_t highest_media_session_id_ = 0;
   std::int64_t load_floor_ = 0;
@@ -855,6 +952,14 @@ void CastSession::load(LoadRequest request) {
     const MutexLock lock(shared_->mutex);
     shared_->pending_load = std::move(request);
     shared_->pending_unload = false;
+  }
+  shared_->wake.set();
+}
+
+void CastSession::update_metadata(DisplayMetadata metadata) {
+  {
+    const MutexLock lock(shared_->mutex);
+    shared_->pending_metadata = std::move(metadata);
   }
   shared_->wake.set();
 }

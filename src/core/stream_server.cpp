@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "log.h"
+#include "trace.h"
 
 namespace foc {
 namespace {
@@ -368,6 +369,41 @@ void StreamServer::serve(Socket client) {
   serve_stream(client.get(), *stream);
 }
 
+namespace {
+
+// Accumulates what was sent and reports it as an ETW event once a second; a final
+// event goes out when the stream connection ends, however it ends.
+class StreamTraceStats {
+ public:
+  StreamTraceStats() = default;
+  ~StreamTraceStats() { trace::stream_end(total_bytes_); }
+  StreamTraceStats(const StreamTraceStats&) = delete;
+  StreamTraceStats& operator=(const StreamTraceStats&) = delete;
+  StreamTraceStats(StreamTraceStats&&) = delete;
+  StreamTraceStats& operator=(StreamTraceStats&&) = delete;
+
+  void add(std::size_t bytes) noexcept {
+    total_bytes_ += bytes;
+    bytes_ += bytes;
+    ++sends_;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - reported_ >= 1s) {
+      trace::stream_stats(bytes_, sends_);
+      bytes_ = 0;
+      sends_ = 0;
+      reported_ = now;
+    }
+  }
+
+ private:
+  std::uint64_t total_bytes_ = 0;
+  std::uint64_t bytes_ = 0;
+  std::uint32_t sends_ = 0;
+  std::chrono::steady_clock::time_point reported_ = std::chrono::steady_clock::now();
+};
+
+}  // namespace
+
 // Pumps a live stream into the connection until it ends or either side gives up.
 void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
   const std::uint64_t token = stream.attach_reader();
@@ -377,6 +413,9 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
   if (!send_all(client, stream.header(), keep_going)) {
     return;
   }
+  const PcmFormat& format = stream.format();
+  trace::stream_start(format.sample_rate, format.channels, format.bits_per_sample);
+  StreamTraceStats stats;
   std::vector<std::byte> buffer(kSendChunkBytes);
   while (keep_going()) {
     const PcmStream::ReadResult result = stream.read(token, buffer, kReadTick);
@@ -386,6 +425,7 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
           log(LogLevel::Debug, "stream server: device closed the stream connection");
           return;
         }
+        stats.add(result.count);
         break;
       case PcmStream::ReadStatus::Timeout:
         if (peer_gone(client)) {

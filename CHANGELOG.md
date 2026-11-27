@@ -2,6 +2,21 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.1.0
+
+- Changed: audio is released to the device in ~50 ms batches instead of on every
+  write, and the sending thread no longer wakes for writes it cannot send yet.
+- Changed: the control thread sleeps until its next deadline instead of ticking four
+  times a second.
+- Changed: digital volume is applied during sample conversion, in one pass.
+- Added: ETW events (provider `foo_out_chromecast`,
+  `8dc9c1ef-3e87-4413-abb3-718295454a3a`): session phase, load, device status, and
+  per-second stream statistics.
+- Added: "Receiver application ID" setting, to run a registered Styled or Custom
+  Media Receiver instead of Google's Default Media Receiver.
+- Added (experimental, `cast_probe meta` only): in-place update of the playing
+  item's metadata.
+
 ## 0.0.2
 
 - Hardened: cover art can no longer be withdrawn before the device fetches it if foobar2000
