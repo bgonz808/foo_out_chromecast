@@ -22,6 +22,7 @@ constexpr std::size_t kSendChunkBytes = std::size_t{16} * 1024;
 constexpr int kPollTickMs = 200;
 constexpr auto kRequestTimeout = 5s;
 constexpr auto kReadTick = 200ms;
+constexpr auto kReadTickMargin = 50ms;
 // Longest a request for a reserved resource is held open waiting for its content.
 // Cover art from a network-backed source can take seconds; the device shows its
 // placeholder meanwhile.
@@ -515,8 +516,13 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
   // Room for one whole paced batch, so the send interval - not this buffer - decides
   // how often the thread wakes (16 KB is only 93 ms of CD audio, 14 ms of 24/192).
   std::vector<std::byte> buffer(std::max(kSendChunkBytes, stream.batch_bytes()));
+  // The read gives up now and then so this loop can notice a stopped server or a
+  // vanished device. That must take longer than one paced batch, or every send
+  // costs a second, useless wakeup.
+  const std::chrono::milliseconds tick =
+      std::max<std::chrono::milliseconds>(kReadTick, stream.batch_duration() + kReadTickMargin);
   while (keep_going()) {
-    const PcmStream::ReadResult result = stream.read(token, buffer, kReadTick);
+    const PcmStream::ReadResult result = stream.read(token, buffer, tick);
     switch (result.status) {
       case PcmStream::ReadStatus::Data:
         if (!send_all(client, std::span<const std::byte>(buffer).first(result.count), keep_going)) {

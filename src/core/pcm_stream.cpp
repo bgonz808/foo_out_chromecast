@@ -1,6 +1,7 @@
 #include "pcm_stream.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <concepts>
 #include <iterator>
@@ -24,6 +25,38 @@ void put_tag(std::vector<std::byte>& out, std::string_view tag) {
 
 constexpr std::chrono::milliseconds kOneSecond{1000};
 
+// Adding then subtracting 1.5 * 2^52 rounds a double to the nearest integer, ties to
+// even - what std::lrint does in the default rounding mode - for any |x| < 2^51.
+// Unlike std::lrint (a library call here) it is plain arithmetic, which the compiler
+// can vectorise.
+constexpr double kRoundToInteger = 6755399441055744.0;
+// The trick needs double arithmetic carried out in double precision (true with
+// SSE2 and on ARM64; not with x87 extended precision).
+static_assert(FLT_EVAL_METHOD == 0, "kRoundToInteger rounding requires strict double evaluation");
+
+// Converts `samples` to little-endian integers of `Bytes` bytes each at `out`, which
+// must have room for samples.size() * Bytes bytes. Branch-free so that it vectorises:
+// this loop is the plugin's entire per-sample cost.
+template <unsigned Bytes, std::floating_point Sample>
+void convert_block(std::span<const Sample> samples, std::byte* out, double scale, double full_scale) {
+  const double low = -full_scale;
+  const double high = full_scale - 1.0;
+  // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): the caller sized
+  // `out`; indexing through a hardened span would put a check on every byte.
+  for (const Sample sample : samples) {
+    const double product = static_cast<double>(sample) * scale;
+    const double finite = std::isnan(product) ? 0.0 : product;  // NaN becomes silence
+    const double clipped = std::min(std::max(finite, low), high);
+    const auto value =
+        static_cast<std::uint32_t>(static_cast<std::int32_t>((clipped + kRoundToInteger) - kRoundToInteger));
+    for (unsigned index = 0; index < Bytes; ++index) {
+      out[index] = static_cast<std::byte>((value >> (index * kBitsPerByte)) & kByteMask);
+    }
+    out += Bytes;
+  }
+  // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+}
+
 template <std::floating_point Sample>
 void convert_samples(std::span<const Sample> samples, unsigned bits_per_sample, std::vector<std::byte>& out,
                      double gain) {
@@ -31,15 +64,22 @@ void convert_samples(std::span<const Sample> samples, unsigned bits_per_sample, 
   const double full_scale = std::ldexp(1.0, static_cast<int>(bits_per_sample) - 1);
   // Volume and scaling to integer range are one multiplication.
   const double scale = full_scale * gain;
-  out.reserve(out.size() + (samples.size() * bytes_per_sample));
-  for (const Sample sample : samples) {
-    // NaN would poison std::clamp and std::lrint; it becomes silence.
-    double scaled = 0.0;
-    if (!std::isnan(sample)) {
-      scaled = std::clamp(static_cast<double>(sample) * scale, -full_scale, full_scale - 1.0);
-    }
-    const auto value = static_cast<std::int32_t>(std::lrint(scaled));
-    put_le(out, static_cast<std::uint32_t>(value), bytes_per_sample);
+  const std::size_t offset = out.size();
+  out.resize(offset + (samples.size() * bytes_per_sample));
+  std::byte* const target = std::span(out).subspan(offset).data();
+  switch (bytes_per_sample) {
+    case 2:
+      convert_block<2>(samples, target, scale, full_scale);
+      break;
+    case 3:
+      convert_block<3>(samples, target, scale, full_scale);
+      break;
+    case 4:
+      convert_block<4>(samples, target, scale, full_scale);
+      break;
+    default:
+      convert_block<1>(samples, target, scale, full_scale);
+      break;
   }
 }
 

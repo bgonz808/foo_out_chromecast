@@ -114,6 +114,10 @@ class PcmStream {
   [[nodiscard]] std::uint64_t frames_written() const FOC_EXCLUDES(mutex_);
   // Frames handed to a reader so far (i.e. sent towards the device).
   [[nodiscard]] std::uint64_t frames_read() const FOC_EXCLUDES(mutex_);
+  // Playing time of one paced send.
+  [[nodiscard]] std::chrono::milliseconds batch_duration() const noexcept {
+    return std::chrono::milliseconds((batch_frames_ * std::size_t{1000}) / format_.sample_rate);
+  }
   // Size of one paced send, in bytes.
   [[nodiscard]] std::size_t batch_bytes() const noexcept { return batch_frames_ * format_.bytes_per_frame(); }
 

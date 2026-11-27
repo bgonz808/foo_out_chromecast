@@ -525,6 +525,34 @@ int volume_test(const foc::CastEndpoint& endpoint) {
   return 0;
 }
 
+// Times the float -> PCM conversion: the plugin's only per-sample work.
+int bench() {
+  constexpr std::size_t kChunk = 2048;  // samples per call, like foobar2000's chunks
+  constexpr std::size_t kCalls = 200000;
+  constexpr double kStep = 0.01;
+  constexpr double kAmplitude = 0.7;
+  constexpr double kNanosPerSecond = 1e9;
+  std::vector<double> input(kChunk);
+  for (std::size_t index = 0; index < kChunk; ++index) {
+    input[index] = kAmplitude * std::sin(static_cast<double>(index) * kStep);
+  }
+  std::vector<std::byte> out;
+  for (const unsigned bits : {16U, 24U}) {
+    std::uint64_t checksum = 0;
+    const auto begin = std::chrono::steady_clock::now();
+    for (std::size_t call = 0; call < kCalls; ++call) {
+      out.clear();
+      foc::convert_float_to_pcm(std::span<const double>(input), bits, out, 1.0);
+      checksum += static_cast<std::uint64_t>(out[call % out.size()]);
+    }
+    const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - begin;
+    std::cout << bits
+              << "-bit: " << (elapsed.count() * kNanosPerSecond) / static_cast<double>(kChunk * kCalls)
+              << " ns per sample (checksum " << checksum << ")\n";
+  }
+  return 0;
+}
+
 int usage() {
   std::cout << "usage:\n"
                "  cast_probe discover [seconds]\n"
@@ -534,7 +562,8 @@ int usage() {
                "  cast_probe queue <host> [port] [seconds-per-item]\n"
                "  cast_probe art <host> [port] [artwork-delay-seconds]\n"
                "  cast_probe fields <host> [port] [seconds]\n"
-               "  cast_probe volume <host> [port]\n";
+               "  cast_probe volume <host> [port]\n"
+               "  cast_probe bench\n";
   return 2;
 }
 
@@ -548,6 +577,9 @@ int run(std::span<const std::string_view> arguments) {
     return usage();
   }
   const std::string_view command = arguments.front();
+  if (command == "bench") {
+    return bench();
+  }
   if (command == "discover") {
     return discover(arguments.size() > 1 ? parse_or(arguments[1], kDefaultDiscoverSeconds)
                                          : kDefaultDiscoverSeconds);

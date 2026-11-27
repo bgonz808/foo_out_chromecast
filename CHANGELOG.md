@@ -2,6 +2,13 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.14
+
+- Faster: the float-to-PCM conversion is branch-free and vectorises; measured 4.8 to
+  0.55 ns per sample at 16-bit and 5.3 to 1.1 at 24-bit, with identical output.
+- Fixed: the sender woke twice per send when the send interval exceeded 200 ms.
+- cast_probe: bench command.
+
 ## 0.0.13
 
 - Changed: the device's position is polled adaptively - every second while

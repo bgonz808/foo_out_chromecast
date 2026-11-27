@@ -1,6 +1,9 @@
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <span>
 #include <vector>
@@ -33,6 +36,55 @@ FOC_TEST(wav_header_describes_the_format) {
   FOC_CHECK(at(28) == 0x10 && at(29) == 0xB1 && at(30) == 0x02);  // 176400 bytes/s
   FOC_CHECK(at(32) == 4 && at(34) == 16);
   FOC_CHECK(at(40) == 0xFF && at(43) == 0xFF);  // unknown length
+}
+
+// The conversion rounds with arithmetic instead of std::lrint; it must agree with
+// std::lrint everywhere, including exact halves (ties to even) and non-finite input.
+FOC_TEST(float_conversion_rounds_like_lrint) {
+  constexpr int kTies = 2000;
+  constexpr int kRandom = 200000;
+  constexpr std::uint64_t kLcgMultiplier = 6364136223846793005ULL;
+  constexpr std::uint64_t kLcgIncrement = 1442695040888963407ULL;
+  constexpr unsigned kLcgShift = 11;
+  constexpr double kLcgScale = 0x1.0p-53;
+  constexpr double kSpan = 2.2;  // a little beyond full scale on both sides
+  for (const unsigned bits : {16U, 24U}) {
+    const double full_scale = std::ldexp(1.0, static_cast<int>(bits) - 1);
+    std::vector<double> input;
+    for (int tie = -kTies; tie <= kTies; ++tie) {
+      input.push_back((static_cast<double>(tie) + 0.5) / full_scale);
+      input.push_back((full_scale - static_cast<double>(tie) - 0.5) / full_scale);
+    }
+    std::uint64_t state = bits;
+    for (int index = 0; index < kRandom; ++index) {
+      state = (state * kLcgMultiplier) + kLcgIncrement;
+      input.push_back(((static_cast<double>(state >> kLcgShift) * kLcgScale) - 0.5) * kSpan);
+    }
+    input.push_back(std::numeric_limits<double>::infinity());
+    input.push_back(-std::numeric_limits<double>::infinity());
+    input.push_back(std::numeric_limits<double>::quiet_NaN());
+    input.push_back(std::numeric_limits<double>::denorm_min());
+    input.push_back(-0.0);
+
+    std::vector<std::byte> out;
+    foc::convert_float_to_pcm(std::span<const double>(input), bits, out);
+    const std::size_t width = bits / 8;
+    FOC_CHECK(out.size() == input.size() * width);
+    std::size_t mismatches = 0;
+    for (std::size_t index = 0; index < input.size(); ++index) {
+      const double scaled = std::isnan(input[index])
+                                ? 0.0
+                                : std::clamp(input[index] * full_scale, -full_scale, full_scale - 1.0);
+      const auto expected = static_cast<std::uint32_t>(static_cast<std::int32_t>(std::lrint(scaled)));
+      std::uint32_t actual = 0;
+      for (std::size_t byte = 0; byte < width; ++byte) {
+        actual |= std::to_integer<std::uint32_t>(out[(index * width) + byte]) << (byte * 8);
+      }
+      const std::uint32_t mask = (std::uint32_t{1} << bits) - 1;
+      mismatches += (actual == (expected & mask)) ? 0 : 1;
+    }
+    FOC_CHECK(mismatches == 0);
+  }
 }
 
 FOC_TEST(float_conversion_scales_and_clips) {
