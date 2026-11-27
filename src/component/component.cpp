@@ -1,0 +1,67 @@
+// Component identity and process-lifetime hooks.
+#include <SDK/foobar2000.h>
+
+#include <string>
+#include <string_view>
+
+#include "core/log.h"
+#include "device_directory.h"
+#include "foc_version.h"
+#include "settings.h"
+
+// The SDK's registration macros expand to code this project's lint rules would
+// reject (static non-const objects, unnamed-namespace classes with virtuals...).
+// NOLINTBEGIN
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wstring-conversion"
+#endif
+DECLARE_COMPONENT_VERSION("Chromecast Output", FOC_VERSION_STRING,
+                          "Plays to Google Cast devices (Chromecast, Nest speakers and displays, "
+                          "Cast-enabled TVs and speaker groups) on the local network.\n\n"
+                          "Pick a device under Preferences > Playback > Output.\n"
+                          "Options: Preferences > Advanced > Playback > Chromecast output.\n\n"
+                          "The device fetches the audio from this computer over HTTP; allow foobar2000 "
+                          "through Windows Firewall on private networks when prompted.");
+
+VALIDATE_COMPONENT_FILENAME("foo_out_chromecast.dll");
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
+// NOLINTEND
+
+namespace foc {
+namespace {
+
+void apply_log_level() {
+  set_log_level(settings::debug_logging() ? LogLevel::Debug : LogLevel::Info);
+}
+
+class Lifetime : public initquit {
+ public:
+  void on_init() override {
+    apply_log_level();
+    set_log_sink([](LogLevel level, std::string_view message) {
+      const std::string line = "Chromecast: " + std::string(message);
+      if (level == LogLevel::Error) {
+        console::error(line.c_str());
+      } else if (level == LogLevel::Warning) {
+        console::warning(line.c_str());
+      } else {
+        console::print(line.c_str());
+      }
+    });
+    DeviceDirectory::instance().start();
+  }
+
+  void on_quit() override {
+    DeviceDirectory::instance().stop();
+    // The console is going away; make sure no worker thread logs into it.
+    set_log_sink({});
+  }
+};
+
+initquit_factory_t<Lifetime> g_lifetime;
+
+}  // namespace
+}  // namespace foc

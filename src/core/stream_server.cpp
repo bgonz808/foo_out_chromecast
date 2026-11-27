@@ -1,0 +1,407 @@
+#include "stream_server.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <optional>
+#include <string_view>
+#include <utility>
+
+#include "log.h"
+
+namespace foc {
+namespace {
+
+using namespace std::chrono_literals;
+
+constexpr std::size_t kMaxRequestHead = 8192;
+constexpr std::size_t kMaxConnections = 16;
+constexpr std::size_t kSendChunkBytes = std::size_t{16} * 1024;
+constexpr int kPollTickMs = 200;
+constexpr auto kRequestTimeout = 5s;
+constexpr auto kReadTick = 200ms;
+constexpr int kListenBacklog = 8;
+constexpr std::size_t kTokenBytes = 16;
+
+enum class WaitFor : std::uint8_t { Readable, Writable };
+
+// Waits one tick for readiness. Returns nullopt on a socket error/hang-up.
+std::optional<bool> wait_ready(SOCKET socket, WaitFor what) noexcept {
+  WSAPOLLFD descriptor{};
+  descriptor.fd = socket;
+  descriptor.events = what == WaitFor::Readable ? POLLRDNORM : POLLWRNORM;
+  const int result = WSAPoll(&descriptor, 1, kPollTickMs);
+  if (result < 0) {
+    return std::nullopt;
+  }
+  if (result == 0) {
+    return false;
+  }
+  const auto wanted = static_cast<unsigned>(descriptor.events);
+  const auto got = static_cast<unsigned>(descriptor.revents);
+  if ((got & wanted) != 0) {
+    return true;
+  }
+  return std::nullopt;  // POLLERR / POLLHUP / POLLNVAL
+}
+
+// True if the peer has closed its side (or the socket is dead).
+bool peer_gone(SOCKET socket) noexcept {
+  std::array<char, 64> scratch{};
+  const int received = recv(socket, scratch.data(), static_cast<int>(scratch.size()), 0);
+  if (received == 0) {
+    return true;
+  }
+  return received < 0 && WSAGetLastError() != WSAEWOULDBLOCK;
+}
+
+struct Request {
+  std::string method;
+  std::string path;
+};
+
+// Parses "METHOD SP target SP HTTP/x.y". The query string, if any, is dropped.
+std::optional<Request> parse_request_line(std::string_view head) {
+  const std::string_view line = head.substr(0, head.find("\r\n"));
+  const std::size_t first_space = line.find(' ');
+  if (first_space == std::string_view::npos) {
+    return std::nullopt;
+  }
+  const std::size_t second_space = line.find(' ', first_space + 1);
+  if (second_space == std::string_view::npos || !line.substr(second_space + 1).starts_with("HTTP/1.")) {
+    return std::nullopt;
+  }
+  std::string_view target = line.substr(first_space + 1, second_space - first_space - 1);
+  target = target.substr(0, target.find('?'));
+  return Request{.method = std::string(line.substr(0, first_space)), .path = std::string(target)};
+}
+
+// Builds a response head. `content_type` empty means an empty (error) response;
+// `content_length` absent means a live stream that ends when the connection closes.
+std::string response_head(std::string_view status, std::string_view content_type,
+                          std::optional<std::size_t> content_length = std::nullopt) {
+  std::string head = "HTTP/1.1 ";
+  head += status;
+  head += "\r\nServer: foo_out_chromecast\r\nConnection: close\r\n";
+  if (content_type.empty()) {
+    head += "Content-Length: 0\r\n";
+  } else {
+    head += "Content-Type: ";
+    head += content_type;
+    head += "\r\nAccess-Control-Allow-Origin: *\r\n";
+    if (content_length) {
+      head += "Content-Length: " + std::to_string(*content_length) + "\r\n";
+    } else {
+      // Live audio: not cacheable, not seekable, of unknown length.
+      head += "Cache-Control: no-cache, no-store\r\nAccept-Ranges: none\r\n";
+    }
+  }
+  head += "\r\n";
+  return head;
+}
+
+Socket open_listener(std::uint16_t port, std::string& error) {
+  // One dual-stack socket serves both IPv4 and IPv6 clients.
+  Socket listener(socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP));
+  if (!listener.valid()) {
+    error = "socket(): " + last_socket_error_text();
+    return {};
+  }
+  const DWORD v6_only = 0;
+  const BOOL exclusive = TRUE;
+  // setsockopt takes its option value as const char* regardless of the real type.
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
+  setsockopt(listener.get(), IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6_only),
+             sizeof(v6_only));
+  setsockopt(listener.get(), SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive),
+             sizeof(exclusive));
+  sockaddr_in6 address{};
+  address.sin6_family = AF_INET6;
+  address.sin6_port = htons(port);
+  if (bind(listener.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
+    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+    error = "bind(): " + last_socket_error_text();
+    return {};
+  }
+  if (listen(listener.get(), kListenBacklog) != 0) {
+    error = "listen(): " + last_socket_error_text();
+    return {};
+  }
+  return listener;
+}
+
+}  // namespace
+
+StreamServer::StreamServer(std::uint16_t port) {
+  if (!winsock_.ok() || !stop_event_.valid()) {
+    error_ = "cannot initialise networking";
+    return;
+  }
+  listener_ = open_listener(port, error_);
+  if (!listener_.valid()) {
+    return;
+  }
+  SocketAddress bound;
+  int length = SocketAddress::capacity();
+  if (getsockname(listener_.get(), bound.mutable_data(), &length) != 0) {
+    error_ = "getsockname(): " + last_socket_error_text();
+    listener_.reset();
+    return;
+  }
+  bound.set_length(length);
+  port_ = bound.port();
+  accept_thread_ = std::thread([this] { accept_loop(); });
+  log(LogLevel::Info, "stream server listening on port {}", port_);
+}
+
+StreamServer::~StreamServer() {
+  stop_requested_.store(true);
+  stop_event_.set();
+  try {
+    if (accept_thread_.joinable()) {
+      accept_thread_.join();
+    }
+    reap_finished(true);
+  } catch (...) {  // NOLINT(bugprone-empty-catch)
+    // join() can only fail on a broken thread handle and reap_finished() on an
+    // allocation failure; a destructor has nobody to report either to.
+  }
+}
+
+std::string StreamServer::publish(std::shared_ptr<PcmStream> stream) {
+  const std::optional<std::string> token = random_hex(kTokenBytes);
+  if (!token) {
+    return {};
+  }
+  std::string path = "/stream/" + *token + ".wav";
+  const MutexLock lock(mutex_);
+  streams_.insert_or_assign(path, std::move(stream));
+  return path;
+}
+
+std::string StreamServer::publish_resource(std::shared_ptr<const Resource> resource,
+                                           std::string_view extension) {
+  const std::optional<std::string> token = random_hex(kTokenBytes);
+  if (!token) {
+    return {};
+  }
+  std::string path = "/art/" + *token + std::string(extension);
+  const MutexLock lock(mutex_);
+  resources_.insert_or_assign(path, std::move(resource));
+  return path;
+}
+
+void StreamServer::withdraw(const std::string& path) {
+  const MutexLock lock(mutex_);
+  streams_.erase(path);
+  resources_.erase(path);
+}
+
+std::shared_ptr<const StreamServer::Resource> StreamServer::find_resource(const std::string& path) {
+  const MutexLock lock(mutex_);
+  const auto found = resources_.find(path);
+  return found != resources_.end() ? found->second : nullptr;
+}
+
+std::shared_ptr<PcmStream> StreamServer::find(const std::string& path) {
+  const MutexLock lock(mutex_);
+  const auto found = streams_.find(path);
+  return found != streams_.end() ? found->second : nullptr;
+}
+
+void StreamServer::reap_finished(bool all) {
+  std::vector<Connection> finished;
+  {
+    const MutexLock lock(mutex_);
+    const auto split =
+        all ? connections_.begin() : std::ranges::partition(connections_, [](const Connection& connection) {
+                                       return !connection.done->load();
+                                     }).begin();
+    std::ranges::move(split, connections_.end(), std::back_inserter(finished));
+    connections_.erase(split, connections_.end());
+  }
+  for (Connection& connection : finished) {
+    if (connection.thread.joinable()) {
+      connection.thread.join();
+    }
+  }
+}
+
+void StreamServer::accept_loop() {
+  const Event accept_event(Event::Reset::Auto);
+  if (!accept_event.valid() || WSAEventSelect(listener_.get(), accept_event.get(), FD_ACCEPT) != 0) {
+    log(LogLevel::Error, "stream server: cannot watch the listening socket: {}", last_socket_error_text());
+    return;
+  }
+  const std::array<HANDLE, 2> handles{stop_event_.get(), accept_event.get()};
+  while (true) {
+    const DWORD signalled =
+        WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, INFINITE);
+    if (signalled != WAIT_OBJECT_0 + 1) {
+      return;  // stop requested, or the wait itself failed
+    }
+    reap_finished(false);
+    while (true) {
+      Socket client(accept(listener_.get(), nullptr, nullptr));
+      if (!client.valid()) {
+        break;  // WSAEWOULDBLOCK: queue drained
+      }
+      // Accepted sockets inherit the listener's event association; drop it.
+      WSAEventSelect(client.get(), nullptr, 0);
+      (void)set_non_blocking(client.get(), true);
+
+      const MutexLock lock(mutex_);
+      if (stop_requested_.load() || connections_.size() >= kMaxConnections) {
+        continue;  // `client` closes
+      }
+      const auto done = std::make_shared<std::atomic<bool>>(false);
+      connections_.push_back(
+          Connection{.thread = std::thread([this, done, socket = std::move(client)]() mutable {
+                       serve(std::move(socket));
+                       done->store(true);
+                     }),
+                     .done = done});
+    }
+  }
+}
+
+namespace {
+
+// Reads until the blank line ending the request head. Empty on timeout/overflow/close.
+std::string read_request_head(SOCKET socket, const std::atomic<bool>& stopping) {
+  std::string head;
+  std::array<char, 1024> chunk{};
+  const auto deadline = std::chrono::steady_clock::now() + kRequestTimeout;
+  while (head.find("\r\n\r\n") == std::string::npos) {
+    if (stopping.load() || head.size() > kMaxRequestHead || std::chrono::steady_clock::now() > deadline) {
+      return {};
+    }
+    const std::optional<bool> ready = wait_ready(socket, WaitFor::Readable);
+    if (!ready) {
+      return {};
+    }
+    if (!*ready) {
+      continue;
+    }
+    const int received = recv(socket, chunk.data(), static_cast<int>(chunk.size()), 0);
+    if (received > 0) {
+      head.append(chunk.data(), static_cast<std::size_t>(received));
+    } else if (received == 0 || WSAGetLastError() != WSAEWOULDBLOCK) {
+      return {};
+    }
+  }
+  return head;
+}
+
+// Sends everything, waiting out back-pressure, until `keep_going` says otherwise.
+template <typename KeepGoing>
+bool send_all(SOCKET socket, std::span<const std::byte> bytes, const KeepGoing& keep_going) {
+  while (!bytes.empty()) {
+    // The sockets API takes char*; std::byte and char may alias.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    const int sent = send(socket, reinterpret_cast<const char*>(bytes.data()),
+                          static_cast<int>(std::min<std::size_t>(bytes.size(), kSendChunkBytes)), 0);
+    if (sent > 0) {
+      bytes = bytes.subspan(static_cast<std::size_t>(sent));
+      continue;
+    }
+    if (WSAGetLastError() != WSAEWOULDBLOCK) {
+      return false;
+    }
+    // A paused device stops reading; this is where the stream waits for it.
+    bool writable = false;
+    while (!writable) {
+      if (!keep_going()) {
+        return false;
+      }
+      const std::optional<bool> ready = wait_ready(socket, WaitFor::Writable);
+      if (!ready) {
+        return false;
+      }
+      writable = *ready;
+    }
+  }
+  return true;
+}
+
+bool send_text(SOCKET socket, std::string_view text, const std::atomic<bool>& stopping) {
+  return send_all(socket, std::as_bytes(std::span(text)), [&stopping] { return !stopping.load(); });
+}
+
+}  // namespace
+
+void StreamServer::serve(Socket client) {
+  const std::string head = read_request_head(client.get(), stop_requested_);
+  const std::optional<Request> request = parse_request_line(head);
+  if (!request) {
+    if (!head.empty()) {
+      (void)send_text(client.get(), response_head("400 Bad Request", {}), stop_requested_);
+    }
+    return;
+  }
+  const bool is_head = request->method == "HEAD";
+  if (!is_head && request->method != "GET") {
+    (void)send_text(client.get(), response_head("405 Method Not Allowed", {}), stop_requested_);
+    return;
+  }
+  log(LogLevel::Debug, "stream server: {} {}", request->method, request->path);
+
+  if (const std::shared_ptr<const Resource> resource = find_resource(request->path); resource) {
+    const std::string head_text = response_head("200 OK", resource->content_type, resource->data.size());
+    if (send_text(client.get(), head_text, stop_requested_) && !is_head) {
+      (void)send_all(client.get(), resource->data, [this] { return !stop_requested_.load(); });
+    }
+    shutdown(client.get(), SD_SEND);
+    return;
+  }
+
+  const std::shared_ptr<PcmStream> stream = find(request->path);
+  if (!stream) {
+    (void)send_text(client.get(), response_head("404 Not Found", {}), stop_requested_);
+    return;
+  }
+  if (!send_text(client.get(), response_head("200 OK", PcmStream::content_type()), stop_requested_) ||
+      is_head) {
+    return;
+  }
+  serve_stream(client.get(), *stream);
+}
+
+// Pumps a live stream into the connection until it ends or either side gives up.
+void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
+  const std::uint64_t token = stream.attach_reader();
+  const auto keep_going = [this, &stream, token] {
+    return !stop_requested_.load() && stream.reader_active(token);
+  };
+  if (!send_all(client, stream.header(), keep_going)) {
+    return;
+  }
+  std::vector<std::byte> buffer(kSendChunkBytes);
+  while (keep_going()) {
+    const PcmStream::ReadResult result = stream.read(token, buffer, kReadTick);
+    switch (result.status) {
+      case PcmStream::ReadStatus::Data:
+        if (!send_all(client, std::span<const std::byte>(buffer).first(result.count), keep_going)) {
+          log(LogLevel::Debug, "stream server: device closed the stream connection");
+          return;
+        }
+        break;
+      case PcmStream::ReadStatus::Timeout:
+        if (peer_gone(client)) {
+          log(LogLevel::Debug, "stream server: device closed the stream connection");
+          return;
+        }
+        break;
+      case PcmStream::ReadStatus::End:
+        // Orderly end of stream: the device plays out what it has buffered.
+        shutdown(client, SD_SEND);
+        return;
+      case PcmStream::ReadStatus::Aborted:
+      case PcmStream::ReadStatus::Superseded:
+        return;
+    }
+  }
+}
+
+}  // namespace foc

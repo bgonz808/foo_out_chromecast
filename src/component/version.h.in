@@ -1,0 +1,7 @@
+// Generated from version.h.in by CMake; the version comes from project(VERSION) in
+// the top-level CMakeLists.txt.
+#pragma once
+
+// A macro because the SDK's DECLARE_COMPONENT_VERSION needs a string literal.
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
+#define FOC_VERSION_STRING "@PROJECT_VERSION@"

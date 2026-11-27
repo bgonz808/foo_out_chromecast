@@ -1,0 +1,138 @@
+// Winsock RAII wrappers and small helpers shared by the Cast control channel and the
+// HTTP stream server.
+#pragma once
+
+#include <WS2tcpip.h>
+#include <WinSock2.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "attributes.h"
+
+namespace foc {
+
+// INVALID_SOCKET, as a typed constant (the macro is a C-style cast of a signed ~0).
+// NOLINTNEXTLINE(modernize-use-integer-sign-comparison)
+inline constexpr SOCKET kInvalidSocket = INVALID_SOCKET;
+
+// Keeps Winsock initialised for the lifetime of the object (WSAStartup is
+// reference-counted by the OS, so any number of these may coexist).
+class WinsockSession {
+ public:
+  WinsockSession();
+  ~WinsockSession();
+  WinsockSession(const WinsockSession&) = delete;
+  WinsockSession& operator=(const WinsockSession&) = delete;
+  WinsockSession(WinsockSession&&) = delete;
+  WinsockSession& operator=(WinsockSession&&) = delete;
+
+  [[nodiscard]] bool ok() const noexcept { return ok_; }
+
+ private:
+  bool ok_ = false;
+};
+
+// Owning socket handle.
+class Socket {
+ public:
+  Socket() noexcept = default;
+  explicit Socket(SOCKET handle) noexcept : handle_(handle) {}
+  ~Socket() { reset(); }
+  Socket(const Socket&) = delete;
+  Socket& operator=(const Socket&) = delete;
+  Socket(Socket&& other) noexcept : handle_(other.release()) {}
+  Socket& operator=(Socket&& other) noexcept {
+    if (this != &other) {
+      reset(other.release());
+    }
+    return *this;
+  }
+
+  [[nodiscard]] bool valid() const noexcept { return handle_ != kInvalidSocket; }
+  [[nodiscard]] SOCKET get() const noexcept { return handle_; }
+  [[nodiscard]] SOCKET release() noexcept {
+    const SOCKET handle = handle_;
+    handle_ = kInvalidSocket;
+    return handle;
+  }
+  void reset(SOCKET handle = kInvalidSocket) noexcept;
+
+ private:
+  SOCKET handle_ = kInvalidSocket;
+};
+
+// Owning Win32 event handle (usable both as a WSAEVENT and with WaitFor*Objects).
+class Event {
+ public:
+  enum class Reset : std::uint8_t { Auto, Manual };
+
+  explicit Event(Reset mode);
+  ~Event();
+  Event(const Event&) = delete;
+  Event& operator=(const Event&) = delete;
+  Event(Event&&) = delete;
+  Event& operator=(Event&&) = delete;
+
+  [[nodiscard]] bool valid() const noexcept { return handle_ != nullptr; }
+  [[nodiscard]] HANDLE get() const noexcept { return handle_; }
+  void set() const noexcept;
+  void reset() const noexcept;
+
+ private:
+  HANDLE handle_ = nullptr;
+};
+
+// A resolved IPv4/IPv6 endpoint.
+class SocketAddress {
+ public:
+  SocketAddress() noexcept = default;
+  // Copies `length` bytes of a sockaddr; an oversized length yields an empty address.
+  SocketAddress(const sockaddr* address, std::size_t length) noexcept;
+
+  [[nodiscard]] bool empty() const noexcept { return length_ == 0; }
+  [[nodiscard]] int family() const noexcept { return storage_.ss_family; }
+  [[nodiscard]] const sockaddr* data() const noexcept FOC_LIFETIMEBOUND;
+  [[nodiscard]] sockaddr* mutable_data() noexcept FOC_LIFETIMEBOUND;
+  [[nodiscard]] int length() const noexcept { return length_; }
+  [[nodiscard]] static constexpr int capacity() noexcept {
+    return static_cast<int>(sizeof(sockaddr_storage));
+  }
+  void set_length(int length) noexcept;
+
+  [[nodiscard]] std::uint16_t port() const noexcept;
+  // Numeric host, e.g. "192.168.1.20" or "fe80::1%12". Empty on failure.
+  [[nodiscard]] std::string host() const;
+  // Host formatted for use in a URL authority: IPv6 literals are bracketed and a
+  // zone id, which has no portable URL form, is dropped.
+  [[nodiscard]] std::string url_host() const;
+
+ private:
+  sockaddr_storage storage_{};
+  int length_ = 0;
+};
+
+// Blocking name resolution (numeric literals resolve without a lookup).
+// IPv4 results are ordered first: Cast devices are far more reliably reachable
+// over IPv4 on home networks.
+[[nodiscard]] std::vector<SocketAddress> resolve_host(const std::string& host, std::uint16_t port);
+
+[[nodiscard]] bool set_non_blocking(SOCKET socket, bool enabled) noexcept;
+
+// Human-readable text for a Winsock / Win32 error code.
+[[nodiscard]] std::string system_error_text(int code);
+[[nodiscard]] std::string last_socket_error_text();
+
+// Cryptographically random bytes (BCryptGenRandom) rendered as lowercase hex.
+// Returns nullopt if the system RNG fails.
+[[nodiscard]] std::optional<std::string> random_hex(std::size_t byte_count);
+
+[[nodiscard]] std::string to_utf8(std::wstring_view text);
+[[nodiscard]] std::wstring to_wide(std::string_view text);
+
+}  // namespace foc

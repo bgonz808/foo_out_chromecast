@@ -1,0 +1,157 @@
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <limits>
+#include <span>
+#include <vector>
+
+#include "core/pcm_stream.h"
+#include "testing.h"
+
+namespace {
+
+using namespace std::chrono_literals;
+using foc::PcmFormat;
+using foc::PcmStream;
+
+constexpr PcmFormat kCd{.sample_rate = 44100, .channels = 2, .bits_per_sample = 16};
+
+int sample16(std::span<const std::byte> bytes, std::size_t index) {
+  const auto low = std::to_integer<unsigned>(bytes[index * 2]);
+  const auto high = std::to_integer<unsigned>(bytes[(index * 2) + 1]);
+  return static_cast<std::int16_t>(static_cast<std::uint16_t>(low | (high << 8U)));
+}
+
+FOC_TEST(wav_header_describes_the_format) {
+  const std::vector<std::byte> header = foc::make_wav_header(kCd);
+  FOC_CHECK(header.size() == 44);
+  const auto at = [&header](std::size_t index) { return std::to_integer<unsigned>(header[index]); };
+  FOC_CHECK(at(0) == 'R' && at(3) == 'F' && at(8) == 'W' && at(12) == 'f' && at(36) == 'd');
+  FOC_CHECK(at(20) == 1 && at(21) == 0);                          // PCM
+  FOC_CHECK(at(22) == 2);                                         // channels
+  FOC_CHECK(at(24) == 0x44 && at(25) == 0xAC && at(26) == 0);     // 44100
+  FOC_CHECK(at(28) == 0x10 && at(29) == 0xB1 && at(30) == 0x02);  // 176400 bytes/s
+  FOC_CHECK(at(32) == 4 && at(34) == 16);
+  FOC_CHECK(at(40) == 0xFF && at(43) == 0xFF);  // unknown length
+}
+
+FOC_TEST(float_conversion_scales_and_clips) {
+  const std::array<float, 7> input{
+      0.0F, 1.0F, -1.0F, 0.5F, 2.0F, -2.0F, std::numeric_limits<float>::quiet_NaN()};
+  std::vector<std::byte> out;
+  foc::convert_float_to_pcm(input, 16, out);
+  FOC_CHECK(out.size() == input.size() * 2);
+  FOC_CHECK(sample16(out, 0) == 0);
+  FOC_CHECK(sample16(out, 1) == 32767);
+  FOC_CHECK(sample16(out, 2) == -32768);
+  FOC_CHECK(sample16(out, 3) == 16384);
+  FOC_CHECK(sample16(out, 4) == 32767);
+  FOC_CHECK(sample16(out, 5) == -32768);
+  FOC_CHECK(sample16(out, 6) == 0);
+
+  out.clear();
+  const std::array<float, 2> full{-1.0F, 0.5F};
+  foc::convert_float_to_pcm(full, 24, out);
+  FOC_CHECK(out.size() == 6);
+  FOC_CHECK(out[0] == std::byte{0x00} && out[1] == std::byte{0x00} && out[2] == std::byte{0x80});  // -8388608
+  FOC_CHECK(out[3] == std::byte{0x00} && out[4] == std::byte{0x00} && out[5] == std::byte{0x40});  // 4194304
+}
+
+FOC_TEST(stream_delivers_what_was_written_across_wraparound) {
+  PcmStream stream(kCd, {.capacity_frames = 8, .lead_frames = 0});
+  const std::uint64_t reader = stream.attach_reader();
+  std::vector<std::byte> out(64);
+  int next = 0;
+  int expected = 0;
+  // Capacity 8 frames, written and read 6 at a time: wraps repeatedly.
+  for (int round = 0; round < 10; ++round) {
+    std::array<float, 12> block{};
+    for (float& sample : block) {
+      sample = static_cast<float>(next++) / 32768.0F;
+    }
+    FOC_CHECK(stream.write(block) == 6);
+    const PcmStream::ReadResult result = stream.read(reader, out, 0ms);
+    FOC_CHECK(result.status == PcmStream::ReadStatus::Data && result.count == 24);
+    for (std::size_t index = 0; index < 12; ++index) {
+      FOC_CHECK(sample16(out, index) == expected++);
+    }
+  }
+  FOC_CHECK(stream.frames_written() == 60 && stream.frames_read() == 60);
+}
+
+FOC_TEST(stream_applies_backpressure) {
+  PcmStream stream(kCd, {.capacity_frames = 4, .lead_frames = 0});
+  FOC_CHECK(stream.writable_frames() == 4);
+  const std::array<float, 12> block{};
+  FOC_CHECK(stream.write(block) == 4);  // only 4 of 6 frames fit
+  FOC_CHECK(stream.writable_frames() == 0);
+  FOC_CHECK(stream.write(block) == 0);
+}
+
+FOC_TEST(stream_signals_end_abort_and_takeover) {
+  std::vector<std::byte> out(64);
+  const std::array<float, 4> block{};
+  {
+    PcmStream stream(kCd, {.capacity_frames = 16, .lead_frames = 0});
+    const std::uint64_t reader = stream.attach_reader();
+    FOC_CHECK(stream.read(reader, out, 0ms).status == PcmStream::ReadStatus::Timeout);
+    FOC_CHECK(stream.write(block) == 2);
+    stream.finish();
+    FOC_CHECK(stream.writable_frames() == 0);
+    FOC_CHECK(stream.read(reader, out, 0ms).status == PcmStream::ReadStatus::Data);  // drains first
+    FOC_CHECK(stream.read(reader, out, 0ms).status == PcmStream::ReadStatus::End);
+  }
+  {
+    PcmStream stream(kCd, {.capacity_frames = 16, .lead_frames = 0});
+    FOC_CHECK(!stream.has_had_reader());
+    const std::uint64_t first = stream.attach_reader();
+    FOC_CHECK(stream.has_had_reader());
+    FOC_CHECK(stream.write(block) == 2);
+    const std::uint64_t second = stream.attach_reader();
+    FOC_CHECK(!stream.reader_active(first) && stream.reader_active(second));
+    FOC_CHECK(stream.read(first, out, 0ms).status == PcmStream::ReadStatus::Superseded);
+    FOC_CHECK(stream.read(second, out, 0ms).status == PcmStream::ReadStatus::Data);
+    stream.abort();
+    FOC_CHECK(stream.read(second, out, 0ms).status == PcmStream::ReadStatus::Aborted);
+    FOC_CHECK(!stream.reader_active(second));
+  }
+}
+
+FOC_TEST(stream_paces_to_real_time_plus_lead) {
+  // 1 kHz mono-ish: 100 frames of lead, then 1 frame per millisecond.
+  const PcmFormat format{.sample_rate = 1000, .channels = 1, .bits_per_sample = 16};
+  PcmStream stream(format, {.capacity_frames = 4000, .lead_frames = 100});
+  const std::vector<float> block(4000, 0.0F);
+  FOC_CHECK(stream.write(block) == 4000);
+  const std::uint64_t reader = stream.attach_reader();
+  std::vector<std::byte> out(8000);
+
+  const auto started = std::chrono::steady_clock::now();
+  std::size_t frames = 0;
+  while (std::chrono::steady_clock::now() - started < 300ms) {
+    const PcmStream::ReadResult result = stream.read(reader, out, 20ms);
+    if (result.status == PcmStream::ReadStatus::Data) {
+      frames += result.count / 2;
+    }
+  }
+  const auto elapsed_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started)
+          .count();
+  // Never more than lead + elapsed; and it must actually keep flowing.
+  FOC_CHECK(frames <= 100 + static_cast<std::size_t>(elapsed_ms) + 1);
+  FOC_CHECK(frames >= 300);
+
+  // While paused the allowance stops growing.
+  stream.set_paused(true);
+  const std::uint64_t at_pause = stream.frames_read();
+  std::size_t during_pause = 0;
+  const auto pause_started = std::chrono::steady_clock::now();
+  while (std::chrono::steady_clock::now() - pause_started < 100ms) {
+    const PcmStream::ReadResult result = stream.read(reader, out, 20ms);
+    during_pause += result.status == PcmStream::ReadStatus::Data ? result.count / 2 : 0;
+  }
+  FOC_CHECK(during_pause <= 25);  // at most the slice that was in flight
+  FOC_CHECK(stream.frames_read() == at_pause + during_pause);
+}
+
+}  // namespace

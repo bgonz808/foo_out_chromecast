@@ -1,0 +1,205 @@
+#include "net.h"
+
+#include <Windows.h>
+
+#include <bcrypt.h>
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <memory>
+#include <system_error>
+
+namespace foc {
+
+WinsockSession::WinsockSession() {
+  WSADATA data{};
+  constexpr WORD kVersion = MAKEWORD(2, 2);
+  ok_ = WSAStartup(kVersion, &data) == 0;
+}
+
+WinsockSession::~WinsockSession() {
+  if (ok_) {
+    WSACleanup();
+  }
+}
+
+void Socket::reset(SOCKET handle) noexcept {
+  if (handle_ != kInvalidSocket) {
+    closesocket(handle_);
+  }
+  handle_ = handle;
+}
+
+Event::Event(Reset mode)
+    : handle_(CreateEventW(nullptr, mode == Reset::Manual ? TRUE : FALSE, FALSE, nullptr)) {}
+
+Event::~Event() {
+  if (handle_ != nullptr) {
+    CloseHandle(handle_);
+  }
+}
+
+void Event::set() const noexcept {
+  if (handle_ != nullptr) {
+    SetEvent(handle_);
+  }
+}
+
+void Event::reset() const noexcept {
+  if (handle_ != nullptr) {
+    ResetEvent(handle_);
+  }
+}
+
+SocketAddress::SocketAddress(const sockaddr* address, std::size_t length) noexcept {
+  if (address != nullptr && length > 0 && length <= sizeof(storage_)) {
+    std::memcpy(&storage_, address, length);
+    length_ = static_cast<int>(length);
+  }
+}
+
+// sockaddr_storage exists precisely to be viewed as the concrete sockaddr types;
+// these casts are the documented way to use the sockets API.
+// NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
+const sockaddr* SocketAddress::data() const noexcept {
+  return reinterpret_cast<const sockaddr*>(&storage_);
+}
+
+sockaddr* SocketAddress::mutable_data() noexcept {
+  return reinterpret_cast<sockaddr*>(&storage_);
+}
+
+std::uint16_t SocketAddress::port() const noexcept {
+  if (family() == AF_INET) {
+    return ntohs(reinterpret_cast<const sockaddr_in*>(&storage_)->sin_port);
+  }
+  if (family() == AF_INET6) {
+    return ntohs(reinterpret_cast<const sockaddr_in6*>(&storage_)->sin6_port);
+  }
+  return 0;
+}
+// NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+
+void SocketAddress::set_length(int length) noexcept {
+  length_ = std::clamp(length, 0, capacity());
+}
+
+std::string SocketAddress::host() const {
+  if (empty()) {
+    return {};
+  }
+  std::array<char, NI_MAXHOST> buffer{};
+  const int result = getnameinfo(data(), length_, buffer.data(), static_cast<DWORD>(buffer.size()), nullptr,
+                                 0, NI_NUMERICHOST);
+  return result == 0 ? std::string(buffer.data()) : std::string();
+}
+
+std::string SocketAddress::url_host() const {
+  std::string text = host();
+  if (family() != AF_INET6 || text.empty()) {
+    return text;
+  }
+  if (const std::size_t zone = text.find('%'); zone != std::string::npos) {
+    text.erase(zone);
+  }
+  return "[" + text + "]";
+}
+
+std::vector<SocketAddress> resolve_host(const std::string& host, std::uint16_t port) {
+  addrinfo hints{};
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_protocol = IPPROTO_TCP;
+
+  addrinfo* raw = nullptr;
+  const std::string service = std::to_string(port);
+  if (getaddrinfo(host.c_str(), service.c_str(), &hints, &raw) != 0) {
+    return {};
+  }
+  const std::unique_ptr<addrinfo, decltype(&freeaddrinfo)> results(raw, &freeaddrinfo);
+
+  std::vector<SocketAddress> addresses;
+  for (const addrinfo* entry = results.get(); entry != nullptr; entry = entry->ai_next) {
+    const SocketAddress address(entry->ai_addr, entry->ai_addrlen);
+    if (!address.empty()) {
+      addresses.push_back(address);
+    }
+  }
+  std::ranges::stable_partition(addresses,
+                                [](const SocketAddress& address) { return address.family() == AF_INET; });
+  return addresses;
+}
+
+bool set_non_blocking(SOCKET socket, bool enabled) noexcept {
+  u_long mode = enabled ? 1UL : 0UL;
+  // FIONBIO expands to a C-style cast over a signed constant inside <WinSock2.h>.
+  return ioctlsocket(socket, static_cast<long>(FIONBIO), &mode) == 0;  // NOLINT(google-runtime-int)
+}
+
+std::string system_error_text(int code) {
+  std::string text = std::system_category().message(code);
+  while (!text.empty() &&
+         (text.back() == '\r' || text.back() == '\n' || text.back() == ' ' || text.back() == '.')) {
+    text.pop_back();
+  }
+  return text + " (" + std::to_string(code) + ")";
+}
+
+std::string last_socket_error_text() {
+  return system_error_text(WSAGetLastError());
+}
+
+std::optional<std::string> random_hex(std::size_t byte_count) {
+  std::vector<unsigned char> bytes(byte_count);
+  const NTSTATUS status = BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()),
+                                          BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+  if (status < 0) {
+    return std::nullopt;
+  }
+  constexpr std::string_view kHexDigits = "0123456789abcdef";
+  constexpr unsigned kNibbleMask = 0xF;
+  std::string text;
+  text.reserve(byte_count * 2);
+  for (const unsigned char value : bytes) {
+    const unsigned bits = value;
+    text.push_back(kHexDigits[(bits >> 4U) & kNibbleMask]);
+    text.push_back(kHexDigits[bits & kNibbleMask]);
+  }
+  return text;
+}
+
+// The Win32 converters below take an explicit length, so the views need not be
+// null-terminated.
+// NOLINTBEGIN(bugprone-suspicious-stringview-data-usage)
+std::string to_utf8(std::wstring_view text) {
+  if (text.empty()) {
+    return {};
+  }
+  const int source_length = static_cast<int>(text.size());
+  const int needed =
+      WideCharToMultiByte(CP_UTF8, 0, text.data(), source_length, nullptr, 0, nullptr, nullptr);
+  if (needed <= 0) {
+    return {};
+  }
+  std::string out(static_cast<std::size_t>(needed), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, text.data(), source_length, out.data(), needed, nullptr, nullptr);
+  return out;
+}
+
+std::wstring to_wide(std::string_view text) {
+  if (text.empty()) {
+    return {};
+  }
+  const int source_length = static_cast<int>(text.size());
+  const int needed = MultiByteToWideChar(CP_UTF8, 0, text.data(), source_length, nullptr, 0);
+  if (needed <= 0) {
+    return {};
+  }
+  std::wstring out(static_cast<std::size_t>(needed), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, text.data(), source_length, out.data(), needed);
+  return out;
+}
+// NOLINTEND(bugprone-suspicious-stringview-data-usage)
+
+}  // namespace foc

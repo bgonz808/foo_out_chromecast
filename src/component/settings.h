@@ -1,0 +1,34 @@
+// User-facing settings, exposed under Preferences > Advanced > Playback >
+// Chromecast output. Advanced Preferences entries are plain compiled-in service
+// objects, so the component needs no dialog resources or UI code of its own.
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace foc::settings {
+
+// TCP port of the HTTP stream server; 0 lets the system pick one.
+[[nodiscard]] std::uint16_t http_port();
+// How far ahead of real time the device may buffer, in milliseconds (0 = unlimited).
+[[nodiscard]] std::uint32_t lead_ms();
+// Sample rate every stream is converted to; 0 keeps the source rate.
+[[nodiscard]] unsigned forced_sample_rate();
+// Extra devices entered by hand: "[Name=]host[:port]; ...".
+[[nodiscard]] std::string manual_devices();
+
+// Title-formatting patterns for what a device with a screen shows.
+[[nodiscard]] std::string title_format();
+[[nodiscard]] std::string artist_format();
+[[nodiscard]] std::string album_format();
+// Send the track's front cover to devices with a screen.
+[[nodiscard]] bool show_cover_art();
+
+// true: the foobar2000 volume slider sets the device's own volume.
+// false: the slider attenuates the stream and the device volume is left alone.
+[[nodiscard]] bool control_device_volume();
+// Return the device to its idle screen when playback stops.
+[[nodiscard]] bool stop_app_on_close();
+[[nodiscard]] bool debug_logging();
+
+}  // namespace foc::settings

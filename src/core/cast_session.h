@@ -1,0 +1,121 @@
+// One control connection to one Cast device.
+//
+// A session owns a worker thread that connects (TCP + TLS), launches the Default
+// Media Receiver application and then keeps the device in the state its owner asks
+// for. The public methods never block and never touch the network: they record the
+// *desired* state (what to play, paused or not, volume) and wake the worker, which
+// reconciles. Because only the latest desire matters, a burst of calls - seeking
+// repeatedly, dragging the volume slider - collapses into at most one message each.
+//
+// What the device reports back is published as an immutable snapshot.
+#pragma once
+
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+
+#include "cast_message.h"
+
+namespace foc {
+
+struct CastEndpoint {
+  // Numeric address or host name.
+  std::string host;
+  std::uint16_t port = kDefaultCastPort;
+};
+
+enum class SessionPhase : std::uint8_t {
+  Connecting,  // TCP connect / TLS handshake in progress
+  Launching,   // waiting for the receiver application to start
+  Ready,       // receiver application is running and accepts media commands
+  Failed       // terminal; see SessionSnapshot::error
+};
+
+// Why a session failed.
+enum class SessionFailure : std::uint8_t {
+  None,
+  Error,       // network/protocol problem
+  Interrupted  // someone else took over the device (cast something else, stopped the app)
+};
+
+enum class PlayerState : std::uint8_t { Unknown, Idle, Buffering, Playing, Paused };
+enum class IdleReason : std::uint8_t { None, Finished, Cancelled, Interrupted, Error };
+
+struct MediaSnapshot {
+  // LoadRequest::load_id this status belongs to; 0 when nothing is loaded.
+  std::uint64_t load_id = 0;
+  // The device has acknowledged the load and reported at least one status for it.
+  bool acknowledged = false;
+  // The device rejected the load.
+  bool load_failed = false;
+  PlayerState player_state = PlayerState::Unknown;
+  IdleReason idle_reason = IdleReason::None;
+  // Playback position as last reported, and when that report arrived.
+  double position_seconds = 0.0;
+  std::chrono::steady_clock::time_point position_time;
+
+  // Position now: extrapolates from the last report while the device is playing.
+  [[nodiscard]] double position_at(std::chrono::steady_clock::time_point now) const noexcept;
+};
+
+struct SessionSnapshot {
+  SessionPhase phase = SessionPhase::Connecting;
+  SessionFailure failure = SessionFailure::None;
+  std::string error;
+  MediaSnapshot media;
+  // Device volume in [0, 1], once the device has reported it.
+  std::optional<double> volume_level;
+};
+
+struct LoadRequest {
+  // Caller-chosen, non-zero, unique per load; echoed in MediaSnapshot::load_id.
+  std::uint64_t load_id = 0;
+  // The device fetches http://<this machine, as the device reaches it>:<port><path>.
+  std::uint16_t http_port = 0;
+  std::string path;
+  std::string content_type;
+  // Shown on devices with a screen. Empty fields are omitted.
+  std::string title;
+  std::string artist;
+  std::string album;
+  // Path of cover art on the same HTTP server as `path`; empty for none.
+  std::string image_path;
+};
+
+class CastSession {
+ public:
+  struct Options {
+    // Stop the receiver application when the session ends, returning the device to
+    // its idle screen instead of leaving an idle player on it.
+    bool stop_app_on_close = true;
+  };
+
+  explicit CastSession(CastEndpoint endpoint);
+  CastSession(CastEndpoint endpoint, const Options& options);
+  // Stops playback, closes the connection and joins the worker (bounded wait).
+  ~CastSession();
+  CastSession(const CastSession&) = delete;
+  CastSession& operator=(const CastSession&) = delete;
+  CastSession(CastSession&&) = delete;
+  CastSession& operator=(CastSession&&) = delete;
+
+  // Replaces whatever is playing (or pending) with this stream.
+  void load(LoadRequest request);
+  // Stops the current media and cancels a pending load.
+  void unload();
+  void set_paused(bool paused);
+  // Device volume, clamped to [0, 1].
+  void set_volume(double level);
+
+  [[nodiscard]] SessionSnapshot snapshot() const;
+
+ private:
+  class Worker;
+  struct Shared;
+  std::shared_ptr<Shared> shared_;
+  std::unique_ptr<Worker> worker_;
+};
+
+}  // namespace foc

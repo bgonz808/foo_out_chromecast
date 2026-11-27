@@ -1,0 +1,25 @@
+# foobar2000 glue: same policy as the rest of the project, minus the checks that
+# cannot coexist with how the SDK requires components to be written.
+InheritParentConfig: true
+Checks: >
+  -cppcoreguidelines-avoid-non-const-global-variables,
+  -cert-err58-cpp,
+  -bugprone-throwing-static-initialization,
+  -cppcoreguidelines-virtual-class-destructor,
+  -misc-use-anonymous-namespace,
+  -modernize-use-designated-initializers
+
+# Reasons:
+#   avoid-non-const-global-variables     a foobar2000 service is registered by a
+#   cert-err58-cpp                       namespace-scope factory object whose
+#   bugprone-throwing-static-initialization  constructor links it into the service
+#                                        list; that object must be a mutable static.
+#   cppcoreguidelines-virtual-class-destructor  services are reference-counted and
+#                                        destroyed through the SDK's most-derived
+#                                        wrapper (service_impl_t), never through a
+#                                        base pointer; the SDK's bases have
+#                                        non-virtual destructors on purpose.
+#   misc-use-anonymous-namespace         the SDK's registration macros declare their
+#                                        objects `static`.
+#   modernize-use-designated-initializers  GUID literals are written in the
+#                                        positional form every Windows tool emits.

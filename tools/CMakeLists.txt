@@ -1,0 +1,15 @@
+# cast_probe: command-line diagnostic that exercises the core against real devices
+# without foobar2000 (discovery, connect/launch, and an optional test tone).
+add_executable(cast_probe cast_probe.cpp)
+target_link_libraries(cast_probe PRIVATE foc_core)
+target_compile_definitions(cast_probe PRIVATE WIN32_LEAN_AND_MEAN)
+foc_first_party(cast_probe)
+foc_harden(cast_probe)
+foc_reproducible_pdb(cast_probe)
+
+# foc_zip: deterministic zip writer used by cmake/BuildRelease.cmake to assemble the
+# release archives (general-purpose archivers embed file-system timestamps).
+add_executable(foc_zip foc_zip.cpp)
+foc_first_party(foc_zip)
+foc_harden(foc_zip)
+foc_reproducible_pdb(foc_zip)

@@ -1,0 +1,15 @@
+add_executable(foc_tests
+  test_cast_message.cpp
+  test_discovery.cpp
+  test_image_type.cpp
+  test_json.cpp
+  test_main.cpp
+  test_pcm_stream.cpp
+  test_stream_server.cpp
+  testing.h)
+target_link_libraries(foc_tests PRIVATE foc_core)
+target_compile_definitions(foc_tests PRIVATE WIN32_LEAN_AND_MEAN)
+foc_first_party(foc_tests)
+foc_reproducible_pdb(foc_tests)
+
+add_test(NAME foc_tests COMMAND foc_tests)

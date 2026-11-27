@@ -1,0 +1,53 @@
+// The component's view of the Cast devices: one process-wide DeviceRegistry plus
+// what foobar2000 needs around it - device ids as GUIDs, the remembered-device list
+// in the configuration store, and "device list changed" notifications delivered on
+// the main thread.
+#pragma once
+
+#include <SDK/foobar2000.h>
+
+#include <string>
+#include <vector>
+
+#include "core/discovery.h"
+#include "core/sync.h"
+
+namespace foc {
+
+[[nodiscard]] GUID guid_from_device_id(const DeviceId& id) noexcept;
+[[nodiscard]] DeviceId device_id_from_guid(const GUID& guid) noexcept;
+
+class DeviceDirectory {
+ public:
+  [[nodiscard]] static DeviceDirectory& instance();
+
+  // Called from initquit, on the main thread.
+  void start();
+  void stop();
+
+  [[nodiscard]] DeviceRegistry& registry() noexcept FOC_LIFETIMEBOUND { return registry_; }
+
+  // Re-reads the user-entered device list if the setting changed.
+  void refresh_manual_devices() FOC_EXCLUDES(mutex_);
+
+  // Main thread only (foobar2000 contract for output_entry_v3).
+  void add_notify(output_devices_notify* notify);
+  void remove_notify(output_devices_notify* notify);
+
+ private:
+  DeviceDirectory() = default;
+
+  void on_devices_changed();
+  void save_remembered() const;
+  void load_remembered();
+
+  DeviceRegistry registry_;
+  // Touched on the main thread only.
+  std::vector<output_devices_notify*> notify_;
+  bool running_ = false;
+
+  Mutex mutex_;
+  std::string manual_specification_ FOC_GUARDED_BY(mutex_);
+};
+
+}  // namespace foc

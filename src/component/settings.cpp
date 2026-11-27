@@ -1,0 +1,129 @@
+#include "settings.h"
+
+#include <SDK/foobar2000.h>
+
+#include <SDK/advconfig_impl.h>
+
+#include <algorithm>
+#include <limits>
+
+namespace foc::settings {
+namespace {
+
+constexpr GUID kBranchGuid = {0x7d612a34, 0xd629, 0x4fbc, {0x8d, 0xc1, 0x46, 0x22, 0xa9, 0x73, 0x71, 0x9a}};
+constexpr GUID kHttpPortGuid = {0x27588ab9, 0xc12a, 0x43fe, {0x80, 0x97, 0xbc, 0xe4, 0x85, 0xb6, 0xc6, 0x32}};
+constexpr GUID kLeadGuid = {0xb16a5635, 0xa85f, 0x4a2f, {0x90, 0x69, 0x6f, 0x03, 0x14, 0xea, 0xfd, 0xb0}};
+constexpr GUID kSampleRateGuid = {
+    0xfda69123, 0xe9bc, 0x4357, {0x85, 0xd7, 0xc6, 0xff, 0x26, 0x4d, 0xb4, 0x2a}};
+constexpr GUID kManualGuid = {0xa3571650, 0xe94e, 0x4283, {0x98, 0x6a, 0x44, 0x61, 0x97, 0xfc, 0x00, 0xa2}};
+constexpr GUID kTitleGuid = {0xf87eb3fd, 0x8437, 0x4ef4, {0xb3, 0xfb, 0xe7, 0xca, 0xa4, 0x57, 0x96, 0x19}};
+constexpr GUID kArtistGuid = {0x5560e47b, 0xa725, 0x448a, {0xa5, 0xe2, 0xe4, 0xfe, 0xa8, 0xe7, 0x22, 0xaa}};
+constexpr GUID kAlbumGuid = {0xa132a10b, 0x4863, 0x4546, {0x9d, 0x42, 0x10, 0x3a, 0xad, 0x0d, 0x9e, 0x9b}};
+constexpr GUID kCoverArtGuid = {0xee63b895, 0xf602, 0x49ef, {0x92, 0xc9, 0xf0, 0x25, 0x82, 0xe0, 0x30, 0xa4}};
+constexpr GUID kDeviceVolumeGuid = {
+    0x8ae84cf9, 0xd60e, 0x44de, {0xad, 0x8a, 0x7d, 0x8f, 0x69, 0x43, 0x94, 0xc5}};
+constexpr GUID kStopAppGuid = {0x274faa45, 0x253d, 0x4fb4, {0x92, 0xfd, 0x44, 0x3d, 0x9b, 0x00, 0x5f, 0xcb}};
+constexpr GUID kDebugGuid = {0xdd043e9b, 0xc61d, 0x450d, {0x8a, 0x1b, 0x17, 0xd2, 0x1b, 0xf8, 0xce, 0xcf}};
+
+constexpr std::uint64_t kMaxPort = std::numeric_limits<std::uint16_t>::max();
+constexpr std::uint64_t kDefaultLeadMs = 3000;
+constexpr std::uint64_t kMaxLeadMs = 30000;
+constexpr std::uint64_t kMaxSampleRate = 192000;
+
+// Sort order of the entries within the branch.
+constexpr double kPriorityManual = 0;
+constexpr double kPriorityHttpPort = 1;
+constexpr double kPriorityLead = 2;
+constexpr double kPrioritySampleRate = 3;
+constexpr double kPriorityDeviceVolume = 4;
+constexpr double kPriorityStopApp = 5;
+constexpr double kPriorityTitle = 6;
+constexpr double kPriorityArtist = 7;
+constexpr double kPriorityAlbum = 8;
+constexpr double kPriorityCoverArt = 9;
+constexpr double kPriorityDebug = 10;
+
+// guid_branch_playback is a constant-initialised GUID in the SDK, so reading it
+// during static initialisation has no ordering hazard.
+// NOLINTNEXTLINE(cppcoreguidelines-interfaces-global-init)
+advconfig_branch_factory g_branch("Chromecast output", kBranchGuid, advconfig_branch::guid_branch_playback,
+                                  0);
+
+advconfig_string_factory g_manual("Additional devices: [Name=]host[:port]; ...",
+                                  "foo_out_chromecast.manual_devices", kManualGuid, kBranchGuid,
+                                  kPriorityManual, "");
+advconfig_integer_factory g_http_port("HTTP stream port (0 = automatic)", "foo_out_chromecast.http_port",
+                                      kHttpPortGuid, kBranchGuid, kPriorityHttpPort, 0, 0, kMaxPort);
+advconfig_integer_factory g_lead("Device buffer lead in ms (0 = unlimited)", "foo_out_chromecast.lead_ms",
+                                 kLeadGuid, kBranchGuid, kPriorityLead, kDefaultLeadMs, 0, kMaxLeadMs);
+advconfig_integer_factory g_sample_rate("Convert everything to this sample rate in Hz (0 = keep source rate)",
+                                        "foo_out_chromecast.sample_rate", kSampleRateGuid, kBranchGuid,
+                                        kPrioritySampleRate, 0, 0, kMaxSampleRate);
+advconfig_checkbox_factory g_device_volume("Volume slider controls the device's own volume",
+                                           "foo_out_chromecast.device_volume", kDeviceVolumeGuid, kBranchGuid,
+                                           kPriorityDeviceVolume, false);
+advconfig_checkbox_factory g_stop_app("Return the device to its idle screen when playback stops",
+                                      "foo_out_chromecast.stop_app", kStopAppGuid, kBranchGuid,
+                                      kPriorityStopApp, true);
+advconfig_string_factory g_title("On-screen title (title formatting)", "foo_out_chromecast.title_format",
+                                 kTitleGuid, kBranchGuid, kPriorityTitle, "%title%");
+advconfig_string_factory g_artist("On-screen artist (title formatting)", "foo_out_chromecast.artist_format",
+                                  kArtistGuid, kBranchGuid, kPriorityArtist, "%artist%");
+advconfig_string_factory g_album("On-screen album (title formatting)", "foo_out_chromecast.album_format",
+                                 kAlbumGuid, kBranchGuid, kPriorityAlbum, "%album%");
+advconfig_checkbox_factory g_cover_art("On-screen cover art", "foo_out_chromecast.cover_art", kCoverArtGuid,
+                                       kBranchGuid, kPriorityCoverArt, true);
+advconfig_checkbox_factory g_debug("Log protocol details to the console", "foo_out_chromecast.debug",
+                                   kDebugGuid, kBranchGuid, kPriorityDebug, false);
+
+std::string text_of(advconfig_string_factory& entry) {
+  return {entry.get().c_str()};
+}
+
+}  // namespace
+
+std::uint16_t http_port() {
+  return static_cast<std::uint16_t>(std::min<std::uint64_t>(g_http_port.get(), kMaxPort));
+}
+
+std::uint32_t lead_ms() {
+  return static_cast<std::uint32_t>(std::min<std::uint64_t>(g_lead.get(), kMaxLeadMs));
+}
+
+unsigned forced_sample_rate() {
+  return static_cast<unsigned>(std::min<std::uint64_t>(g_sample_rate.get(), kMaxSampleRate));
+}
+
+std::string manual_devices() {
+  return text_of(g_manual);
+}
+
+std::string title_format() {
+  return text_of(g_title);
+}
+
+std::string artist_format() {
+  return text_of(g_artist);
+}
+
+std::string album_format() {
+  return text_of(g_album);
+}
+
+bool show_cover_art() {
+  return g_cover_art.get();
+}
+
+bool control_device_volume() {
+  return g_device_volume.get();
+}
+
+bool stop_app_on_close() {
+  return g_stop_app.get();
+}
+
+bool debug_logging() {
+  return g_debug.get();
+}
+
+}  // namespace foc::settings

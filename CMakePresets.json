@@ -1,0 +1,124 @@
+{
+  "version": 8,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 29,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "cacheVariables": {
+        "CMAKE_CONFIGURATION_TYPES": "Debug;Release",
+        "CMAKE_DEFAULT_BUILD_TYPE": "Release"
+      },
+      "generator": "Ninja Multi-Config",
+      "toolchainFile": "${sourceDir}/cmake/toolchain.cmake"
+    },
+    {
+      "name": "x64",
+      "displayName": "x64 (clang-cl, strict, clang-tidy)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build/x64",
+      "cacheVariables": {
+        "FOC_ARCH": "x64"
+      }
+    },
+    {
+      "name": "x86",
+      "displayName": "x86 (clang-cl, strict, clang-tidy)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build/x86",
+      "cacheVariables": {
+        "FOC_ARCH": "x86"
+      }
+    },
+    {
+      "name": "arm64ec",
+      "displayName": "ARM64EC (MSVC cl + LLVM linker; clang cannot build the SDK for this target)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build/arm64ec",
+      "cacheVariables": {
+        "FOC_ARCH": "arm64ec"
+      }
+    },
+    {
+      "name": "x64-notidy",
+      "displayName": "x64 without clang-tidy (fast inner loop)",
+      "inherits": "x64",
+      "binaryDir": "${sourceDir}/build/x64-notidy",
+      "cacheVariables": {
+        "FOC_ENABLE_CLANG_TIDY": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "x64-debug",
+      "configurePreset": "x64",
+      "configuration": "Debug"
+    },
+    {
+      "name": "x64-release",
+      "configurePreset": "x64",
+      "configuration": "Release"
+    },
+    {
+      "name": "x86-debug",
+      "configurePreset": "x86",
+      "configuration": "Debug"
+    },
+    {
+      "name": "x86-release",
+      "configurePreset": "x86",
+      "configuration": "Release"
+    },
+    {
+      "name": "arm64ec-debug",
+      "configurePreset": "arm64ec",
+      "configuration": "Debug"
+    },
+    {
+      "name": "arm64ec-release",
+      "configurePreset": "arm64ec",
+      "configuration": "Release"
+    },
+    {
+      "name": "x64-notidy-debug",
+      "configurePreset": "x64-notidy",
+      "configuration": "Debug"
+    },
+    {
+      "name": "x64-notidy-release",
+      "configurePreset": "x64-notidy",
+      "configuration": "Release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "x64-debug",
+      "configurePreset": "x64",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "x64-release",
+      "configurePreset": "x64",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "x86-release",
+      "configurePreset": "x86",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

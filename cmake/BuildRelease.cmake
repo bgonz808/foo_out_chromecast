@@ -1,0 +1,100 @@
+# Builds the release: all three architectures, tests, and the installable package.
+#
+#   cmake -P cmake/BuildRelease.cmake
+#
+# Output (in dist/):
+#   foo_out_chromecast-<version>.fb2k-component   install by opening it with foobar2000
+#   foo_out_chromecast-<version>-symbols.zip      matching PDBs, per architecture
+#   SHA256SUMS.txt                                digests of every binary and archive
+#
+# A .fb2k-component is a zip whose root holds the x86 build and whose x64/ and
+# arm64ec/ folders hold the other architectures; foobar2000 picks the right one.
+#
+# Everything here is deterministic: the same sources and toolchain produce
+# byte-identical files (see cmake/CheckReproducible.cmake, which proves it).
+cmake_minimum_required(VERSION 3.29)
+
+get_filename_component(ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+
+file(READ "${ROOT}/CMakeLists.txt" _lists)
+if(NOT _lists MATCHES "project\\(foo_out_chromecast VERSION ([0-9]+\\.[0-9]+\\.[0-9]+)")
+  message(FATAL_ERROR "Cannot find the project version in CMakeLists.txt")
+endif()
+set(VERSION "${CMAKE_MATCH_1}")
+
+# The archives are written by the project's own foc_zip (built as part of the x64
+# build): it records only member names and bytes, in the order given, so the same
+# inputs always yield the same archive. General-purpose archivers embed file-system
+# timestamps and are not reproducible.
+set(FOC_ZIP "${ROOT}/build/x64/tools/Release/foc_zip.exe")
+
+function(run)
+  execute_process(COMMAND ${ARGN} WORKING_DIRECTORY "${ROOT}" COMMAND_ERROR_IS_FATAL ANY)
+endfunction()
+
+# ---------------------------------------------------------------- build + test
+foreach(arch IN ITEMS x86 x64 arm64ec)
+  message(STATUS "==== ${arch}: configure")
+  run("${CMAKE_COMMAND}" --preset ${arch})
+  message(STATUS "==== ${arch}: build (Release)")
+  run("${CMAKE_COMMAND}" --build --preset ${arch}-release)
+endforeach()
+
+# ARM64EC binaries cannot run on an x64 build machine, so only these two are tested.
+foreach(arch IN ITEMS x86 x64)
+  message(STATUS "==== ${arch}: test")
+  run("${CMAKE_CTEST_COMMAND}" --preset ${arch}-release)
+endforeach()
+
+# ---------------------------------------------------------------- stage
+set(DIST "${ROOT}/dist")
+set(STAGE "${ROOT}/build/package")
+file(REMOVE_RECURSE "${STAGE}" "${DIST}")
+file(MAKE_DIRECTORY "${STAGE}/component/x64" "${STAGE}/component/arm64ec" "${DIST}")
+file(MAKE_DIRECTORY "${STAGE}/symbols/x86" "${STAGE}/symbols/x64" "${STAGE}/symbols/arm64ec")
+
+set(NAME "foo_out_chromecast")
+foreach(arch IN ITEMS x86 x64 arm64ec)
+  set(_out "${ROOT}/build/${arch}/src/component/Release")
+  if(arch STREQUAL "x86")
+    set(_component_dir "${STAGE}/component")
+  else()
+    set(_component_dir "${STAGE}/component/${arch}")
+  endif()
+  file(COPY "${_out}/${NAME}.dll" DESTINATION "${_component_dir}")
+  file(COPY "${_out}/${NAME}.pdb" DESTINATION "${STAGE}/symbols/${arch}")
+endforeach()
+
+# ---------------------------------------------------------------- archive
+set(COMPONENT "${DIST}/${NAME}-${VERSION}.fb2k-component")
+run("${FOC_ZIP}" "${COMPONENT}" "${STAGE}/component"
+    "${NAME}.dll" "x64/${NAME}.dll" "arm64ec/${NAME}.dll")
+
+set(SYMBOLS "${DIST}/${NAME}-${VERSION}-symbols.zip")
+run("${FOC_ZIP}" "${SYMBOLS}" "${STAGE}/symbols"
+    "x86/${NAME}.pdb" "x64/${NAME}.pdb" "arm64ec/${NAME}.pdb")
+
+# ---------------------------------------------------------------- digests
+set(_sums "")
+foreach(_entry IN ITEMS
+    "component/${NAME}.dll|x86/${NAME}.dll"
+    "component/x64/${NAME}.dll|x64/${NAME}.dll"
+    "component/arm64ec/${NAME}.dll|arm64ec/${NAME}.dll"
+    "symbols/x86/${NAME}.pdb|x86/${NAME}.pdb"
+    "symbols/x64/${NAME}.pdb|x64/${NAME}.pdb"
+    "symbols/arm64ec/${NAME}.pdb|arm64ec/${NAME}.pdb")
+  string(REPLACE "|" ";" _pair "${_entry}")
+  list(GET _pair 0 _file)
+  list(GET _pair 1 _label)
+  file(SHA256 "${STAGE}/${_file}" _hash)
+  string(APPEND _sums "${_hash}  ${_label}\n")
+endforeach()
+foreach(_archive IN ITEMS "${COMPONENT}" "${SYMBOLS}")
+  file(SHA256 "${_archive}" _hash)
+  get_filename_component(_label "${_archive}" NAME)
+  string(APPEND _sums "${_hash}  ${_label}\n")
+endforeach()
+file(WRITE "${DIST}/SHA256SUMS.txt" "${_sums}")
+
+message(STATUS "==== done: ${COMPONENT}")
+message("${_sums}")

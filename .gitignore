@@ -1,0 +1,9 @@
+/build/
+/dist/
+/third_party/_dl/
+/third_party/foobar2000-sdk/
+CMakeUserPresets.json
+compile_commands.json
+.vs/
+.vscode/
+*.user

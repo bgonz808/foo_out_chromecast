@@ -1,0 +1,214 @@
+# foo_out_chromecast
+
+A foobar2000 output component that plays to Google Cast devices on the local
+network: Chromecast, Chromecast Audio, Nest speakers and displays, Cast-enabled TVs
+and speakers, and speaker groups.
+
+Version 0.0.2 ([Semantic Versioning](https://semver.org)). Compiled C++ only; no
+script runtime in the component.
+
+## Status
+
+| Area | State |
+|---|---|
+| Builds for x86, x64 and ARM64EC | Done |
+| Unit tests (protocol codec, JSON, audio buffer, HTTP server, discovery parsing) | Passing on x86 and x64 (ARM64EC binaries cannot run on an x64 build machine) |
+| Reproducible build | Verified: a rebuild in a different directory is byte-identical |
+| Device discovery on a real network | Verified |
+| Component loads and registers its services | Verified in-process for x64 |
+| Playback to a real device | **Not yet verified** - see [Testing against a device](#testing-against-a-device) |
+| Running inside foobar2000 | **Not yet verified** |
+
+## Install
+
+Open `dist/foo_out_chromecast-0.0.2.fb2k-component` with foobar2000 (or drag it onto
+*Preferences > Components*) and restart. Requires foobar2000 2.0 or newer on
+Windows 10 or newer.
+
+Then pick a device under *Preferences > Playback > Output*; devices are listed as
+`Chromecast : <name>`.
+
+The device downloads the audio from this computer, so Windows Firewall must let it
+in. Accept the prompt for foobar2000 on **private** networks the first time you
+play.
+
+### If nothing plays
+
+Metadata appears on the device but the cover art spins and no audio starts: the
+device cannot reach this computer. Windows Firewall usually allows foobar2000 on
+**Private** networks only, so a home network that Windows has classified as
+**Public** silently drops the device's requests. Set the network to Private
+(*Settings > Network & Internet > your network > Network profile type*) or allow
+foobar2000 on Public networks. The component reports this itself after ten seconds.
+
+## Settings
+
+*Preferences > Advanced > Playback > Chromecast output*
+
+| Setting | Default | Meaning |
+|---|---|---|
+| Additional devices | empty | Devices discovery cannot see: `[Name=]host[:port]; ...` |
+| HTTP stream port | 0 | Port the device fetches audio from; 0 picks one automatically. Set a fixed port if you write firewall rules by hand. |
+| Device buffer lead in ms | 3000 | How far ahead of real time the device may buffer. Larger rides out Wi-Fi hiccups; smaller reacts faster. 0 removes the limit. |
+| Convert everything to this sample rate | 0 | 0 keeps each track's rate. Set 48000 if a device rejects high-resolution audio. |
+| Volume slider controls the device's own volume | off | Off: the slider attenuates the stream and the device's volume is untouched. On: the slider moves the device volume. |
+| Return the device to its idle screen when playback stops | on | Off leaves the idle player on screen. |
+| On-screen title / artist / album | `%title%` / `%artist%` / `%album%` | foobar2000 title-formatting patterns for devices with a screen. |
+| On-screen cover art | on | Sends the track's front cover. |
+| Log protocol details to the console | off | Diagnostics in *View > Console*. |
+
+Bit depth (16 or 24) is the standard setting on the Output page.
+
+## How it works
+
+A Cast device cannot be pushed audio; it pulls a URL. The component therefore has
+four parts:
+
+1. **Discovery** - browses mDNS for `_googlecast._tcp` through the Windows DNS-SD API.
+2. **Control** - one TLS connection per device speaking CASTV2 (length-prefixed
+   protobuf carrying JSON). It launches Google's Default Media Receiver and sends
+   load / pause / stop / volume.
+3. **Audio** - a small HTTP/1.1 server inside foobar2000 serves a live, lossless WAV
+   stream from a ring buffer. Stream URLs contain a 128-bit random token.
+4. **foobar2000 glue** - an `output` service. It reports latency as "samples handed
+   over minus the device's reported position", so the seekbar follows what is heard.
+
+`src/core` holds parts 1-3 and has no foobar2000 dependency; `src/component` is
+part 4.
+
+Notes on design choices:
+
+- **HTTP/1.1 only.** The component is the server and the device is the client.
+  HTTP/2 and HTTP/3 need TLS with a certificate the device trusts, which cannot
+  exist for a LAN address, so a Cast device will only fetch plain `http://`.
+- **No certificate validation on the control channel.** Cast devices present a
+  per-device certificate chained to a Google root that is in no system trust store
+  and names no host. As with every Cast sender, the trust boundary is the LAN.
+- **Lossless WAV.** No encoder dependency and no generation loss; about 1.4 Mbit/s
+  for CD audio.
+
+## Known limitations
+
+- Metadata and cover art are sent when a stream is loaded (play, seek, manual track
+  change). A gapless automatic advance keeps the same stream, so the screen keeps
+  showing the previous track until the next load.
+- Seeking and manual track changes reload the stream on the device, which takes a
+  second or two.
+- A device paused for many minutes may drop the stream connection.
+- Stereo only: foobar2000 down-mixes wider layouts.
+- Cast's optional device-authentication challenge is not implemented.
+
+## Build
+
+Prerequisites (the versions this was developed and verified with):
+
+| Tool | Version |
+|---|---|
+| LLVM (clang-cl, lld-link, clang-tidy) | 23.1.6 |
+| Visual Studio Build Tools 2026, MSVC toolset | 14.52 (with the ARM64/ARM64EC components) |
+| Windows SDK | 10.0.28000 |
+| CMake | 4.4 |
+| Ninja | 1.13 |
+| foobar2000 SDK | 2026-10-01 |
+
+```sh
+cmake -P cmake/FetchFb2kSdk.cmake      # once: downloads the SDK, verified by SHA-256
+cmake -P cmake/BuildRelease.cmake      # builds x86 + x64 + ARM64EC, tests, packages into dist/
+cmake -P cmake/CheckReproducible.cmake # rebuilds elsewhere and compares digests
+```
+
+Day-to-day, per architecture:
+
+```sh
+cmake --preset x64
+cmake --build --preset x64-debug
+ctest --preset x64-debug
+```
+
+`x64-notidy` skips clang-tidy for a faster edit-compile loop.
+
+### Compilers
+
+| Architecture | Compiler | Linker, archiver, resources |
+|---|---|---|
+| x86, x64 | clang-cl | lld-link, llvm-lib, llvm-rc |
+| ARM64EC | MSVC `cl.exe` | lld-link, llvm-lib, llvm-rc |
+
+ARM64EC is compiled with MSVC because the foobar2000 SDK uses x86 SIMD intrinsics
+on any target defining `_M_X64`, which ARM64EC does. MSVC emulates them there;
+clang 23 deliberately does not, so it cannot compile the SDK for this target. The
+same sources get the full clang policy in the x86 and x64 builds; on ARM64EC they
+are compiled at `/W4 /WX`.
+
+Everything after the compiler is LLVM tooling on all three, which is what makes the
+output reproducible: the Microsoft linker writes absolute paths and randomly named
+temporary files into its PDBs.
+
+`cmake/toolchain.cmake` resolves the newest installed LLVM, MSVC toolset and Windows
+SDK itself, so no "Developer Command Prompt" is needed.
+
+### Strictness
+
+First-party code (`src`, `tests`, `tools`) is built with warnings as errors under:
+
+- `-Weverything`, minus a short list of exclusions each justified in
+  `cmake/Strict.cmake`;
+- clang-format (`.clang-format`);
+- Clang Thread Safety Analysis (`-Wthread-safety`) over annotated locks
+  (`src/core/sync.h`) and lifetime analysis (`-Wlifetime-safety`);
+- clang-tidy with the bugprone, cert, concurrency, cppcoreguidelines, misc,
+  modernize, performance, portability and readability modules and the Clang Static
+  Analyzer, findings as errors (`.clang-tidy`);
+- the MSVC STL's hardened mode (bounds-checked containers) in every configuration.
+
+The foobar2000 SDK is third-party code: compiled with warnings off and not linted.
+
+### Reproducible builds
+
+The same sources and toolchain produce byte-identical DLLs, PDBs and archives,
+regardless of where the source tree lives:
+
+- `/Brepro` on compile and link (no timestamps; PE timestamp and PDB identity derive
+  from content);
+- source and build paths remapped, and compiler command lines kept out of debug
+  information, so no absolute path reaches `__FILE__` or a PDB;
+- the image records only the PDB's file name;
+- the release archives are written by the project's own `foc_zip`, which records only
+  member names and bytes in a fixed order (general-purpose archivers embed
+  file-system timestamps);
+- the SDK archive is pinned by SHA-256.
+
+PDBs for every architecture ship in `dist/foo_out_chromecast-<version>-symbols.zip`.
+
+## Testing against a device
+
+`cast_probe` exercises the core without foobar2000:
+
+```sh
+build/x64/tools/Release/cast_probe discover            # passive: lists devices
+build/x64/tools/Release/cast_probe connect <host>      # connects and starts the receiver app
+build/x64/tools/Release/cast_probe tone <host> 8009 5  # plays a quiet 440 Hz tone for 5 s
+```
+
+`connect` and `tone` change what the device is doing (a TV may power on or switch
+input); `discover` only listens.
+
+## Roadmap
+
+- Per-track queueing so metadata and art follow gapless track changes.
+- Optional FLAC streaming to cut bandwidth.
+- Video: casting a foobar2000 visualization with the audio (window capture and
+  hardware H.264 through Media Foundation), with a preferences page to choose it.
+- A custom receiver application, for live metadata updates and on-device
+  visualizers.
+
+## Layout
+
+```
+cmake/           toolchain, strict/reproducible flags, SDK build, release scripts
+src/core/        discovery, Cast control channel, HTTP audio server (no fb2k dependency)
+src/component/   foobar2000 services: output, settings, device directory, cover art
+tests/           unit tests (self-contained harness)
+tools/           cast_probe (device diagnostics), foc_zip (reproducible archives)
+third_party/     foobar2000 SDK (fetched, not committed)
+```

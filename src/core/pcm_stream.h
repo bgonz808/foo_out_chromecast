@@ -1,0 +1,142 @@
+// The audio path between foobar2000 and a Cast device.
+//
+// A Cast device pulls its audio over HTTP. PcmStream is the hand-off point: the
+// output thread writes floating-point samples in, an HTTP connection thread reads
+// WAV bytes out. It is a bounded ring buffer of ready-to-send PCM with two extras:
+//
+//  * pacing  - bytes are released no faster than real time plus a fixed lead, so the
+//              device's own buffer (and with it the audible latency) stays bounded
+//              instead of growing to whatever the receiver is willing to read ahead;
+//  * takeover - a device may reconnect mid-stream; the newest connection becomes the
+//              sole reader and the older one is told to stop.
+#pragma once
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include "attributes.h"
+#include "sync.h"
+
+namespace foc {
+
+struct PcmFormat {
+  std::uint32_t sample_rate = 0;
+  std::uint16_t channels = 0;
+  std::uint16_t bits_per_sample = 0;  // 16 or 24
+
+  [[nodiscard]] constexpr std::size_t bytes_per_frame() const noexcept {
+    return static_cast<std::size_t>(channels) * (bits_per_sample / 8U);
+  }
+  [[nodiscard]] constexpr bool valid() const noexcept {
+    return sample_rate > 0 && channels > 0 && (bits_per_sample == 16 || bits_per_sample == 24);
+  }
+  bool operator==(const PcmFormat&) const = default;
+};
+
+// RIFF/WAVE header announcing a stream of unknown (maximal) length.
+[[nodiscard]] std::vector<std::byte> make_wav_header(const PcmFormat& format);
+
+// Converts interleaved floating-point samples (nominal range [-1, 1]) to
+// little-endian signed PCM, appending to `out`. Out-of-range input is clipped; NaN
+// becomes silence. Both widths exist because foobar2000 uses 32-bit samples in its
+// x86 build and 64-bit samples in its x64/ARM64EC builds.
+void convert_float_to_pcm(std::span<const float> samples, unsigned bits_per_sample,
+                          std::vector<std::byte>& out);
+void convert_float_to_pcm(std::span<const double> samples, unsigned bits_per_sample,
+                          std::vector<std::byte>& out);
+
+class PcmStream {
+ public:
+  using Clock = std::chrono::steady_clock;
+
+  struct Options {
+    // Ring capacity, in frames.
+    std::size_t capacity_frames = 0;
+    // How far ahead of real time the reader may run, in frames. 0 disables pacing.
+    std::size_t lead_frames = 0;
+  };
+
+  enum class ReadStatus : std::uint8_t {
+    Data,       // `count` bytes were produced
+    Timeout,    // nothing available within the timeout; try again
+    End,        // finish() was called and everything has been delivered
+    Aborted,    // abort() was called
+    Superseded  // a newer reader took over the stream
+  };
+  struct ReadResult {
+    ReadStatus status = ReadStatus::Timeout;
+    std::size_t count = 0;
+  };
+
+  PcmStream(const PcmFormat& format, const Options& options);
+
+  [[nodiscard]] const PcmFormat& format() const noexcept FOC_LIFETIMEBOUND { return format_; }
+  [[nodiscard]] static constexpr std::string_view content_type() noexcept { return "audio/wav"; }
+  [[nodiscard]] std::vector<std::byte> header() const { return make_wav_header(format_); }
+
+  // ---- producer side (never blocks)
+
+  // Frames that can be written right now.
+  [[nodiscard]] std::size_t writable_frames() const FOC_EXCLUDES(mutex_);
+  // Appends interleaved samples; whole frames beyond the free space are dropped and
+  // the number of frames actually accepted is returned.
+  std::size_t write(std::span<const float> interleaved) FOC_EXCLUDES(mutex_);
+  std::size_t write(std::span<const double> interleaved) FOC_EXCLUDES(mutex_);
+  // No more data will be written; readers get End once the ring drains.
+  void finish() FOC_EXCLUDES(mutex_);
+  // Discards buffered data and makes every reader stop immediately.
+  void abort() FOC_EXCLUDES(mutex_);
+  // Pausing freezes the pacing clock so a paused device does not earn read-ahead.
+  void set_paused(bool paused) FOC_EXCLUDES(mutex_);
+
+  [[nodiscard]] std::uint64_t frames_written() const FOC_EXCLUDES(mutex_);
+  // Frames handed to a reader so far (i.e. sent towards the device).
+  [[nodiscard]] std::uint64_t frames_read() const FOC_EXCLUDES(mutex_);
+
+  // ---- consumer side
+
+  // True once any reader has attached, i.e. the device has connected to fetch the
+  // stream at least once.
+  [[nodiscard]] bool has_had_reader() const FOC_EXCLUDES(mutex_);
+  // Registers a new reader and returns its token; any previous reader is superseded.
+  [[nodiscard]] std::uint64_t attach_reader() FOC_EXCLUDES(mutex_);
+  // False once `reader_token` has been superseded or the stream aborted.
+  [[nodiscard]] bool reader_active(std::uint64_t reader_token) const FOC_EXCLUDES(mutex_);
+  // Blocks up to `timeout` for data. Always returns whole frames.
+  [[nodiscard]] ReadResult read(std::uint64_t reader_token, std::span<std::byte> out,
+                                std::chrono::milliseconds timeout) FOC_EXCLUDES(mutex_);
+
+ private:
+  template <typename Sample>
+  std::size_t write_samples(std::span<const Sample> interleaved) FOC_EXCLUDES(mutex_);
+  [[nodiscard]] std::size_t paced_allowance_frames(Clock::time_point now) const FOC_REQUIRES(mutex_);
+  [[nodiscard]] std::size_t buffered_bytes() const FOC_REQUIRES(mutex_) { return size_; }
+
+  const PcmFormat format_;
+  const std::size_t capacity_bytes_;
+  const std::size_t lead_frames_;
+
+  mutable Mutex mutex_;
+  CondVar data_available_;
+  std::vector<std::byte> ring_ FOC_GUARDED_BY(mutex_);
+  std::size_t head_ FOC_GUARDED_BY(mutex_) = 0;  // read position
+  std::size_t size_ FOC_GUARDED_BY(mutex_) = 0;  // bytes buffered
+  std::vector<std::byte> scratch_ FOC_GUARDED_BY(mutex_);
+  std::uint64_t frames_written_ FOC_GUARDED_BY(mutex_) = 0;
+  std::uint64_t frames_read_ FOC_GUARDED_BY(mutex_) = 0;
+  std::uint64_t reader_token_ FOC_GUARDED_BY(mutex_) = 0;
+  bool finished_ FOC_GUARDED_BY(mutex_) = false;
+  bool aborted_ FOC_GUARDED_BY(mutex_) = false;
+
+  // Pacing: time accumulated while a reader was attached and not paused.
+  bool paused_ FOC_GUARDED_BY(mutex_) = false;
+  bool clock_running_ FOC_GUARDED_BY(mutex_) = false;
+  Clock::time_point clock_started_ FOC_GUARDED_BY(mutex_);
+  Clock::duration clock_accumulated_ FOC_GUARDED_BY(mutex_){};
+};
+
+}  // namespace foc

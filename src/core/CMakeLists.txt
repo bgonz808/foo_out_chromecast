@@ -1,0 +1,32 @@
+# Protocol core: discovery, Cast control channel, HTTP audio streaming.
+# Pure Win32 + C++ standard library; no foobar2000 dependency, so it is usable from
+# the unit tests and the cast_probe tool as well as from the component.
+add_library(foc_core STATIC
+  cast_message.cpp
+  cast_message.h
+  cast_session.cpp
+  cast_session.h
+  discovery.cpp
+  discovery.h
+  image_type.cpp
+  image_type.h
+  json.cpp
+  json.h
+  log.cpp
+  log.h
+  net.cpp
+  net.h
+  pcm_stream.cpp
+  pcm_stream.h
+  stream_server.cpp
+  stream_server.h
+  attributes.h
+  sync.h
+  tls_client.cpp
+  tls_client.h)
+
+target_include_directories(foc_core PUBLIC "${CMAKE_SOURCE_DIR}/src")
+target_link_libraries(foc_core PUBLIC ws2_32 dnsapi secur32 bcrypt)
+# Trim <Windows.h>; PRIVATE because the component needs the full header for the SDK.
+target_compile_definitions(foc_core PRIVATE WIN32_LEAN_AND_MEAN)
+foc_first_party(foc_core)

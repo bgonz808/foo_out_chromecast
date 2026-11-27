@@ -1,0 +1,126 @@
+# clang-tidy policy for first-party code (LLVM 23).
+#
+# Everything from the general-purpose modules is on, including the Clang Static
+# Analyzer (clang-analyzer-*) with its opt-in and security checkers. Each disabled
+# check carries its reason. Findings are errors: the build fails on any of them.
+#
+# Not enabled: modules for other code bases or platforms (abseil, altera, android,
+# boost, darwin, fuchsia, google, linuxkernel, llvm, llvmlibc, mpi, objc, openmp,
+# zircon). The hicpp module no longer exists as of LLVM 23.
+Checks: >
+  -*,
+  bugprone-*,
+  cert-*,
+  clang-analyzer-*,
+  clang-diagnostic-*,
+  concurrency-*,
+  cppcoreguidelines-*,
+  misc-*,
+  modernize-*,
+  performance-*,
+  portability-*,
+  readability-*,
+  -bugprone-easily-swappable-parameters,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,
+  -misc-include-cleaner,
+  -misc-no-recursion,
+  -modernize-use-trailing-return-type,
+  -portability-avoid-pragma-once,
+  -readability-avoid-const-params-in-decls,
+  -readability-trailing-comma
+
+# Reasons for the exclusions above:
+#   bugprone-easily-swappable-parameters  flags any two adjacent same-typed parameters;
+#                                         no actionable fix for (offset, length) pairs.
+#   cppcoreguidelines-avoid-magic-numbers alias of readability-magic-numbers, which
+#                                         stays on; avoids double reports.
+#   cppcoreguidelines-pro-bounds-avoid-unchecked-container-access
+#                                         wants .at() instead of operator[]. The build
+#                                         defines _MSVC_STL_HARDENING=1, which makes
+#                                         operator[] bounds-checked on every container
+#                                         and on std::span (which has no .at() in C++20).
+#   misc-include-cleaner                  wants the private <minwindef.h>-style header
+#                                         for every Win32 symbol instead of <Windows.h>.
+#   misc-no-recursion                     JSON is a recursive data type; the parser caps
+#                                         nesting at json::kMaxDepth. The check also
+#                                         fires inside the STL for std::variant members.
+#   readability-trailing-comma            layout is clang-format's job (.clang-format).
+#   modernize-use-trailing-return-type    purely stylistic.
+#   portability-avoid-pragma-once         every supported compiler implements it.
+#   readability-avoid-const-params-in-decls  conflicts with keeping declaration and
+#                                         definition signatures textually identical.
+
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*[/\\](src|tests|tools)[/\\].*'
+FormatStyle: file
+
+CheckOptions:
+  - key: readability-identifier-naming.NamespaceCase
+    value: lower_case
+  - key: readability-identifier-naming.ClassCase
+    value: CamelCase
+  - key: readability-identifier-naming.StructCase
+    value: CamelCase
+  - key: readability-identifier-naming.EnumCase
+    value: CamelCase
+  - key: readability-identifier-naming.EnumConstantCase
+    value: CamelCase
+  - key: readability-identifier-naming.TypeAliasCase
+    value: CamelCase
+  - key: readability-identifier-naming.TemplateParameterCase
+    value: CamelCase
+  - key: readability-identifier-naming.FunctionCase
+    value: lower_case
+  - key: readability-identifier-naming.VariableCase
+    value: lower_case
+  - key: readability-identifier-naming.ParameterCase
+    value: lower_case
+  - key: readability-identifier-naming.PublicMemberCase
+    value: lower_case
+  - key: readability-identifier-naming.PrivateMemberCase
+    value: lower_case
+  - key: readability-identifier-naming.PrivateMemberSuffix
+    value: _
+  - key: readability-identifier-naming.ProtectedMemberCase
+    value: lower_case
+  - key: readability-identifier-naming.ProtectedMemberSuffix
+    value: _
+  - key: readability-identifier-naming.ConstexprVariableCase
+    value: CamelCase
+  - key: readability-identifier-naming.ConstexprVariablePrefix
+    value: k
+  - key: readability-identifier-naming.GlobalConstantCase
+    value: CamelCase
+  - key: readability-identifier-naming.GlobalConstantPrefix
+    value: k
+  - key: readability-identifier-naming.MacroDefinitionCase
+    value: UPPER_CASE
+  - key: readability-identifier-length.MinimumVariableNameLength
+    value: 2
+  - key: readability-identifier-length.MinimumParameterNameLength
+    value: 2
+  - key: readability-identifier-length.IgnoredVariableNames
+    value: '^[ijn]$'
+  - key: readability-magic-numbers.IgnorePowersOf2IntegerValues
+    value: true
+  - key: readability-magic-numbers.IgnoredIntegerValues
+    value: '0;1;2;3;4;5;6;7;8;10;16;24;32;100;255;1000'
+  - key: readability-magic-numbers.IgnoreAllFloatingPointValues
+    value: false
+  - key: readability-function-cognitive-complexity.Threshold
+    value: 25
+  - key: readability-function-size.StatementThreshold
+    value: 120
+  - key: misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic
+    value: true
+  - key: cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor
+    value: true
+  - key: cppcoreguidelines-macro-usage.AllowedRegexp
+    value: '^FOC_'
+  - key: bugprone-unused-return-value.AllowCastToVoid
+    value: true
+  - key: performance-unnecessary-value-param.AllowedTypes
+    value: ''
+  - key: modernize-use-std-print.ReplacementPrintFunction
+    value: ''

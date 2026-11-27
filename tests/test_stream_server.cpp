@@ -1,0 +1,149 @@
+// Loopback integration test: a real TCP client fetches a stream from the server,
+// the way a Cast device would.
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "core/net.h"
+#include "core/pcm_stream.h"
+#include "core/stream_server.h"
+#include "testing.h"
+
+namespace {
+
+using namespace std::chrono_literals;
+using foc::PcmFormat;
+using foc::PcmStream;
+using foc::StreamServer;
+
+constexpr PcmFormat kFormat{.sample_rate = 8000, .channels = 1, .bits_per_sample = 16};
+constexpr DWORD kReceiveTimeoutMs = 5000;
+
+// Sends one request to the server and returns everything it answers until it closes.
+std::string fetch(std::uint16_t port, std::string_view request) {
+  const std::vector<foc::SocketAddress> addresses = foc::resolve_host("127.0.0.1", port);
+  if (addresses.empty()) {
+    return {};
+  }
+  const foc::Socket client(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): setsockopt's untyped option value
+  setsockopt(client.get(), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&kReceiveTimeoutMs),
+             sizeof(kReceiveTimeoutMs));
+  if (connect(client.get(), addresses.front().data(), addresses.front().length()) != 0) {
+    return {};
+  }
+  send(client.get(), request.data(), static_cast<int>(request.size()), 0);
+  std::string response;
+  std::array<char, 4096> chunk{};
+  while (true) {
+    const int received = recv(client.get(), chunk.data(), static_cast<int>(chunk.size()), 0);
+    if (received <= 0) {
+      break;
+    }
+    response.append(chunk.data(), static_cast<std::size_t>(received));
+  }
+  return response;
+}
+
+FOC_TEST(stream_server_serves_a_published_stream) {
+  StreamServer server(0);
+  FOC_CHECK(server.ok());
+  FOC_CHECK(server.port() != 0);
+
+  const auto stream =
+      std::make_shared<PcmStream>(kFormat, PcmStream::Options{.capacity_frames = 1024, .lead_frames = 0});
+  const std::vector<float> samples(100, 0.5F);
+  FOC_CHECK(stream->write(samples) == 100);
+  stream->finish();
+
+  const std::string path = server.publish(stream);
+  FOC_CHECK(path.starts_with("/stream/") && path.ends_with(".wav"));
+  FOC_CHECK(path.size() == std::string_view("/stream/.wav").size() + 32);  // 128-bit token
+
+  const std::string response = fetch(server.port(), "GET " + path + " HTTP/1.1\r\nHost: test\r\n\r\n");
+  FOC_CHECK(response.starts_with("HTTP/1.1 200 OK\r\n"));
+  FOC_CHECK(response.find("Content-Type: audio/wav\r\n") != std::string::npos);
+  FOC_CHECK(response.find("Connection: close\r\n") != std::string::npos);
+  const std::size_t body_start = response.find("\r\n\r\n");
+  FOC_CHECK(body_start != std::string::npos);
+  if (body_start != std::string::npos) {
+    const std::string_view body = std::string_view(response).substr(body_start + 4);
+    FOC_CHECK(body.size() == 44 + 200);  // WAV header + 100 mono 16-bit frames
+    FOC_CHECK(body.starts_with("RIFF"));
+    FOC_CHECK(body.size() == 244 && body[44] == '\x00' && body[45] == '\x40');  // 0.5 -> 0x4000
+  }
+  FOC_CHECK(stream->frames_read() == 100);
+}
+
+FOC_TEST(stream_server_rejects_what_it_does_not_serve) {
+  StreamServer server(0);
+  FOC_CHECK(server.ok());
+  const auto stream =
+      std::make_shared<PcmStream>(kFormat, PcmStream::Options{.capacity_frames = 16, .lead_frames = 0});
+  const std::string path = server.publish(stream);
+
+  FOC_CHECK(fetch(server.port(), "GET /stream/nope.wav HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404 "));
+  FOC_CHECK(fetch(server.port(), "GET / HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404 "));
+  FOC_CHECK(fetch(server.port(), "POST " + path + " HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 405 "));
+  FOC_CHECK(fetch(server.port(), "garbage\r\n\r\n").starts_with("HTTP/1.1 400 "));
+
+  // HEAD answers with headers only and does not consume the stream.
+  const std::string head = fetch(server.port(), "HEAD " + path + " HTTP/1.1\r\n\r\n");
+  FOC_CHECK(head.starts_with("HTTP/1.1 200 OK\r\n") && head.ends_with("\r\n\r\n"));
+
+  // A withdrawn stream is gone.
+  server.withdraw(path);
+  FOC_CHECK(fetch(server.port(), "GET " + path + " HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404 "));
+}
+
+FOC_TEST(stream_server_serves_fixed_resources) {
+  StreamServer server(0);
+  FOC_CHECK(server.ok());
+  const auto resource = std::make_shared<StreamServer::Resource>();
+  resource->content_type = "image/png";
+  const std::string_view payload = "not really a png";
+  for (const char ch : payload) {
+    resource->data.push_back(static_cast<std::byte>(ch));
+  }
+  const std::string path = server.publish_resource(resource, ".png");
+  FOC_CHECK(path.starts_with("/art/") && path.ends_with(".png"));
+
+  const std::string response = fetch(server.port(), "GET " + path + " HTTP/1.1\r\n\r\n");
+  FOC_CHECK(response.starts_with("HTTP/1.1 200 OK\r\n"));
+  FOC_CHECK(response.find("Content-Type: image/png\r\n") != std::string::npos);
+  FOC_CHECK(response.find("Content-Length: 16\r\n") != std::string::npos);
+  FOC_CHECK(response.ends_with("\r\n\r\nnot really a png"));
+
+  const std::string head = fetch(server.port(), "HEAD " + path + " HTTP/1.1\r\n\r\n");
+  FOC_CHECK(head.starts_with("HTTP/1.1 200 OK\r\n") && head.ends_with("\r\n\r\n"));
+
+  server.withdraw(path);
+  FOC_CHECK(fetch(server.port(), "GET " + path + " HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404 "));
+}
+
+FOC_TEST(stream_server_stops_with_a_connection_open) {
+  const auto stream =
+      std::make_shared<PcmStream>(kFormat, PcmStream::Options{.capacity_frames = 16, .lead_frames = 0});
+  const foc::WinsockSession winsock;
+  const foc::Socket client(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
+  const auto started = std::chrono::steady_clock::now();
+  {
+    StreamServer server(0);
+    const std::string path = server.publish(stream);
+    const std::vector<foc::SocketAddress> addresses = foc::resolve_host("127.0.0.1", server.port());
+    FOC_CHECK(!addresses.empty() &&
+              connect(client.get(), addresses.front().data(), addresses.front().length()) == 0);
+    const std::string request = "GET " + path + " HTTP/1.1\r\n\r\n";
+    send(client.get(), request.data(), static_cast<int>(request.size()), 0);
+    std::array<char, 16> first{};
+    FOC_CHECK(recv(client.get(), first.data(), static_cast<int>(first.size()), 0) > 0);
+    // The stream never ends; destroying the server must still return promptly.
+  }
+  FOC_CHECK(std::chrono::steady_clock::now() - started < 3s);
+}
+
+}  // namespace

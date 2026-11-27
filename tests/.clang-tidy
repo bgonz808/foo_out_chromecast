@@ -1,0 +1,11 @@
+# Tests: same policy as the rest of the project, except that literal expected
+# values are the whole point of a test.
+InheritParentConfig: true
+Checks: >
+  -bugprone-throwing-static-initialization,
+  -cert-err58-cpp,
+  -readability-magic-numbers
+
+# The two static-initialisation checks: tests register themselves through
+# namespace-scope objects. If registration throws, the test executable dies before
+# running anything, which is a failed test run - the outcome we would want anyway.

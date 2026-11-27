@@ -1,0 +1,892 @@
+#include "cast_session.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <exception>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "cast_message.h"
+#include "json.h"
+#include "log.h"
+#include "net.h"
+#include "sync.h"
+#include "tls_client.h"
+
+namespace foc {
+namespace {
+
+using namespace std::chrono_literals;
+using Clock = std::chrono::steady_clock;
+
+constexpr std::string_view kNamespaceConnection = "urn:x-cast:com.google.cast.tp.connection";
+constexpr std::string_view kNamespaceHeartbeat = "urn:x-cast:com.google.cast.tp.heartbeat";
+constexpr std::string_view kNamespaceReceiver = "urn:x-cast:com.google.cast.receiver";
+constexpr std::string_view kNamespaceMedia = "urn:x-cast:com.google.cast.media";
+
+constexpr std::string_view kSenderId = "sender-0";
+constexpr std::string_view kPlatformReceiverId = "receiver-0";
+// Google's stock player application; plays any URL the device can decode.
+constexpr std::string_view kDefaultMediaReceiverAppId = "CC1AD845";
+
+constexpr auto kConnectTimeout = 5s;
+constexpr auto kHandshakeTimeout = 10s;
+constexpr auto kLaunchTimeout = 20s;
+constexpr auto kLoadAckTimeout = 20s;
+constexpr auto kPingInterval = 5s;
+constexpr auto kLivenessTimeout = 20s;
+constexpr auto kStatusPollInterval = 1s;
+constexpr auto kCloseFlushBudget = 500ms;
+constexpr DWORD kLoopTickMs = 250;
+constexpr DWORD kCloseTickMs = 25;
+constexpr std::size_t kReceiveChunk = std::size_t{16} * 1024;
+// Volume steps smaller than this are not worth a message.
+constexpr double kVolumeEpsilon = 0.004;
+
+PlayerState parse_player_state(std::string_view text) noexcept {
+  if (text == "PLAYING") {
+    return PlayerState::Playing;
+  }
+  if (text == "PAUSED") {
+    return PlayerState::Paused;
+  }
+  if (text == "BUFFERING" || text == "LOADING") {
+    return PlayerState::Buffering;
+  }
+  if (text == "IDLE") {
+    return PlayerState::Idle;
+  }
+  return PlayerState::Unknown;
+}
+
+IdleReason parse_idle_reason(std::string_view text) noexcept {
+  if (text == "FINISHED") {
+    return IdleReason::Finished;
+  }
+  if (text == "CANCELLED") {
+    return IdleReason::Cancelled;
+  }
+  if (text == "INTERRUPTED") {
+    return IdleReason::Interrupted;
+  }
+  if (text == "ERROR") {
+    return IdleReason::Error;
+  }
+  return IdleReason::None;
+}
+
+}  // namespace
+
+double MediaSnapshot::position_at(std::chrono::steady_clock::time_point now) const noexcept {
+  if (player_state != PlayerState::Playing || now <= position_time) {
+    return position_seconds;
+  }
+  return position_seconds + std::chrono::duration<double>(now - position_time).count();
+}
+
+// State shared between the owner's threads and the worker.
+struct CastSession::Shared {
+  Mutex mutex;
+  // --- desired state, written by the owner
+  std::optional<LoadRequest> pending_load FOC_GUARDED_BY(mutex);
+  bool pending_unload FOC_GUARDED_BY(mutex) = false;
+  bool paused FOC_GUARDED_BY(mutex) = false;
+  std::optional<double> volume FOC_GUARDED_BY(mutex);
+  bool stop FOC_GUARDED_BY(mutex) = false;
+  // --- reported state, written by the worker
+  SessionSnapshot snapshot FOC_GUARDED_BY(mutex);
+
+  // Wakes the worker after a change to the desired state.
+  Event wake{Event::Reset::Auto};
+};
+
+class CastSession::Worker {
+ public:
+  Worker(std::shared_ptr<Shared> shared, CastEndpoint endpoint, const Options& options)
+      : shared_(std::move(shared)), endpoint_(std::move(endpoint)), options_(options) {
+    thread_ = std::thread([this] { run(); });
+  }
+
+  ~Worker() {
+    {
+      const MutexLock lock(shared_->mutex);
+      shared_->stop = true;
+    }
+    shared_->wake.set();
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+  }
+
+  Worker(const Worker&) = delete;
+  Worker& operator=(const Worker&) = delete;
+  Worker(Worker&&) = delete;
+  Worker& operator=(Worker&&) = delete;
+
+ private:
+  // What the owner currently wants, copied out under the lock.
+  struct Desired {
+    std::optional<LoadRequest> load;
+    bool unload = false;
+    bool paused = false;
+    std::optional<double> volume;
+  };
+
+  // ------------------------------------------------------------------ lifecycle
+
+  // Thread entry point. Nothing may escape a thread function, so every failure -
+  // including an allocation failure while reporting one - ends here.
+  void run() {
+    try {
+      if (connect()) {
+        event_loop();
+      }
+      close_gracefully();
+    } catch (const std::exception& error) {
+      report_internal_error(error.what());
+    } catch (...) {
+      report_internal_error("unknown exception");
+    }
+    socket_.reset();
+  }
+
+  void report_internal_error(const char* what) noexcept {
+    try {
+      fail(SessionFailure::Error, std::string("internal error: ") + what);
+    } catch (...) {
+      // Out of memory while building the message. The owner sees a session that
+      // never becomes ready and gives up on its own timeout.
+      socket_.reset();
+    }
+  }
+
+  [[nodiscard]] bool stop_requested() const {
+    const MutexLock lock(shared_->mutex);
+    return shared_->stop;
+  }
+
+  bool fail(SessionFailure failure, std::string message) {
+    if (local_.phase != SessionPhase::Failed) {
+      log(failure == SessionFailure::Interrupted ? LogLevel::Info : LogLevel::Error, "{}: {}", endpoint_.host,
+          message);
+      local_.phase = SessionPhase::Failed;
+      local_.failure = failure;
+      local_.error = std::move(message);
+      publish();
+    }
+    return false;
+  }
+
+  void publish() {
+    const MutexLock lock(shared_->mutex);
+    shared_->snapshot = local_;
+  }
+
+  // ------------------------------------------------------------------ connecting
+
+  // Waits for a non-blocking connect() to finish. Returns the socket error (0 = ok).
+  [[nodiscard]] std::optional<int> await_connect(SOCKET socket) const {
+    const std::array<HANDLE, 2> handles{socket_event_.get(), shared_->wake.get()};
+    const Clock::time_point deadline = Clock::now() + kConnectTimeout;
+    while (Clock::now() < deadline) {
+      const DWORD signalled =
+          WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, kLoopTickMs);
+      if (stop_requested()) {
+        return std::nullopt;
+      }
+      if (signalled != WAIT_OBJECT_0) {
+        continue;
+      }
+      WSANETWORKEVENTS events{};
+      if (WSAEnumNetworkEvents(socket, socket_event_.get(), &events) != 0) {
+        return WSAGetLastError();
+      }
+      if ((static_cast<unsigned long>(events.lNetworkEvents) & static_cast<unsigned long>(FD_CONNECT)) != 0) {
+        return std::span(events.iErrorCode)[FD_CONNECT_BIT];
+      }
+    }
+    return WSAETIMEDOUT;
+  }
+
+  // Tries one address. On failure `error` describes why.
+  [[nodiscard]] Socket try_connect(const SocketAddress& address, std::string& error) const {
+    Socket candidate(socket(address.family(), SOCK_STREAM, IPPROTO_TCP));
+    if (!candidate.valid()) {
+      error = last_socket_error_text();
+      return {};
+    }
+    // Associating the event also switches the socket to non-blocking mode.
+    constexpr long kEvents = FD_CONNECT | FD_READ | FD_WRITE | FD_CLOSE;  // NOLINT(google-runtime-int)
+    if (WSAEventSelect(candidate.get(), socket_event_.get(), kEvents) != 0) {
+      error = last_socket_error_text();
+      return {};
+    }
+    if (::connect(candidate.get(), address.data(), address.length()) != 0) {
+      if (WSAGetLastError() != WSAEWOULDBLOCK) {
+        error = last_socket_error_text();
+        return {};
+      }
+      const std::optional<int> result = await_connect(candidate.get());
+      if (!result) {
+        error = "cancelled";
+        return {};
+      }
+      if (*result != 0) {
+        error = system_error_text(*result);
+        return {};
+      }
+    }
+    return candidate;
+  }
+
+  [[nodiscard]] bool connect() {
+    if (!winsock_.ok() || !socket_event_.valid() || !shared_->wake.valid()) {
+      return fail(SessionFailure::Error, "cannot initialise networking");
+    }
+    const std::vector<SocketAddress> addresses = resolve_host(endpoint_.host, endpoint_.port);
+    if (addresses.empty()) {
+      return fail(SessionFailure::Error, "cannot resolve the device address");
+    }
+    std::string error = "no address";
+    for (const SocketAddress& address : addresses) {
+      if (stop_requested()) {
+        return false;
+      }
+      socket_ = try_connect(address, error);
+      if (socket_.valid()) {
+        break;
+      }
+    }
+    if (!socket_.valid()) {
+      return stop_requested() ? false : fail(SessionFailure::Error, "cannot connect to the device: " + error);
+    }
+
+    const BOOL no_delay = TRUE;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): setsockopt's untyped option value
+    setsockopt(socket_.get(), IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&no_delay),
+               sizeof(no_delay));
+
+    // The address this machine has towards the device is the one the device can
+    // reach our HTTP server on.
+    int length = SocketAddress::capacity();
+    if (getsockname(socket_.get(), local_address_.mutable_data(), &length) == 0) {
+      local_address_.set_length(length);
+    }
+
+    if (!tls_.start(to_wide(endpoint_.host), out_)) {
+      return fail(SessionFailure::Error, tls_.error());
+    }
+    deadline_ = Clock::now() + kHandshakeTimeout;
+    last_receive_ = Clock::now();
+    return flush_output();
+  }
+
+  // ------------------------------------------------------------------ event loop
+
+  void event_loop() {
+    const std::array<HANDLE, 2> handles{socket_event_.get(), shared_->wake.get()};
+    while (!stop_requested()) {
+      if (!service_timers()) {
+        return;
+      }
+      apply_desired();
+      publish();
+      if (!flush_output()) {
+        return;
+      }
+      const DWORD signalled =
+          WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, kLoopTickMs);
+      if (signalled == WAIT_OBJECT_0 && !on_socket_event()) {
+        return;
+      }
+    }
+  }
+
+  [[nodiscard]] bool on_socket_event() {
+    WSANETWORKEVENTS events{};
+    if (WSAEnumNetworkEvents(socket_.get(), socket_event_.get(), &events) != 0) {
+      return fail(SessionFailure::Error, "socket error: " + last_socket_error_text());
+    }
+    const auto mask = static_cast<unsigned long>(events.lNetworkEvents);
+    if ((mask & static_cast<unsigned long>(FD_READ | FD_CLOSE)) != 0 && !drain_socket()) {
+      return false;
+    }
+    if ((mask & static_cast<unsigned long>(FD_CLOSE)) != 0) {
+      return fail(SessionFailure::Error, "the device closed the connection");
+    }
+    return true;
+  }
+
+  [[nodiscard]] bool drain_socket() {
+    std::vector<std::byte> chunk(kReceiveChunk);
+    while (true) {
+      // The sockets API takes char*; std::byte and char may alias.
+      // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
+      const int received =
+          recv(socket_.get(), reinterpret_cast<char*>(chunk.data()), static_cast<int>(chunk.size()), 0);
+      // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+      if (received > 0) {
+        if (!on_ciphertext(std::span<const std::byte>(chunk).first(static_cast<std::size_t>(received)))) {
+          return false;
+        }
+        continue;
+      }
+      if (received == 0) {
+        return fail(SessionFailure::Error, "the device closed the connection");
+      }
+      if (WSAGetLastError() == WSAEWOULDBLOCK) {
+        return true;
+      }
+      return fail(SessionFailure::Error, "receive failed: " + last_socket_error_text());
+    }
+  }
+
+  [[nodiscard]] bool flush_output() {
+    while (out_sent_ < out_.size()) {
+      const std::span<const std::byte> pending = std::span<const std::byte>(out_).subspan(out_sent_);
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the sockets API takes char*
+      const int sent = send(socket_.get(), reinterpret_cast<const char*>(pending.data()),
+                            static_cast<int>(pending.size()), 0);
+      if (sent > 0) {
+        out_sent_ += static_cast<std::size_t>(sent);
+        continue;
+      }
+      if (WSAGetLastError() == WSAEWOULDBLOCK) {
+        return true;  // FD_WRITE will wake the loop
+      }
+      return fail(SessionFailure::Error, "send failed: " + last_socket_error_text());
+    }
+    out_.clear();
+    out_sent_ = 0;
+    return true;
+  }
+
+  [[nodiscard]] bool on_ciphertext(std::span<const std::byte> data) {
+    const bool was_established = tls_.state() == TlsClient::State::Established;
+    std::vector<std::byte> plain;
+    if (!tls_.receive(data, out_, plain)) {
+      return fail(SessionFailure::Error, tls_.error());
+    }
+    if (tls_.state() == TlsClient::State::Closed) {
+      return fail(SessionFailure::Error, "the device closed the TLS session");
+    }
+    last_receive_ = Clock::now();
+    if (!was_established && tls_.state() == TlsClient::State::Established) {
+      on_tls_established();
+    }
+
+    assembler_.append(plain);
+    ByteBuffer body;
+    while (true) {
+      const CastFrameAssembler::Result result = assembler_.next(body);
+      if (result == CastFrameAssembler::Result::NeedMore) {
+        return true;
+      }
+      if (result == CastFrameAssembler::Result::Invalid) {
+        return fail(SessionFailure::Error, "protocol error: oversized message");
+      }
+      const std::optional<CastMessage> message = decode_cast_message(body);
+      if (!message) {
+        return fail(SessionFailure::Error, "protocol error: malformed message");
+      }
+      if (!handle_message(*message)) {
+        return false;
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ sending
+
+  void send_json(std::string_view name_space, std::string_view destination, const json::Value& payload) {
+    if (tls_.state() != TlsClient::State::Established) {
+      return;
+    }
+    CastMessage message;
+    message.source_id = kSenderId;
+    message.destination_id = destination;
+    message.name_space = name_space;
+    message.payload_utf8 = json::serialize(payload);
+    if (name_space != kNamespaceHeartbeat) {
+      log(LogLevel::Debug, "{} -> {} {}", endpoint_.host, destination, message.payload_utf8);
+    }
+    ByteBuffer frame;
+    if (!encode_cast_frame(message, frame)) {
+      log(LogLevel::Warning, "{}: dropped an oversized outgoing message", endpoint_.host);
+      return;
+    }
+    if (!tls_.send(frame, out_)) {
+      fail(SessionFailure::Error, tls_.error());
+    }
+  }
+
+  [[nodiscard]] std::int64_t next_request_id() noexcept { return ++request_id_; }
+
+  void send_simple(std::string_view name_space, std::string_view destination, std::string_view type) {
+    send_json(name_space, destination, json::ObjectBuilder().add("type", type).build());
+  }
+
+  void on_tls_established() {
+    log(LogLevel::Debug, "{}: TLS established", endpoint_.host);
+    local_.phase = SessionPhase::Launching;
+    deadline_ = Clock::now() + kLaunchTimeout;
+    send_simple(kNamespaceConnection, kPlatformReceiverId, "CONNECT");
+    send_json(kNamespaceReceiver, kPlatformReceiverId,
+              json::ObjectBuilder()
+                  .add("type", "LAUNCH")
+                  .add("appId", kDefaultMediaReceiverAppId)
+                  .add("requestId", next_request_id())
+                  .build());
+    last_ping_ = Clock::now();
+  }
+
+  // ------------------------------------------------------------------ timers
+
+  [[nodiscard]] bool service_timers() {
+    const Clock::time_point now = Clock::now();
+    if (tls_.state() != TlsClient::State::Established) {
+      return now < deadline_ ? true : fail(SessionFailure::Error, "timed out during the TLS handshake");
+    }
+    if (local_.phase == SessionPhase::Launching && now >= deadline_) {
+      return fail(SessionFailure::Error, "the receiver application did not start");
+    }
+    if (now - last_receive_ > kLivenessTimeout) {
+      return fail(SessionFailure::Error, "the device stopped responding");
+    }
+    if (now - last_ping_ >= kPingInterval) {
+      last_ping_ = now;
+      send_simple(kNamespaceHeartbeat, kPlatformReceiverId, "PING");
+    }
+    if (media_session_id_ && now - last_status_poll_ >= kStatusPollInterval) {
+      last_status_poll_ = now;
+      send_json(kNamespaceMedia, transport_id_,
+                json::ObjectBuilder()
+                    .add("type", "GET_STATUS")
+                    .add("mediaSessionId", *media_session_id_)
+                    .add("requestId", next_request_id())
+                    .build());
+    }
+    if (awaiting_ack_ && now - load_sent_ > kLoadAckTimeout) {
+      log(LogLevel::Error, "{}: the device did not acknowledge the stream", endpoint_.host);
+      awaiting_ack_ = false;
+      local_.media.load_failed = true;
+    }
+    return local_.phase != SessionPhase::Failed;
+  }
+
+  // ------------------------------------------------------------------ desired state
+
+  [[nodiscard]] Desired take_desired() {
+    const MutexLock lock(shared_->mutex);
+    Desired desired{.load = std::exchange(shared_->pending_load, std::nullopt),
+                    .unload = std::exchange(shared_->pending_unload, false),
+                    .paused = shared_->paused,
+                    .volume = shared_->volume};
+    return desired;
+  }
+
+  void put_back(LoadRequest request) {
+    const MutexLock lock(shared_->mutex);
+    // A newer request may have arrived meanwhile; it wins.
+    if (!shared_->pending_load && !shared_->pending_unload) {
+      shared_->pending_load = std::move(request);
+    }
+  }
+
+  void apply_desired() {
+    if (tls_.state() != TlsClient::State::Established || local_.phase == SessionPhase::Failed) {
+      return;
+    }
+    Desired desired = take_desired();
+
+    if (desired.volume &&
+        (!applied_volume_ || std::fabs(*applied_volume_ - *desired.volume) >= kVolumeEpsilon)) {
+      applied_volume_ = desired.volume;
+      send_json(kNamespaceReceiver, kPlatformReceiverId,
+                json::ObjectBuilder()
+                    .add("type", "SET_VOLUME")
+                    .add("volume", json::ObjectBuilder().add("level", *desired.volume).build())
+                    .add("requestId", next_request_id())
+                    .build());
+    }
+
+    if (local_.phase != SessionPhase::Ready) {
+      // Media commands need the receiver application; keep the request for later.
+      if (desired.load) {
+        put_back(std::move(*desired.load));
+      }
+      return;
+    }
+    if (desired.load) {
+      send_load(*desired.load, desired.paused);
+    } else if (desired.unload) {
+      stop_media();
+    }
+    apply_pause(desired.paused);
+  }
+
+  void send_load(const LoadRequest& request, bool paused) {
+    const std::string base = "http://" + local_address_.url_host() + ":" + std::to_string(request.http_port);
+    const std::string url = base + request.path;
+    const std::int64_t request_id = next_request_id();
+
+    // MusicTrackMediaMetadata: what a device with a screen shows while playing.
+    constexpr int kMetadataTypeMusicTrack = 3;
+    json::ObjectBuilder metadata;
+    metadata.add("metadataType", kMetadataTypeMusicTrack);
+    if (!request.title.empty()) {
+      metadata.add("title", request.title);
+    }
+    if (!request.artist.empty()) {
+      metadata.add("artist", request.artist);
+    }
+    if (!request.album.empty()) {
+      metadata.add("albumName", request.album);
+    }
+    if (!request.image_path.empty()) {
+      json::Array images;
+      images.push_back(json::ObjectBuilder().add("url", base + request.image_path).build());
+      metadata.add("images", json::Value(std::move(images)));
+    }
+
+    send_json(kNamespaceMedia, transport_id_,
+              json::ObjectBuilder()
+                  .add("type", "LOAD")
+                  .add("requestId", request_id)
+                  .add("sessionId", app_session_id_)
+                  .add("media", json::ObjectBuilder()
+                                    .add("contentId", url)
+                                    .add("contentType", request.content_type)
+                                    .add("streamType", "BUFFERED")
+                                    .add("metadata", metadata.build())
+                                    .build())
+                  .add("autoplay", !paused)
+                  .add("currentTime", 0)
+                  .build());
+    log(LogLevel::Info, "{}: loading {}", endpoint_.host, url);
+
+    // From here on, status for any earlier media session is stale.
+    load_request_id_ = request_id;
+    load_floor_ = highest_media_session_id_;
+    media_session_id_.reset();
+    awaiting_ack_ = true;
+    abandon_on_ack_ = false;
+    load_sent_ = Clock::now();
+    applied_paused_ = paused;
+    local_.media = MediaSnapshot{};
+    local_.media.load_id = request.load_id;
+    local_.media.position_time = load_sent_;
+  }
+
+  void send_media_command(std::string_view type) {
+    if (!media_session_id_) {
+      return;
+    }
+    send_json(kNamespaceMedia, transport_id_,
+              json::ObjectBuilder()
+                  .add("type", type)
+                  .add("mediaSessionId", *media_session_id_)
+                  .add("requestId", next_request_id())
+                  .build());
+  }
+
+  void stop_media() {
+    if (awaiting_ack_) {
+      // The device has not told us the media session id yet; stop it as soon as it does.
+      abandon_on_ack_ = true;
+    } else {
+      send_media_command("STOP");
+      media_session_id_.reset();
+    }
+    local_.media = MediaSnapshot{};
+  }
+
+  void apply_pause(bool paused) {
+    if (!media_session_id_ || applied_paused_ == paused) {
+      return;
+    }
+    applied_paused_ = paused;
+    send_media_command(paused ? "PAUSE" : "PLAY");
+  }
+
+  // ------------------------------------------------------------------ receiving
+
+  [[nodiscard]] bool handle_message(const CastMessage& message) {
+    if (message.binary) {
+      return true;
+    }
+    const std::optional<json::Value> payload = json::parse(message.payload_utf8);
+    if (!payload) {
+      return true;  // not JSON; nothing we understand, harmless
+    }
+    const std::string_view type = payload->string_at("type").value_or("");
+    if (type.empty()) {
+      return true;
+    }
+    if (message.name_space == kNamespaceHeartbeat) {
+      if (type == "PING") {
+        send_simple(kNamespaceHeartbeat, message.source_id, "PONG");
+      }
+      return true;
+    }
+    log(LogLevel::Debug, "{} <- {} {}", endpoint_.host, message.source_id, message.payload_utf8);
+
+    if (message.name_space == kNamespaceConnection) {
+      return type != "CLOSE" || on_close(message.source_id);
+    }
+    if (message.name_space == kNamespaceReceiver) {
+      return on_receiver_message(type, *payload);
+    }
+    if (message.name_space == kNamespaceMedia && message.source_id == transport_id_) {
+      on_media_message(type, *payload);
+    }
+    return true;
+  }
+
+  [[nodiscard]] bool on_close(std::string_view source) {
+    if (source == kPlatformReceiverId) {
+      return fail(SessionFailure::Error, "the device closed the session");
+    }
+    if (!transport_id_.empty() && source == transport_id_) {
+      return fail(SessionFailure::Interrupted, "the receiver application was closed");
+    }
+    return true;
+  }
+
+  [[nodiscard]] bool on_receiver_message(std::string_view type, const json::Value& payload) {
+    if (type == "LAUNCH_ERROR") {
+      return fail(SessionFailure::Error, "the device could not start the receiver application (" +
+                                             std::string(payload.string_at("reason").value_or("unknown")) +
+                                             ")");
+    }
+    if (type != "RECEIVER_STATUS") {
+      return true;
+    }
+    const json::Value* status = payload.find("status");
+    if (status == nullptr) {
+      return true;
+    }
+    if (const json::Value* volume = status->find("volume"); volume != nullptr) {
+      local_.volume_level = volume->number_at("level");
+    }
+
+    const json::Value* ours = nullptr;
+    if (const json::Value* applications = status->find("applications"); applications != nullptr) {
+      if (const json::Array* list = applications->as_array(); list != nullptr) {
+        const auto found = std::ranges::find_if(*list, [](const json::Value& application) {
+          return application.string_at("appId") == kDefaultMediaReceiverAppId;
+        });
+        ours = found != list->end() ? &*found : nullptr;
+      }
+    }
+    return on_receiver_application(ours);
+  }
+
+  // `application` is our receiver application's status entry, or nullptr if the
+  // device is not running it.
+  [[nodiscard]] bool on_receiver_application(const json::Value* application) {
+    if (application == nullptr) {
+      if (local_.phase == SessionPhase::Ready) {
+        return fail(SessionFailure::Interrupted, "another application took over the device");
+      }
+      return true;  // still launching
+    }
+    const std::string_view transport = application->string_at("transportId").value_or("");
+    if (transport.empty()) {
+      return true;
+    }
+    if (local_.phase == SessionPhase::Ready) {
+      return transport == transport_id_
+                 ? true
+                 : fail(SessionFailure::Interrupted, "the receiver application was restarted");
+    }
+    transport_id_ = transport;
+    app_session_id_ = application->string_at("sessionId").value_or("");
+    send_simple(kNamespaceConnection, transport_id_, "CONNECT");
+    local_.phase = SessionPhase::Ready;
+    log(LogLevel::Info, "{}: receiver application ready", endpoint_.host);
+    return true;
+  }
+
+  void on_media_message(std::string_view type, const json::Value& payload) {
+    if (type == "MEDIA_STATUS") {
+      on_media_status(payload);
+      return;
+    }
+    const bool about_current_load = awaiting_ack_ && payload.integer_at("requestId") == load_request_id_;
+    if (type == "LOAD_FAILED" && about_current_load) {
+      log(LogLevel::Error, "{}: the device could not load the stream", endpoint_.host);
+      awaiting_ack_ = false;
+      local_.media.load_failed = true;
+    }
+    // LOAD_CANCELLED means a newer LOAD superseded this one: expected, nothing to do.
+  }
+
+  void on_media_status(const json::Value& payload) {
+    const json::Value* status = payload.find("status");
+    const json::Array* entries = status != nullptr ? status->as_array() : nullptr;
+    if (entries == nullptr) {
+      return;
+    }
+    const bool reply_to_load = awaiting_ack_ && payload.integer_at("requestId") == load_request_id_;
+    for (const json::Value& entry : *entries) {
+      const std::optional<std::int64_t> id = entry.integer_at("mediaSessionId");
+      if (!id) {
+        continue;
+      }
+      highest_media_session_id_ = std::max(highest_media_session_id_, *id);
+      if (awaiting_ack_) {
+        // Normally the reply to our LOAD; failing that, any session newer than
+        // everything that existed when the LOAD was sent must be ours.
+        if (!reply_to_load && *id <= load_floor_) {
+          continue;
+        }
+        awaiting_ack_ = false;
+        media_session_id_ = id;
+        if (abandon_on_ack_) {
+          abandon_on_ack_ = false;
+          send_media_command("STOP");
+          media_session_id_.reset();
+          continue;
+        }
+        local_.media.acknowledged = true;
+      } else if (media_session_id_ != id) {
+        continue;  // some other (older) media session
+      }
+      update_media(entry);
+    }
+  }
+
+  void update_media(const json::Value& entry) {
+    MediaSnapshot& media = local_.media;
+    media.player_state = parse_player_state(entry.string_at("playerState").value_or(""));
+    media.idle_reason = parse_idle_reason(entry.string_at("idleReason").value_or(""));
+    if (const std::optional<double> position = entry.number_at("currentTime"); position) {
+      media.position_seconds = *position;
+    }
+    media.position_time = Clock::now();
+    if (media.player_state == PlayerState::Idle && media.idle_reason != IdleReason::None) {
+      // Terminal: the device has discarded this media session.
+      media_session_id_.reset();
+    }
+  }
+
+  // ------------------------------------------------------------------ closing
+
+  void close_gracefully() {
+    if (!socket_.valid() || local_.phase == SessionPhase::Failed ||
+        tls_.state() != TlsClient::State::Established) {
+      return;
+    }
+    if (local_.phase == SessionPhase::Ready) {
+      send_media_command("STOP");
+      if (options_.stop_app_on_close && !app_session_id_.empty()) {
+        send_json(kNamespaceReceiver, kPlatformReceiverId,
+                  json::ObjectBuilder()
+                      .add("type", "STOP")
+                      .add("sessionId", app_session_id_)
+                      .add("requestId", next_request_id())
+                      .build());
+      }
+      send_simple(kNamespaceConnection, transport_id_, "CLOSE");
+    }
+    send_simple(kNamespaceConnection, kPlatformReceiverId, "CLOSE");
+
+    // Give the goodbye a moment to leave; never hang shutdown on a dead peer.
+    const Clock::time_point deadline = Clock::now() + kCloseFlushBudget;
+    while (flush_output() && !out_.empty() && Clock::now() < deadline) {
+      WaitForSingleObject(socket_event_.get(), kCloseTickMs);
+    }
+    shutdown(socket_.get(), SD_SEND);
+  }
+
+  // ------------------------------------------------------------------ data
+
+  std::shared_ptr<Shared> shared_;
+  const CastEndpoint endpoint_;
+  const Options options_;
+
+  // Everything below is confined to the worker thread.
+  WinsockSession winsock_;
+  Event socket_event_{Event::Reset::Auto};
+  Socket socket_;
+  SocketAddress local_address_;
+  TlsClient tls_;
+  CastFrameAssembler assembler_;
+  ByteBuffer out_;  // ciphertext waiting for the socket
+  std::size_t out_sent_ = 0;
+
+  SessionSnapshot local_;
+  std::int64_t request_id_ = 0;
+  std::string transport_id_;
+  std::string app_session_id_;
+
+  std::optional<std::int64_t> media_session_id_;
+  std::optional<std::int64_t> load_request_id_;
+  std::int64_t highest_media_session_id_ = 0;
+  std::int64_t load_floor_ = 0;
+  bool awaiting_ack_ = false;
+  bool abandon_on_ack_ = false;
+  std::optional<bool> applied_paused_;
+  std::optional<double> applied_volume_;
+
+  Clock::time_point deadline_;  // handshake, then launch
+  Clock::time_point last_receive_;
+  Clock::time_point last_ping_;
+  Clock::time_point last_status_poll_;
+  Clock::time_point load_sent_;
+
+  // Declared last: the thread must start after, and stop before, everything above.
+  std::thread thread_;
+};
+
+CastSession::CastSession(CastEndpoint endpoint) : CastSession(std::move(endpoint), Options{}) {}
+
+CastSession::CastSession(CastEndpoint endpoint, const Options& options)
+    : shared_(std::make_shared<Shared>()),
+      worker_(std::make_unique<Worker>(shared_, std::move(endpoint), options)) {}
+
+CastSession::~CastSession() = default;
+
+void CastSession::load(LoadRequest request) {
+  {
+    const MutexLock lock(shared_->mutex);
+    shared_->pending_load = std::move(request);
+    shared_->pending_unload = false;
+  }
+  shared_->wake.set();
+}
+
+void CastSession::unload() {
+  {
+    const MutexLock lock(shared_->mutex);
+    shared_->pending_load.reset();
+    shared_->pending_unload = true;
+  }
+  shared_->wake.set();
+}
+
+void CastSession::set_paused(bool paused) {
+  {
+    const MutexLock lock(shared_->mutex);
+    shared_->paused = paused;
+  }
+  shared_->wake.set();
+}
+
+void CastSession::set_volume(double level) {
+  {
+    const MutexLock lock(shared_->mutex);
+    shared_->volume = std::clamp(level, 0.0, 1.0);
+  }
+  shared_->wake.set();
+}
+
+SessionSnapshot CastSession::snapshot() const {
+  const MutexLock lock(shared_->mutex);
+  return shared_->snapshot;
+}
+
+}  // namespace foc
