@@ -69,6 +69,7 @@ FOC_TEST(stream_server_serves_a_published_stream) {
   FOC_CHECK(response.starts_with("HTTP/1.1 200 OK\r\n"));
   FOC_CHECK(response.find("Content-Type: audio/wav\r\n") != std::string::npos);
   FOC_CHECK(response.find("Connection: close\r\n") != std::string::npos);
+  FOC_CHECK(response.find("Cache-Control: no-cache, no-store\r\n") != std::string::npos);  // live audio
   const std::size_t body_start = response.find("\r\n\r\n");
   FOC_CHECK(body_start != std::string::npos);
   if (body_start != std::string::npos) {
@@ -117,6 +118,7 @@ FOC_TEST(stream_server_serves_fixed_resources) {
   FOC_CHECK(response.starts_with("HTTP/1.1 200 OK\r\n"));
   FOC_CHECK(response.find("Content-Type: image/png\r\n") != std::string::npos);
   FOC_CHECK(response.find("Content-Length: 16\r\n") != std::string::npos);
+  FOC_CHECK(response.find("Cache-Control: public, max-age=31536000, immutable\r\n") != std::string::npos);
   FOC_CHECK(response.ends_with("\r\n\r\nnot really a png"));
 
   const std::string head = fetch(server.port(), "HEAD " + path + " HTTP/1.1\r\n\r\n");

@@ -2,6 +2,11 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.10
+
+- Changed: cover art is served as cacheable, so the device does not download the
+  same picture again on every seek (which showed as a brief artwork spinner).
+
 ## 0.0.9
 
 - Fixed: "Update screen on track change" and "Volume slider sets device volume"
