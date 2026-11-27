@@ -2,6 +2,13 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.9
+
+- Fixed: "Update screen on track change" and "Volume slider sets device volume"
+  only took effect once foobar2000 recreated the output (in practice, after the
+  receiver app was closed). They are now read whenever a fresh stream starts: at
+  play, after a seek, after a manual track change.
+
 ## 0.0.8
 
 - Fixed: missing artwork when the cover lookup was slow. The device used to be told

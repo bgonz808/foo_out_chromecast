@@ -101,9 +101,7 @@ class OutputChromecast : public output_impl {
  public:
   OutputChromecast(const GUID& device, double buffer_length, bool /*dither*/, t_uint32 bit_depth)
       : buffer_seconds_(std::clamp(buffer_length, kMinBufferSeconds, kMaxBufferSeconds)),
-        bits_per_sample_(bit_depth > kDefaultBitDepth ? kMaxBitDepth : kDefaultBitDepth),
-        device_volume_(settings::control_device_volume()),
-        per_track_(settings::stream_per_track()) {
+        bits_per_sample_(bit_depth > kDefaultBitDepth ? kMaxBitDepth : kDefaultBitDepth) {
     DeviceDirectory& directory = DeviceDirectory::instance();
     directory.refresh_manual_devices();
     const std::optional<DeviceInfo> info =
@@ -117,13 +115,8 @@ class OutputChromecast : public output_impl {
         std::make_unique<CastSession>(CastEndpoint{.host = info->host, .port = info->port},
                                       CastSession::Options{.stop_app_on_close = settings::stop_app_on_close(),
                                                            .app_id = settings::receiver_app_id()});
-    // Read here rather than only at startup, so the checkbox works without a restart.
-    set_log_level(settings::debug_logging() ? LogLevel::Debug : LogLevel::Info);
+    refresh_settings();
     log(LogLevel::Info, "connecting to \"{}\" at {}:{}", device_name_, info->host, info->port);
-    log(LogLevel::Info, "settings: {}, lead {} ms, send interval {} ms, {} volume, protocol log {}",
-        per_track_ ? "one stream per track" : "continuous gapless stream", settings::lead_ms(),
-        settings::send_interval_ms(), device_volume_ ? "device" : "digital",
-        settings::debug_logging() ? "on" : "off");
   }
 
   ~OutputChromecast() { drop_streams(); }
@@ -144,17 +137,8 @@ class OutputChromecast : public output_impl {
   }
 
   void volume_set(double decibels) override {
-    if (device_volume_) {
-      const double level =
-          decibels <= kMuteDecibels ? 0.0 : std::pow(kDecibelBase, decibels / kDeviceVolumeDecibelsPerDecade);
-      session_->set_volume(level);
-    } else {
-      // Applied while the samples are converted in write(), in the same pass; the
-      // device's own volume is left alone. 0 dB is exactly 1.0, i.e. no change.
-      gain_ = decibels <= kMuteDecibels
-                  ? 0.0
-                  : std::pow(kDecibelBase, std::min(decibels, 0.0) / kDecibelsPerDecade);
-    }
+    volume_decibels_ = decibels;
+    apply_volume();
   }
 
   unsigned get_forced_sample_rate() override { return settings::forced_sample_rate(); }
@@ -241,6 +225,7 @@ class OutputChromecast : public output_impl {
   void write(const audio_chunk& chunk) override {
     if (segments_.empty()) {
       trace::first_audio();
+      refresh_settings();
       start_segment(RequestKind::Load);
     } else if (std::exchange(boundary_pending_, false)) {
       // A new track begins with these samples: close the previous track's stream and
@@ -307,6 +292,45 @@ class OutputChromecast : public output_impl {
     Load,    // replace whatever the device is playing
     Enqueue  // play after the stream before it
   };
+
+  // Re-reads the settings that shape a stream. foobar2000 keeps one output object
+  // alive across stop and play, so reading them only in the constructor would make a
+  // change wait until the object happens to be recreated. Called whenever a fresh
+  // stream starts: at play, after a seek, after a manual track change.
+  void refresh_settings() {
+    const bool per_track = settings::stream_per_track();
+    const bool device_volume = settings::control_device_volume();
+    const bool debug = settings::debug_logging();
+    set_log_level(debug ? LogLevel::Debug : LogLevel::Info);
+    if (settings_logged_ && per_track == per_track_ && device_volume == device_volume_) {
+      return;
+    }
+    per_track_ = per_track;
+    device_volume_ = device_volume;
+    settings_logged_ = true;
+    apply_volume();
+    log(LogLevel::Info, "settings: {}, lead {} ms, send interval {} ms, {} volume, protocol log {}",
+        per_track_ ? "one stream per track" : "continuous gapless stream", settings::lead_ms(),
+        settings::send_interval_ms(), device_volume_ ? "device" : "digital", debug ? "on" : "off");
+  }
+
+  // Applies foobar2000's volume in whichever way is configured.
+  void apply_volume() {
+    if (device_volume_) {
+      gain_ = 1.0;
+      if (session_) {
+        session_->set_volume(volume_decibels_ <= kMuteDecibels
+                                 ? 0.0
+                                 : std::pow(kDecibelBase, volume_decibels_ / kDeviceVolumeDecibelsPerDecade));
+      }
+    } else {
+      // Applied while the samples are converted in write(), in the same pass; the
+      // device's own volume is left alone. 0 dB is exactly 1.0, i.e. no change.
+      gain_ = volume_decibels_ <= kMuteDecibels
+                  ? 0.0
+                  : std::pow(kDecibelBase, std::min(volume_decibels_, 0.0) / kDecibelsPerDecade);
+    }
+  }
 
   [[nodiscard]] std::size_t capacity_frames() const {
     return static_cast<std::size_t>(buffer_seconds_ * format_.sample_rate);
@@ -446,10 +470,14 @@ class OutputChromecast : public output_impl {
 
   const double buffer_seconds_;
   const unsigned bits_per_sample_;
-  const bool device_volume_;
+  // Re-read by refresh_settings() whenever a fresh stream starts.
+  bool device_volume_ = false;
   // true: a new stream per track, so the device's screen follows the track.
   // false: one continuous stream, gapless, with the screen fixed at its first track.
-  const bool per_track_;
+  bool per_track_ = false;
+  bool settings_logged_ = false;
+  // foobar2000's volume as last set, in dB.
+  double volume_decibels_ = 0.0;
   std::string device_name_;
 
   std::shared_ptr<StreamServer> server_;
