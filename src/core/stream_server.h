@@ -11,6 +11,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -50,6 +51,13 @@ class StreamServer {
   // or an empty string if no token could be generated.
   [[nodiscard]] std::string publish_resource(std::shared_ptr<const Resource> resource,
                                              std::string_view extension) FOC_EXCLUDES(mutex_);
+  // Reserves a path ("/art/<token>") whose content is supplied later. A request for
+  // it is held open until resolve_resource() is called (bounded wait), so a device
+  // can be given the URL before the content exists.
+  [[nodiscard]] std::string reserve_resource() FOC_EXCLUDES(mutex_);
+  // Supplies the content of a reserved path; nullptr means "there is none" (404).
+  void resolve_resource(const std::string& path, std::shared_ptr<const Resource> resource)
+      FOC_EXCLUDES(mutex_);
   // Withdraws a stream or resource. Connections already serving it finish normally.
   void withdraw(const std::string& path) FOC_EXCLUDES(mutex_);
 
@@ -64,7 +72,10 @@ class StreamServer {
   void reap_finished(bool all) FOC_EXCLUDES(mutex_);
   void serve_stream(SOCKET client, PcmStream& stream);
   [[nodiscard]] std::shared_ptr<PcmStream> find(const std::string& path) FOC_EXCLUDES(mutex_);
-  [[nodiscard]] std::shared_ptr<const Resource> find_resource(const std::string& path) FOC_EXCLUDES(mutex_);
+  // nullopt: not a resource path. Otherwise the content, or nullptr if the path is
+  // (or was) a resource but has nothing to serve. Waits while the path is reserved.
+  [[nodiscard]] std::optional<std::shared_ptr<const Resource>> await_resource(const std::string& path)
+      FOC_EXCLUDES(mutex_);
 
   WinsockSession winsock_;
   Socket listener_;
@@ -77,7 +88,12 @@ class StreamServer {
 
   Mutex mutex_;
   std::map<std::string, std::shared_ptr<PcmStream>, std::less<>> streams_ FOC_GUARDED_BY(mutex_);
-  std::map<std::string, std::shared_ptr<const Resource>, std::less<>> resources_ FOC_GUARDED_BY(mutex_);
+  struct ResourceSlot {
+    std::shared_ptr<const Resource> resource;
+    bool pending = false;  // reserved, content not supplied yet
+  };
+  std::map<std::string, ResourceSlot, std::less<>> resources_ FOC_GUARDED_BY(mutex_);
+  CondVar resource_changed_;
   std::vector<Connection> connections_ FOC_GUARDED_BY(mutex_);
 
   std::thread accept_thread_;

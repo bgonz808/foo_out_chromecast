@@ -632,6 +632,21 @@ class CastSession::Worker {
     if (!request.album.empty()) {
       metadata.add("albumName", request.album);
     }
+    if (!request.album_artist.empty()) {
+      metadata.add("albumArtist", request.album_artist);
+    }
+    if (!request.composer.empty()) {
+      metadata.add("composer", request.composer);
+    }
+    if (!request.release_date.empty()) {
+      metadata.add("releaseDate", request.release_date);
+    }
+    if (request.track_number > 0) {
+      metadata.add("trackNumber", request.track_number);
+    }
+    if (request.disc_number > 0) {
+      metadata.add("discNumber", request.disc_number);
+    }
     if (!request.image_path.empty()) {
       json::Array images;
       images.push_back(json::ObjectBuilder().add("url", base + request.image_path).build());

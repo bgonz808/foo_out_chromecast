@@ -92,6 +92,13 @@ struct LoadRequest {
   // Length of the stream if known in advance (0 = unknown). Lets the device show a
   // progress bar from the start.
   double duration_seconds = 0.0;
+  // Further music-track fields; empty / 0 are omitted. Which of them a receiver
+  // actually displays is up to the receiver.
+  std::string album_artist;
+  std::string composer;
+  std::string release_date;  // ISO 8601
+  int track_number = 0;
+  int disc_number = 0;
 };
 
 // What a device with a screen shows for a stream.

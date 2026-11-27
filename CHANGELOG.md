@@ -2,6 +2,16 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.8
+
+- Fixed: missing artwork when the cover lookup was slow. The device used to be told
+  about the stream only after waiting up to 400 ms for the cover, and got no image
+  if the lookup took longer. The image URL is now sent at once and the server holds
+  the device's image request until the cover is ready, so audio never waits for
+  artwork and late artwork still arrives.
+- Added: `cast_probe art` (does a slow image delay audio?) and `cast_probe fields`
+  (which metadata fields does the receiver display?).
+
 ## 0.0.7
 
 - Fixed: "could not play the stream" while seeking quickly. A status report about

@@ -1,9 +1,11 @@
 // Front-cover lookup for one track, done off the playback thread.
 //
-// Extracting embedded or folder artwork means file I/O, which must never happen on
-// the thread that feeds audio. A CoverArtRequest starts the lookup on a worker,
-// publishes the image on the stream server when it is found, and withdraws it again
-// when the request is destroyed.
+// Extracting embedded or folder artwork means file (sometimes network) I/O, which
+// must never happen on the thread that feeds audio and must never delay the audio
+// either. So the image's URL exists immediately: it is reserved on the stream
+// server when the request is created, and can go to the device with the stream. The
+// lookup then runs on a worker and supplies the content when it has it. If the
+// device asks for the picture before that, the server simply answers a little later.
 #pragma once
 
 #include <SDK/foobar2000.h>
@@ -18,17 +20,16 @@ namespace foc {
 class CoverArtRequest {
  public:
   CoverArtRequest(const metadb_handle_ptr& track, std::shared_ptr<StreamServer> server);
-  // Cancels a lookup still in progress and withdraws the published image.
+  // Cancels a lookup still in progress and withdraws the image.
   ~CoverArtRequest();
   CoverArtRequest(const CoverArtRequest&) = delete;
   CoverArtRequest& operator=(const CoverArtRequest&) = delete;
   CoverArtRequest(CoverArtRequest&&) = delete;
   CoverArtRequest& operator=(CoverArtRequest&&) = delete;
 
-  // True once the lookup has finished, whether or not it found anything.
-  [[nodiscard]] bool done() const;
-  // URL path of the image on the stream server; empty if there is none (yet).
-  [[nodiscard]] std::string path() const;
+  // URL path of the image on the stream server. Valid at once; empty only if the
+  // server could not reserve one.
+  [[nodiscard]] const std::string& path() const noexcept;
 
  private:
   struct State;

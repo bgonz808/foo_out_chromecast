@@ -22,6 +22,10 @@ constexpr std::size_t kSendChunkBytes = std::size_t{16} * 1024;
 constexpr int kPollTickMs = 200;
 constexpr auto kRequestTimeout = 5s;
 constexpr auto kReadTick = 200ms;
+// Longest a request for a reserved resource is held open waiting for its content.
+// Cover art from a network-backed source can take seconds; the device shows its
+// placeholder meanwhile.
+constexpr auto kResourceWait = 20s;
 constexpr int kListenBacklog = 8;
 constexpr std::size_t kTokenBytes = 16;
 
@@ -189,20 +193,59 @@ std::string StreamServer::publish_resource(std::shared_ptr<const Resource> resou
   }
   std::string path = "/art/" + *token + std::string(extension);
   const MutexLock lock(mutex_);
-  resources_.insert_or_assign(path, std::move(resource));
+  resources_.insert_or_assign(path, ResourceSlot{.resource = std::move(resource), .pending = false});
   return path;
+}
+
+std::string StreamServer::reserve_resource() {
+  const std::optional<std::string> token = random_hex(kTokenBytes);
+  if (!token) {
+    return {};
+  }
+  std::string path = "/art/" + *token;
+  const MutexLock lock(mutex_);
+  resources_.insert_or_assign(path, ResourceSlot{.resource = nullptr, .pending = true});
+  return path;
+}
+
+void StreamServer::resolve_resource(const std::string& path, std::shared_ptr<const Resource> resource) {
+  const MutexLock lock(mutex_);
+  const auto found = resources_.find(path);
+  if (found == resources_.end()) {
+    return;  // withdrawn in the meantime
+  }
+  found->second = ResourceSlot{.resource = std::move(resource), .pending = false};
+  resource_changed_.notify_all();
 }
 
 void StreamServer::withdraw(const std::string& path) {
   const MutexLock lock(mutex_);
   streams_.erase(path);
-  resources_.erase(path);
+  if (resources_.erase(path) > 0) {
+    resource_changed_.notify_all();  // release a request waiting on it
+  }
 }
 
-std::shared_ptr<const StreamServer::Resource> StreamServer::find_resource(const std::string& path) {
-  const MutexLock lock(mutex_);
-  const auto found = resources_.find(path);
-  return found != resources_.end() ? found->second : nullptr;
+std::optional<std::shared_ptr<const StreamServer::Resource>> StreamServer::await_resource(
+    const std::string& path) {
+  const auto deadline = std::chrono::steady_clock::now() + kResourceWait;
+  MutexLock lock(mutex_);
+  if (!resources_.contains(path)) {
+    return std::nullopt;
+  }
+  while (true) {
+    const auto found = resources_.find(path);
+    if (found == resources_.end()) {
+      return nullptr;  // withdrawn while we waited
+    }
+    if (!found->second.pending) {
+      return found->second.resource;
+    }
+    if (stop_requested_.load() || std::chrono::steady_clock::now() >= deadline) {
+      return nullptr;
+    }
+    (void)resource_changed_.wait_for(lock, kReadTick);
+  }
 }
 
 std::shared_ptr<PcmStream> StreamServer::find(const std::string& path) {
@@ -348,7 +391,12 @@ void StreamServer::serve(Socket client) {
   }
   log(LogLevel::Debug, "stream server: {} {}", request->method, request->path);
 
-  if (const std::shared_ptr<const Resource> resource = find_resource(request->path); resource) {
+  if (const std::optional<std::shared_ptr<const Resource>> lookup = await_resource(request->path); lookup) {
+    const std::shared_ptr<const Resource>& resource = *lookup;
+    if (!resource) {
+      (void)send_text(client.get(), response_head("404 Not Found", {}), stop_requested_);
+      return;
+    }
     const std::string head_text = response_head("200 OK", resource->content_type, resource->data.size());
     if (send_text(client.get(), head_text, stop_requested_) && !is_head) {
       (void)send_all(client.get(), resource->data, [this] { return !stop_requested_.load(); });

@@ -4,12 +4,15 @@
 //   cast_probe connect <host> [port]         connect and start the receiver application
 //   cast_probe tone <host> [port] [seconds]  play a quiet 440 Hz test tone
 //   cast_probe queue <host> [port] [seconds] two tones as two queue items; times the hand-over
+//   cast_probe art <host> [port] [delay]     withholds the artwork: does audio wait for it?
+//   cast_probe fields <host> [port] [secs]   every metadata field labelled with its own name
 //   cast_probe meta <host> [port] [seconds]  same tone; a third of the way in, ask the device to
 //                                            change the on-screen title in place
 //
 // `connect` and `tone` change what the device is doing (a TV may switch input or
 // power on); `discover` only listens.
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -42,6 +45,8 @@ constexpr int kDefaultDiscoverSeconds = 5;
 constexpr int kDefaultToneSeconds = 5;
 constexpr int kDefaultMetaSeconds = 25;
 constexpr int kDefaultQueueSeconds = 8;
+constexpr int kDefaultArtDelay = 4;
+constexpr int kDefaultFieldsSeconds = 20;
 constexpr double kToneFrequency = 440.0;
 constexpr double kHighToneFrequency = 660.0;
 constexpr auto kReadyTimeout = 30s;
@@ -173,15 +178,17 @@ int tone(const foc::CastEndpoint& endpoint, int seconds, bool update_metadata) {
   if (!wait_ready(session)) {
     return 1;
   }
-  session.load(foc::LoadRequest{.load_id = 1,
-                                .http_port = server.port(),
-                                .path = path,
-                                .content_type = std::string(foc::PcmStream::content_type()),
-                                .title = update_metadata ? "ONE - before the update" : "cast_probe test tone",
-                                .artist = update_metadata ? "first artist" : "",
-                                .album = update_metadata ? "first album" : "",
-                                .image_path = {},
-                                .duration_seconds = 0.0});
+  foc::LoadRequest request;
+  request.load_id = 1;
+  request.http_port = server.port();
+  request.path = path;
+  request.content_type = std::string(foc::PcmStream::content_type());
+  request.title = update_metadata ? "ONE - before the update" : "cast_probe test tone";
+  if (update_metadata) {
+    request.artist = "first artist";
+    request.album = "first album";
+  }
+  session.load(std::move(request));
 
   const std::uint64_t total_frames =
       static_cast<std::uint64_t>(kFormat.sample_rate) * static_cast<std::uint64_t>(seconds);
@@ -304,15 +311,15 @@ int queue_test(const foc::CastEndpoint& endpoint, int seconds, bool declare_dura
       static_cast<std::uint64_t>(kFormat.sample_rate) * static_cast<std::uint64_t>(seconds);
   const auto request_for = [&server, seconds, declare_duration](const QueueTrack& track, std::uint64_t id,
                                                                 const char* title) {
-    return foc::LoadRequest{.load_id = id,
-                            .http_port = server.port(),
-                            .path = track.path,
-                            .content_type = std::string(foc::PcmStream::content_type()),
-                            .title = title,
-                            .artist = "queue test",
-                            .album = {},
-                            .image_path = {},
-                            .duration_seconds = declare_duration ? static_cast<double>(seconds) : 0.0};
+    foc::LoadRequest request;
+    request.load_id = id;
+    request.http_port = server.port();
+    request.path = track.path;
+    request.content_type = std::string(foc::PcmStream::content_type());
+    request.title = title;
+    request.artist = "queue test";
+    request.duration_seconds = declare_duration ? static_cast<double>(seconds) : 0.0;
+    return request;
   };
 
   foc::CastSession session(endpoint);
@@ -354,13 +361,154 @@ int queue_test(const foc::CastEndpoint& endpoint, int seconds, bool declare_dura
   return timeline.finished ? 0 : 1;
 }
 
+// A solid orange 24-bit BMP, built in memory: enough to see whether, and when,
+// artwork appears on the device.
+std::shared_ptr<foc::StreamServer::Resource> make_test_image() {
+  constexpr std::uint32_t kSide = 256;
+  constexpr std::uint32_t kHeaderBytes = 54;
+  constexpr std::uint32_t kInfoHeaderBytes = 40;
+  constexpr std::uint32_t kPixelsPerMetre = 2835;  // 72 dpi
+  constexpr std::uint32_t kPixelBytes = kSide * kSide * 3;
+  constexpr std::array<std::uint8_t, 3> kOrangeBgr{0x10, 0x90, 0xF0};
+  auto image = std::make_shared<foc::StreamServer::Resource>();
+  image->content_type = "image/bmp";
+  std::vector<std::byte>& out = image->data;
+  const auto put = [&out](std::uint32_t value, unsigned bytes) {
+    for (unsigned index = 0; index < bytes; ++index) {
+      out.push_back(static_cast<std::byte>((value >> (index * 8U)) & 0xFFU));
+    }
+  };
+  put('B', 1);
+  put('M', 1);
+  put(kHeaderBytes + kPixelBytes, 4);  // file size
+  put(0, 4);                           // reserved
+  put(kHeaderBytes, 4);                // offset of the pixel data
+  put(kInfoHeaderBytes, 4);            // BITMAPINFOHEADER size
+  put(kSide, 4);
+  put(kSide, 4);
+  put(1, 2);   // planes
+  put(24, 2);  // bits per pixel
+  put(0, 4);   // uncompressed
+  put(kPixelBytes, 4);
+  put(kPixelsPerMetre, 4);  // horizontal resolution
+  put(kPixelsPerMetre, 4);  // vertical resolution
+  put(0, 4);                // palette colours
+  put(0, 4);                // important colours
+  for (std::uint32_t pixel = 0; pixel < kSide * kSide; ++pixel) {
+    for (const std::uint8_t channel : kOrangeBgr) {
+      out.push_back(static_cast<std::byte>(channel));
+    }
+  }
+  return image;
+}
+
+// What a display test sends and when its artwork becomes available.
+struct DisplayTest {
+  foc::LoadRequest request;   // metadata to show; stream fields are filled in
+  int seconds = 0;            // length of the tone
+  int art_delay_seconds = 0;  // how long the device is kept waiting for the picture
+};
+
+// Plays a tone with the given metadata and supplies the artwork after a delay,
+// reporting when the device started playing relative to both.
+int display_test(const foc::CastEndpoint& endpoint, DisplayTest test) {
+  constexpr foc::PcmFormat kFormat{.sample_rate = 44100, .channels = 2, .bits_per_sample = 16};
+  constexpr std::size_t kLeadSeconds = 3;
+  foc::StreamServer server(0);
+  if (!server.ok()) {
+    std::cout << "error: " << server.error() << '\n';
+    return 1;
+  }
+  const auto stream = std::make_shared<foc::PcmStream>(
+      kFormat, foc::PcmStream::Options{.capacity_frames = kFormat.sample_rate,
+                                       .lead_frames = std::size_t{kFormat.sample_rate} * kLeadSeconds});
+  const std::string art_path = server.reserve_resource();
+  test.request.load_id = 1;
+  test.request.http_port = server.port();
+  test.request.path = server.publish(stream);
+  test.request.content_type = std::string(foc::PcmStream::content_type());
+  test.request.image_path = art_path;
+
+  foc::CastSession session(endpoint);
+  if (!wait_ready(session)) {
+    return 1;
+  }
+  const auto loaded = std::chrono::steady_clock::now();
+  session.load(test.request);
+  const auto since_load = [loaded] {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - loaded).count();
+  };
+
+  const std::uint64_t total_frames =
+      static_cast<std::uint64_t>(kFormat.sample_rate) * static_cast<std::uint64_t>(test.seconds);
+  std::uint64_t generated = 0;
+  bool art_supplied = false;
+  bool playing_reported = false;
+  const auto deadline = loaded + std::chrono::seconds(test.seconds) + kReadyTimeout;
+  while (std::chrono::steady_clock::now() < deadline) {
+    generated = feed_tone(*stream, generated, total_frames, kToneFrequency);
+    if (!art_supplied && since_load() >= static_cast<double>(test.art_delay_seconds)) {
+      art_supplied = true;
+      server.resolve_resource(art_path, make_test_image());
+      std::cout << "artwork supplied " << since_load() << " s after the load request\n";
+    }
+    const foc::SessionSnapshot snapshot = session.snapshot();
+    if (snapshot.phase == foc::SessionPhase::Failed || snapshot.media.load_failed) {
+      std::cout << "error: " << (snapshot.error.empty() ? "the device rejected the stream" : snapshot.error)
+                << '\n';
+      return 1;
+    }
+    if (!playing_reported && snapshot.media.player_state == foc::PlayerState::Playing) {
+      playing_reported = true;
+      std::cout << "device playing " << since_load() << " s after the load request (artwork "
+                << (art_supplied ? "already supplied" : "still pending") << ")\n";
+    }
+    if (snapshot.media.idle_reason == foc::IdleReason::Finished) {
+      std::cout << "finished\n";
+      return 0;
+    }
+    std::this_thread::sleep_for(kPollInterval);
+  }
+  std::cout << "error: playback did not finish in time\n";
+  return 1;
+}
+
+// Does a slow picture hold up the audio? The artwork is withheld for a few seconds.
+int art_test(const foc::CastEndpoint& endpoint, int delay_seconds) {
+  constexpr int kToneAfterArt = 8;
+  DisplayTest test;
+  test.request.title = "Artwork arrives " + std::to_string(delay_seconds) + " s late";
+  test.request.artist = "audio should already be playing";
+  test.seconds = delay_seconds + kToneAfterArt;
+  test.art_delay_seconds = delay_seconds;
+  return display_test(endpoint, std::move(test));
+}
+
+// Which fields does the receiver draw, and where? Every field carries its own name.
+int fields_test(const foc::CastEndpoint& endpoint, int seconds) {
+  DisplayTest test;
+  test.request.title = "TITLE field";
+  test.request.artist = "ARTIST field";
+  test.request.album = "ALBUM NAME field";
+  test.request.album_artist = "ALBUM ARTIST field";
+  test.request.composer = "COMPOSER field";
+  test.request.release_date = "1999-12-31";
+  test.request.track_number = 7;
+  test.request.disc_number = 2;
+  test.request.duration_seconds = static_cast<double>(seconds);
+  test.seconds = seconds;
+  return display_test(endpoint, std::move(test));
+}
+
 int usage() {
   std::cout << "usage:\n"
                "  cast_probe discover [seconds]\n"
                "  cast_probe connect <host> [port]\n"
                "  cast_probe tone <host> [port] [seconds]\n"
                "  cast_probe meta <host> [port] [seconds]\n"
-               "  cast_probe queue <host> [port] [seconds-per-item]\n";
+               "  cast_probe queue <host> [port] [seconds-per-item]\n"
+               "  cast_probe art <host> [port] [artwork-delay-seconds]\n"
+               "  cast_probe fields <host> [port] [seconds]\n";
   return 2;
 }
 
@@ -392,6 +540,14 @@ int run(std::span<const std::string_view> arguments) {
     const int fallback = update_metadata ? kDefaultMetaSeconds : kDefaultToneSeconds;
     return tone(endpoint, arguments.size() > 3 ? parse_or(arguments[3], fallback) : fallback,
                 update_metadata);
+  }
+  if (command == "art") {
+    return art_test(endpoint,
+                    arguments.size() > 3 ? parse_or(arguments[3], kDefaultArtDelay) : kDefaultArtDelay);
+  }
+  if (command == "fields") {
+    return fields_test(endpoint, arguments.size() > 3 ? parse_or(arguments[3], kDefaultFieldsSeconds)
+                                                      : kDefaultFieldsSeconds);
   }
   if (command == "queue") {
     // A fifth argument "noduration" withholds the stream length from the device.

@@ -44,8 +44,6 @@ constexpr GUID kOutputGuid = {0x76f9d752, 0x6c4e, 0x4fdd, {0x99, 0x3b, 0x65, 0x6
 
 // How long instantiation waits for a remembered-but-not-yet-seen device.
 constexpr auto kDeviceWait = 3s;
-// How long a load request is held back for the cover-art lookup to finish.
-constexpr auto kCoverArtWait = 400ms;
 // How long the device gets to connect back for the audio after being told to load it.
 // It normally does so within a second; silence this long means it cannot reach us.
 constexpr auto kFetchTimeout = 10s;
@@ -194,7 +192,6 @@ class OutputChromecast : public output_impl {
   // ---- output_impl
 
   void on_update() override {
-    send_pending(false);
     const SessionSnapshot snapshot = session_->snapshot();
     if (snapshot.phase == SessionPhase::Failed) {
       if (snapshot.failure == SessionFailure::Interrupted) {
@@ -249,11 +246,9 @@ class OutputChromecast : public output_impl {
       // A new track begins with these samples: close the previous track's stream and
       // queue a new one. The device finishes the old one, then moves on by itself,
       // taking the new title, artwork and duration with it.
-      send_pending(true);
       segments_.back().stream->finish();
       start_segment(RequestKind::Enqueue);
     }
-    send_pending(false);
     const std::span<const audio_sample> samples(chunk.get_data(), chunk.get_used_size());
     segments_.back().stream->write(samples, gain_);
   }
@@ -290,8 +285,6 @@ class OutputChromecast : public output_impl {
   }
 
   void on_force_play() override {
-    // A very short stream may end before the cover lookup does; do not hold it up.
-    send_pending(true);
     if (!segments_.empty()) {
       // End of the stream: the device plays out its buffer, then reports FINISHED.
       segments_.back().stream->finish();
@@ -313,13 +306,6 @@ class OutputChromecast : public output_impl {
   enum class RequestKind : std::uint8_t {
     Load,    // replace whatever the device is playing
     Enqueue  // play after the stream before it
-  };
-
-  // A request to the device that is held back briefly for the cover-art lookup.
-  struct PendingRequest {
-    LoadRequest request;
-    RequestKind kind = RequestKind::Load;
-    std::chrono::steady_clock::time_point deadline;
   };
 
   [[nodiscard]] std::size_t capacity_frames() const {
@@ -377,47 +363,28 @@ class OutputChromecast : public output_impl {
       throw pfc::exception("Chromecast: cannot publish the audio stream");
     }
     segment.load_id = next_load_id();
-    pending_ = PendingRequest{
-        .request = LoadRequest{.load_id = segment.load_id,
-                               .http_port = server_->port(),
-                               .path = segment.path,
-                               .content_type = std::string(PcmStream::content_type()),
-                               .title = title_.empty() ? std::string("foobar2000") : title_,
-                               .artist = artist_,
-                               .album = album_,
-                               .image_path = {},
-                               // Only a stream that starts exactly at a track boundary is known
-                               // to run for the track's whole length.
-                               .duration_seconds = kind == RequestKind::Enqueue ? track_seconds_ : 0.0},
-        .kind = kind,
-        .deadline = std::chrono::steady_clock::now() + kCoverArtWait};
-    segments_.push_back(std::move(segment));
-  }
+    // The cover's URL is known at once even if the picture is still being looked
+    // up (the server answers the device when it is ready), so nothing here waits.
+    segment.cover_art = cover_art_;
 
-  // Sends the held-back request for the newest stream. It waits briefly while the
-  // cover-art lookup is still running, so the picture can go out with it (the device
-  // only takes metadata when a stream is loaded or queued). Audio keeps filling the
-  // ring meanwhile.
-  void send_pending(bool force) {
-    if (!pending_ || segments_.empty()) {
-      return;
-    }
-    const bool art_ready = !cover_art_ || cover_art_->done();
-    if (!force && !art_ready && std::chrono::steady_clock::now() < pending_->deadline) {
-      return;
-    }
-    if (cover_art_) {
-      pending_->request.image_path = cover_art_->path();
-    }
-    // The device fetches the picture some time after this request; the stream keeps
-    // the lookup (and with it the published image) alive until it is retired.
-    segments_.back().cover_art = cover_art_;
-    if (pending_->kind == RequestKind::Enqueue) {
-      session_->enqueue(std::move(pending_->request));
+    LoadRequest request;
+    request.load_id = segment.load_id;
+    request.http_port = server_->port();
+    request.path = segment.path;
+    request.content_type = std::string(PcmStream::content_type());
+    request.title = title_.empty() ? std::string("foobar2000") : title_;
+    request.artist = artist_;
+    request.album = album_;
+    request.image_path = cover_art_ ? cover_art_->path() : std::string();
+    // Only a stream that starts exactly at a track boundary is known to run for the
+    // track's whole length.
+    request.duration_seconds = kind == RequestKind::Enqueue ? track_seconds_ : 0.0;
+    segments_.push_back(std::move(segment));
+    if (kind == RequestKind::Enqueue) {
+      session_->enqueue(std::move(request));
     } else {
-      session_->load(std::move(pending_->request));
+      session_->load(std::move(request));
     }
-    pending_.reset();
   }
 
   // Forgets streams the device has finished: once it reports playing a later one,
@@ -464,7 +431,6 @@ class OutputChromecast : public output_impl {
 
   // Ends every stream immediately (seek, manual track change, format change, stop).
   void drop_streams() {
-    pending_.reset();
     boundary_pending_ = false;
     load_announced_.reset();
     if (segments_.empty()) {
@@ -492,7 +458,6 @@ class OutputChromecast : public output_impl {
   PcmFormat format_;
   // Oldest first; the last one is the stream being written.
   std::deque<Segment> segments_;
-  std::optional<PendingRequest> pending_;
   // A different track was announced; the next write starts its stream.
   bool boundary_pending_ = false;
 

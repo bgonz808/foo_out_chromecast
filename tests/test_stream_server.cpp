@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "core/net.h"
@@ -123,6 +124,37 @@ FOC_TEST(stream_server_serves_fixed_resources) {
 
   server.withdraw(path);
   FOC_CHECK(fetch(server.port(), "GET " + path + " HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404 "));
+}
+
+FOC_TEST(stream_server_holds_a_request_for_a_reserved_resource) {
+  StreamServer server(0);
+  FOC_CHECK(server.ok());
+  const std::string path = server.reserve_resource();
+  FOC_CHECK(path.starts_with("/art/"));
+
+  // Content arrives 300 ms after the client asks: the answer must wait for it.
+  std::thread supplier([&server, &path] {
+    std::this_thread::sleep_for(300ms);
+    const auto resource = std::make_shared<StreamServer::Resource>();
+    resource->content_type = "image/jpeg";
+    resource->data.assign(5, std::byte{0x41});
+    server.resolve_resource(path, resource);
+  });
+  const auto asked = std::chrono::steady_clock::now();
+  const std::string response = fetch(server.port(), "GET " + path + " HTTP/1.1\r\n\r\n");
+  const auto waited = std::chrono::steady_clock::now() - asked;
+  supplier.join();
+  FOC_CHECK(response.starts_with("HTTP/1.1 200 OK\r\n"));
+  FOC_CHECK(response.ends_with("\r\n\r\nAAAAA"));
+  FOC_CHECK(waited >= 250ms);
+
+  // Resolved with nothing: an immediate 404. Withdrawn while reserved: also 404.
+  const std::string none = server.reserve_resource();
+  server.resolve_resource(none, nullptr);
+  FOC_CHECK(fetch(server.port(), "GET " + none + " HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404 "));
+  const std::string gone = server.reserve_resource();
+  server.withdraw(gone);
+  FOC_CHECK(fetch(server.port(), "GET " + gone + " HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404 "));
 }
 
 FOC_TEST(stream_server_stops_with_a_connection_open) {
