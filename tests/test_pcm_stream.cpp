@@ -150,6 +150,17 @@ FOC_TEST(stream_paces_to_real_time_plus_lead) {
   FOC_CHECK(frames <= 100 + static_cast<std::size_t>(elapsed_ms) + 1);
   FOC_CHECK(frames >= 300);
 
+  // Suspending pacing releases everything that is buffered at once; restoring it
+  // holds the stream back again until real time has caught up.
+  FOC_CHECK(stream.set_pacing(false));
+  FOC_CHECK(!stream.set_pacing(false));  // no change
+  const std::uint64_t before_burst = stream.frames_read();
+  const PcmStream::ReadResult burst = stream.read(reader, out, 20ms);
+  FOC_CHECK(burst.status == PcmStream::ReadStatus::Data && burst.count / 2 >= 1000);
+  FOC_CHECK(stream.frames_read() == before_burst + (burst.count / 2));
+  FOC_CHECK(stream.set_pacing(true));
+  FOC_CHECK(stream.read(reader, out, 20ms).status == PcmStream::ReadStatus::Timeout);
+
   // While paused the allowance stops growing.
   stream.set_paused(true);
   const std::uint64_t at_pause = stream.frames_read();

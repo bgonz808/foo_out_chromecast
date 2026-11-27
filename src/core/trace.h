@@ -29,6 +29,15 @@ void load(std::string_view device, std::string_view path) noexcept;
 // `device` reported its player state and position.
 void media_status(std::string_view device, std::string_view state, double position_seconds) noexcept;
 
+// foobar2000 discarded queued audio (seek, manual track change, stop).
+void flush() noexcept;
+// The first audio after a flush (or at the start of playback) reached the plugin.
+void first_audio() noexcept;
+// Pacing of the playing stream was restored (true) or suspended (false).
+void pacing(bool enabled) noexcept;
+// A load request was held back because an earlier one is still being processed.
+void load_deferred(std::string_view device) noexcept;
+
 // A device connected and started pulling an audio stream.
 void stream_start(std::uint32_t sample_rate, std::uint32_t channels, std::uint32_t bits_per_sample) noexcept;
 // Once a second per active stream: what went to the device since the last report.

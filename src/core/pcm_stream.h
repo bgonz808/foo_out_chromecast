@@ -105,6 +105,11 @@ class PcmStream {
   void abort() FOC_EXCLUDES(mutex_);
   // Pausing freezes the pacing clock so a paused device does not earn read-ahead.
   void set_paused(bool paused) FOC_EXCLUDES(mutex_);
+  // Suspends or restores pacing. While suspended the reader may take everything
+  // that is buffered. A device that is trying to play but is not playing wants a
+  // deep buffer before it (re)starts; drip-feeding it at real-time speed turns a
+  // brief stumble into a stall of many seconds. Returns true if the state changed.
+  bool set_pacing(bool enabled) FOC_EXCLUDES(mutex_);
 
   [[nodiscard]] std::uint64_t frames_written() const FOC_EXCLUDES(mutex_);
   // Frames handed to a reader so far (i.e. sent towards the device).
@@ -154,6 +159,7 @@ class PcmStream {
 
   // Pacing: time accumulated while a reader was attached and not paused.
   bool paused_ FOC_GUARDED_BY(mutex_) = false;
+  bool pacing_suspended_ FOC_GUARDED_BY(mutex_) = false;
   bool clock_running_ FOC_GUARDED_BY(mutex_) = false;
   Clock::time_point clock_started_ FOC_GUARDED_BY(mutex_);
   Clock::duration clock_accumulated_ FOC_GUARDED_BY(mutex_){};

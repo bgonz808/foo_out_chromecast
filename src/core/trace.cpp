@@ -61,6 +61,23 @@ void media_status(std::string_view device, std::string_view state, double positi
                     TraceLoggingFloat64(position_seconds, "PositionSeconds"));
 }
 
+void flush() noexcept {
+  TraceLoggingWrite(g_provider, "Flush");
+}
+
+void first_audio() noexcept {
+  TraceLoggingWrite(g_provider, "FirstAudio");
+}
+
+void pacing(bool enabled) noexcept {
+  TraceLoggingWrite(g_provider, "Pacing", TraceLoggingBool(enabled, "Enabled"));
+}
+
+void load_deferred(std::string_view device) noexcept {
+  TraceLoggingWrite(g_provider, "LoadDeferred",
+                    TraceLoggingCountedUtf8String(device.data(), length_of(device), "Device"));
+}
+
 void stream_start(std::uint32_t sample_rate, std::uint32_t channels, std::uint32_t bits_per_sample) noexcept {
   TraceLoggingWrite(g_provider, "StreamStart", TraceLoggingUInt32(sample_rate, "SampleRate"),
                     TraceLoggingUInt32(channels, "Channels"),

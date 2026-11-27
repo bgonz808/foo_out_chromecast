@@ -40,6 +40,13 @@ constexpr auto kPingInterval = 5s;
 constexpr auto kLivenessTimeout = 20s;
 constexpr auto kStatusPollInterval = 1s;
 constexpr auto kCloseFlushBudget = 500ms;
+// A seek arrives as "stop" immediately followed by "load". Holding the stop back
+// this long lets the load replace it, so the device does one thing instead of two.
+constexpr auto kStopGrace = 250ms;
+// Longest a new load waits for the device to answer the previous one. While a
+// user scrubs, only the newest position matters; sending every intermediate load
+// makes the device work through all of them one after another.
+constexpr auto kSupersedeWait = 750ms;
 // Granularity of the waits during connection set-up, and the longest the event loop
 // sleeps when no deadline is nearer.
 constexpr DWORD kLoopTickMs = 250;
@@ -347,7 +354,10 @@ class CastSession::Worker {
         next = std::min(next, last_status_poll_ + kStatusPollInterval);
       }
       if (awaiting_ack_) {
-        next = std::min(next, load_sent_ + kLoadAckTimeout);
+        next = std::min(next, load_sent_ + (deferred_load_ ? kSupersedeWait : kLoadAckTimeout));
+      }
+      if (stop_at_) {
+        next = std::min(next, *stop_at_);
       }
     }
     const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(next - now).count() + 1;
@@ -579,13 +589,24 @@ class CastSession::Worker {
     if (desired.load) {
       queued_metadata_.reset();  // a load carries its own metadata
       forget_queue();
-      send_load(*desired.load, desired.paused);
+      stop_at_.reset();  // the load replaces whatever is playing; no separate stop
+      if (awaiting_ack_ && !deferred_load_) {
+        trace::load_deferred(endpoint_.host);
+      }
+      deferred_load_ = std::move(desired.load);
     } else if (desired.unload) {
       queued_metadata_.reset();
       forget_queue();
-      stop_media();
+      deferred_load_.reset();
+      stop_at_ = Clock::now() + kStopGrace;
+      local_.media = MediaSnapshot{};  // what the device says from here on is stale
     } else if (desired.metadata) {
       queued_metadata_ = std::move(desired.metadata);
+    }
+    send_deferred_load(desired.paused);
+    if (stop_at_ && Clock::now() >= *stop_at_) {
+      stop_at_.reset();
+      stop_media();
     }
     std::ranges::move(desired.enqueue, std::back_inserter(waiting_));
     send_waiting_enqueues();
@@ -777,6 +798,20 @@ class CastSession::Worker {
                   .build());
   }
 
+  // Sends the newest requested load, unless the device is still working on the
+  // previous one (bounded by kSupersedeWait, in case that answer never comes).
+  void send_deferred_load(bool paused) {
+    if (!deferred_load_) {
+      return;
+    }
+    if (awaiting_ack_ && Clock::now() - load_sent_ < kSupersedeWait) {
+      return;
+    }
+    const LoadRequest request = std::move(*deferred_load_);
+    deferred_load_.reset();
+    send_load(request, paused);
+  }
+
   void stop_media() {
     if (awaiting_ack_) {
       // The device has not told us the media session id yet; stop it as soon as it does.
@@ -902,8 +937,13 @@ class CastSession::Worker {
     }
     const bool about_current_load = awaiting_ack_ && payload.integer_at("requestId") == load_request_id_;
     if (type == "LOAD_FAILED" && about_current_load) {
-      log(LogLevel::Error, "{}: the device could not load the stream", endpoint_.host);
       awaiting_ack_ = false;
+      if (deferred_load_) {
+        // Expected while scrubbing: that stream was withdrawn before the device
+        // got to it. The newer load goes out next.
+        return;
+      }
+      log(LogLevel::Error, "{}: the device could not load the stream", endpoint_.host);
       local_.media.load_failed = true;
     }
     // LOAD_CANCELLED means a newer LOAD superseded this one: expected, nothing to do.
@@ -1040,6 +1080,10 @@ class CastSession::Worker {
   std::optional<std::int64_t> current_item_id_;
   std::optional<LoadRequest> loaded_;
   std::optional<DisplayMetadata> queued_metadata_;
+  // The newest load requested while the device was still answering an earlier one.
+  std::optional<LoadRequest> deferred_load_;
+  // When to stop the current media, unless a load arrives first.
+  std::optional<Clock::time_point> stop_at_;
   // Streams to append to the device's queue once it has a media session, and those
   // already appended that it has not started playing yet.
   struct Upcoming {

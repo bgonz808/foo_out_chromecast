@@ -2,6 +2,19 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.6
+
+- Fixed: multi-second hangs after seeking repeatedly. The device, having stumbled
+  once, wants a deep buffer before it resumes; pacing delivery to real time made
+  that take about 10 s (measured). Pacing now applies only while the device is
+  playing or paused and is lifted whenever it is buffering.
+- Changed: while a load is still being answered by the device, newer loads replace
+  each other instead of all being sent; a stop that is immediately followed by a
+  load is no longer sent.
+- Fixed: the "Log protocol details" checkbox now takes effect when playback starts,
+  not only after restarting foobar2000. The effective settings are logged.
+- Added: ETW events Flush, FirstAudio, Pacing and LoadDeferred.
+
 ## 0.0.5
 
 - Added: "Send interval (ms)" setting (default 50, range 10-500), the playing time

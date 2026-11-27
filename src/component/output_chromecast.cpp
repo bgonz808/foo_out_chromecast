@@ -30,6 +30,7 @@
 #include "core/pcm_stream.h"
 #include "core/stream_server.h"
 #include "core/sync.h"
+#include "core/trace.h"
 #include "cover_art.h"
 #include "device_directory.h"
 #include "settings.h"
@@ -118,8 +119,13 @@ class OutputChromecast : public output_impl {
         std::make_unique<CastSession>(CastEndpoint{.host = info->host, .port = info->port},
                                       CastSession::Options{.stop_app_on_close = settings::stop_app_on_close(),
                                                            .app_id = settings::receiver_app_id()});
-    log(LogLevel::Info, "connecting to \"{}\" at {}:{} ({})", device_name_, info->host, info->port,
-        per_track_ ? "one stream per track" : "continuous gapless stream");
+    // Read here rather than only at startup, so the checkbox works without a restart.
+    set_log_level(settings::debug_logging() ? LogLevel::Debug : LogLevel::Info);
+    log(LogLevel::Info, "connecting to \"{}\" at {}:{}", device_name_, info->host, info->port);
+    log(LogLevel::Info, "settings: {}, lead {} ms, send interval {} ms, {} volume, protocol log {}",
+        per_track_ ? "one stream per track" : "continuous gapless stream", settings::lead_ms(),
+        settings::send_interval_ms(), device_volume_ ? "device" : "digital",
+        settings::debug_logging() ? "on" : "off");
   }
 
   ~OutputChromecast() { drop_streams(); }
@@ -202,6 +208,7 @@ class OutputChromecast : public output_impl {
     if (current == nullptr) {
       return;  // the device has not been told about any of our streams yet
     }
+    adapt_pacing(*current->stream, media);
     check_stream_was_fetched(*current->stream);
     if (media.load_failed || media.idle_reason == IdleReason::Error) {
       throw pfc::exception(("Chromecast \"" + device_name_ +
@@ -236,6 +243,7 @@ class OutputChromecast : public output_impl {
 
   void write(const audio_chunk& chunk) override {
     if (segments_.empty()) {
+      trace::first_audio();
       start_segment(RequestKind::Load);
     } else if (std::exchange(boundary_pending_, false)) {
       // A new track begins with these samples: close the previous track's stream and
@@ -276,7 +284,10 @@ class OutputChromecast : public output_impl {
     return {.soft = total, .hard = progressing ? total : 0};
   }
 
-  void on_flush() override { drop_streams(); }
+  void on_flush() override {
+    trace::flush();
+    drop_streams();
+  }
 
   void on_force_play() override {
     // A very short stream may end before the cover lookup does; do not hold it up.
@@ -335,6 +346,18 @@ class OutputChromecast : public output_impl {
     const std::uint64_t played =
         std::min(static_cast<std::uint64_t>(seconds * format_.sample_rate), segment.stream->frames_read());
     return written - std::min(written, played);
+  }
+
+  // Pace the stream only while the device is actually playing it (or deliberately
+  // paused). Whenever the device is trying to play but is not - starting up, or
+  // re-buffering after a stumble - it gets everything that is ready: measured on a
+  // real device, a stumble under real-time pacing lasted 10 s, without it 0 s.
+  void adapt_pacing(PcmStream& stream, const MediaSnapshot& media) const {
+    const bool settled =
+        paused_ || media.player_state == PlayerState::Playing || media.player_state == PlayerState::Paused;
+    if (stream.set_pacing(settled)) {
+      trace::pacing(settled);
+    }
   }
 
   // Opens a new HTTP stream and prepares the request that tells the device about it.

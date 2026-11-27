@@ -4,7 +4,7 @@ A foobar2000 output component that plays to Google Cast devices on the local
 network: Chromecast, Chromecast Audio, Nest speakers and displays, Cast-enabled TVs
 and speakers, and speaker groups.
 
-Version 0.0.5 ([Semantic Versioning](https://semver.org)). Compiled C++ only; no
+Version 0.0.6 ([Semantic Versioning](https://semver.org)). Compiled C++ only; no
 script runtime in the component.
 
 ## Status
@@ -21,7 +21,7 @@ script runtime in the component.
 
 ## Install
 
-Open `dist/foo_out_chromecast-0.0.5.fb2k-component` with foobar2000 (or drag it onto
+Open `dist/foo_out_chromecast-0.0.6.fb2k-component` with foobar2000 (or drag it onto
 *Preferences > Components*) and restart. Requires foobar2000 2.0 or newer on
 Windows 10 or newer.
 
@@ -49,7 +49,7 @@ foobar2000 on Public networks. The component reports this itself after ten secon
 |---|---|---|
 | Extra devices | empty | Devices discovery cannot see: `[Name=]host[:port]; ...` |
 | HTTP port | 0 | Port the device fetches audio from; 0 picks one. Fix it if you write firewall rules by hand. |
-| Device buffer lead (ms) | 3000 | How far ahead of real time the device may buffer. Larger rides out Wi-Fi hiccups; smaller reacts faster. 0 removes the limit. |
+| Device buffer lead (ms) | 3000 | How far ahead of real time the device may buffer while it is playing. Larger rides out Wi-Fi hiccups; smaller reacts faster. 0 removes the limit. The limit is lifted automatically whenever the device is buffering. |
 | Send interval (ms) | 50 | Playing time per network send. Longer means fewer wakeups; keep it well below the lead. |
 | Force sample rate (Hz) | 0 | 0 keeps each track's rate. Set 48000 if a device rejects high-resolution audio. |
 | Volume slider sets device volume | off | Off: the slider attenuates the stream; the device's volume is untouched. On: the slider moves the device volume. |

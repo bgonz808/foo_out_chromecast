@@ -174,6 +174,17 @@ void PcmStream::set_paused(bool paused) {
   state_changed_.notify_all();
 }
 
+bool PcmStream::set_pacing(bool enabled) {
+  const MutexLock lock(mutex_);
+  if (pacing_suspended_ != enabled) {
+    return false;  // already in the requested state
+  }
+  pacing_suspended_ = !enabled;
+  // A reader sleeping until its next batch must re-evaluate now.
+  state_changed_.notify_all();
+  return true;
+}
+
 std::uint64_t PcmStream::frames_written() const {
   const MutexLock lock(mutex_);
   return frames_written_;
@@ -208,7 +219,7 @@ bool PcmStream::reader_active(std::uint64_t reader_token) const {
 }
 
 std::size_t PcmStream::paced_allowance_frames(Clock::time_point now) const {
-  if (lead_frames_ == 0) {
+  if (lead_frames_ == 0 || pacing_suspended_) {
     return SIZE_MAX;
   }
   Clock::duration elapsed = clock_accumulated_;
