@@ -2,6 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.11
+
+- Changed: a cover's URL is now derived from its content (SHA-256). The same
+  picture always has the same URL, so the device fetches it once, whether you seek
+  or move to another track of the album; a different picture has a different URL and
+  is fetched regardless of what is cached. The first request for a cover that is
+  still being looked up goes to a reserved URL that redirects to it.
+
 ## 0.0.10
 
 - Changed: cover art is served as cacheable for one hour, so the device does not

@@ -132,6 +132,9 @@ class SocketAddress {
 // Returns nullopt if the system RNG fails.
 [[nodiscard]] std::optional<std::string> random_hex(std::size_t byte_count);
 
+// SHA-256 of `data` as lowercase hex (system crypto). nullopt if hashing fails.
+[[nodiscard]] std::optional<std::string> sha256_hex(std::span<const std::byte> data);
+
 [[nodiscard]] std::string to_utf8(std::wstring_view text);
 [[nodiscard]] std::wstring to_wide(std::string_view text);
 

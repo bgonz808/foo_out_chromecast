@@ -372,6 +372,7 @@ std::shared_ptr<foc::StreamServer::Resource> make_test_image() {
   constexpr std::array<std::uint8_t, 3> kOrangeBgr{0x10, 0x90, 0xF0};
   auto image = std::make_shared<foc::StreamServer::Resource>();
   image->content_type = "image/bmp";
+  image->extension = ".bmp";
   std::vector<std::byte>& out = image->data;
   const auto put = [&out](std::uint32_t value, unsigned bytes) {
     for (unsigned index = 0; index < bytes; ++index) {
@@ -449,7 +450,7 @@ int display_test(const foc::CastEndpoint& endpoint, DisplayTest test) {
     generated = feed_tone(*stream, generated, total_frames, kToneFrequency);
     if (!art_supplied && since_load() >= static_cast<double>(test.art_delay_seconds)) {
       art_supplied = true;
-      server.resolve_resource(art_path, make_test_image());
+      (void)server.resolve_resource(art_path, make_test_image());
       std::cout << "artwork supplied " << since_load() << " s after the load request\n";
     }
     const foc::SessionSnapshot snapshot = session.snapshot();

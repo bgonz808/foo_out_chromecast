@@ -169,6 +169,34 @@ std::optional<std::string> random_hex(std::size_t byte_count) {
   return text;
 }
 
+std::optional<std::string> sha256_hex(std::span<const std::byte> data) {
+  constexpr std::size_t kDigestBytes = 32;
+  std::array<unsigned char, kDigestBytes> digest{};
+  // BCryptHash takes its input as a non-const pointer but does not modify it, and
+  // BCRYPT_SHA256_ALG_HANDLE is a pseudo-handle spelled as a C-style cast.
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast, cppcoreguidelines-pro-type-reinterpret-cast,
+  //             cppcoreguidelines-pro-type-cstyle-cast, performance-no-int-to-ptr)
+  const NTSTATUS status =
+      BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
+                 const_cast<unsigned char*>(reinterpret_cast<const unsigned char*>(data.data())),
+                 static_cast<ULONG>(data.size()), digest.data(), static_cast<ULONG>(digest.size()));
+  // NOLINTEND(cppcoreguidelines-pro-type-const-cast, cppcoreguidelines-pro-type-reinterpret-cast,
+  //           cppcoreguidelines-pro-type-cstyle-cast, performance-no-int-to-ptr)
+  if (status < 0) {
+    return std::nullopt;
+  }
+  constexpr std::string_view kHexDigits = "0123456789abcdef";
+  constexpr unsigned kNibbleMask = 0xF;
+  std::string text;
+  text.reserve(digest.size() * 2);
+  for (const unsigned char value : digest) {
+    const unsigned bits = value;
+    text.push_back(kHexDigits[(bits >> 4U) & kNibbleMask]);
+    text.push_back(kHexDigits[bits & kNibbleMask]);
+  }
+  return text;
+}
+
 // The Win32 converters below take an explicit length, so the views need not be
 // null-terminated.
 // NOLINTBEGIN(bugprone-suspicious-stringview-data-usage)

@@ -27,9 +27,12 @@ class CoverArtRequest {
   CoverArtRequest(CoverArtRequest&&) = delete;
   CoverArtRequest& operator=(CoverArtRequest&&) = delete;
 
-  // URL path of the image on the stream server. Valid at once; empty only if the
-  // server could not reserve one.
-  [[nodiscard]] const std::string& path() const noexcept;
+  // URL path of the image on the stream server. Valid at once: before the lookup
+  // has finished it is a reserved path that the server answers when the picture is
+  // ready; afterwards it is the picture's own content-derived path, which a device
+  // that has seen the picture before already has cached. Empty only if the server
+  // could not reserve a path.
+  [[nodiscard]] std::string path() const;
 
  private:
   struct State;

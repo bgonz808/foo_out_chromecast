@@ -29,6 +29,8 @@ class StreamServer {
   // A fixed blob served with a Content-Length (cover art).
   struct Resource {
     std::string content_type;
+    // File extension for its URL, including the dot (".jpg"); may be empty.
+    std::string extension;
     std::vector<std::byte> data;
   };
 
@@ -47,16 +49,21 @@ class StreamServer {
   // Publishes a stream and returns its URL path ("/stream/<token>.wav"), or an empty
   // string if no token could be generated.
   [[nodiscard]] std::string publish(std::shared_ptr<PcmStream> stream) FOC_EXCLUDES(mutex_);
-  // Publishes a fixed resource and returns its URL path ("/art/<token><extension>"),
-  // or an empty string if no token could be generated.
-  [[nodiscard]] std::string publish_resource(std::shared_ptr<const Resource> resource,
-                                             std::string_view extension) FOC_EXCLUDES(mutex_);
-  // Reserves a path ("/art/<token>") whose content is supplied later. A request for
-  // it is held open until resolve_resource() is called (bounded wait), so a device
-  // can be given the URL before the content exists.
+  // Publishes a fixed resource and returns its URL path. The path is derived from
+  // the content ("/art/<hash><extension>"): the same bytes always get the same URL,
+  // different bytes never do. A device may therefore cache it freely, and a changed
+  // picture is fetched regardless of what was cached. Publishing the same content
+  // again returns the same path; it stays available until withdrawn as many times.
+  // Returns an empty string if the content could not be hashed.
+  [[nodiscard]] std::string publish_resource(std::shared_ptr<const Resource> resource) FOC_EXCLUDES(mutex_);
+  // Reserves a path ("/art/<token>") whose content is supplied later, so a device
+  // can be given a URL before the content (and hence its hash) exists. A request
+  // for it is held open until resolve_resource() is called (bounded wait), then
+  // redirected to the content's own path.
   [[nodiscard]] std::string reserve_resource() FOC_EXCLUDES(mutex_);
-  // Supplies the content of a reserved path; nullptr means "there is none" (404).
-  void resolve_resource(const std::string& path, std::shared_ptr<const Resource> resource)
+  // Supplies the content of a reserved path and returns that content's own path, to
+  // be used directly from then on. nullptr means "there is none" (404); returns "".
+  std::string resolve_resource(const std::string& path, std::shared_ptr<const Resource> resource)
       FOC_EXCLUDES(mutex_);
   // Withdraws a stream or resource. Connections already serving it finish normally.
   void withdraw(const std::string& path) FOC_EXCLUDES(mutex_);
@@ -72,10 +79,16 @@ class StreamServer {
   void reap_finished(bool all) FOC_EXCLUDES(mutex_);
   void serve_stream(SOCKET client, PcmStream& stream);
   [[nodiscard]] std::shared_ptr<PcmStream> find(const std::string& path) FOC_EXCLUDES(mutex_);
-  // nullopt: not a resource path. Otherwise the content, or nullptr if the path is
-  // (or was) a resource but has nothing to serve. Waits while the path is reserved.
-  [[nodiscard]] std::optional<std::shared_ptr<const Resource>> await_resource(const std::string& path)
-      FOC_EXCLUDES(mutex_);
+  // What to answer for a resource path: its content, a redirect to where the content
+  // lives, or neither (404).
+  struct ResourceAnswer {
+    std::shared_ptr<const Resource> resource;
+    std::string redirect;
+  };
+  // nullopt: not a resource path. Waits while the path is reserved.
+  [[nodiscard]] std::optional<ResourceAnswer> await_resource(const std::string& path) FOC_EXCLUDES(mutex_);
+  [[nodiscard]] std::string publish_locked(std::shared_ptr<const Resource> resource) FOC_REQUIRES(mutex_);
+  void release_locked(const std::string& path) FOC_REQUIRES(mutex_);
 
   WinsockSession winsock_;
   Socket listener_;
@@ -91,6 +104,10 @@ class StreamServer {
   struct ResourceSlot {
     std::shared_ptr<const Resource> resource;
     bool pending = false;  // reserved, content not supplied yet
+    // For a resolved reservation: the content's own path.
+    std::string redirect;
+    // Content paths are shared by everyone who published the same bytes.
+    std::size_t references = 1;
   };
   std::map<std::string, ResourceSlot, std::less<>> resources_ FOC_GUARDED_BY(mutex_);
   CondVar resource_changed_;

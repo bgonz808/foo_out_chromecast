@@ -10,6 +10,7 @@
 
 #include "core/image_type.h"
 #include "core/log.h"
+#include "core/sync.h"
 
 namespace foc {
 namespace {
@@ -34,6 +35,7 @@ std::shared_ptr<const StreamServer::Resource> fetch_cover(const metadb_handle_pt
   }
   auto resource = std::make_shared<StreamServer::Resource>();
   resource->content_type = type.content_type;
+  resource->extension = type.extension;
   resource->data.assign(bytes.begin(), bytes.end());
   log(LogLevel::Debug, "cover art: {} bytes of {}", bytes.size(), type.content_type);
   return resource;
@@ -43,11 +45,16 @@ std::shared_ptr<const StreamServer::Resource> fetch_cover(const metadb_handle_pt
 
 struct CoverArtRequest::State {
   explicit State(std::shared_ptr<StreamServer> stream_server)
-      : server(std::move(stream_server)), path(server->reserve_resource()) {}
+      : server(std::move(stream_server)), reserved_path(server->reserve_resource()) {}
 
   const std::shared_ptr<StreamServer> server;
-  const std::string path;
+  // Reserved when the request is created; answers until the picture is known.
+  const std::string reserved_path;
   abort_callback_impl abort;
+
+  Mutex mutex;
+  // The picture's own path, once the lookup has found one.
+  std::string content_path FOC_GUARDED_BY(mutex);
 };
 
 CoverArtRequest::CoverArtRequest(const metadb_handle_ptr& track, std::shared_ptr<StreamServer> server)
@@ -61,20 +68,24 @@ CoverArtRequest::CoverArtRequest(const metadb_handle_ptr& track, std::shared_ptr
       log(LogLevel::Debug, "no cover art: {}", error.what());
     }
     // Answers a device that is already waiting for the picture. A no-op if the
-    // request was destroyed meanwhile: the path has been withdrawn.
-    state->server->resolve_resource(state->path, std::move(cover));
+    // request was destroyed meanwhile: the reserved path has been withdrawn.
+    std::string content_path = state->server->resolve_resource(state->reserved_path, std::move(cover));
+    const MutexLock lock(state->mutex);
+    state->content_path = std::move(content_path);
   });
 }
 
 CoverArtRequest::~CoverArtRequest() {
   state_->abort.set();
-  if (!state_->path.empty()) {
-    state_->server->withdraw(state_->path);
+  if (!state_->reserved_path.empty()) {
+    // Also releases the picture itself, unless another track still shows it.
+    state_->server->withdraw(state_->reserved_path);
   }
 }
 
-const std::string& CoverArtRequest::path() const noexcept {
-  return state_->path;
+std::string CoverArtRequest::path() const {
+  const MutexLock lock(state_->mutex);
+  return state_->content_path.empty() ? state_->reserved_path : state_->content_path;
 }
 
 }  // namespace foc

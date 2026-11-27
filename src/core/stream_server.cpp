@@ -28,6 +28,8 @@ constexpr auto kReadTick = 200ms;
 constexpr auto kResourceWait = 20s;
 constexpr int kListenBacklog = 8;
 constexpr std::size_t kTokenBytes = 16;
+// Hex digits of the content hash used in a resource's path (128 bits).
+constexpr std::size_t kContentKeyDigits = 32;
 
 enum class WaitFor : std::uint8_t { Readable, Writable };
 
@@ -97,11 +99,10 @@ std::string response_head(std::string_view status, std::string_view content_type
     head += "\r\nAccess-Control-Allow-Origin: *\r\n";
     if (content_length) {
       head += "Content-Length: " + std::to_string(*content_length) + "\r\n";
-      // A fixed resource never changes: its URL carries a random token unique to this
-      // content. Letting the device cache it means a seek (which reloads the stream,
-      // and with it the artwork) shows the picture without fetching it again. One
-      // hour covers any amount of seeking within a track; the URL is not reused after
-      // that, so a longer lifetime would only leave dead entries in the device's cache.
+      // A fixed resource's URL is derived from its content, so the same URL can never
+      // mean different bytes: caching it is always safe, and a different picture has
+      // a different URL and is fetched regardless. The lifetime only bounds how long
+      // the device keeps a picture it may never be asked for again.
       head += "Cache-Control: public, max-age=3600\r\n";
     } else {
       // Live audio: not cacheable, not seekable, of unknown length.
@@ -109,6 +110,15 @@ std::string response_head(std::string_view status, std::string_view content_type
     }
   }
   head += "\r\n";
+  return head;
+}
+
+// Answers a request for a reserved path once its content is known: the content
+// lives at its own, content-derived path. The redirect itself must not be cached.
+std::string redirect_head(std::string_view location) {
+  std::string head = "HTTP/1.1 302 Found\r\nServer: foo_out_chromecast\r\nConnection: close\r\nLocation: ";
+  head += location;
+  head += "\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\n\r\n";
   return head;
 }
 
@@ -191,16 +201,40 @@ std::string StreamServer::publish(std::shared_ptr<PcmStream> stream) {
   return path;
 }
 
-std::string StreamServer::publish_resource(std::shared_ptr<const Resource> resource,
-                                           std::string_view extension) {
-  const std::optional<std::string> token = random_hex(kTokenBytes);
-  if (!token) {
+std::string StreamServer::publish_locked(std::shared_ptr<const Resource> resource) {
+  const std::optional<std::string> digest = sha256_hex(resource->data);
+  if (!digest) {
     return {};
   }
-  std::string path = "/art/" + *token + std::string(extension);
-  const MutexLock lock(mutex_);
-  resources_.insert_or_assign(path, ResourceSlot{.resource = std::move(resource), .pending = false});
+  std::string path = "/art/" + digest->substr(0, kContentKeyDigits) + resource->extension;
+  const auto [slot, inserted] = resources_.try_emplace(path);
+  if (inserted) {
+    slot->second.resource = std::move(resource);
+  } else {
+    ++slot->second.references;  // same bytes published again
+  }
   return path;
+}
+
+void StreamServer::release_locked(const std::string& path) {
+  const auto found = resources_.find(path);
+  if (found == resources_.end()) {
+    return;
+  }
+  if (--found->second.references > 0) {
+    return;
+  }
+  // A resolved reservation holds one reference on its content.
+  const std::string redirect = std::move(found->second.redirect);
+  resources_.erase(found);
+  if (!redirect.empty()) {
+    release_locked(redirect);
+  }
+}
+
+std::string StreamServer::publish_resource(std::shared_ptr<const Resource> resource) {
+  const MutexLock lock(mutex_);
+  return publish_locked(std::move(resource));
 }
 
 std::string StreamServer::reserve_resource() {
@@ -210,30 +244,34 @@ std::string StreamServer::reserve_resource() {
   }
   std::string path = "/art/" + *token;
   const MutexLock lock(mutex_);
-  resources_.insert_or_assign(path, ResourceSlot{.resource = nullptr, .pending = true});
+  ResourceSlot slot;
+  slot.pending = true;
+  resources_.insert_or_assign(path, std::move(slot));
   return path;
 }
 
-void StreamServer::resolve_resource(const std::string& path, std::shared_ptr<const Resource> resource) {
+std::string StreamServer::resolve_resource(const std::string& path,
+                                           std::shared_ptr<const Resource> resource) {
   const MutexLock lock(mutex_);
   const auto found = resources_.find(path);
-  if (found == resources_.end()) {
-    return;  // withdrawn in the meantime
+  if (found == resources_.end() || !found->second.pending) {
+    return {};  // withdrawn in the meantime, or not a reservation
   }
-  found->second = ResourceSlot{.resource = std::move(resource), .pending = false};
+  std::string content_path = resource ? publish_locked(std::move(resource)) : std::string();
+  found->second.pending = false;
+  found->second.redirect = content_path;
   resource_changed_.notify_all();
+  return content_path;
 }
 
 void StreamServer::withdraw(const std::string& path) {
   const MutexLock lock(mutex_);
   streams_.erase(path);
-  if (resources_.erase(path) > 0) {
-    resource_changed_.notify_all();  // release a request waiting on it
-  }
+  release_locked(path);
+  resource_changed_.notify_all();  // release a request waiting on it
 }
 
-std::optional<std::shared_ptr<const StreamServer::Resource>> StreamServer::await_resource(
-    const std::string& path) {
+std::optional<StreamServer::ResourceAnswer> StreamServer::await_resource(const std::string& path) {
   const auto deadline = std::chrono::steady_clock::now() + kResourceWait;
   MutexLock lock(mutex_);
   if (!resources_.contains(path)) {
@@ -242,13 +280,13 @@ std::optional<std::shared_ptr<const StreamServer::Resource>> StreamServer::await
   while (true) {
     const auto found = resources_.find(path);
     if (found == resources_.end()) {
-      return nullptr;  // withdrawn while we waited
+      return ResourceAnswer{};  // withdrawn while we waited
     }
     if (!found->second.pending) {
-      return found->second.resource;
+      return ResourceAnswer{.resource = found->second.resource, .redirect = found->second.redirect};
     }
     if (stop_requested_.load() || std::chrono::steady_clock::now() >= deadline) {
-      return nullptr;
+      return ResourceAnswer{};
     }
     (void)resource_changed_.wait_for(lock, kReadTick);
   }
@@ -397,8 +435,12 @@ void StreamServer::serve(Socket client) {
   }
   log(LogLevel::Debug, "stream server: {} {}", request->method, request->path);
 
-  if (const std::optional<std::shared_ptr<const Resource>> lookup = await_resource(request->path); lookup) {
-    const std::shared_ptr<const Resource>& resource = *lookup;
+  if (const std::optional<ResourceAnswer> answer = await_resource(request->path); answer) {
+    if (!answer->redirect.empty()) {
+      (void)send_text(client.get(), redirect_head(answer->redirect), stop_requested_);
+      return;
+    }
+    const std::shared_ptr<const Resource>& resource = answer->resource;
     if (!resource) {
       (void)send_text(client.get(), response_head("404 Not Found", {}), stop_requested_);
       return;

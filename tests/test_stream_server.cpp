@@ -102,16 +102,21 @@ FOC_TEST(stream_server_rejects_what_it_does_not_serve) {
   FOC_CHECK(fetch(server.port(), "GET " + path + " HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404 "));
 }
 
-FOC_TEST(stream_server_serves_fixed_resources) {
-  StreamServer server(0);
-  FOC_CHECK(server.ok());
-  const auto resource = std::make_shared<StreamServer::Resource>();
-  resource->content_type = "image/png";
-  const std::string_view payload = "not really a png";
+std::shared_ptr<StreamServer::Resource> make_resource(std::string_view content_type,
+                                                      std::string_view extension, std::string_view payload) {
+  auto resource = std::make_shared<StreamServer::Resource>();
+  resource->content_type = content_type;
+  resource->extension = extension;
   for (const char ch : payload) {
     resource->data.push_back(static_cast<std::byte>(ch));
   }
-  const std::string path = server.publish_resource(resource, ".png");
+  return resource;
+}
+
+FOC_TEST(stream_server_serves_fixed_resources) {
+  StreamServer server(0);
+  FOC_CHECK(server.ok());
+  const std::string path = server.publish_resource(make_resource("image/png", ".png", "not really a png"));
   FOC_CHECK(path.starts_with("/art/") && path.ends_with(".png"));
 
   const std::string response = fetch(server.port(), "GET " + path + " HTTP/1.1\r\n\r\n");
@@ -128,31 +133,55 @@ FOC_TEST(stream_server_serves_fixed_resources) {
   FOC_CHECK(fetch(server.port(), "GET " + path + " HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404 "));
 }
 
+FOC_TEST(stream_server_addresses_resources_by_content) {
+  StreamServer server(0);
+  FOC_CHECK(server.ok());
+  // Same bytes: same URL, however often they are published. Different bytes: never.
+  const std::string first = server.publish_resource(make_resource("image/jpeg", ".jpg", "cover A"));
+  const std::string again = server.publish_resource(make_resource("image/jpeg", ".jpg", "cover A"));
+  const std::string other = server.publish_resource(make_resource("image/jpeg", ".jpg", "cover B"));
+  FOC_CHECK(!first.empty() && first == again);
+  FOC_CHECK(other != first);
+
+  // Published twice, so it survives one withdrawal and is gone after the second.
+  server.withdraw(first);
+  FOC_CHECK(fetch(server.port(), "GET " + first + " HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 200 OK"));
+  server.withdraw(first);
+  FOC_CHECK(fetch(server.port(), "GET " + first + " HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404 "));
+  FOC_CHECK(fetch(server.port(), "GET " + other + " HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 200 OK"));
+}
+
 FOC_TEST(stream_server_holds_a_request_for_a_reserved_resource) {
   StreamServer server(0);
   FOC_CHECK(server.ok());
-  const std::string path = server.reserve_resource();
-  FOC_CHECK(path.starts_with("/art/"));
+  const std::string reserved = server.reserve_resource();
+  FOC_CHECK(reserved.starts_with("/art/"));
 
-  // Content arrives 300 ms after the client asks: the answer must wait for it.
-  std::thread supplier([&server, &path] {
+  // Content arrives 300 ms after the client asks: the answer must wait for it, and
+  // then points at the content's own path.
+  std::string content_path;
+  std::thread supplier([&server, &reserved, &content_path] {
     std::this_thread::sleep_for(300ms);
-    const auto resource = std::make_shared<StreamServer::Resource>();
-    resource->content_type = "image/jpeg";
-    resource->data.assign(5, std::byte{0x41});
-    server.resolve_resource(path, resource);
+    content_path = server.resolve_resource(reserved, make_resource("image/jpeg", ".jpg", "AAAAA"));
   });
   const auto asked = std::chrono::steady_clock::now();
-  const std::string response = fetch(server.port(), "GET " + path + " HTTP/1.1\r\n\r\n");
+  const std::string redirect = fetch(server.port(), "GET " + reserved + " HTTP/1.1\r\n\r\n");
   const auto waited = std::chrono::steady_clock::now() - asked;
   supplier.join();
-  FOC_CHECK(response.starts_with("HTTP/1.1 200 OK\r\n"));
-  FOC_CHECK(response.ends_with("\r\n\r\nAAAAA"));
   FOC_CHECK(waited >= 250ms);
+  FOC_CHECK(redirect.starts_with("HTTP/1.1 302 Found\r\n"));
+  FOC_CHECK(!content_path.empty() && content_path.ends_with(".jpg"));
+  FOC_CHECK(redirect.find("Location: " + content_path + "\r\n") != std::string::npos);
+  FOC_CHECK(redirect.find("Cache-Control: no-store\r\n") != std::string::npos);
+  FOC_CHECK(fetch(server.port(), "GET " + content_path + " HTTP/1.1\r\n\r\n").ends_with("\r\n\r\nAAAAA"));
+
+  // Withdrawing the reservation releases the content it pointed at.
+  server.withdraw(reserved);
+  FOC_CHECK(fetch(server.port(), "GET " + content_path + " HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404 "));
 
   // Resolved with nothing: an immediate 404. Withdrawn while reserved: also 404.
   const std::string none = server.reserve_resource();
-  server.resolve_resource(none, nullptr);
+  FOC_CHECK(server.resolve_resource(none, nullptr).empty());
   FOC_CHECK(fetch(server.port(), "GET " + none + " HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404 "));
   const std::string gone = server.reserve_resource();
   server.withdraw(gone);
