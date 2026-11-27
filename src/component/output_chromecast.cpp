@@ -33,6 +33,7 @@
 #include "core/trace.h"
 #include "cover_art.h"
 #include "device_directory.h"
+#include "device_volume.h"
 #include "settings.h"
 
 namespace foc {
@@ -56,9 +57,6 @@ constexpr unsigned kMaxChannels = 2;
 constexpr double kMuteDecibels = -100.0;
 constexpr double kDecibelBase = 10.0;
 constexpr double kDecibelsPerDecade = 20.0;
-// Device volume is a perceptual 0..1 scale, not a gain. Spreading foobar2000's dB
-// range with a square-root law keeps the usable part of the slider usable.
-constexpr double kDeviceVolumeDecibelsPerDecade = 40.0;
 
 // foobar2000 uses 32-bit samples in its x86 build and 64-bit ones elsewhere;
 // PcmStream accepts either.
@@ -117,9 +115,20 @@ class OutputChromecast : public output_impl {
                                                            .app_id = settings::receiver_app_id()});
     refresh_settings();
     log(LogLevel::Info, "connecting to \"{}\" at {}:{}", device_name_, info->host, info->port);
+
+    // Let foobar2000's volume UI reach the device through this session. Nothing is
+    // sent now: the device keeps whatever volume it has, and reports it to us.
+    volume_ = DeviceVolume::for_device(device_id_from_guid(device));
+    volume_->attach(DeviceVolume::Link{
+        .set_level = [session = session_.get()](double level) { session->set_volume(level); },
+        .set_muted = [session = session_.get()](bool muted) { session->set_muted(muted); }});
   }
 
-  ~OutputChromecast() { drop_streams(); }
+  ~OutputChromecast() {
+    // First, so no volume request can reach the session while it is being torn down.
+    volume_->detach();
+    drop_streams();
+  }
 
   OutputChromecast(const OutputChromecast&) = delete;
   OutputChromecast& operator=(const OutputChromecast&) = delete;
@@ -177,6 +186,7 @@ class OutputChromecast : public output_impl {
 
   void on_update() override {
     const SessionSnapshot snapshot = session_->snapshot();
+    volume_->report(snapshot.volume_level, snapshot.volume_muted);
     if (snapshot.phase == SessionPhase::Failed) {
       if (snapshot.failure == SessionFailure::Interrupted) {
         throw exception_output_interrupted();
@@ -302,33 +312,41 @@ class OutputChromecast : public output_impl {
     const bool device_volume = settings::control_device_volume();
     const bool debug = settings::debug_logging();
     set_log_level(debug ? LogLevel::Debug : LogLevel::Info);
+    apply_volume();  // the fixed attenuation may have changed
     if (settings_logged_ && per_track == per_track_ && device_volume == device_volume_) {
       return;
+    }
+    // foobar2000 asks an output for its volume control only when the output device
+    // is (re)announced; say so when the volume mode changes, or the change would
+    // wait until the user re-selects the device.
+    if (settings_logged_ && device_volume != device_volume_) {
+      DeviceDirectory::instance().announce_devices();
     }
     per_track_ = per_track;
     device_volume_ = device_volume;
     settings_logged_ = true;
     apply_volume();
-    log(LogLevel::Info, "settings: {}, lead {} ms, send interval {} ms, {} volume, protocol log {}",
+    log(LogLevel::Info,
+        "settings: {}, lead {} ms, send interval {} ms, {} volume, attenuation {} dB, protocol log {}",
         per_track_ ? "one stream per track" : "continuous gapless stream", settings::lead_ms(),
-        settings::send_interval_ms(), device_volume_ ? "device" : "digital", debug ? "on" : "off");
+        settings::send_interval_ms(), device_volume_ ? "device" : "digital",
+        settings::stream_attenuation_db(), debug ? "on" : "off");
   }
 
-  // Applies foobar2000's volume in whichever way is configured.
+  // Works out the gain applied to the samples in write(): the fixed attenuation
+  // from the settings, plus foobar2000's volume when that is handled digitally.
   void apply_volume() {
+    const double trim =
+        std::pow(kDecibelBase, -static_cast<double>(settings::stream_attenuation_db()) / kDecibelsPerDecade);
     if (device_volume_) {
-      gain_ = 1.0;
-      if (session_) {
-        session_->set_volume(volume_decibels_ <= kMuteDecibels
-                                 ? 0.0
-                                 : std::pow(kDecibelBase, volume_decibels_ / kDeviceVolumeDecibelsPerDecade));
-      }
+      // The device owns its volume: foobar2000 adjusts it through DeviceVolume, in
+      // steps, and its dB value means nothing here.
+      gain_ = trim;
+    } else if (volume_decibels_ <= kMuteDecibels) {
+      gain_ = 0.0;
     } else {
-      // Applied while the samples are converted in write(), in the same pass; the
-      // device's own volume is left alone. 0 dB is exactly 1.0, i.e. no change.
-      gain_ = volume_decibels_ <= kMuteDecibels
-                  ? 0.0
-                  : std::pow(kDecibelBase, std::min(volume_decibels_, 0.0) / kDecibelsPerDecade);
+      // 0 dB is exactly 1.0, i.e. no change.
+      gain_ = trim * std::pow(kDecibelBase, std::min(volume_decibels_, 0.0) / kDecibelsPerDecade);
     }
   }
 
@@ -482,6 +500,7 @@ class OutputChromecast : public output_impl {
 
   std::shared_ptr<StreamServer> server_;
   std::unique_ptr<CastSession> session_;
+  std::shared_ptr<DeviceVolume> volume_;
 
   PcmFormat format_;
   // Oldest first; the last one is the stream being written.
@@ -530,7 +549,20 @@ class OutputEntry : public output_entry_v4 {
   }
 
   // ---- output_entry_v2
-  bool get_volume_control(const GUID& /*device*/, volume_control::ptr& /*out*/) override { return false; }
+  // With "Volume slider sets device volume" on, foobar2000 gets a control for the
+  // device's own volume and stops applying a gain of its own.
+  bool get_volume_control(const GUID& device, volume_control::ptr& out) override {
+    const bool enabled = settings::control_device_volume();
+    // Logged because when foobar2000 asks is not documented, and it decides whether
+    // its volume UI shows the device's volume at all.
+    log(LogLevel::Info, "foobar2000 asked for a device volume control: {}",
+        enabled ? "provided" : "declined");
+    if (!enabled) {
+      return false;
+    }
+    out = make_volume_control(device_id_from_guid(device));
+    return true;
+  }
   bool hasVisualisation() override { return true; }
 
   // ---- output_entry_v3

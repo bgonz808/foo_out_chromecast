@@ -28,6 +28,10 @@ constexpr GUID kSendIntervalGuid = {
     0x62121c48, 0x1eb6, 0x45c8, {0x99, 0xfe, 0xb6, 0x99, 0xbc, 0x66, 0xa4, 0x3e}};
 constexpr GUID kDeviceVolumeGuid = {
     0x8ae84cf9, 0xd60e, 0x44de, {0xad, 0x8a, 0x7d, 0x8f, 0x69, 0x43, 0x94, 0xc5}};
+constexpr GUID kVolumeLimitGuid = {
+    0x3efb8c26, 0x24d7, 0x48dc, {0xaf, 0x3e, 0xf7, 0x83, 0x8e, 0xb7, 0xb7, 0x04}};
+constexpr GUID kAttenuationGuid = {
+    0x0b046379, 0x484b, 0x4c75, {0xa9, 0xb1, 0xa6, 0x34, 0xfb, 0xeb, 0x24, 0xee}};
 constexpr GUID kStopAppGuid = {0x274faa45, 0x253d, 0x4fb4, {0x92, 0xfd, 0x44, 0x3d, 0x9b, 0x00, 0x5f, 0xcb}};
 constexpr GUID kDebugGuid = {0xdd043e9b, 0xc61d, 0x450d, {0x8a, 0x1b, 0x17, 0xd2, 0x1b, 0xf8, 0xce, 0xcf}};
 
@@ -35,9 +39,11 @@ constexpr std::uint64_t kMaxPort = std::numeric_limits<std::uint16_t>::max();
 constexpr std::uint64_t kDefaultLeadMs = 3000;
 constexpr std::uint64_t kMaxLeadMs = 30000;
 constexpr std::uint64_t kMaxSampleRate = 192000;
+constexpr std::uint64_t kMaxVolumePercent = 100;
+constexpr std::uint64_t kMaxAttenuationDb = 60;
 constexpr std::uint64_t kDefaultSendIntervalMs = 50;
 constexpr std::uint64_t kMinSendIntervalMs = 10;
-constexpr std::uint64_t kMaxSendIntervalMs = 500;
+constexpr std::uint64_t kMaxSendIntervalMs = 1000;
 
 // Sort order of the entries within the branch.
 constexpr double kPriorityManual = 0;
@@ -46,6 +52,8 @@ constexpr double kPriorityLead = 2;
 constexpr double kPrioritySampleRate = 3;
 constexpr double kPrioritySendInterval = 2.5;
 constexpr double kPriorityDeviceVolume = 4;
+constexpr double kPriorityVolumeLimit = 4.5;
+constexpr double kPriorityAttenuation = 4.7;
 constexpr double kPriorityStopApp = 5;
 constexpr double kPriorityTitle = 6;
 constexpr double kPriorityArtist = 7;
@@ -71,12 +79,20 @@ advconfig_integer_factory g_lead("Device buffer lead (ms, 0 = unlimited)", "foo_
 advconfig_integer_factory g_sample_rate("Force sample rate (Hz, 0 = keep source)",
                                         "foo_out_chromecast.sample_rate", kSampleRateGuid, kBranchGuid,
                                         kPrioritySampleRate, 0, 0, kMaxSampleRate);
-advconfig_integer_factory g_send_interval("Send interval (ms, 10-500)", "foo_out_chromecast.send_interval_ms",
-                                          kSendIntervalGuid, kBranchGuid, kPrioritySendInterval,
-                                          kDefaultSendIntervalMs, kMinSendIntervalMs, kMaxSendIntervalMs);
+advconfig_integer_factory g_send_interval("Send interval (ms, 10-1000)",
+                                          "foo_out_chromecast.send_interval_ms", kSendIntervalGuid,
+                                          kBranchGuid, kPrioritySendInterval, kDefaultSendIntervalMs,
+                                          kMinSendIntervalMs, kMaxSendIntervalMs);
 advconfig_checkbox_factory g_device_volume("Volume slider sets device volume",
                                            "foo_out_chromecast.device_volume", kDeviceVolumeGuid, kBranchGuid,
                                            kPriorityDeviceVolume, false);
+advconfig_integer_factory g_volume_limit("Device volume limit (step, 0-100)",
+                                         "foo_out_chromecast.device_volume_limit", kVolumeLimitGuid,
+                                         kBranchGuid, kPriorityVolumeLimit, kMaxVolumePercent, 0,
+                                         kMaxVolumePercent);
+advconfig_integer_factory g_attenuation("Stream attenuation (dB, 0-60)", "foo_out_chromecast.attenuation_db",
+                                        kAttenuationGuid, kBranchGuid, kPriorityAttenuation, 0, 0,
+                                        kMaxAttenuationDb);
 advconfig_checkbox_factory g_stop_app("Close receiver app when playback stops", "foo_out_chromecast.stop_app",
                                       kStopAppGuid, kBranchGuid, kPriorityStopApp, true);
 advconfig_string_factory g_title("Screen title (title formatting)", "foo_out_chromecast.title_format",
@@ -155,6 +171,14 @@ std::string receiver_app_id() {
     return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
   });
   return valid ? id : std::string(kDefaultMediaReceiverAppId);
+}
+
+std::uint32_t stream_attenuation_db() {
+  return static_cast<std::uint32_t>(std::min<std::uint64_t>(g_attenuation.get(), kMaxAttenuationDb));
+}
+
+std::uint32_t device_volume_limit() {
+  return static_cast<std::uint32_t>(std::min<std::uint64_t>(g_volume_limit.get(), kMaxVolumePercent));
 }
 
 bool stop_app_on_close() {

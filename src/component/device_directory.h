@@ -27,6 +27,9 @@ class DeviceDirectory {
 
   [[nodiscard]] DeviceRegistry& registry() noexcept FOC_LIFETIMEBOUND { return registry_; }
 
+  // Tells foobar2000 (on its main thread) to look at this output's devices again.
+  // Safe from any thread.
+  void announce_devices();
   // Re-reads the user-entered device list if the setting changed.
   void refresh_manual_devices() FOC_EXCLUDES(mutex_);
 

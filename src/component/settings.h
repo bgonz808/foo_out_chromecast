@@ -36,6 +36,11 @@ namespace foc::settings {
 // Receiver application the device runs; Google's Default Media Receiver unless the
 // user registered their own.
 [[nodiscard]] std::string receiver_app_id();
+// Fixed attenuation applied to the audio itself, in dB (0 = none). Headroom that no
+// volume control can exceed.
+[[nodiscard]] std::uint32_t stream_attenuation_db();
+// Highest device volume step (0-100) the plugin will ever send.
+[[nodiscard]] std::uint32_t device_volume_limit();
 // Return the device to its idle screen when playback stops.
 [[nodiscard]] bool stop_app_on_close();
 [[nodiscard]] bool debug_logging();

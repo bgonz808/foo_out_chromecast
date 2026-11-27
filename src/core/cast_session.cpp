@@ -121,6 +121,7 @@ struct CastSession::Shared {
   bool pending_unload FOC_GUARDED_BY(mutex) = false;
   bool paused FOC_GUARDED_BY(mutex) = false;
   std::optional<double> volume FOC_GUARDED_BY(mutex);
+  std::optional<bool> muted FOC_GUARDED_BY(mutex);
   bool stop FOC_GUARDED_BY(mutex) = false;
   // --- reported state, written by the worker
   SessionSnapshot snapshot FOC_GUARDED_BY(mutex);
@@ -161,6 +162,7 @@ class CastSession::Worker {
     bool unload = false;
     bool paused = false;
     std::optional<double> volume;
+    std::optional<bool> muted;
   };
 
   // ------------------------------------------------------------------ lifecycle
@@ -544,7 +546,8 @@ class CastSession::Worker {
                     .enqueue = std::exchange(shared_->pending_enqueue, {}),
                     .unload = std::exchange(shared_->pending_unload, false),
                     .paused = shared_->paused,
-                    .volume = shared_->volume};
+                    .volume = shared_->volume,
+                    .muted = shared_->muted};
     return desired;
   }
 
@@ -575,6 +578,16 @@ class CastSession::Worker {
                 json::ObjectBuilder()
                     .add("type", "SET_VOLUME")
                     .add("volume", json::ObjectBuilder().add("level", *desired.volume).build())
+                    .add("requestId", next_request_id())
+                    .build());
+    }
+
+    if (desired.muted && applied_muted_ != desired.muted) {
+      applied_muted_ = desired.muted;
+      send_json(kNamespaceReceiver, kPlatformReceiverId,
+                json::ObjectBuilder()
+                    .add("type", "SET_VOLUME")
+                    .add("volume", json::ObjectBuilder().add("muted", *desired.muted).build())
                     .add("requestId", next_request_id())
                     .build());
     }
@@ -904,6 +917,7 @@ class CastSession::Worker {
     }
     if (const json::Value* volume = status->find("volume"); volume != nullptr) {
       local_.volume_level = volume->number_at("level");
+      local_.volume_muted = volume->bool_at("muted");
     }
 
     const json::Value* ours = nullptr;
@@ -1112,6 +1126,7 @@ class CastSession::Worker {
   bool abandon_on_ack_ = false;
   std::optional<bool> applied_paused_;
   std::optional<double> applied_volume_;
+  std::optional<bool> applied_muted_;
 
   Clock::time_point deadline_;  // handshake, then launch
   Clock::time_point last_receive_;
@@ -1171,6 +1186,14 @@ void CastSession::set_paused(bool paused) {
   {
     const MutexLock lock(shared_->mutex);
     shared_->paused = paused;
+  }
+  shared_->wake.set();
+}
+
+void CastSession::set_muted(bool muted) {
+  {
+    const MutexLock lock(shared_->mutex);
+    shared_->muted = muted;
   }
   shared_->wake.set();
 }

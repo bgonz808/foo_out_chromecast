@@ -10,6 +10,8 @@ add_library(foo_out_chromecast SHARED
   cover_art.h
   device_directory.cpp
   device_directory.h
+  device_volume.cpp
+  device_volume.h
   output_chromecast.cpp
   settings.cpp
   settings.h

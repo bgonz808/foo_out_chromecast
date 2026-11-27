@@ -6,6 +6,7 @@
 //   cast_probe queue <host> [port] [seconds] two tones as two queue items; times the hand-over
 //   cast_probe art <host> [port] [delay]     withholds the artwork: does audio wait for it?
 //   cast_probe fields <host> [port] [secs]   every metadata field labelled with its own name
+//   cast_probe volume <host> [port]          requests low volume levels; prints what the device reports
 //   cast_probe meta <host> [port] [seconds]  same tone; a third of the way in, ask the device to
 //                                            change the on-screen title in place
 //
@@ -501,6 +502,29 @@ int fields_test(const foc::CastEndpoint& endpoint, int seconds) {
   return display_test(endpoint, std::move(test));
 }
 
+// Asks for a few low volume levels and prints what the device reports back, then
+// restores the level it started at. Shows how the device rounds a request.
+int volume_test(const foc::CastEndpoint& endpoint) {
+  constexpr std::array<double, 6> kRequests{0.0001, 0.0004, 0.0025, 0.01, 0.02, 0.05};
+  constexpr auto kSettle = 1500ms;
+  foc::CastSession session(endpoint);
+  if (!wait_ready(session)) {
+    return 1;
+  }
+  const double original = session.snapshot().volume_level.value_or(0.0);
+  std::cout << "starting level: " << original << '\n';
+  for (const double request : kRequests) {
+    session.set_volume(request);
+    std::this_thread::sleep_for(kSettle);
+    std::cout << "requested " << request << " -> device reports "
+              << session.snapshot().volume_level.value_or(-1.0) << '\n';
+  }
+  session.set_volume(original);
+  std::this_thread::sleep_for(kSettle);
+  std::cout << "restored to " << session.snapshot().volume_level.value_or(-1.0) << '\n';
+  return 0;
+}
+
 int usage() {
   std::cout << "usage:\n"
                "  cast_probe discover [seconds]\n"
@@ -509,7 +533,8 @@ int usage() {
                "  cast_probe meta <host> [port] [seconds]\n"
                "  cast_probe queue <host> [port] [seconds-per-item]\n"
                "  cast_probe art <host> [port] [artwork-delay-seconds]\n"
-               "  cast_probe fields <host> [port] [seconds]\n";
+               "  cast_probe fields <host> [port] [seconds]\n"
+               "  cast_probe volume <host> [port]\n";
   return 2;
 }
 
@@ -541,6 +566,9 @@ int run(std::span<const std::string_view> arguments) {
     const int fallback = update_metadata ? kDefaultMetaSeconds : kDefaultToneSeconds;
     return tone(endpoint, arguments.size() > 3 ? parse_or(arguments[3], fallback) : fallback,
                 update_metadata);
+  }
+  if (command == "volume") {
+    return volume_test(endpoint);
   }
   if (command == "art") {
     return art_test(endpoint,

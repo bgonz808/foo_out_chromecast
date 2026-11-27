@@ -2,6 +2,22 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.12
+
+- Changed: "Volume slider sets device volume" now uses foobar2000's volume-control
+  interface. foobar2000 shows the device's own volume (0-100, moved in steps) and
+  its mute; changes made on the device are reflected. The plugin no longer pushes
+  foobar2000's volume onto the device when playback starts.
+- Added: "Device volume limit", a ceiling on the volume step the plugin will send.
+- Added: "Stream attenuation (dB)", fixed headroom applied to the audio itself,
+  for systems where the device's lowest volume step is already loud.
+- Holding a volume key speeds up (1, then 2, then 3 steps per tick); no single
+  request raises the device volume by more than 5 steps.
+- Release builds for x86 and x64 use link-time optimisation (smaller DLLs).
+- "Send interval" now allows up to 1000 ms.
+- Changing the volume mode takes effect at the next playback start, without
+  re-selecting the output device.
+
 ## 0.0.11
 
 - Changed: a cover's URL is now derived from its content (SHA-256). The same

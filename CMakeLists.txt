@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.29)
 
 # Single source of truth for the component version (Semantic Versioning 2.0.0).
-project(foo_out_chromecast VERSION 0.0.11 LANGUAGES CXX RC)
+project(foo_out_chromecast VERSION 0.0.12 LANGUAGES CXX RC)
 
 # Compilers, by target architecture (always configure through CMakePresets.json;
 # cmake/toolchain.cmake explains the choice):
@@ -16,6 +16,12 @@ if(NOT FOC_ARCH)
 endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
   set(FOC_COMPILER_IS_CLANG_CL ON)
+  # Link-time optimisation for release builds (x64: about 17% smaller). Not for
+  # ARM64EC: its objects come from MSVC, which lld-link cannot optimise across.
+  # Full rather than thin (which CMake's own IPO switch selects): thin LTO renames
+  # promoted symbols with a hash of each source file's absolute path, so the PDB
+  # would depend on the build directory.
+  add_compile_options("$<$<CONFIG:Release>:-flto=full>")
   if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 23)
     message(FATAL_ERROR "LLVM 23 or newer is required (found ${CMAKE_CXX_COMPILER_VERSION})")
   endif()

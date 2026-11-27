@@ -72,8 +72,9 @@ struct SessionSnapshot {
   SessionFailure failure = SessionFailure::None;
   std::string error;
   MediaSnapshot media;
-  // Device volume in [0, 1], once the device has reported it.
+  // Device volume in [0, 1] and mute state, once the device has reported them.
   std::optional<double> volume_level;
+  std::optional<bool> volume_muted;
 };
 
 struct LoadRequest {
@@ -146,6 +147,8 @@ class CastSession {
   void set_paused(bool paused);
   // Device volume, clamped to [0, 1].
   void set_volume(double level);
+  // The device's own mute.
+  void set_muted(bool muted);
 
   [[nodiscard]] SessionSnapshot snapshot() const;
 

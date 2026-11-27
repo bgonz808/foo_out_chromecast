@@ -81,6 +81,10 @@ void DeviceDirectory::stop() {
   notify_.clear();
 }
 
+void DeviceDirectory::announce_devices() {
+  fb2k::inMainThread([this] { on_devices_changed(); });
+}
+
 void DeviceDirectory::refresh_manual_devices() {
   const std::string specification = settings::manual_devices();
   {
