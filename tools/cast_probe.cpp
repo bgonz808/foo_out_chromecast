@@ -3,6 +3,7 @@
 //   cast_probe discover [seconds]            list Cast devices on the network (passive)
 //   cast_probe connect <host> [port]         connect and start the receiver application
 //   cast_probe tone <host> [port] [seconds]  play a quiet 440 Hz test tone
+//   cast_probe queue <host> [port] [seconds] two tones as two queue items; times the hand-over
 //   cast_probe meta <host> [port] [seconds]  same tone; a third of the way in, ask the device to
 //                                            change the on-screen title in place
 //
@@ -40,6 +41,9 @@ constexpr std::uint16_t kDefaultPort = 8009;
 constexpr int kDefaultDiscoverSeconds = 5;
 constexpr int kDefaultToneSeconds = 5;
 constexpr int kDefaultMetaSeconds = 25;
+constexpr int kDefaultQueueSeconds = 8;
+constexpr double kToneFrequency = 440.0;
+constexpr double kHighToneFrequency = 660.0;
 constexpr auto kReadyTimeout = 30s;
 constexpr auto kPollInterval = 100ms;
 
@@ -130,8 +134,8 @@ int connect(const foc::CastEndpoint& endpoint) {
 
 // Tops the stream up with a quiet sine tone, finishing it once `total_frames` have
 // been written. Returns the new count of frames generated.
-std::uint64_t feed_tone(foc::PcmStream& stream, std::uint64_t generated, std::uint64_t total_frames) {
-  constexpr double kFrequency = 440.0;
+std::uint64_t feed_tone(foc::PcmStream& stream, std::uint64_t generated, std::uint64_t total_frames,
+                        double frequency) {
   constexpr float kAmplitude = 0.01F;  // -40 dBFS: audible, not intrusive
   constexpr std::size_t kBlockFrames = 4410;
   const foc::PcmFormat& format = stream.format();
@@ -139,7 +143,7 @@ std::uint64_t feed_tone(foc::PcmStream& stream, std::uint64_t generated, std::ui
   while (generated < total_frames && stream.writable_frames() >= kBlockFrames) {
     block.clear();
     for (std::size_t frame = 0; frame < kBlockFrames; ++frame) {
-      const double phase = 2.0 * std::numbers::pi * kFrequency * static_cast<double>(generated + frame) /
+      const double phase = 2.0 * std::numbers::pi * frequency * static_cast<double>(generated + frame) /
                            static_cast<double>(format.sample_rate);
       const float sample = kAmplitude * static_cast<float>(std::sin(phase));
       block.insert(block.end(), format.channels, sample);
@@ -176,7 +180,8 @@ int tone(const foc::CastEndpoint& endpoint, int seconds, bool update_metadata) {
                                 .title = update_metadata ? "ONE - before the update" : "cast_probe test tone",
                                 .artist = update_metadata ? "first artist" : "",
                                 .album = update_metadata ? "first album" : "",
-                                .image_path = {}});
+                                .image_path = {},
+                                .duration_seconds = 0.0});
 
   const std::uint64_t total_frames =
       static_cast<std::uint64_t>(kFormat.sample_rate) * static_cast<std::uint64_t>(seconds);
@@ -188,7 +193,7 @@ int tone(const foc::CastEndpoint& endpoint, int seconds, bool update_metadata) {
   bool update_sent = !update_metadata;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds) + kReadyTimeout;
   while (std::chrono::steady_clock::now() < deadline) {
-    generated = feed_tone(*stream, generated, total_frames);
+    generated = feed_tone(*stream, generated, total_frames, kToneFrequency);
     const foc::SessionSnapshot snapshot = session.snapshot();
     if (snapshot.phase == foc::SessionPhase::Failed) {
       std::cout << "error: " << snapshot.error << '\n';
@@ -225,12 +230,135 @@ int tone(const foc::CastEndpoint& endpoint, int seconds, bool update_metadata) {
   return 1;
 }
 
+// One of the two streams of the queue test.
+struct QueueTrack {
+  std::shared_ptr<foc::PcmStream> stream;
+  std::string path;
+  double frequency = 0.0;
+  std::uint64_t generated = 0;
+};
+
+// Wall-clock moments of the queue test, each recorded the first time it is seen.
+struct QueueTimeline {
+  using Moment = std::optional<std::chrono::steady_clock::time_point>;
+  Moment first_playing;   // device started playing the first item
+  Moment second_fetched;  // device connected to fetch the second item
+  Moment first_drained;   // everything of the first item has been sent
+  Moment switched;        // device reports the second item as current
+  Moment second_playing;  // device reports the second item playing
+  Moment finished;        // device finished the queue
+
+  static void mark(Moment& moment, bool condition) {
+    if (!moment && condition) {
+      moment = std::chrono::steady_clock::now();
+    }
+  }
+};
+
+double seconds_between(const QueueTimeline::Moment& from, const QueueTimeline::Moment& to) {
+  return from && to ? std::chrono::duration<double>(*to - *from).count() : -1.0;
+}
+
+void print_queue_timeline(const QueueTimeline& timeline, int seconds) {
+  const auto since_start = [&timeline](const QueueTimeline::Moment& moment) {
+    return seconds_between(timeline.first_playing, moment);
+  };
+  std::cout << "timeline, seconds after the first item started playing (-1 = never seen):\n"
+            << "  device fetched the second item:      " << since_start(timeline.second_fetched) << '\n'
+            << "  first item fully sent:               " << since_start(timeline.first_drained) << '\n'
+            << "  device reports second item current:  " << since_start(timeline.switched) << '\n'
+            << "  device reports second item playing:  " << since_start(timeline.second_playing) << '\n'
+            << "  device finished the queue:           " << since_start(timeline.finished) << '\n';
+  if (timeline.first_playing && timeline.finished) {
+    const double total = since_start(timeline.finished);
+    const double audio = 2.0 * static_cast<double>(seconds);
+    std::cout << "audio queued: " << audio << " s; device took " << total << " s\n"
+              << "==== time not spent playing (hand-over gap plus start/end overhead): " << (total - audio)
+              << " s ====\n";
+  }
+}
+
+// Plays two tones of different pitch as two queue items and times how the device
+// gets from one to the other.
+int queue_test(const foc::CastEndpoint& endpoint, int seconds) {
+  constexpr foc::PcmFormat kFormat{.sample_rate = 44100, .channels = 2, .bits_per_sample = 16};
+  constexpr std::size_t kLeadSeconds = 3;
+  constexpr auto kQueuePoll = 20ms;
+
+  foc::StreamServer server(0);
+  if (!server.ok()) {
+    std::cout << "error: " << server.error() << '\n';
+    return 1;
+  }
+  const foc::PcmStream::Options options{.capacity_frames = kFormat.sample_rate,
+                                        .lead_frames = std::size_t{kFormat.sample_rate} * kLeadSeconds};
+  const auto low_stream = std::make_shared<foc::PcmStream>(kFormat, options);
+  const auto high_stream = std::make_shared<foc::PcmStream>(kFormat, options);
+  QueueTrack first{
+      .stream = low_stream, .path = server.publish(low_stream), .frequency = kToneFrequency, .generated = 0};
+  QueueTrack second{.stream = high_stream,
+                    .path = server.publish(high_stream),
+                    .frequency = kHighToneFrequency,
+                    .generated = 0};
+  const std::uint64_t total_frames =
+      static_cast<std::uint64_t>(kFormat.sample_rate) * static_cast<std::uint64_t>(seconds);
+  const auto request_for = [&server, seconds](const QueueTrack& track, std::uint64_t id, const char* title) {
+    return foc::LoadRequest{.load_id = id,
+                            .http_port = server.port(),
+                            .path = track.path,
+                            .content_type = std::string(foc::PcmStream::content_type()),
+                            .title = title,
+                            .artist = "queue test",
+                            .album = {},
+                            .image_path = {},
+                            .duration_seconds = static_cast<double>(seconds)};
+  };
+
+  foc::CastSession session(endpoint);
+  if (!wait_ready(session)) {
+    return 1;
+  }
+  session.load(request_for(first, 1, "ONE - first queue item (low tone)"));
+
+  QueueTimeline timeline;
+  bool queued = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2 * seconds) + kReadyTimeout;
+  while (std::chrono::steady_clock::now() < deadline && !timeline.finished) {
+    first.generated = feed_tone(*first.stream, first.generated, total_frames, first.frequency);
+    second.generated = feed_tone(*second.stream, second.generated, total_frames, second.frequency);
+
+    const foc::SessionSnapshot snapshot = session.snapshot();
+    if (snapshot.phase == foc::SessionPhase::Failed || snapshot.media.load_failed) {
+      std::cout << "error: " << (snapshot.error.empty() ? "the device rejected the stream" : snapshot.error)
+                << '\n';
+      return 1;
+    }
+    const foc::MediaSnapshot& media = snapshot.media;
+    const bool playing = media.player_state == foc::PlayerState::Playing;
+    if (!queued && media.load_id == 1 && media.acknowledged) {
+      queued = true;
+      session.enqueue(request_for(second, 2, "TWO - second queue item (high tone)"));
+      std::cout << "queued the second item\n";
+    }
+    QueueTimeline::mark(timeline.first_playing, media.load_id == 1 && playing);
+    QueueTimeline::mark(timeline.second_fetched, second.stream->has_had_reader());
+    QueueTimeline::mark(timeline.first_drained, first.stream->frames_read() >= total_frames);
+    QueueTimeline::mark(timeline.switched, media.load_id == 2);
+    QueueTimeline::mark(timeline.second_playing, media.load_id == 2 && playing);
+    QueueTimeline::mark(timeline.finished, media.idle_reason == foc::IdleReason::Finished);
+    std::this_thread::sleep_for(kQueuePoll);
+  }
+  print_queue_timeline(timeline, seconds);
+  return timeline.finished ? 0 : 1;
+}
+
 int usage() {
   std::cout << "usage:\n"
                "  cast_probe discover [seconds]\n"
                "  cast_probe connect <host> [port]\n"
                "  cast_probe tone <host> [port] [seconds]\n"
-               "  cast_probe meta <host> [port] [seconds]\n";
+               "  cast_probe meta <host> [port] [seconds]\n"
+               "  cast_probe queue <host> [port] [seconds-per-item]\n";
   return 2;
 }
 
@@ -262,6 +390,10 @@ int run(std::span<const std::string_view> arguments) {
     const int fallback = update_metadata ? kDefaultMetaSeconds : kDefaultToneSeconds;
     return tone(endpoint, arguments.size() > 3 ? parse_or(arguments[3], fallback) : fallback,
                 update_metadata);
+  }
+  if (command == "queue") {
+    return queue_test(
+        endpoint, arguments.size() > 3 ? parse_or(arguments[3], kDefaultQueueSeconds) : kDefaultQueueSeconds);
   }
   return usage();
 }

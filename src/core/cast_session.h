@@ -59,6 +59,9 @@ struct MediaSnapshot {
   // Playback position as last reported, and when that report arrived.
   double position_seconds = 0.0;
   std::chrono::steady_clock::time_point position_time;
+  // Length of the stream as the device knows it; 0 while unknown (a live stream has
+  // no length until it has ended on our side).
+  double duration_seconds = 0.0;
 
   // Position now: extrapolates from the last report while the device is playing.
   [[nodiscard]] double position_at(std::chrono::steady_clock::time_point now) const noexcept;
@@ -86,6 +89,9 @@ struct LoadRequest {
   std::string album;
   // Path of cover art on the same HTTP server as `path`; empty for none.
   std::string image_path;
+  // Length of the stream if known in advance (0 = unknown). Lets the device show a
+  // progress bar from the start.
+  double duration_seconds = 0.0;
 };
 
 // What a device with a screen shows for a stream.
@@ -120,6 +126,10 @@ class CastSession {
 
   // Replaces whatever is playing (or pending) with this stream.
   void load(LoadRequest request);
+  // Appends a stream to the device's queue: it starts by itself when the stream
+  // before it ends, and the device switches title, artwork and position to it,
+  // without ever leaving the session. Requires a preceding load().
+  void enqueue(LoadRequest request);
   // Asks the device to replace what it shows for the stream that is playing, without
   // reloading it (the audio continues untouched). Sent as an update of the playing
   // queue item; a receiver that does not support that leaves the display as it was.

@@ -2,7 +2,7 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
-## 0.1.0
+## 0.0.3
 
 - Changed: audio is released to the device in ~50 ms batches instead of on every
   write, and the sending thread no longer wakes for writes it cannot send yet.

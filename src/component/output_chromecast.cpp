@@ -288,7 +288,8 @@ class OutputChromecast : public output_impl {
                                            .title = title_.empty() ? std::string("foobar2000") : title_,
                                            .artist = artist_,
                                            .album = album_,
-                                           .image_path = {}},
+                                           .image_path = {},
+                                           .duration_seconds = 0.0},
                     .deadline = std::chrono::steady_clock::now() + kCoverArtWait};
     send_pending_load(false);
   }

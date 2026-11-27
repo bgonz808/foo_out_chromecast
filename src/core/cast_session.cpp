@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <exception>
+#include <iterator>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -109,6 +110,7 @@ struct CastSession::Shared {
   // --- desired state, written by the owner
   std::optional<LoadRequest> pending_load FOC_GUARDED_BY(mutex);
   std::optional<DisplayMetadata> pending_metadata FOC_GUARDED_BY(mutex);
+  std::vector<LoadRequest> pending_enqueue FOC_GUARDED_BY(mutex);
   bool pending_unload FOC_GUARDED_BY(mutex) = false;
   bool paused FOC_GUARDED_BY(mutex) = false;
   std::optional<double> volume FOC_GUARDED_BY(mutex);
@@ -148,6 +150,7 @@ class CastSession::Worker {
   struct Desired {
     std::optional<LoadRequest> load;
     std::optional<DisplayMetadata> metadata;
+    std::vector<LoadRequest> enqueue;
     bool unload = false;
     bool paused = false;
     std::optional<double> volume;
@@ -528,18 +531,25 @@ class CastSession::Worker {
     const MutexLock lock(shared_->mutex);
     Desired desired{.load = std::exchange(shared_->pending_load, std::nullopt),
                     .metadata = std::exchange(shared_->pending_metadata, std::nullopt),
+                    .enqueue = std::exchange(shared_->pending_enqueue, {}),
                     .unload = std::exchange(shared_->pending_unload, false),
                     .paused = shared_->paused,
                     .volume = shared_->volume};
     return desired;
   }
 
-  void put_back(LoadRequest request) {
+  // Returns requests that cannot be acted on yet (the receiver application is still
+  // starting) to the shared state, unless something newer has replaced them.
+  void put_back(std::optional<LoadRequest> load, std::vector<LoadRequest> enqueue) {
     const MutexLock lock(shared_->mutex);
-    // A newer request may have arrived meanwhile; it wins.
-    if (!shared_->pending_load && !shared_->pending_unload) {
-      shared_->pending_load = std::move(request);
+    if (shared_->pending_load || shared_->pending_unload) {
+      return;  // a newer load or unload supersedes everything that was pending
     }
+    shared_->pending_load = std::move(load);
+    // Keep the original order: what was pending comes before anything added since.
+    shared_->pending_enqueue.insert(shared_->pending_enqueue.begin(),
+                                    std::make_move_iterator(enqueue.begin()),
+                                    std::make_move_iterator(enqueue.end()));
   }
 
   void apply_desired() {
@@ -561,20 +571,24 @@ class CastSession::Worker {
 
     if (local_.phase != SessionPhase::Ready) {
       // Media commands need the receiver application; keep the request for later.
-      if (desired.load) {
-        put_back(std::move(*desired.load));
+      if (desired.load || !desired.enqueue.empty()) {
+        put_back(std::move(desired.load), std::move(desired.enqueue));
       }
       return;
     }
     if (desired.load) {
       queued_metadata_.reset();  // a load carries its own metadata
+      forget_queue();
       send_load(*desired.load, desired.paused);
     } else if (desired.unload) {
       queued_metadata_.reset();
+      forget_queue();
       stop_media();
     } else if (desired.metadata) {
       queued_metadata_ = std::move(desired.metadata);
     }
+    std::ranges::move(desired.enqueue, std::back_inserter(waiting_));
+    send_waiting_enqueues();
     send_queued_metadata();
     apply_pause(desired.paused);
   }
@@ -602,12 +616,95 @@ class CastSession::Worker {
       images.push_back(json::ObjectBuilder().add("url", base + request.image_path).build());
       metadata.add("images", json::Value(std::move(images)));
     }
-    return json::ObjectBuilder()
-        .add("contentId", base + request.path)
+    json::ObjectBuilder media;
+    media.add("contentId", base + request.path)
         .add("contentType", request.content_type)
         .add("streamType", "BUFFERED")
-        .add("metadata", metadata.build())
-        .build();
+        .add("metadata", metadata.build());
+    if (request.duration_seconds > 0.0) {
+      media.add("duration", request.duration_seconds);
+    }
+    return media.build();
+  }
+
+  // ------------------------------------------------------------------ queue
+
+  void forget_queue() {
+    waiting_.clear();
+    upcoming_.clear();
+  }
+
+  // Appends the waiting streams to the device's queue. Each becomes a queue item
+  // that the device starts by itself when the one before it ends.
+  void send_waiting_enqueues() {
+    if (waiting_.empty() || !media_session_id_) {
+      return;  // the device has not acknowledged the first stream yet
+    }
+    const std::int64_t media_session = *media_session_id_;
+    // How long before the end of the previous item the device may start fetching
+    // this one, so that the hand-over does not have to wait for the network.
+    constexpr double kPreloadSeconds = 10.0;
+    for (LoadRequest& request : waiting_) {
+      json::Array items;
+      items.push_back(json::ObjectBuilder()
+                          .add("media", build_media(request))
+                          .add("autoplay", true)
+                          .add("preloadTime", kPreloadSeconds)
+                          .build());
+      send_json(kNamespaceMedia, transport_id_,
+                json::ObjectBuilder()
+                    .add("type", "QUEUE_INSERT")
+                    .add("mediaSessionId", media_session)
+                    .add("requestId", next_request_id())
+                    .add("items", json::Value(std::move(items)))
+                    .build());
+      log(LogLevel::Info, "{}: queued {}", endpoint_.host, request.path);
+      upcoming_.push_back(Upcoming{.request = std::move(request), .item_id = std::nullopt});
+    }
+    waiting_.clear();
+  }
+
+  // Learns which queue item id the device gave each stream we queued, from the item
+  // list it includes in some status reports.
+  void map_queue_items(const json::Value& entry) {
+    const json::Value* items = entry.find("items");
+    const json::Array* list = items != nullptr ? items->as_array() : nullptr;
+    if (list == nullptr) {
+      return;
+    }
+    for (const json::Value& item : *list) {
+      const std::optional<std::int64_t> id = item.integer_at("itemId");
+      const json::Value* media = item.find("media");
+      const std::string_view content = media != nullptr ? media->string_at("contentId").value_or("") : "";
+      if (!id || content.empty()) {
+        continue;
+      }
+      for (Upcoming& upcoming : upcoming_) {
+        if (!upcoming.item_id && content.ends_with(upcoming.request.path)) {
+          upcoming.item_id = id;
+        }
+      }
+    }
+  }
+
+  // The device moved on to another queue item: from now on its status describes
+  // that stream.
+  void on_item_changed(std::int64_t item_id) {
+    if (upcoming_.empty()) {
+      return;
+    }
+    auto next = std::ranges::find_if(
+        upcoming_, [item_id](const Upcoming& upcoming) { return upcoming.item_id == item_id; });
+    if (next == upcoming_.end()) {
+      next = upcoming_.begin();  // ids not learned yet: items play in queue order
+    }
+    log(LogLevel::Info, "{}: now playing queued stream {}", endpoint_.host, next->request.path);
+    trace::load(endpoint_.host, next->request.path);
+    local_.media = MediaSnapshot{};
+    local_.media.load_id = next->request.load_id;
+    local_.media.acknowledged = true;
+    loaded_ = std::move(next->request);
+    upcoming_.erase(upcoming_.begin(), std::next(next));
   }
 
   void send_load(const LoadRequest& request, bool paused) {
@@ -847,6 +944,15 @@ class CastSession::Worker {
   }
 
   void update_media(const json::Value& entry) {
+    map_queue_items(entry);
+    const std::optional<std::int64_t> item = entry.integer_at("currentItemId");
+    if (item && current_item_id_ && *item != *current_item_id_) {
+      on_item_changed(*item);
+    }
+    if (item) {
+      current_item_id_ = item;
+    }
+
     MediaSnapshot& media = local_.media;
     const std::string_view state_text = entry.string_at("playerState").value_or("");
     media.player_state = parse_player_state(state_text);
@@ -856,8 +962,8 @@ class CastSession::Worker {
     }
     media.position_time = Clock::now();
     trace::media_status(endpoint_.host, state_text, media.position_seconds);
-    if (const std::optional<std::int64_t> item = entry.integer_at("currentItemId"); item) {
-      current_item_id_ = item;
+    if (const json::Value* info = entry.find("media"); info != nullptr) {
+      media.duration_seconds = info->number_at("duration").value_or(media.duration_seconds);
     }
     if (media.player_state == PlayerState::Idle && media.idle_reason != IdleReason::None) {
       // Terminal: the device has discarded this media session.
@@ -921,6 +1027,14 @@ class CastSession::Worker {
   std::optional<std::int64_t> current_item_id_;
   std::optional<LoadRequest> loaded_;
   std::optional<DisplayMetadata> queued_metadata_;
+  // Streams to append to the device's queue once it has a media session, and those
+  // already appended that it has not started playing yet.
+  struct Upcoming {
+    LoadRequest request;
+    std::optional<std::int64_t> item_id;
+  };
+  std::vector<LoadRequest> waiting_;
+  std::vector<Upcoming> upcoming_;
   std::optional<std::int64_t> load_request_id_;
   std::int64_t highest_media_session_id_ = 0;
   std::int64_t load_floor_ = 0;
@@ -951,7 +1065,16 @@ void CastSession::load(LoadRequest request) {
   {
     const MutexLock lock(shared_->mutex);
     shared_->pending_load = std::move(request);
+    shared_->pending_enqueue.clear();  // a new load replaces the whole queue
     shared_->pending_unload = false;
+  }
+  shared_->wake.set();
+}
+
+void CastSession::enqueue(LoadRequest request) {
+  {
+    const MutexLock lock(shared_->mutex);
+    shared_->pending_enqueue.push_back(std::move(request));
   }
   shared_->wake.set();
 }
@@ -968,6 +1091,7 @@ void CastSession::unload() {
   {
     const MutexLock lock(shared_->mutex);
     shared_->pending_load.reset();
+    shared_->pending_enqueue.clear();
     shared_->pending_unload = true;
   }
   shared_->wake.set();
