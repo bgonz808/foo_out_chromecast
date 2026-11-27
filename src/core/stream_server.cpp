@@ -97,10 +97,12 @@ std::string response_head(std::string_view status, std::string_view content_type
     head += "\r\nAccess-Control-Allow-Origin: *\r\n";
     if (content_length) {
       head += "Content-Length: " + std::to_string(*content_length) + "\r\n";
-      // A fixed resource never changes: its URL carries a random token that is unique
-      // to this content. Letting the device cache it means a seek (which reloads the
-      // stream, and with it the artwork) shows the picture without fetching it again.
-      head += "Cache-Control: public, max-age=31536000, immutable\r\n";
+      // A fixed resource never changes: its URL carries a random token unique to this
+      // content. Letting the device cache it means a seek (which reloads the stream,
+      // and with it the artwork) shows the picture without fetching it again. One
+      // hour covers any amount of seeking within a track; the URL is not reused after
+      // that, so a longer lifetime would only leave dead entries in the device's cache.
+      head += "Cache-Control: public, max-age=3600\r\n";
     } else {
       // Live audio: not cacheable, not seekable, of unknown length.
       head += "Cache-Control: no-cache, no-store\r\nAccept-Ranges: none\r\n";

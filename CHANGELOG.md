@@ -4,8 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ## 0.0.10
 
-- Changed: cover art is served as cacheable, so the device does not download the
-  same picture again on every seek (which showed as a brief artwork spinner).
+- Changed: cover art is served as cacheable for one hour, so the device does not
+  download the same picture again on every seek (which showed as a brief artwork
+  spinner).
 
 ## 0.0.9
 

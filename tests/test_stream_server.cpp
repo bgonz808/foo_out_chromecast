@@ -118,7 +118,7 @@ FOC_TEST(stream_server_serves_fixed_resources) {
   FOC_CHECK(response.starts_with("HTTP/1.1 200 OK\r\n"));
   FOC_CHECK(response.find("Content-Type: image/png\r\n") != std::string::npos);
   FOC_CHECK(response.find("Content-Length: 16\r\n") != std::string::npos);
-  FOC_CHECK(response.find("Cache-Control: public, max-age=31536000, immutable\r\n") != std::string::npos);
+  FOC_CHECK(response.find("Cache-Control: public, max-age=3600\r\n") != std::string::npos);
   FOC_CHECK(response.ends_with("\r\n\r\nnot really a png"));
 
   const std::string head = fetch(server.port(), "HEAD " + path + " HTTP/1.1\r\n\r\n");
