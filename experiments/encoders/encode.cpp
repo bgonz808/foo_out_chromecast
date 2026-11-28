@@ -1,0 +1,308 @@
+// EXPERIMENT - not part of the plugin. Encodes a file of raw NV12 frames with a
+// hardware encoder driven directly (not through the sink writer), so that encoder
+// properties are set BEFORE the output type, as Microsoft's documentation requires
+// for some of them. The same frames can then be encoded with many settings and
+// compared fairly.
+//
+//   foc_encode <frames.nv12> <width> <height> <fps> <out.h264|out.hevc> [key=value ...]
+//     codec=h264|hevc  kbps=N  peak=N  rc=cbr|pcvbr|vbr|quality  quality=N  b=N  refs=N
+//     qvs=N  lowlatency=0|1  scenario=N  display=N  gop=frames  vendor=8086
+#include <windows.h>
+
+#include <codecapi.h>
+#include <mfapi.h>
+#include <mferror.h>
+#include <mfidl.h>
+#include <mftransform.h>
+#include <strmif.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace {
+
+std::map<std::string, std::string> g_options;
+
+bool has(const char* key) { return g_options.count(key) != 0; }
+unsigned number(const char* key, unsigned fallback) {
+  return has(key) ? static_cast<unsigned>(std::atoi(g_options[key].c_str())) : fallback;
+}
+
+bool ok(HRESULT result, const char* step) {
+  if (FAILED(result)) {
+    std::printf("FAILED: %s (0x%08lX)\n", step, static_cast<unsigned long>(result));
+    return false;
+  }
+  return true;
+}
+
+IMFTransform* find_encoder(const GUID& subtype, const std::wstring& vendor) {
+  const MFT_REGISTER_TYPE_INFO output = {MFMediaType_Video, subtype};
+  IMFActivate** found = nullptr;
+  UINT32 count = 0;
+  MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, nullptr, &output, &found,
+            &count);
+  IMFTransform* chosen = nullptr;
+  for (UINT32 index = 0; index < count; ++index) {
+    wchar_t* id = nullptr;
+    UINT32 length = 0;
+    found[index]->GetAllocatedString(MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, &id, &length);
+    const bool match = id != nullptr && std::wstring(id).find(vendor) != std::wstring::npos;
+    CoTaskMemFree(id);
+    if (chosen == nullptr && match &&
+        SUCCEEDED(found[index]->ActivateObject(__uuidof(IMFTransform), reinterpret_cast<void**>(&chosen)))) {
+      wchar_t* name = nullptr;
+      found[index]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &name, &length);
+      std::wprintf(L"encoder: %ls\n", name != nullptr ? name : L"?");
+      CoTaskMemFree(name);
+    }
+    found[index]->Release();
+  }
+  CoTaskMemFree(found);
+  return chosen;
+}
+
+IMFMediaType* video_type(const GUID& subtype, UINT32 width, UINT32 height, UINT32 fps) {
+  IMFMediaType* type = nullptr;
+  MFCreateMediaType(&type);
+  type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+  type->SetGUID(MF_MT_SUBTYPE, subtype);
+  type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+  MFSetAttributeSize(type, MF_MT_FRAME_SIZE, width, height);
+  MFSetAttributeRatio(type, MF_MT_FRAME_RATE, fps, 1);
+  MFSetAttributeRatio(type, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+  return type;
+}
+
+int run(int argc, char** argv) {
+  if (argc < 6) {
+    std::printf("usage: foc_encode <frames.nv12> <width> <height> <fps> <out> [key=value ...]\n");
+    return 2;
+  }
+  const UINT32 width = static_cast<UINT32>(std::atoi(argv[2]));
+  const UINT32 height = static_cast<UINT32>(std::atoi(argv[3]));
+  const UINT32 fps = static_cast<UINT32>(std::atoi(argv[4]));
+  for (int index = 6; index < argc; ++index) {
+    const std::string pair = argv[index];
+    const size_t equals = pair.find('=');
+    if (equals != std::string::npos) {
+      g_options[pair.substr(0, equals)] = pair.substr(equals + 1);
+    }
+  }
+  const bool hevc = has("codec") && g_options["codec"] == "hevc";
+  const std::string vendor = has("vendor") ? g_options["vendor"] : "8086";
+  IMFTransform* encoder =
+      find_encoder(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264, std::wstring(vendor.begin(), vendor.end()));
+  if (encoder == nullptr) {
+    std::printf("FAILED: no hardware encoder from vendor %s\n", vendor.c_str());
+    return 1;
+  }
+  IMFAttributes* attributes = nullptr;
+  encoder->GetAttributes(&attributes);
+  attributes->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, 1);
+
+  // ---- properties first, before any type is set
+  ICodecAPI* api = nullptr;
+  encoder->QueryInterface(__uuidof(ICodecAPI), reinterpret_cast<void**>(&api));
+  const auto set = [api](const GUID& what, const char* label, unsigned value) {
+    VARIANT wanted;
+    VariantInit(&wanted);
+    wanted.vt = VT_UI4;
+    wanted.ulVal = value;
+    std::printf("  set %-22s = %-8u -> 0x%08lX\n", label, value, static_cast<unsigned long>(api->SetValue(&what, &wanted)));
+  };
+  const auto set_flag = [api](const GUID& what, const char* label, bool value) {
+    VARIANT wanted;
+    VariantInit(&wanted);
+    wanted.vt = VT_BOOL;
+    wanted.boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
+    std::printf("  set %-22s = %-8s -> 0x%08lX\n", label, value ? "on" : "off",
+                static_cast<unsigned long>(api->SetValue(&what, &wanted)));
+  };
+  const unsigned kbps = number("kbps", 5000);
+  if (has("rc")) {
+    const std::string mode = g_options["rc"];
+    set(CODECAPI_AVEncCommonRateControlMode, "rate control mode",
+        mode == "pcvbr"     ? eAVEncCommonRateControlMode_PeakConstrainedVBR
+        : mode == "vbr"     ? eAVEncCommonRateControlMode_UnconstrainedVBR
+        : mode == "quality" ? eAVEncCommonRateControlMode_Quality
+                            : eAVEncCommonRateControlMode_CBR);
+  }
+  set(CODECAPI_AVEncCommonMeanBitRate, "mean bitrate", kbps * 1000);
+  if (has("peak")) {
+    set(CODECAPI_AVEncCommonMaxBitRate, "peak bitrate", number("peak", kbps * 2) * 1000);
+  }
+  if (has("quality")) {
+    set(CODECAPI_AVEncCommonQuality, "quality", number("quality", 70));
+  }
+  set(CODECAPI_AVEncMPVGOPSize, "keyframe interval", number("gop", fps * 2));
+  if (has("b")) {
+    set(CODECAPI_AVEncMPVDefaultBPictureCount, "B-frames", number("b", 0));
+  }
+  if (has("refs")) {
+    set(CODECAPI_AVEncVideoMaxNumRefFrame, "max reference frames", number("refs", 1));
+  }
+  if (has("lowlatency")) {
+    set_flag(CODECAPI_AVLowLatencyMode, "low-latency mode", number("lowlatency", 0) != 0);
+  }
+  if (has("qvs")) {
+    set(CODECAPI_AVEncCommonQualityVsSpeed, "quality vs speed", number("qvs", 50));
+  }
+  if (has("scenario")) {
+    set(CODECAPI_AVScenarioInfo, "scenario", number("scenario", 0));
+  }
+  if (has("display")) {
+    set(CODECAPI_VideoEncoderDisplayContentType, "display content type", number("display", 0));
+  }
+
+  // ---- then the types: output before input
+  IMFMediaType* output = video_type(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264, width, height, fps);
+  output->SetUINT32(MF_MT_AVG_BITRATE, kbps * 1000);
+  if (hevc) {
+    output->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8);
+    output->SetUINT32(MF_MT_MPEG2_LEVEL, eAVEncH265VLevel4_1);
+  } else {
+    output->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
+  }
+  if (!ok(encoder->SetOutputType(0, output, 0), "output type")) {
+    return 1;
+  }
+  IMFMediaType* input = video_type(MFVideoFormat_NV12, width, height, fps);
+  if (!ok(encoder->SetInputType(0, input, 0), "input type")) {
+    return 1;
+  }
+  const auto report = [api](const GUID& what, const char* label) {
+    VARIANT got;
+    VariantInit(&got);
+    if (SUCCEEDED(api->GetValue(&what, &got))) {
+      std::printf("  encoder reports %-22s = %lu\n", label, got.vt == VT_BOOL ? (got.boolVal != 0 ? 1UL : 0UL) : got.ulVal);
+    }
+  };
+  report(CODECAPI_AVEncCommonRateControlMode, "rate control mode");
+  report(CODECAPI_AVEncMPVDefaultBPictureCount, "B-frames");
+  report(CODECAPI_AVEncVideoMaxNumRefFrame, "max reference frames");
+  report(CODECAPI_AVLowLatencyMode, "low-latency mode");
+
+  IMFMediaEventGenerator* events = nullptr;
+  if (!ok(encoder->QueryInterface(__uuidof(IMFMediaEventGenerator), reinterpret_cast<void**>(&events)), "event source")) {
+    return 1;
+  }
+  encoder->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+  encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+  encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+
+  FILE* in = std::fopen(argv[1], "rb");
+  FILE* out = std::fopen(argv[5], "wb");
+  if (in == nullptr || out == nullptr) {
+    std::printf("FAILED: cannot open the files\n");
+    return 1;
+  }
+  const size_t frame_bytes = static_cast<size_t>(width) * height * 3 / 2;
+  std::vector<unsigned char> frame(frame_bytes);
+  const LONGLONG ticks = 10'000'000;
+  unsigned fed = 0;
+  unsigned produced = 0;
+  size_t written = 0;
+  bool draining = false;
+  const auto started = std::chrono::steady_clock::now();
+  for (bool finished = false; !finished;) {
+    IMFMediaEvent* event = nullptr;
+    if (!ok(events->GetEvent(0, &event), "waiting for the encoder")) {
+      break;
+    }
+    MediaEventType type = MEUnknown;
+    event->GetType(&type);
+    event->Release();
+    if (type == METransformNeedInput) {
+      if (draining) {
+        continue;
+      }
+      if (std::fread(frame.data(), 1, frame_bytes, in) == frame_bytes) {
+        IMFMediaBuffer* buffer = nullptr;
+        MFCreateMemoryBuffer(static_cast<DWORD>(frame_bytes), &buffer);
+        BYTE* bytes = nullptr;
+        buffer->Lock(&bytes, nullptr, nullptr);
+        std::memcpy(bytes, frame.data(), frame_bytes);
+        buffer->Unlock();
+        buffer->SetCurrentLength(static_cast<DWORD>(frame_bytes));
+        IMFSample* sample = nullptr;
+        MFCreateSample(&sample);
+        sample->AddBuffer(buffer);
+        sample->SetSampleTime(static_cast<LONGLONG>(fed) * ticks / fps);
+        sample->SetSampleDuration(ticks / fps);
+        ok(encoder->ProcessInput(0, sample, 0), "giving the encoder a frame");
+        sample->Release();
+        buffer->Release();
+        ++fed;
+      } else {
+        draining = true;
+        encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+        encoder->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+      }
+    } else if (type == METransformHaveOutput) {
+      MFT_OUTPUT_STREAM_INFO info = {};
+      encoder->GetOutputStreamInfo(0, &info);
+      MFT_OUTPUT_DATA_BUFFER data = {};
+      if ((info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) == 0) {
+        IMFMediaBuffer* room = nullptr;
+        MFCreateMemoryBuffer(info.cbSize, &room);
+        MFCreateSample(&data.pSample);
+        data.pSample->AddBuffer(room);
+        room->Release();
+      }
+      DWORD status = 0;
+      const HRESULT result = encoder->ProcessOutput(0, 1, &data, &status);
+      if (result == MF_E_TRANSFORM_STREAM_CHANGE) {
+        IMFMediaType* changed = nullptr;
+        if (SUCCEEDED(encoder->GetOutputAvailableType(0, 0, &changed))) {
+          encoder->SetOutputType(0, changed, 0);
+          changed->Release();
+        }
+      } else if (SUCCEEDED(result) && data.pSample != nullptr) {
+        IMFMediaBuffer* whole = nullptr;
+        if (SUCCEEDED(data.pSample->ConvertToContiguousBuffer(&whole))) {
+          BYTE* bytes = nullptr;
+          DWORD length = 0;
+          whole->Lock(&bytes, nullptr, &length);
+          written += std::fwrite(bytes, 1, length, out);
+          whole->Unlock();
+          whole->Release();
+        }
+        ++produced;
+      } else if (FAILED(result)) {
+        ok(result, "taking output from the encoder");
+      }
+      if (data.pSample != nullptr) {
+        data.pSample->Release();
+      }
+      if (data.pEvents != nullptr) {
+        data.pEvents->Release();
+      }
+    } else if (type == METransformDrainComplete) {
+      finished = true;
+    }
+  }
+  const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+  std::fclose(in);
+  std::fclose(out);
+  std::printf("RESULT frames_in=%u frames_out=%u bytes=%zu kbps=%.0f encode_fps=%.0f\n", fed, produced, written,
+              fed > 0 ? static_cast<double>(written) * 8.0 / (static_cast<double>(fed) / fps) / 1000.0 : 0.0,
+              seconds > 0 ? fed / seconds : 0.0);
+  return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  MFStartup(MF_VERSION);
+  const int result = run(argc, argv);
+  MFShutdown();
+  CoUninitialize();
+  return result;
+}

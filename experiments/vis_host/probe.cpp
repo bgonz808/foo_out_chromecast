@@ -827,7 +827,60 @@ void finish_recording() {
   }
 }
 
+// Render once, encode many: the frames exactly as drawn (B8G8R8A8, top-down), so that
+// every encoder setting can be given identical input.
+FILE* g_dump = nullptr;
+unsigned g_dump_wanted = 0;
+unsigned g_dumped = 0;
+
+void dump_frame(IDXGISwapChain* chain) {
+  ID3D11Texture2D* buffer = nullptr;
+  if (g_dumped >= g_dump_wanted ||
+      FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&buffer))) || buffer == nullptr) {
+    return;
+  }
+  ID3D11Device* device = nullptr;
+  buffer->GetDevice(&device);
+  ID3D11DeviceContext* context = nullptr;
+  device->GetImmediateContext(&context);
+  D3D11_TEXTURE2D_DESC wanted = {};
+  buffer->GetDesc(&wanted);
+  static ID3D11Texture2D* staging = nullptr;
+  if (staging == nullptr) {
+    wanted.Usage = D3D11_USAGE_STAGING;
+    wanted.BindFlags = 0;
+    wanted.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    wanted.MiscFlags = 0;
+    device->CreateTexture2D(&wanted, nullptr, &staging);
+    note("DUMP: %ux%u frames, format %u", wanted.Width, wanted.Height, static_cast<unsigned>(wanted.Format));
+  }
+  if (staging != nullptr) {
+    context->CopyResource(staging, buffer);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (SUCCEEDED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
+      for (UINT row = 0; row < wanted.Height; ++row) {
+        std::fwrite(static_cast<const unsigned char*>(mapped.pData) + static_cast<size_t>(row) * mapped.RowPitch, 4,
+                    wanted.Width, g_dump);
+      }
+      context->Unmap(staging, 0);
+      ++g_dumped;
+    }
+  }
+  context->Release();
+  device->Release();
+  buffer->Release();
+  if (g_dumped >= g_dump_wanted) {
+    std::fflush(g_dump);
+    g_recording_complete = true;
+    note("DUMP: %u frames written", g_dumped);
+  }
+}
+
 void read_back_buffer(IDXGISwapChain* chain) {
+  if (g_dump != nullptr) {
+    dump_frame(chain);
+    return;
+  }
   if (!g_record_file.empty()) {
     const auto began = std::chrono::steady_clock::now();
     record_frame(chain);
@@ -2007,6 +2060,11 @@ class Probe : public initquit {
     g_gate_waits = std::getenv("FOC_VIS_GATE") != nullptr;
     if (const char* audio = std::getenv("FOC_VIS_AUDIO"); audio != nullptr) {
       load_wav(audio);
+    }
+    if (const char* dump = std::getenv("FOC_VIS_DUMP"); dump != nullptr) {
+      g_dump = std::fopen(dump, "wb");
+      const char* frames = std::getenv("FOC_VIS_DUMP_FRAMES");
+      g_dump_wanted = frames != nullptr ? static_cast<unsigned>(std::atoi(frames)) : 360;
     }
     if (const char* record = std::getenv("FOC_VIS_RECORD"); record != nullptr) {
       g_record_file = pfc::stringcvt::string_wide_from_utf8(record).get_ptr();
