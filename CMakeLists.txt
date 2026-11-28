@@ -37,6 +37,7 @@ cmake_dependent_option(FOC_ENABLE_CLANG_TIDY
   "FOC_COMPILER_IS_CLANG_CL" OFF)
 option(FOC_BUILD_TESTS "Build unit tests" ON)
 option(FOC_BUILD_TOOLS "Build the cast_probe diagnostic tool" ON)
+option(FOC_BUILD_EXPERIMENTS "Build throwaway experiments (never released)" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -75,6 +76,9 @@ include(cmake/Fb2kSdk.cmake)
 
 add_subdirectory(src/core)
 add_subdirectory(src/component)
+if(FOC_BUILD_EXPERIMENTS)
+  add_subdirectory(experiments/vis_host)
+endif()
 
 if(FOC_BUILD_TOOLS)
   add_subdirectory(tools)
