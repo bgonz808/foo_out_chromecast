@@ -36,6 +36,8 @@ add_library(foc_core STATIC
   video/fmp4.h
   video/frame_kind.cpp
   video/frame_kind.h
+  video/audio_window.cpp
+  video/audio_window.h
   video/import_redirect.cpp
   video/import_redirect.h
   video/video_stats.h)

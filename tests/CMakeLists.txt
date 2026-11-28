@@ -10,6 +10,7 @@ add_executable(foc_tests
   test_main.cpp
   test_pcm_stream.cpp
   test_stream_server.cpp
+  test_audio_window.cpp
   test_import_redirect.cpp
   test_rolling_series.cpp
   test_video_stats.cpp
