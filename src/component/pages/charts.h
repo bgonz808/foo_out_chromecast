@@ -290,6 +290,12 @@ class Canvas {
     return label;
   }
 
+  // How far down the page the content has gone, margin included, from the top of the
+  // area it was given: the content's height.
+  [[nodiscard]] int height(const RECT& area) const noexcept {
+    return (y_ + margin_) - static_cast<int>(area.top);
+  }
+
   // One column per second, newest at the right.
   template <typename Series>
   void timeline(const Series& seconds) {

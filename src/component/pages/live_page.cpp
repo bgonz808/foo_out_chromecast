@@ -1,0 +1,218 @@
+#include "live_page.h"
+
+#include <Uxtheme.h>
+
+#include <algorithm>
+#include <memory>
+
+namespace foc {
+namespace {
+
+constexpr const wchar_t* kWindowClass = L"foo_out_chromecast.live_page";
+constexpr UINT_PTR kRefreshTimer = 1;
+constexpr UINT kRefreshMs = 1000;
+// One notch of the mouse wheel, or one click on a scroll arrow, moves this share of
+// the visible height.
+constexpr int kStepsPerPage = 8;
+constexpr int kWheelNotch = WHEEL_DELTA;
+
+struct PageState {
+  DrawPage draw = nullptr;
+  int scroll = 0;   // how far the content is scrolled, in pixels
+  int content = 0;  // how tall the content was when last painted
+};
+
+PageState* state_of(HWND window) {
+  // The window's own slot.
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
+  return reinterpret_cast<PageState*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+}
+
+int visible_height(HWND window) {
+  RECT client{};
+  GetClientRect(window, &client);
+  return static_cast<int>(client.bottom);
+}
+
+// Tells the scroll bar how tall the content is and where it is scrolled to. The bar
+// disappears by itself when everything fits.
+void update_scroll_bar(HWND window, const PageState& state) {
+  SCROLLINFO info{};
+  info.cbSize = sizeof(info);
+  info.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+  info.nMin = 0;
+  info.nMax = std::max(state.content - 1, 0);
+  info.nPage = static_cast<UINT>(std::max(visible_height(window), 0));
+  info.nPos = state.scroll;
+  SetScrollInfo(window, SB_VERT, &info, TRUE);
+}
+
+// Moves to `scroll`, kept within the content.
+void scroll_to(HWND window, PageState& state, int scroll) {
+  const int most = std::max(state.content - visible_height(window), 0);
+  const int wanted = std::clamp(scroll, 0, most);
+  if (wanted != state.scroll) {
+    state.scroll = wanted;
+    update_scroll_bar(window, state);
+    InvalidateRect(window, nullptr, FALSE);
+  }
+}
+
+// Paints through an off-screen bitmap so the once-a-second refresh does not flicker.
+void paint(HWND window, PageState& state) {
+  PAINTSTRUCT paint_state{};
+  HDC screen = BeginPaint(window, &paint_state);
+  RECT client{};
+  GetClientRect(window, &client);
+  HDC memory = CreateCompatibleDC(screen);
+  HBITMAP bitmap = CreateCompatibleBitmap(screen, client.right, client.bottom);
+  HGDIOBJ old_bitmap = SelectObject(memory, bitmap);
+  const RECT area{
+      .left = client.left, .top = client.top - state.scroll, .right = client.right, .bottom = client.bottom};
+  const int content = state.draw(memory, area);
+  BitBlt(screen, 0, 0, client.right, client.bottom, memory, 0, 0, SRCCOPY);
+  SelectObject(memory, old_bitmap);
+  DeleteObject(bitmap);
+  DeleteDC(memory);
+  EndPaint(window, &paint_state);
+  if (content != state.content) {
+    state.content = content;
+    update_scroll_bar(window, state);
+    scroll_to(window, state, state.scroll);  // content that shrank may leave it scrolled too far
+  }
+}
+
+void on_scroll_bar(HWND window, PageState& state, WPARAM request) {
+  const int step = std::max(visible_height(window) / kStepsPerPage, 1);
+  switch (LOWORD(request)) {
+    case SB_LINEUP:
+      scroll_to(window, state, state.scroll - step);
+      break;
+    case SB_LINEDOWN:
+      scroll_to(window, state, state.scroll + step);
+      break;
+    case SB_PAGEUP:
+      scroll_to(window, state, state.scroll - visible_height(window));
+      break;
+    case SB_PAGEDOWN:
+      scroll_to(window, state, state.scroll + visible_height(window));
+      break;
+    case SB_TOP:
+      scroll_to(window, state, 0);
+      break;
+    case SB_BOTTOM:
+      scroll_to(window, state, state.content);
+      break;
+    case SB_THUMBTRACK:
+    case SB_THUMBPOSITION: {
+      SCROLLINFO info{};
+      info.cbSize = sizeof(info);
+      info.fMask = SIF_TRACKPOS;
+      GetScrollInfo(window, SB_VERT, &info);
+      scroll_to(window, state, info.nTrackPos);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+  PageState* state = state_of(window);
+  switch (message) {
+    case WM_NCCREATE: {
+      // How Windows passes it.
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
+      const auto* creation = reinterpret_cast<const CREATESTRUCTW*>(lparam);
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the window's own slot
+      SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(creation->lpCreateParams));
+      return DefWindowProcW(window, message, wparam, lparam);
+    }
+    case WM_NCDESTROY: {
+      SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+      const std::unique_ptr<PageState> owned(state);  // the window owned it: freed on leaving
+      return DefWindowProcW(window, message, wparam, lparam);
+    }
+    case WM_CREATE:
+      if (ui_config_manager::g_is_dark_mode()) {
+        SetWindowTheme(window, L"DarkMode_Explorer", nullptr);  // a dark scroll bar to match
+      }
+      SetTimer(window, kRefreshTimer, kRefreshMs, nullptr);
+      return 0;
+    case WM_DESTROY:
+      KillTimer(window, kRefreshTimer);
+      return 0;
+    case WM_TIMER:
+      InvalidateRect(window, nullptr, FALSE);
+      return 0;
+    case WM_ERASEBKGND:
+      return 1;  // paint() covers everything
+    case WM_SIZE:
+      if (state != nullptr) {
+        update_scroll_bar(window, *state);
+        scroll_to(window, *state, state->scroll);
+      }
+      InvalidateRect(window, nullptr, FALSE);
+      return 0;
+    case WM_PAINT:
+      if (state != nullptr) {
+        paint(window, *state);
+        return 0;
+      }
+      break;
+    case WM_VSCROLL:
+      if (state != nullptr) {
+        on_scroll_bar(window, *state, wparam);
+        return 0;
+      }
+      break;
+    case WM_MOUSEWHEEL:
+      if (state != nullptr) {
+        const int notches = GET_WHEEL_DELTA_WPARAM(wparam);
+        const int step = std::max(visible_height(window) / kStepsPerPage, 1);
+        scroll_to(window, *state, state->scroll - ((notches * step) / kWheelNotch));
+        return 0;
+      }
+      break;
+    default:
+      break;
+  }
+  return DefWindowProcW(window, message, wparam, lparam);
+}
+
+void register_window_class() {
+  static const ATOM registered = [] {
+    WNDCLASSEXW description{};
+    description.cbSize = sizeof(description);
+    description.lpfnWndProc = window_procedure;
+    description.hInstance = core_api::get_my_instance();
+    description.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    description.lpszClassName = kWindowClass;
+    return RegisterClassExW(&description);
+  }();
+  (void)registered;
+}
+
+}  // namespace
+
+LivePageInstance::LivePageInstance(HWND parent, DrawPage draw) {
+  register_window_class();
+  RECT area{};
+  GetClientRect(parent, &area);
+  auto state = std::make_unique<PageState>();
+  state->draw = draw;
+  window_ =
+      CreateWindowExW(WS_EX_CONTROLPARENT, kWindowClass, L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL, 0, 0,
+                      area.right, area.bottom, parent, nullptr, core_api::get_my_instance(), state.get());
+  if (window_ != nullptr) {
+    (void)state.release();  // the window owns it now, until WM_NCDESTROY
+  }
+}
+
+LivePageInstance::~LivePageInstance() {
+  if (window_ != nullptr && IsWindow(window_) != FALSE) {
+    DestroyWindow(window_);
+  }
+}
+
+}  // namespace foc

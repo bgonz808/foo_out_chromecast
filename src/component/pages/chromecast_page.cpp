@@ -3,8 +3,8 @@
 // been going. Read-only for now; the settings themselves are still under Advanced.
 //
 // The page is one window that paints everything itself, in foobar2000's colours and
-// font, so it follows dark mode without themed controls. It repaints once a second
-// and only exists while the page is open.
+// font, so it follows dark mode without themed controls. It repaints once a second,
+// scrolls when it does not fit, and only exists while the page is open (live_page.h).
 #include <SDK/foobar2000.h>
 
 #include <algorithm>
@@ -17,19 +17,17 @@
 #include <string_view>
 #include <vector>
 
+#include "../status.h"
 #include "charts.h"
 #include "core/attributes.h"
-#include "../status.h"
+#include "live_page.h"
 
 namespace foc {
 namespace {
 
 constexpr GUID kPageGuid = {0x6f0c3a52, 0x1b7e, 0x4d0a, {0x9c, 0x41, 0x5e, 0x2f, 0x86, 0x0b, 0x7d, 0x13}};
-constexpr const wchar_t* kWindowClass = L"foo_out_chromecast.status";
-constexpr UINT_PTR kRefreshTimer = 1;
-constexpr UINT kRefreshMs = 1000;
 
-void draw(HDC dc, const RECT& client) {
+int draw(HDC dc, const RECT& client) {
   const Theme theme = current_theme();
   fill(dc, client, theme.background);
   HGDIOBJ old_font = SelectObject(dc, theme.font);
@@ -39,7 +37,7 @@ void draw(HDC dc, const RECT& client) {
     canvas.text("Nothing has played through the Chromecast output yet.");
     canvas.text("Start playback to a Chromecast device and this page shows it live.", true);
     SelectObject(dc, old_font);
-    return;
+    return canvas.height(client);
   }
   canvas.text(std::format("{}: {}", status.device, status.state));
   canvas.text(std::format("{} Hz, {}-bit, as {}    send interval {} ms    foobar2000 buffer {} ms",
@@ -91,87 +89,8 @@ void draw(HDC dc, const RECT& client) {
   }
   canvas.text(summary + " ms");
   SelectObject(dc, old_font);
+  return canvas.height(client);
 }
-
-// Paints through an off-screen bitmap so the once-a-second refresh does not flicker.
-void paint(HWND window) {
-  PAINTSTRUCT state{};
-  HDC screen = BeginPaint(window, &state);
-  RECT client{};
-  GetClientRect(window, &client);
-  HDC memory = CreateCompatibleDC(screen);
-  HBITMAP bitmap = CreateCompatibleBitmap(screen, client.right, client.bottom);
-  HGDIOBJ old_bitmap = SelectObject(memory, bitmap);
-  draw(memory, client);
-  BitBlt(screen, 0, 0, client.right, client.bottom, memory, 0, 0, SRCCOPY);
-  SelectObject(memory, old_bitmap);
-  DeleteObject(bitmap);
-  DeleteDC(memory);
-  EndPaint(window, &state);
-}
-
-LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
-  switch (message) {
-    case WM_CREATE:
-      SetTimer(window, kRefreshTimer, kRefreshMs, nullptr);
-      return 0;
-    case WM_DESTROY:
-      KillTimer(window, kRefreshTimer);
-      return 0;
-    case WM_TIMER:
-      InvalidateRect(window, nullptr, FALSE);
-      return 0;
-    case WM_ERASEBKGND:
-      return 1;  // paint() covers everything
-    case WM_PAINT:
-      paint(window);
-      return 0;
-    default:
-      return DefWindowProcW(window, message, wparam, lparam);
-  }
-}
-
-void register_window_class() {
-  static const ATOM registered = [] {
-    WNDCLASSEXW description{};
-    description.cbSize = sizeof(description);
-    description.lpfnWndProc = window_procedure;
-    description.hInstance = core_api::get_my_instance();
-    description.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    description.lpszClassName = kWindowClass;
-    return RegisterClassExW(&description);
-  }();
-  (void)registered;
-}
-
-class StatusPageInstance : public preferences_page_instance {
- public:
-  explicit StatusPageInstance(HWND parent) {
-    register_window_class();
-    RECT area{};
-    GetClientRect(parent, &area);
-    window_ = CreateWindowExW(WS_EX_CONTROLPARENT, kWindowClass, L"", WS_CHILD | WS_VISIBLE, 0, 0, area.right,
-                              area.bottom, parent, nullptr, core_api::get_my_instance(), nullptr);
-  }
-  ~StatusPageInstance() {
-    if (window_ != nullptr && IsWindow(window_) != FALSE) {
-      DestroyWindow(window_);
-    }
-  }
-  StatusPageInstance(const StatusPageInstance&) = delete;
-  StatusPageInstance& operator=(const StatusPageInstance&) = delete;
-  StatusPageInstance(StatusPageInstance&&) = delete;
-  StatusPageInstance& operator=(StatusPageInstance&&) = delete;
-
-  // Nothing to apply or reset: the page only shows.
-  t_uint32 get_state() override { return preferences_state::dark_mode_supported; }
-  fb2k::hwnd_t get_wnd() override { return window_; }
-  void apply() override {}
-  void reset() override {}
-
- private:
-  HWND window_ = nullptr;
-};
 
 class StatusPage : public preferences_page_v3 {
  public:
@@ -180,7 +99,7 @@ class StatusPage : public preferences_page_v3 {
   GUID get_parent_guid() override { return preferences_page::guid_output; }
   preferences_page_instance::ptr instantiate(fb2k::hwnd_t parent,
                                              preferences_page_callback::ptr /*callback*/) override {
-    return fb2k::service_new<StatusPageInstance>(parent);
+    return fb2k::service_new<LivePageInstance>(parent, draw);
   }
 };
 
