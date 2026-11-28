@@ -78,6 +78,7 @@ add_subdirectory(src/core)
 add_subdirectory(src/component)
 if(FOC_BUILD_EXPERIMENTS)
   add_subdirectory(experiments/vis_host)
+  add_subdirectory(experiments/encoders)
 endif()
 
 if(FOC_BUILD_TOOLS)
