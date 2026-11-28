@@ -172,6 +172,14 @@ class Canvas {
     const std::uint64_t highest = std::ranges::max(counts);
     const double scale = highest > 0 ? std::log1p(static_cast<double>(highest)) : 1.0;
     SetTextColor(dc_, theme_.dim);
+    // The counts are drawn one point smaller than the rest: the bars are narrow.
+    LOGFONTW smaller{};
+    GetObjectW(theme_.font, sizeof(smaller), &smaller);
+    constexpr int kPointsPerInch = 72;
+    const int one_point = std::max(MulDiv(1, GetDeviceCaps(dc_, LOGPIXELSY), kPointsPerInch), 1);
+    smaller.lfHeight += smaller.lfHeight < 0 ? one_point : -one_point;
+    HFONT count_font = CreateFontIndirectW(&smaller);
+    HGDIOBJ normal_font = SelectObject(dc_, count_font);
     for (std::size_t index = 0; index < counts.size(); ++index) {
       const int column = left_ + (static_cast<int>(index) * slot);
       const std::uint64_t count = counts.at(index);
@@ -182,16 +190,20 @@ class Canvas {
       fill(dc_, RECT{column, y_ + line_ + height - bar, column + slot - kBarGap, y_ + line_ + height},
            theme_.accent);
       if (count != 0) {
-        // Only where the number fits its bar: the bars are narrow, and overlapping
-        // numbers are worse than none.
+        // Only where the number fits its bar: overlapping numbers are worse than none.
         const std::wstring number = std::to_wstring(count);
         SIZE extent{};
         GetTextExtentPoint32W(dc_, number.c_str(), static_cast<int>(number.size()), &extent);
         if (extent.cx <= slot) {
-          TextOutW(dc_, column, y_ + line_ + height - bar - line_, number.c_str(),
+          TextOutW(dc_, column, y_ + line_ + height - bar - static_cast<int>(extent.cy), number.c_str(),
                    static_cast<int>(number.size()));
         }
       }
+    }
+    SelectObject(dc_, normal_font);
+    DeleteObject(count_font);
+    for (std::size_t index = 0; index < counts.size(); ++index) {
+      const int column = left_ + (static_cast<int>(index) * slot);
       const std::wstring label = wide(axis_label(DelayHistogram::kLowerEdgesMs.at(index)));
       TextOutW(dc_, column, y_ + line_ + height + 2, label.c_str(), static_cast<int>(label.size()));
     }

@@ -2,6 +2,11 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.23
+
+- Status page: the counts above the histogram's bars are one point smaller, to fit
+  the narrower bars.
+
 ## 0.0.22
 
 - Status page: under each buffer bar, a strip showing where that level has been
