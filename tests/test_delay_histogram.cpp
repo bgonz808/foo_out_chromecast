@@ -52,4 +52,26 @@ FOC_TEST(delay_histogram_forgets_the_oldest_generation) {
   FOC_CHECK(histogram.describe().empty());
 }
 
+// The shared rolling window gives percentiles as bucket edges and the largest value
+// exactly; both forget old values after three rotations.
+FOC_TEST(rolling_counts_give_percentiles_and_the_largest_value) {
+  foc::RollingCounts<foc::DelayScale> window;
+  FOC_CHECK(window.percentile_edge(0.5) == 0 && window.largest() == 0);  // nothing recorded
+  for (int index = 0; index < 98; ++index) {
+    window.record(2);
+  }
+  window.record(250);
+  window.record(1234);
+  FOC_CHECK(window.samples() == 100);
+  FOC_CHECK(window.percentile_edge(0.5) == 2);
+  FOC_CHECK(window.percentile_edge(0.99) == 200);  // the 250 ms value's bucket
+  FOC_CHECK(window.percentile_edge(1.0) == 1000);  // the 1234 ms value's bucket
+  FOC_CHECK(window.largest() == 1234);
+  window.rotate();
+  window.rotate();
+  FOC_CHECK(window.largest() == 1234);
+  window.rotate();
+  FOC_CHECK(window.largest() == 0 && window.samples() == 0);
+}
+
 }  // namespace

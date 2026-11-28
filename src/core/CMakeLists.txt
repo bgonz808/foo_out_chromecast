@@ -18,6 +18,7 @@ add_library(foc_core STATIC
   log.h
   net.cpp
   net.h
+  rolling_counts.h
   pcm_stream.cpp
   pcm_stream.h
   stream_server.cpp
@@ -31,7 +32,8 @@ add_library(foc_core STATIC
   video/encoder_catalog.cpp
   video/encoder_catalog.h
   video/frame_kind.cpp
-  video/frame_kind.h)
+  video/frame_kind.h
+  video/video_stats.h)
 
 # The per-sample loops: sample conversion and FLAC encoding. Optimised for speed,
 # unlike everything else (measured: 1.6 to 1.8 times slower at /O1).

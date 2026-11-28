@@ -1,0 +1,135 @@
+#include <cstddef>
+#include <cstdint>
+
+#include "core/video/frame_kind.h"
+#include "core/video/video_stats.h"
+#include "testing.h"
+
+namespace {
+
+using foc::video::FrameKind;
+using foc::video::FrameRecord;
+using foc::video::KeyframeReason;
+using foc::video::VideoStats;
+
+FrameRecord frame(FrameKind kind, std::uint32_t bytes, std::uint32_t quantiser = 0,
+                  KeyframeReason reason = KeyframeReason::None) {
+  FrameRecord record;
+  record.kind = kind;
+  record.bytes = bytes;
+  record.quantiser = quantiser;
+  record.reason = reason;
+  return record;
+}
+
+// Counts, bytes, largest frame and mean quantiser are kept per frame type; a frame
+// without a reported quantiser does not pull the mean towards zero.
+FOC_TEST(video_stats_keeps_figures_per_frame_type) {
+  VideoStats stats(60, 1920, 1080);
+  stats.add(frame(FrameKind::Key, 100000, 20, KeyframeReason::Start));
+  stats.add(frame(FrameKind::Predicted, 10000, 30));
+  stats.add(frame(FrameKind::Predicted, 30000, 40));
+  stats.add(frame(FrameKind::Bidirectional, 4000));
+  FOC_CHECK(stats.frames() == 4);
+  FOC_CHECK(stats.bytes() == 144000);
+  FOC_CHECK(stats.kind(FrameKind::Predicted).frames == 2);
+  FOC_CHECK(stats.kind(FrameKind::Predicted).bytes == 40000);
+  FOC_CHECK(stats.kind(FrameKind::Predicted).largest == 30000);
+  FOC_CHECK(stats.kind(FrameKind::Predicted).mean_bytes() == 20000.0);
+  FOC_CHECK(stats.kind(FrameKind::Predicted).mean_quantiser() == 35.0);
+  FOC_CHECK(stats.kind(FrameKind::Bidirectional).quantiser_frames == 0);
+  FOC_CHECK(stats.kind(FrameKind::Bidirectional).mean_quantiser() == 0.0);
+  FOC_CHECK(stats.kind(FrameKind::Intra).frames == 0);
+  // 100000 of 144000 bytes were the keyframe.
+  FOC_CHECK(stats.keyframe_share() > 0.694 && stats.keyframe_share() < 0.695);
+  // 144000 bytes * 8 over four frames of 1920x1080.
+  FOC_CHECK(stats.bits_per_pixel() > 0.138 && stats.bits_per_pixel() < 0.139);
+}
+
+// The time between keyframes goes into a histogram in seconds; the first keyframe
+// has no gap before it. The log keeps the latest ones with their reasons.
+FOC_TEST(video_stats_records_keyframe_gaps_and_reasons) {
+  VideoStats stats(60, 1920, 1080);
+  stats.add(frame(FrameKind::Key, 90000, 0, KeyframeReason::Start));
+  for (int index = 0; index < 119; ++index) {
+    stats.add(frame(FrameKind::Predicted, 9000));
+  }
+  FOC_CHECK(stats.frames_since_keyframe() == 120);
+  stats.add(frame(FrameKind::Key, 80000, 0, KeyframeReason::TrackChange));  // 2.0 s after the first
+  for (int index = 0; index < 659; ++index) {
+    stats.add(frame(FrameKind::Predicted, 9000));
+  }
+  stats.add(frame(FrameKind::Key, 70000, 0, KeyframeReason::Interval));  // 11.0 s after the second
+  FOC_CHECK(stats.keyframes() == 3);
+  FOC_CHECK(stats.frames_since_keyframe() == 1);
+
+  const auto gaps = stats.keyframe_gap_counts();
+  // Buckets: <0.5, 0.5, 1, 2, 5, 10, 20, ... seconds.
+  FOC_CHECK(gaps.at(3) == 1);  // the 2 s gap
+  FOC_CHECK(gaps.at(5) == 1);  // the 11 s gap
+  std::uint64_t total = 0;
+  for (const std::uint64_t count : gaps) {
+    total += count;
+  }
+  FOC_CHECK(total == 2);
+
+  FOC_CHECK(stats.keyframe_ago(0).reason == KeyframeReason::Interval && stats.keyframe_ago(0).frame == 780);
+  FOC_CHECK(stats.keyframe_ago(1).reason == KeyframeReason::TrackChange &&
+            stats.keyframe_ago(1).frame == 120);
+  FOC_CHECK(stats.keyframe_ago(2).reason == KeyframeReason::Start && stats.keyframe_ago(2).bytes == 90000);
+  FOC_CHECK(stats.keyframe_ago(3).reason == KeyframeReason::None);
+}
+
+// A bitrate figure is produced for each whole second; only the latest two minutes
+// are kept.
+FOC_TEST(video_stats_keeps_a_bitrate_timeline) {
+  VideoStats stats(4, 640, 360);  // four frames a second keeps the test short
+  for (int index = 0; index < 4; ++index) {
+    stats.add(frame(FrameKind::Predicted, 1000));  // 32000 bits in this second
+  }
+  for (int index = 0; index < 4; ++index) {
+    stats.add(frame(FrameKind::Predicted, 2500));  // 80000 bits
+  }
+  stats.add(frame(FrameKind::Predicted, 9999));  // a second not yet complete
+  FOC_CHECK(stats.seconds() == 2);
+  FOC_CHECK(stats.kbps_seconds_ago(0) == 80);
+  FOC_CHECK(stats.kbps_seconds_ago(1) == 32);
+  FOC_CHECK(stats.kbps_seconds_ago(2) == 0);
+
+  for (int index = 0; index < 4 * 200; ++index) {
+    stats.add(frame(FrameKind::Predicted, 125));  // 4000 bits a second from here on
+  }
+  FOC_CHECK(stats.seconds() == 202);
+  FOC_CHECK(stats.kbps_seconds_ago(VideoStats::kTimelineSeconds - 1) == 4);
+  FOC_CHECK(stats.kbps_seconds_ago(VideoStats::kTimelineSeconds) == 0);
+}
+
+// Histograms cover a rolling window: after three rotations nothing old is left.
+// Near-empty frames are counted, since they mean the picture was still.
+FOC_TEST(video_stats_histograms_roll_and_count_still_frames) {
+  VideoStats stats(60, 1920, 1080);
+  stats.add(frame(FrameKind::Predicted, 100, 13));    // near-empty
+  stats.add(frame(FrameKind::Predicted, 20000, 29));  // quantiser bucket 28..31
+  stats.add(frame(FrameKind::Predicted, 600000, 51));
+  FOC_CHECK(stats.near_empty_frames() == 1);
+  const auto sizes = stats.frame_bytes_counts();
+  FOC_CHECK(sizes.at(0) == 1);                 // under 256 bytes
+  FOC_CHECK(sizes.at(6) == 1);                 // 16384..32767
+  FOC_CHECK(sizes.at(sizes.size() - 1) == 1);  // 524288 and up
+  const auto quantisers = stats.quantiser_counts();
+  FOC_CHECK(quantisers.at(3) == 1 && quantisers.at(7) == 1 && quantisers.at(12) == 1);
+
+  // Percentiles come back as scale edges; the slowest frame exactly.
+  FOC_CHECK(stats.frame_bytes_percentile(0.5) == 16384);
+  FOC_CHECK(stats.frame_bytes_percentile(1.0) == 524288);
+  FOC_CHECK(stats.quantiser_percentile(0.01) == 12);
+
+  stats.rotate();
+  stats.rotate();
+  FOC_CHECK(stats.frame_bytes_counts().at(6) == 1);  // still inside the window
+  stats.rotate();
+  FOC_CHECK(stats.frame_bytes_counts().at(6) == 0);         // and now out of it
+  FOC_CHECK(stats.kind(FrameKind::Predicted).frames == 3);  // totals are not windowed
+}
+
+}  // namespace

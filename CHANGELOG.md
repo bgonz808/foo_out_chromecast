@@ -2,6 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.36
+
+- Internal: the delivery-delay histogram is rebuilt on a shared rolling-counts
+  primitive (`rolling_counts.h`), which the coming video statistics use as well.
+  No change in behaviour.
+- Added (not yet used by the component): an encoder catalogue, a frame-type reader
+  and a video statistics collector under `src/core/video/`.
+
 ## 0.0.35
 
 - Changed: a fresh stream is loaded paused and started once two seconds of it
