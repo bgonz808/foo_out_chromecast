@@ -131,16 +131,117 @@ BOOL WINAPI hooked_swap(HDC context) {
   return SwapBuffers(context);
 }
 
+// The high-resolution clock as the copy sees it. In step mode it shows our frame
+// time, so a drawing thread that asks "is it time for the next frame?" gets our
+// answer.
+long long virtual_counter() {
+  static const long long frequency = [] {
+    LARGE_INTEGER value;
+    QueryPerformanceFrequency(&value);
+    return value.QuadPart;
+  }();
+  static const long long base = [] {
+    LARGE_INTEGER value;
+    QueryPerformanceCounter(&value);
+    return value.QuadPart;
+  }();
+  return base + static_cast<long long>(g_virtual_time.load() * static_cast<double>(frequency));
+}
+
 BOOL WINAPI hooked_counter(LARGE_INTEGER* value) {
   ++g_counter_reads;
+  if (g_step_mode && value != nullptr) {
+    value->QuadPart = virtual_counter();
+    return TRUE;
+  }
   return QueryPerformanceCounter(value);
 }
 
+long long __cdecl hooked_library_counter() {
+  ++g_counter_reads;
+  if (g_step_mode) {
+    return virtual_counter();
+  }
+  LARGE_INTEGER value;
+  QueryPerformanceCounter(&value);
+  return value.QuadPart;
+}
+
+// Released once per frame by the host; a drawing thread's short pacing wait sits on
+// it instead of on the real clock.
+HANDLE g_step_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+std::atomic<unsigned> g_gated_waits{0};
+
+// One-shot timers the copy asked for (projectM re-arms one every 10 ms as its frame
+// pacer). In step mode none really exists: the host calls them, once each, per frame.
+struct QueueTimer {
+  WAITORTIMERCALLBACK callback;
+  PVOID parameter;
+};
+std::vector<QueueTimer> g_queue_pending;
+
 BOOL WINAPI hooked_queue_timer(PHANDLE timer, HANDLE queue, WAITORTIMERCALLBACK callback, PVOID parameter, DWORD due,
                                DWORD period, ULONG flags) {
-  ++g_queue_timers;
-  note("CreateTimerQueueTimer(due %lu ms, period %lu ms) on thread %lu", due, period, GetCurrentThreadId());
-  return CreateTimerQueueTimer(timer, queue, callback, parameter, due, period, flags);
+  if (g_queue_timers.fetch_add(1) < 3) {
+    note("CreateTimerQueueTimer(due %lu ms, period %lu ms) on thread %lu", due, period, GetCurrentThreadId());
+  }
+  if (!g_step_mode) {
+    return CreateTimerQueueTimer(timer, queue, callback, parameter, due, period, flags);
+  }
+  static char invented_handles[1 << 16];
+  static std::atomic<unsigned> next{0};
+  const std::lock_guard<std::mutex> lock(g_timer_mutex);
+  g_queue_pending.push_back(QueueTimer{callback, parameter});
+  if (timer != nullptr) {
+    *timer = &invented_handles[next.fetch_add(1) % sizeof(invented_handles)];
+  }
+  return TRUE;
+}
+
+// How the copy's threads wait: a drawing thread that paces itself shows up here as
+// many waits with a short timeout.
+struct WaitTally {
+  std::atomic<unsigned> endless{0};
+  std::atomic<unsigned> timed{0};
+  std::atomic<unsigned long> last_timeout{0};
+  std::atomic<unsigned long> last_thread{0};
+};
+WaitTally g_wait_object;
+WaitTally g_wait_condition;
+WaitTally g_wait_library;
+std::atomic<bool> g_gate_waits{false};
+
+void tally(WaitTally& into, DWORD timeout) {
+  if (timeout == INFINITE) {
+    ++into.endless;
+  } else {
+    ++into.timed;
+    into.last_timeout = timeout;
+    into.last_thread = GetCurrentThreadId();
+  }
+}
+
+DWORD WINAPI hooked_wait_object(HANDLE handle, DWORD timeout) {
+  tally(g_wait_object, timeout);
+  if (g_step_mode && g_gate_waits && timeout != INFINITE && timeout != 0) {
+    // "Wait for this, or until the pacing time has passed": the time passes when the
+    // host says so. What it was really waiting for still wakes it.
+    ++g_gated_waits;
+    const HANDLE both[2] = {handle, g_step_event};
+    const DWORD woke = WaitForMultipleObjects(2, both, FALSE, 2000);
+    return woke == WAIT_OBJECT_0 ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
+  }
+  return WaitForSingleObject(handle, timeout);
+}
+
+BOOL WINAPI hooked_sleep_condition(PCONDITION_VARIABLE condition, PSRWLOCK lock, DWORD timeout, ULONG flags) {
+  tally(g_wait_condition, timeout);
+  return SleepConditionVariableSRW(condition, lock, timeout, flags);
+}
+
+void note_waits(const char* name, const WaitTally& from) {
+  note("  %s: %u endless waits, %u timed waits (last timeout %lu ms, on thread %lu)", name, from.endless.load(),
+       from.timed.load(), from.last_timeout.load(), from.last_thread.load());
 }
 
 struct Redirect {
@@ -259,6 +360,23 @@ void step_frames(HWND element, int seconds) {
         timer.procedure(timer.window, WM_TIMER, timer.id, GetTickCount());
       } else {
         SendMessageW(timer.window, WM_TIMER, timer.id, 0);
+      }
+    }
+    std::vector<QueueTimer> one_shots;
+    {
+      const std::lock_guard<std::mutex> lock(g_timer_mutex);
+      one_shots.swap(g_queue_pending);
+    }
+    for (const QueueTimer& timer : one_shots) {
+      timer.callback(timer.parameter, TRUE);
+    }
+    if (g_gate_waits) {
+      // A drawing thread of the copy's own: let it take one turn, and wait until it
+      // is back at its pacing wait (or has asked for the time, for a slow one).
+      const unsigned waits_before = g_gated_waits.load();
+      SetEvent(g_step_event);
+      for (int spin = 0; spin < 2000 && g_gated_waits.load() == waits_before; ++spin) {
+        Sleep(0);
       }
     }
     MSG message;
@@ -547,7 +665,11 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
                             {"USER32.dll", "InvalidateRect", reinterpret_cast<void*>(&hooked_invalidate)},
                             {"GDI32.dll", "SwapBuffers", reinterpret_cast<void*>(&hooked_swap)},
                             {"KERNEL32.dll", "QueryPerformanceCounter", reinterpret_cast<void*>(&hooked_counter)},
-                            {"KERNEL32.dll", "CreateTimerQueueTimer", reinterpret_cast<void*>(&hooked_queue_timer)}});
+                            {"KERNEL32.dll", "CreateTimerQueueTimer", reinterpret_cast<void*>(&hooked_queue_timer)},
+                            {"KERNEL32.dll", "WaitForSingleObject", reinterpret_cast<void*>(&hooked_wait_object)},
+                            {"MSVCP140.dll", "_Query_perf_counter", reinterpret_cast<void*>(&hooked_library_counter)},
+                            {"KERNEL32.dll", "SleepConditionVariableSRW",
+                             reinterpret_cast<void*>(&hooked_sleep_condition)}});
   const auto get_interface = reinterpret_cast<GetInterface>(GetProcAddress(module, "foobar2000_get_interface"));
   if (get_interface == nullptr) {
     note("the copy has no foobar2000_get_interface export");
@@ -630,6 +752,9 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
     }
     step_frames(instance->get_wnd(), seconds);
     note("after stepping: %u counter reads, %u queue timers", g_counter_reads.load(), g_queue_timers.load());
+    note_waits("WaitForSingleObject", g_wait_object);
+    note("  gated waits: %u", g_gated_waits.load());
+    note_waits("SleepConditionVariableSRW", g_wait_condition);
     instance.release();
     DestroyWindow(window);
     note("done");
@@ -668,6 +793,7 @@ class Probe : public initquit {
       g_speed = std::atof(speed);
     }
     g_step_mode = std::getenv("FOC_VIS_STEP") != nullptr;
+    g_gate_waits = std::getenv("FOC_VIS_GATE") != nullptr;
     note("clock speed %.2fx, step mode %s", g_speed, g_step_mode ? "on" : "off");
     const char* seconds = std::getenv("FOC_VIS_SECONDS");
     note("probe starting on foobar2000's main thread %lu", GetCurrentThreadId());
