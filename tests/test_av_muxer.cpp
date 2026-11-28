@@ -1,0 +1,172 @@
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "core/pcm_stream.h"
+#include "core/video/encode/h264_encoder.h"
+#include "core/video/package/av_muxer.h"
+#include "core/video/stream/video_frames.h"
+#include "testing.h"
+
+namespace {
+
+using foc::video::AvMuxer;
+using foc::video::EncodedFrame;
+using foc::video::VideoFrames;
+using std::chrono::milliseconds;
+
+// A frame as an encoder hands it over: parameter sets and a picture for a keyframe,
+// a picture alone otherwise. The contents are nonsense; only the shape matters here.
+EncodedFrame frame(std::uint64_t number, bool key) {
+  EncodedFrame made;
+  made.number = number;
+  made.key = key;
+  const auto unit = [&made](std::initializer_list<int> bytes) {
+    for (const int value : {0, 0, 1}) {
+      made.bytes.push_back(static_cast<std::byte>(value));
+    }
+    for (const int value : bytes) {
+      made.bytes.push_back(static_cast<std::byte>(value));
+    }
+  };
+  if (key) {
+    unit({0x67, 0x64, 0x00, 0x2A, 0xAC});
+    unit({0x68, 0xEE, 0x3C});
+    unit({0x65, 0x11, 0x22, 0x33});
+  } else {
+    unit({0x41, 0x44, 0x55});
+  }
+  return made;
+}
+
+// Frames `from` up to `until`, a keyframe every `key_every`.
+void push_frames(VideoFrames& video, std::uint64_t from, std::uint64_t until, std::uint64_t key_every) {
+  for (std::uint64_t number = from; number < until; ++number) {
+    video.push(frame(number, number % key_every == 0));
+  }
+}
+
+// Silence: `frames` frames of 16-bit stereo.
+std::vector<std::byte> silence(std::size_t frames) {
+  return std::vector<std::byte>(frames * 4);
+}
+
+std::size_t count_of(const std::vector<std::byte>& data, std::string_view type) {
+  std::size_t found = 0;
+  for (std::size_t at = 0; at + type.size() <= data.size(); ++at) {
+    bool same = true;
+    for (std::size_t index = 0; index < type.size() && same; ++index) {
+      same = data.at(at + index) == static_cast<std::byte>(type.at(index));
+    }
+    found += same ? 1 : 0;
+  }
+  return found;
+}
+
+constexpr foc::PcmFormat kCd{.sample_rate = 44100, .channels = 2, .bits_per_sample = 16};
+constexpr std::size_t kBlock = 4096;
+constexpr std::size_t kBlocksPerFragment = 11;  // the whole blocks nearest to a second at 44.1 kHz
+
+// The stream's description needs a keyframe first; once one has passed it describes
+// both tracks.
+FOC_TEST(av_muxer_needs_a_keyframe_for_its_header) {
+  VideoFrames video(1920, 1080, 60, 600);
+  AvMuxer muxer(kCd, video, 0);
+  FOC_CHECK(muxer.header(milliseconds(0)).empty());
+  video.push(frame(0, true));
+  const std::vector<std::byte> header = muxer.header(milliseconds(0));
+  FOC_CHECK(!header.empty());
+  FOC_CHECK(count_of(header, "avcC") == 1 && count_of(header, "dfLa") == 1 && count_of(header, "trak") == 2);
+}
+
+// A fragment goes out for each second or so of sound, with the video frames that
+// belong before its end; the rest of the sound goes out at the finish.
+FOC_TEST(av_muxer_pairs_sound_with_its_frames) {
+  VideoFrames video(1920, 1080, 60, 600);
+  push_frames(video, 0, 120, 120);
+  AvMuxer muxer(kCd, video, 0);
+  std::vector<std::byte> out;
+  muxer.add(silence((kBlock * kBlocksPerFragment) - 1), milliseconds(0), out);
+  FOC_CHECK(out.empty() && muxer.fragments() == 0);  // one frame short of a fragment
+  muxer.add(silence(1), milliseconds(0), out);
+  FOC_CHECK(muxer.fragments() == 1 && count_of(out, "moof") == 1 && count_of(out, "traf") == 2);
+  // 45056 frames of sound end at 1.0217 s: frames 0..61 belong before that.
+  FOC_CHECK(muxer.video_frames_written() == 62 && muxer.video_frames_skipped() == 0);
+
+  // Half a block more, then the end: a second fragment with the remaining sound and
+  // the frames up to its end (47104 frames = 1.068 s: frames 62, 63, 64).
+  out.clear();
+  muxer.add(silence(kBlock / 2), milliseconds(0), out);
+  FOC_CHECK(out.empty());
+  muxer.finish(out);
+  FOC_CHECK(muxer.fragments() == 2 && count_of(out, "moof") == 1);
+  FOC_CHECK(muxer.video_frames_written() == 65);
+}
+
+// When the picture is late, the sound goes out without it; when frames have been
+// lost, the picture resumes at the next keyframe and not before.
+FOC_TEST(av_muxer_never_lets_the_picture_hold_up_the_sound) {
+  VideoFrames video(1920, 1080, 60, 600);
+  video.push(frame(0, true));  // the header needs it; nothing else has arrived
+  AvMuxer muxer(kCd, video, 0);
+  std::vector<std::byte> out;
+  muxer.add(silence(kBlock * kBlocksPerFragment), milliseconds(0), out);
+  FOC_CHECK(muxer.fragments() == 1 && muxer.video_frames_written() == 1);
+  FOC_CHECK(count_of(out, "traf") == 2);
+
+  // Frames 1..61 never came. 62..69 follow a hole and are no keyframes: left out.
+  // 70 is a keyframe: from there on the picture is back.
+  out.clear();
+  push_frames(video, 62, 70, 1000);
+  video.push(frame(70, true));
+  push_frames(video, 71, 200, 1000);
+  muxer.add(silence(kBlock * kBlocksPerFragment), milliseconds(0), out);
+  FOC_CHECK(muxer.fragments() == 2);
+  FOC_CHECK(muxer.video_frames_skipped() == 8);
+  // The second fragment's sound ends at 90112 frames = 2.043 s: frames up to 122.
+  FOC_CHECK(muxer.video_frames_written() == 1 + (123 - 70));
+
+  // A fragment with no usable picture at all still carries its sound.
+  VideoFrames none(1920, 1080, 60, 600);
+  none.push(frame(0, true));
+  AvMuxer sound_only(kCd, none, std::uint64_t{44100} * 5);  // starts five seconds in: frame 0 is from before
+  out.clear();
+  sound_only.add(silence(kBlock * kBlocksPerFragment), milliseconds(0), out);
+  FOC_CHECK(sound_only.fragments() == 1 && count_of(out, "traf") == 1);
+  FOC_CHECK(sound_only.video_frames_written() == 0 && sound_only.video_frames_skipped() == 1);
+}
+
+// A connection that starts part-way through the audio starts its picture at the
+// first keyframe from there on.
+FOC_TEST(av_muxer_starts_part_way_at_a_keyframe) {
+  VideoFrames video(1920, 1080, 60, 600);
+  push_frames(video, 0, 400, 120);   // keyframes at 0, 120, 240, 360
+  AvMuxer muxer(kCd, video, 44100);  // one second in: frame 60 onwards
+  std::vector<std::byte> out;
+  muxer.add(silence(kBlock * kBlocksPerFragment), milliseconds(0), out);
+  // Sound up to 89156 frames = 2.0217 s: frames before 122. 0..59 are from before
+  // the start; 60..119 wait for a keyframe; 120 and 121 are written.
+  FOC_CHECK(muxer.video_frames_written() == 2 && muxer.video_frames_skipped() == 120);
+}
+
+// The queue keeps a bounded number of frames, counts what it had to drop, and stops
+// making takers wait once it has ended.
+FOC_TEST(video_frames_are_bounded_and_end) {
+  VideoFrames video(640, 360, 30, 10);
+  push_frames(video, 0, 25, 5);
+  FOC_CHECK(video.pushed() == 25 && video.dropped() == 15);
+  std::vector<EncodedFrame> taken;
+  video.take_before(20, milliseconds(0), taken);
+  FOC_CHECK(taken.size() == 5 && taken.front().number == 15 && taken.back().number == 19);
+  taken.clear();
+  video.end();
+  video.take_before(1000, milliseconds(60000), taken);  // returns at once: nothing more will come
+  FOC_CHECK(taken.size() == 5 && taken.back().number == 24);
+  foc::video::H264Parameters parameters;
+  FOC_CHECK(video.parameters(milliseconds(0), parameters) && parameters.complete());
+}
+
+}  // namespace

@@ -32,6 +32,8 @@ add_library(foc_core STATIC
   trace.h
   video/encode/encoder_catalog.cpp
   video/encode/encoder_catalog.h
+  video/package/av_muxer.cpp
+  video/package/av_muxer.h
   video/package/fmp4.cpp
   video/package/fmp4.h
   video/encode/frame_kind.cpp
@@ -45,7 +47,9 @@ add_library(foc_core STATIC
   video/encode/media_foundation.h
   video/encode/nv12.cpp
   video/encode/nv12.h
-  video/stats/video_stats.h)
+  video/stats/video_stats.h
+  video/stream/video_frames.cpp
+  video/stream/video_frames.h)
 
 # The per-sample loops: sample conversion and FLAC encoding. Optimised for speed,
 # unlike everything else (measured: 1.6 to 1.8 times slower at /O1).

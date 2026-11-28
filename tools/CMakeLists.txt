@@ -1,6 +1,6 @@
 # cast_probe: command-line diagnostic that exercises the core against real devices
 # without foobar2000 (discovery, connect/launch, and an optional test tone).
-add_executable(cast_probe cast_probe.cpp test_video.cpp test_video.h)
+add_executable(cast_probe cast_probe.cpp av_test.cpp av_test.h test_video.cpp test_video.h)
 # Media Foundation: the test clip for the video command is made with Windows' own encoder.
 target_link_libraries(cast_probe PRIVATE foc_core iphlpapi mfplat mfreadwrite mfuuid ole32)
 target_compile_definitions(cast_probe PRIVATE WIN32_LEAN_AND_MEAN)

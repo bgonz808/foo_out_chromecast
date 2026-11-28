@@ -41,6 +41,7 @@
 #include <thread>
 #include <vector>
 
+#include "av_test.h"
 #include "core/cast_session.h"
 #include "core/discovery.h"
 #include "core/log.h"
@@ -780,6 +781,34 @@ void print_video_spec(const foc::tools::VideoSpec& spec) {
             << (spec.hardware ? "hardware" : "software") << " encoder\n";
 }
 
+// A sync-test stream made with the plugin's own encoder and muxer: see av_test.h.
+int av_file(std::span<const std::string_view> arguments) {
+  if (arguments.size() < 2) {
+    std::cout << "usage: cast_probe avfile <out.mp4> [seconds width height fps kbps]\n";
+    return 2;
+  }
+  constexpr std::size_t kSeconds = 2;
+  constexpr std::size_t kWidth = 3;
+  constexpr std::size_t kHeight = 4;
+  constexpr std::size_t kRate = 5;
+  constexpr std::size_t kKbps = 6;
+  foc::tools::AvTestSpec spec;
+  const auto number = [&arguments](std::size_t index, std::uint32_t fallback) {
+    return arguments.size() > index ? parse_or(arguments[index], fallback) : fallback;
+  };
+  spec.seconds = number(kSeconds, spec.seconds);
+  spec.width = number(kWidth, spec.width);
+  spec.height = number(kHeight, spec.height);
+  spec.frames_per_second = number(kRate, spec.frames_per_second);
+  spec.kbps = number(kKbps, spec.kbps);
+  const std::string error = foc::tools::write_av_test(arguments[1], spec);
+  if (!error.empty()) {
+    std::cout << "error: " << error << '\n';
+    return 1;
+  }
+  return 0;
+}
+
 int video_file(std::span<const std::string_view> arguments) {
   if (arguments.size() < 2) {
     std::cout
@@ -947,6 +976,7 @@ int usage() {
                "  cast_probe volume <host> [port]\n"
                "  cast_probe video <host> <port> [width height fps profile b-frames seconds kbps hw]\n"
                "  cast_probe video <host> <port> <file.mp4> [seconds]\n"
+               "  cast_probe avfile <out.mp4> [seconds width height fps kbps]\n"
                "  cast_probe videofile <out.mp4> [width height fps profile b-frames seconds kbps hw]\n"
                "  cast_probe encoders\n"
                "  cast_probe bench\n";
@@ -961,6 +991,9 @@ std::optional<int> run_without_device(std::span<const std::string_view> argument
   }
   if (command == "videofile") {
     return video_file(arguments);
+  }
+  if (command == "avfile") {
+    return av_file(arguments);
   }
   if (command == "encoders") {
     return list_video_encoders();

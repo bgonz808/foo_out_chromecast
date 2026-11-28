@@ -11,6 +11,7 @@ add_executable(foc_tests
   test_pcm_stream.cpp
   test_stream_server.cpp
   test_audio_window.cpp
+  test_av_muxer.cpp
   test_h264_encoder.cpp
   test_import_redirect.cpp
   test_rolling_series.cpp
