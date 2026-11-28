@@ -667,6 +667,8 @@ int soak(const foc::CastEndpoint& endpoint, std::span<const std::string_view> ar
                           ? parse_or(arguments[kSecondsArgument], kDefaultSoakSeconds)
                           : kDefaultSoakSeconds;
   Pinger device("device", endpoint.host);
+  // Never leaves this machine: if this one is slow too, the machine stalled, not the network.
+  Pinger loopback("this PC", "127.0.0.1");
   std::optional<Pinger> router;
   if (arguments.size() > kRouterArgument) {
     router.emplace("router", std::string(arguments[kRouterArgument]));
@@ -679,6 +681,7 @@ int soak(const foc::CastEndpoint& endpoint, std::span<const std::string_view> ar
     result = tone(endpoint, seconds, false, format);
   }
   device.report();
+  loopback.report();
   if (router) {
     router->report();
   }
