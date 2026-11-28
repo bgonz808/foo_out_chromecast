@@ -19,11 +19,15 @@
 #include <mftransform.h>
 #include <strmif.h>
 
+#include "core/video/frame_kind.h"
+
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -68,6 +72,16 @@ struct Audit {
   double second_high = 0;
 };
 Audit g_audit;
+
+// The plugin's own frame-type reader, run on every frame the encoder produces.
+std::array<unsigned, 5> g_kinds{};
+bool g_hevc_stream = false;
+void tally_kind(const BYTE* bytes, DWORD length) {
+  const foc::video::FrameKind kind = foc::video::classify_frame(
+      g_hevc_stream ? foc::video::Codec::Hevc : foc::video::Codec::H264,
+      std::span<const std::byte>(reinterpret_cast<const std::byte*>(bytes), length));
+  ++g_kinds[static_cast<size_t>(kind)];
+}
 
 void audit(IMFSample* sample, DWORD bytes, unsigned fps) {
   UINT32 type = 0;
@@ -200,6 +214,7 @@ int run(int argc, char** argv) {
     }
   }
   const bool hevc = has("codec") && g_options["codec"] == "hevc";
+  g_hevc_stream = hevc;
   const std::string vendor = has("vendor") ? g_options["vendor"] : "8086";
   const bool software = number("sw", 0) != 0;
   IMFTransform* encoder = find_encoder(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264,
@@ -378,6 +393,7 @@ int run(int argc, char** argv) {
         whole->Lock(&bytes, nullptr, &length);
         written += std::fwrite(bytes, 1, length, out);
         audit(data.pSample, length, fps);
+          tally_kind(bytes, length);
         whole->Unlock();
         whole->Release();
       }
@@ -519,7 +535,7 @@ int run(int argc, char** argv) {
           whole->Lock(&bytes, nullptr, &length);
           written += std::fwrite(bytes, 1, length, out);
         audit(data.pSample, length, fps);
-          audit(data.pSample, length, fps);
+          tally_kind(bytes, length);
           whole->Unlock();
           whole->Release();
         }
@@ -543,6 +559,8 @@ int run(int argc, char** argv) {
   std::printf("AUDIT (from the encoder's own sample attributes): picture type on %u of %u frames: %u IDR, %u I, %u P, %u B; "
               "keyframe flag on %u\n",
               g_audit.typed, produced, g_audit.idr, g_audit.i, g_audit.p, g_audit.b, g_audit.clean_points);
+  std::printf("PLUGIN frame reader: %u key, %u I, %u P, %u B, %u unknown\n", g_kinds[1], g_kinds[2], g_kinds[3],
+              g_kinds[4], g_kinds[0]);
   if (g_audit.with_qp > 0) {
     std::printf("AUDIT quantiser on %u frames: mean %.1f, range %u to %u\n", g_audit.with_qp,
                 static_cast<double>(g_audit.qp_sum) / g_audit.with_qp, g_audit.qp_low, g_audit.qp_high);
