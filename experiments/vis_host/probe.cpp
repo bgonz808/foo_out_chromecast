@@ -246,6 +246,36 @@ void note_waits(const char* name, const WaitTally& from) {
        from.timed.load(), from.last_timeout.load(), from.last_thread.load());
 }
 
+HWND WINAPI hooked_create_window(DWORD extended, LPCWSTR class_name, LPCWSTR title, DWORD style, int x, int y,
+                                 int width, int height, HWND parent, HMENU menu, HINSTANCE instance, LPVOID parameter) {
+  const HWND window =
+      CreateWindowExW(extended, class_name, title, style, x, y, width, height, parent, menu, instance, parameter);
+  const DWORD error = GetLastError();
+  const bool is_atom = (reinterpret_cast<ULONG_PTR>(class_name) >> 16) == 0;
+  const std::string name =
+      is_atom ? "atom " + std::to_string(reinterpret_cast<ULONG_PTR>(class_name))
+              : std::string(pfc::stringcvt::string_utf8_from_wide(class_name).get_ptr());
+  note("CreateWindowEx(class \"%s\", module %p) -> %p%s", name.c_str(), static_cast<void*>(instance),
+       static_cast<void*>(window), window == nullptr ? ("  FAILED, error " + std::to_string(error)).c_str() : "");
+  SetLastError(error);
+  return window;
+}
+
+ATOM WINAPI hooked_register_class(const WNDCLASSEXW* description) {
+  const ATOM atom = RegisterClassExW(description);
+  const DWORD error = GetLastError();
+  note("RegisterClassEx(module %p) -> atom %u%s", static_cast<void*>(description->hInstance),
+       static_cast<unsigned>(atom), atom == 0 ? ("  FAILED, error " + std::to_string(error)).c_str() : "");
+  SetLastError(error);
+  return atom;
+}
+
+ATOM WINAPI hooked_register_class_old(const WNDCLASSW* description) {
+  const ATOM atom = RegisterClassW(description);
+  note("RegisterClass(module %p) -> atom %u", static_cast<void*>(description->hInstance), static_cast<unsigned>(atom));
+  return atom;
+}
+
 struct Redirect {
   const char* library;
   const char* function;
@@ -289,9 +319,16 @@ void redirect_imports(HMODULE module, const std::vector<Redirect>& redirects) {
 
 // Reads the window's picture into memory and returns a checksum of it; the picture
 // itself is kept in `pixels` (32-bit, top-down).
+bool g_read_by_copy = false;  // BitBlt from the window instead of PrintWindow
 unsigned read_picture(HWND window, int width, int height, std::vector<unsigned>& pixels, HDC memory, HBITMAP bitmap) {
   constexpr UINT kClientOnlyFullContent = 0x1 | 0x2;  // PW_CLIENTONLY | PW_RENDERFULLCONTENT
-  PrintWindow(window, memory, kClientOnlyFullContent);
+  if (g_read_by_copy) {
+    const HDC source = GetDC(window);
+    BitBlt(memory, 0, 0, width, height, source, 0, 0, SRCCOPY);
+    ReleaseDC(window, source);
+  } else {
+    PrintWindow(window, memory, kClientOnlyFullContent);
+  }
   BITMAPINFO info = {};
   info.bmiHeader.biSize = sizeof(info.bmiHeader);
   info.bmiHeader.biWidth = width;
@@ -343,6 +380,8 @@ void step_frames(HWND element, int seconds) {
   std::vector<unsigned> pixels;
   const char* frames_to = std::getenv("FOC_VIS_FRAMES");
   const bool read_back = std::getenv("FOC_VIS_NOREAD") == nullptr;
+  g_read_by_copy = std::getenv("FOC_VIS_BITBLT") != nullptr;
+  double read_seconds = 0.0;
 
   unsigned steps = 0;
   unsigned changed = 0;
@@ -388,7 +427,9 @@ void step_frames(HWND element, int seconds) {
     }
     RedrawWindow(element, nullptr, nullptr, RDW_UPDATENOW | RDW_ALLCHILDREN);
     if (read_back) {
+      const auto read_started = std::chrono::steady_clock::now();
       const unsigned sum = read_picture(element, width, height, pixels, memory, bitmap);
+      read_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - read_started).count();
       if (sum != previous) {
         ++changed;
         previous = sum;
@@ -403,6 +444,8 @@ void step_frames(HWND element, int seconds) {
   note("STEP RESULT: %u frames in %.2f s = %.0f frames/s, i.e. %.2fx real time at 60 fps; picture read back: %s; "
        "%u of them differed from the one before",
        steps, wall, steps / wall, steps / wall / 60.0, read_back ? "yes" : "no", changed);
+  note("  read-back by %s: %.2f ms per frame of %dx%d", g_read_by_copy ? "BitBlt" : "PrintWindow",
+       steps > 0 ? read_seconds * 1000.0 / steps : 0.0, width, height);
   note("  per frame: %.2f time requests; in total %u invalidations, %u buffer swaps, %u timers held",
        steps > 0 ? static_cast<double>(g_time_calls.load() - time_before) / steps : 0.0, g_invalidations.load(),
        g_swaps.load(), static_cast<unsigned>(g_timers.size()));
@@ -411,35 +454,40 @@ void step_frames(HWND element, int seconds) {
 }
 
 
+std::atomic<unsigned> g_channels{2};
 void fill_audio(audio_chunk& chunk, double offset, double length) {
+  const unsigned channels = g_channels.load();
   const auto samples = static_cast<size_t>((std::max)(1.0, length * kRate));
   chunk.set_srate(kRate);
-  chunk.set_channels(2);
-  chunk.set_data_size(samples * 2);
+  chunk.set_channels(channels);
+  chunk.set_data_size(samples * channels);
   audio_sample* data = chunk.get_data();
   for (size_t index = 0; index < samples; ++index) {
     const double time = offset + static_cast<double>(index) / kRate;
     const double sweep = 600.0 + 400.0 * std::sin(2 * kPi * 0.2 * time);
     const double value = 0.5 * std::sin(2 * kPi * 220.0 * time) * (0.5 + 0.5 * std::sin(2 * kPi * 0.5 * time)) +
                          0.3 * std::sin(2 * kPi * sweep * time);
-    data[index * 2] = static_cast<audio_sample>(value);
-    data[index * 2 + 1] = static_cast<audio_sample>(value);
+    for (unsigned channel = 0; channel < channels; ++channel) {
+      data[index * channels + channel] = static_cast<audio_sample>(value);
+    }
   }
   chunk.set_sample_count(samples);
 }
 
 void fill_spectrum(audio_chunk& chunk, double offset, unsigned fft_size) {
+  const unsigned channels = g_channels.load();
   const size_t bins = fft_size >= 2 ? fft_size / 2 : 1;
   chunk.set_srate(kRate);
-  chunk.set_channels(2);
-  chunk.set_data_size(bins * 2);
+  chunk.set_channels(channels);
+  chunk.set_data_size(bins * channels);
   audio_sample* data = chunk.get_data();
   const double centre = static_cast<double>(bins) * (0.12 + 0.08 * std::sin(2 * kPi * 0.25 * offset));
   for (size_t bin = 0; bin < bins; ++bin) {
     const double distance = (static_cast<double>(bin) - centre) / (static_cast<double>(bins) / 60.0);
     const auto value = static_cast<audio_sample>(std::exp(-distance * distance));
-    data[bin * 2] = value;
-    data[bin * 2 + 1] = value;
+    for (unsigned channel = 0; channel < channels; ++channel) {
+      data[bin * channels + channel] = value;
+    }
   }
   chunk.set_sample_count(bins);
 }
@@ -475,7 +523,10 @@ class FakeStream : public visualisation_stream_v3 {
     fill_spectrum(chunk, offset, fft_size);
   }
   void request_backlog(double time) override { note("request_backlog(%.3f)", time); }
-  void set_channel_mode(t_uint32 mode) override { note("set_channel_mode(%u)", mode); }
+  void set_channel_mode(t_uint32 mode) override {
+    note("set_channel_mode(%u)", mode);
+    g_channels = mode == channel_mode_mono ? 1U : 2U;
+  }
   void chunk_to_spectrum(audio_chunk const& chunk, audio_chunk& spectrum, double centre_offset) override {
     fill_spectrum(spectrum, centre_offset, static_cast<unsigned>(chunk.get_sample_count()));
   }
@@ -493,13 +544,16 @@ class FakeManager : public visualisation_manager {
 // Playback events for the copy. The real service accepts registrations only from
 // foobar2000's main thread, and the copy should hear about OUR stream anyway, not
 // about what the main player is doing. For now registrations are only recorded.
+std::vector<play_callback*> g_registered_listeners;
 class FakePlayCallbacks : public play_callback_manager_v2 {
  public:
   void register_callback(play_callback* callback, unsigned flags, bool forward_status) override {
+    g_registered_listeners.push_back(callback);
     note("register_callback(%p, flags 0x%X, forward status %d) on thread %lu  <-- answered by us",
          static_cast<void*>(callback), flags, forward_status ? 1 : 0, GetCurrentThreadId());
   }
   void unregister_callback(play_callback* callback) override {
+    std::erase(g_registered_listeners, callback);
     note("unregister_callback(%p)", static_cast<void*>(callback));
   }
   void set_callback_merit(play_callback* callback, fb2k::callback_merit_t /*merit*/) override {
@@ -507,11 +561,17 @@ class FakePlayCallbacks : public play_callback_manager_v2 {
   }
 };
 
+// The track the copy is told is playing (FOC_VIS_TRACK), if any.
+metadb_handle_ptr g_track;
+
 // Playback state for the copy: what OUR stream is doing ("playing", at our clock),
 // not what the main player is doing. The real service is main-thread only.
 class FakePlayback : public playback_control_v4 {
  public:
-  bool get_now_playing(metadb_handle_ptr& /*out*/) override { return false; }
+  bool get_now_playing(metadb_handle_ptr& out) override {
+    out = g_track;
+    return g_track.is_valid();
+  }
   void start(t_track_command /*command*/, bool /*paused*/) override {}
   void stop() override {}
   bool is_playing() override {
@@ -680,6 +740,9 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
                             {"KERNEL32.dll", "QueryPerformanceCounter", reinterpret_cast<void*>(&hooked_counter)},
                             {"KERNEL32.dll", "CreateTimerQueueTimer", reinterpret_cast<void*>(&hooked_queue_timer)},
                             {"KERNEL32.dll", "WaitForSingleObject", reinterpret_cast<void*>(&hooked_wait_object)},
+                            {"USER32.dll", "CreateWindowExW", reinterpret_cast<void*>(&hooked_create_window)},
+                            {"USER32.dll", "RegisterClassExW", reinterpret_cast<void*>(&hooked_register_class)},
+                            {"USER32.dll", "RegisterClassW", reinterpret_cast<void*>(&hooked_register_class_old)},
                             {"MSVCP140.dll", "_Query_perf_counter", reinterpret_cast<void*>(&hooked_library_counter)},
                             {"KERNEL32.dll", "SleepConditionVariableSRW",
                              reinterpret_cast<void*>(&hooked_sleep_condition)}});
@@ -695,6 +758,27 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
        static_cast<unsigned>(foobar2000_client::FOOBAR2000_CLIENT_VERSION));
   client->set_library_path(pfc::stringcvt::string_utf8_from_wide(copy.c_str()), "foc-vis-copy");
   client->services_init(true);
+
+  // A component's own start-up routines (initquit). foobar2000 runs them for the
+  // original; nobody runs them for the copy unless we do. Only on request: for a
+  // large component (the whole Default UI) they would start far more than a visualiser.
+  if (std::getenv("FOC_VIS_INIT") != nullptr) {
+    unsigned started = 0;
+    for (service_factory_base* factory = client->get_service_list(); factory != nullptr;
+         factory = factory->__internal__next) {
+      if (factory->get_class_guid() != initquit::class_guid) {
+        continue;
+      }
+      service_ptr_t<service_base> made;
+      factory->instance_create(made);
+      service_ptr_t<initquit> routine;
+      if (made.is_valid() && made->service_query_t(routine)) {
+        routine->on_init();
+        ++started;
+      }
+    }
+    note("ran %u of the copy's start-up routines", started);
+  }
 
   service_ptr_t<ui_element> chosen;
   unsigned factories = 0;
@@ -754,6 +838,38 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
   }
 
   note_memory("element created");
+  if (const char* track = std::getenv("FOC_VIS_TRACK"); track != nullptr) {
+    try {
+      pfc::string8 location = "file://";
+      location += track;
+      metadb::get()->handle_create(g_track, make_playable_location(location, 0));
+      unsigned told = 0;
+      for (service_factory_base* factory = client->get_service_list(); factory != nullptr;
+           factory = factory->__internal__next) {
+        if (factory->get_class_guid() != play_callback_static::class_guid) {
+          continue;
+        }
+        service_ptr_t<service_base> made;
+        factory->instance_create(made);
+        service_ptr_t<play_callback_static> listener;
+        if (made.is_valid() && made->service_query_t(listener)) {
+          note("telling one of the copy's own playback listeners (flags 0x%X)", listener->get_flags());
+          listener->on_playback_starting(playback_control::track_command_play, false);
+          listener->on_playback_new_track(g_track);
+          note("  it returned");
+          ++told;
+        }
+      }
+      note("track handle %s; told %u of the copy's own playback listeners that it started", g_track.is_valid() ? "made" : "NOT made", told);
+      for (play_callback* listener : g_registered_listeners) {
+        listener->on_playback_starting(playback_control::track_command_play, false);
+        listener->on_playback_new_track(g_track);
+      }
+      note("and %u listeners it registered with us", static_cast<unsigned>(g_registered_listeners.size()));
+    } catch (const std::exception& error) {
+      note("giving it a track threw: %s", error.what());
+    }
+  }
   if (g_step_mode && instance.is_valid()) {
     // Let it settle for a moment with ordinary messages, then take over.
     const auto settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
