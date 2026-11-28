@@ -21,6 +21,7 @@
 
 #include <psapi.h>
 
+#include "core/flac/encoder.h"
 #include "core/video/fmp4.h"
 #include "core/video/frame_kind.h"
 
@@ -31,6 +32,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -91,6 +93,15 @@ struct Packager {
   std::uint64_t fragment_start = 0;  // number of the first frame in `data`
   unsigned per_fragment = 60;
   bool started = false;
+  unsigned fps = 60;
+  // audio=<wav>: 16-bit PCM, encoded block by block with the plugin's FLAC encoder
+  // and carried as a second track.
+  std::vector<std::byte> pcm;
+  std::unique_ptr<foc::FlacEncoder> flac;
+  foc::video::AudioTrack audio;
+  std::uint64_t audio_frames_done = 0;  // PCM frames already packaged
+  std::uint64_t audio_blocks = 0;
+  std::size_t frame_bytes = 4;
 };
 Packager g_packager;
 
@@ -99,9 +110,45 @@ void flush_fragment() {
   if (g_packager.samples.empty() || !g_packager.started) {
     return;
   }
+  // The sound for this stretch of video: every block that starts before the
+  // fragment's last frame ends.
+  std::vector<std::byte> sound;
+  std::vector<foc::video::FragmentSample> blocks;
+  const std::uint64_t sound_start = g_packager.audio_frames_done;
+  if (g_packager.flac) {
+    const std::uint64_t total = g_packager.pcm.size() / g_packager.frame_bytes;
+    const std::uint64_t until =
+        ((g_packager.fragment_start + g_packager.samples.size()) * g_packager.audio.sample_rate) / g_packager.fps;
+    while (g_packager.audio_frames_done < until && g_packager.audio_frames_done < total) {
+      const std::uint64_t take =
+          (std::min)(static_cast<std::uint64_t>(foc::FlacEncoder::kBlockSize), total - g_packager.audio_frames_done);
+      const std::size_t before = sound.size();
+      g_packager.flac->write_pcm(
+          std::span<const std::byte>(g_packager.pcm)
+              .subspan(static_cast<std::size_t>(g_packager.audio_frames_done) * g_packager.frame_bytes,
+                       static_cast<std::size_t>(take) * g_packager.frame_bytes),
+          sound);
+      if (take < foc::FlacEncoder::kBlockSize) {
+        g_packager.flac->finish(sound);  // the last, shorter block
+      }
+      blocks.push_back(foc::video::FragmentSample{.bytes = static_cast<std::uint32_t>(sound.size() - before),
+                                                  .duration = static_cast<std::uint32_t>(take),
+                                                  .key = true});
+      g_packager.audio_frames_done += take;
+      ++g_packager.audio_blocks;
+    }
+  }
+  std::vector<foc::video::TrackRun> runs;
+  runs.push_back(foc::video::TrackRun{.track = foc::video::kVideoTrackId,
+                                      .decode_time = g_packager.fragment_start * kUnitsPerFrame,
+                                      .samples = g_packager.samples,
+                                      .data = g_packager.data});
+  if (!blocks.empty()) {
+    runs.push_back(foc::video::TrackRun{
+        .track = foc::video::kAudioTrackId, .decode_time = sound_start, .samples = blocks, .data = sound});
+  }
   std::vector<std::byte> out;
-  foc::video::fmp4_fragment(out, ++g_packager.sequence, g_packager.fragment_start * kUnitsPerFrame, g_packager.samples,
-                            g_packager.data);
+  foc::video::fmp4_fragment(out, ++g_packager.sequence, runs);
   std::fwrite(out.data(), 1, out.size(), g_packager.file);
   g_packager.fragment_start = g_packager.frames;
   g_packager.samples.clear();
@@ -127,7 +174,8 @@ void package_frame(const BYTE* bytes, DWORD length, foc::video::FrameKind kind) 
       g_packager.data.clear();  // nothing can be played before the first keyframe
       return;
     }
-    const std::vector<std::byte> init = foc::video::fmp4_initialisation(g_packager.track);
+    const std::vector<std::byte> init =
+        foc::video::fmp4_initialisation(g_packager.track, g_packager.flac ? &g_packager.audio : nullptr);
     std::fwrite(init.data(), 1, init.size(), g_packager.file);
     g_packager.started = true;
   }
@@ -293,6 +341,36 @@ int run(int argc, char** argv) {
     g_packager.track.height = height;
     g_packager.track.timescale = fps * 1000;
     g_packager.per_fragment = number("fragment", fps);
+    g_packager.fps = fps;
+    if (has("audio")) {
+      // A plain 16-bit stereo 44.1 kHz WAV: find its data chunk.
+      FILE* wav = std::fopen(g_options["audio"].c_str(), "rb");
+      if (wav != nullptr) {
+        std::fseek(wav, 0, SEEK_END);
+        std::vector<unsigned char> all(static_cast<size_t>(std::ftell(wav)));
+        std::fseek(wav, 0, SEEK_SET);
+        std::fread(all.data(), 1, all.size(), wav);
+        std::fclose(wav);
+        for (size_t at = 12; at + 8 <= all.size();) {
+          const unsigned length = all[at + 4] | (all[at + 5] << 8) | (all[at + 6] << 16) | (all[at + 7] << 24);
+          if (std::memcmp(&all[at], "data", 4) == 0) {
+            const size_t bytes = (std::min)(static_cast<size_t>(length), all.size() - at - 8) & ~size_t{3};
+            g_packager.pcm.resize(bytes);
+            std::memcpy(g_packager.pcm.data(), &all[at + 8], bytes);
+            break;
+          }
+          at += 8 + length + (length & 1);
+        }
+      }
+      g_packager.audio.sample_rate = 44100;
+      g_packager.audio.channels = 2;
+      g_packager.audio.bits_per_sample = 16;
+      g_packager.flac = std::make_unique<foc::FlacEncoder>(
+          foc::FlacEncoder::Format{.sample_rate = 44100, .channels = 2, .bits_per_sample = 16});
+      g_packager.audio.stream_info = foc::video::flac_stream_info(g_packager.flac->stream_header());
+      std::printf("audio: %zu bytes of PCM, stream description %zu bytes\n", g_packager.pcm.size(),
+                  g_packager.audio.stream_info.size());
+    }
   }
   const std::string vendor = has("vendor") ? g_options["vendor"] : "8086";
   const bool software = number("sw", 0) != 0;
@@ -641,6 +719,8 @@ int run(int argc, char** argv) {
   if (g_packager.file != nullptr) {
     flush_fragment();
     std::fclose(g_packager.file);
+    std::printf("PACKAGED audio: %llu blocks, %llu samples\n", static_cast<unsigned long long>(g_packager.audio_blocks),
+                static_cast<unsigned long long>(g_packager.audio_frames_done));
     std::printf("PACKAGED %llu frames in %u fragments\n", static_cast<unsigned long long>(g_packager.frames),
                 g_packager.sequence);
   }

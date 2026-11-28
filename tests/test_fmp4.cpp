@@ -149,4 +149,111 @@ FOC_TEST(fmp4_fragment_indexes_its_frames) {
   FOC_CHECK(u32_at(fragment, run + 40) == 0x01010000);  // depends on others
 }
 
+// FLAC's stream description is taken out of the stream header our encoder writes;
+// anything else gives nothing.
+FOC_TEST(fmp4_finds_the_flac_stream_description) {
+  std::vector<std::byte> header = bytes({'f', 'L', 'a', 'C', 0x80, 0, 0, 34});
+  for (unsigned index = 0; index < 34; ++index) {
+    header.push_back(static_cast<std::byte>(index + 1));
+  }
+  const std::vector<std::byte> info = foc::video::flac_stream_info(header);
+  FOC_CHECK(info.size() == 34);
+  FOC_CHECK(info.front() == std::byte{1} && info.back() == std::byte{34});
+
+  FOC_CHECK(foc::video::flac_stream_info(bytes({'f', 'L', 'a', 'C', 0x80, 0, 0, 34})).empty());  // cut short
+  header.at(0) = std::byte{'x'};
+  FOC_CHECK(foc::video::flac_stream_info(header).empty());  // not FLAC
+  header.at(0) = std::byte{'f'};
+  header.at(4) = std::byte{0x84};  // some other kind of block first
+  FOC_CHECK(foc::video::flac_stream_info(header).empty());
+}
+
+// With an audio track the initialisation part describes two tracks: the second is
+// sound, timed in samples, described as FLAC with its stream description inside.
+FOC_TEST(fmp4_initialisation_describes_a_flac_track) {
+  VideoTrack video;
+  video.width = 1920;
+  video.height = 1080;
+  video.timescale = 60000;
+  video.parameters.sequence = bytes({0x67, 0x64, 0x00, 0x2A, 0xAC});
+  video.parameters.picture = bytes({0x68, 0xEE, 0x3C});
+  foc::video::AudioTrack audio;
+  audio.sample_rate = 44100;
+  audio.channels = 2;
+  audio.bits_per_sample = 16;
+  for (unsigned index = 0; index < 34; ++index) {
+    audio.stream_info.push_back(static_cast<std::byte>(0xA0 + index));
+  }
+  const std::vector<std::byte> init = fmp4_initialisation(video, &audio);
+  const std::vector<std::byte> video_only = fmp4_initialisation(video);
+  FOC_CHECK(init.size() > video_only.size());
+  FOC_CHECK(find_box(video_only, "fLaC") == std::string::npos);
+
+  for (const std::string_view needed : {"smhd", "fLaC", "dfLa"}) {
+    FOC_CHECK(find_box(init, needed) != std::string::npos);
+  }
+  // Two tracks, two sets of fragment defaults; the movie header names track 3 as the
+  // next free one.
+  const std::size_t first_track = find_box(init, "trak");
+  FOC_CHECK(find_box(init, "trak", first_track + 8) != std::string::npos);
+  const std::size_t first_defaults = find_box(init, "trex");
+  const std::size_t second_defaults = find_box(init, "trex", first_defaults + 8);
+  FOC_CHECK(second_defaults != std::string::npos);
+  FOC_CHECK(u32_at(init, first_defaults + 12) == 1 && u32_at(init, second_defaults + 12) == 2);
+  const std::size_t movie_header = find_box(init, "mvhd");
+  FOC_CHECK(u32_at(init, movie_header + u32_at(init, movie_header) - 4) == 3);
+
+  // The sound description: channels, bits, the rate as a 16.16 number.
+  const std::size_t entry = find_box(init, "fLaC");
+  FOC_CHECK(u32_at(init, entry + 24) == ((2U << 16U) | 16U));
+  FOC_CHECK(u32_at(init, entry + 32) == (44100U << 16U));
+  // Inside it: "last block, stream description", its 24-bit length, then the bytes.
+  const std::size_t specific = find_box(init, "dfLa");
+  FOC_CHECK(u32_at(init, specific + 12) == 0x80000022);
+  FOC_CHECK(init[specific + 16] == std::byte{0xA0} && init[specific + 16 + 33] == std::byte{0xA0 + 33});
+  // The second track's media is timed in samples.
+  const std::size_t second_media = find_box(init, "mdhd", find_box(init, "mdhd") + 8);
+  FOC_CHECK(u32_at(init, second_media + 20) == 44100);
+}
+
+// A fragment with video and audio has one index for both; each run's offset points
+// at its own data, the audio's right after the video's.
+FOC_TEST(fmp4_fragment_carries_two_tracks) {
+  const std::vector<std::byte> picture = bytes({0, 0, 0, 3, 0x65, 1, 2});
+  const std::vector<std::byte> sound = bytes({0xFF, 0xF8, 9, 9, 9, 0xFF, 0xF8, 8, 8});
+  const std::array<FragmentSample, 1> frames{FragmentSample{.bytes = 7, .duration = 1000, .key = true}};
+  const std::array<FragmentSample, 2> blocks{FragmentSample{.bytes = 5, .duration = 4096, .key = true},
+                                             FragmentSample{.bytes = 4, .duration = 4096, .key = true}};
+  const std::array<foc::video::TrackRun, 2> runs{
+      foc::video::TrackRun{
+          .track = foc::video::kVideoTrackId, .decode_time = 0, .samples = frames, .data = picture},
+      foc::video::TrackRun{
+          .track = foc::video::kAudioTrackId, .decode_time = 8192, .samples = blocks, .data = sound}};
+  std::vector<std::byte> out;
+  fmp4_fragment(out, 1, runs);
+
+  const std::size_t index_size = u32_at(out, 0);
+  FOC_CHECK(type_at(out, index_size + 4) == "mdat");
+  FOC_CHECK(u32_at(out, index_size) == 8 + picture.size() + sound.size());
+
+  const std::size_t video_run = find_box(out, "trun");
+  const std::size_t audio_run = find_box(out, "trun", video_run + 8);
+  FOC_CHECK(audio_run != std::string::npos);
+  const std::size_t video_offset = u32_at(out, video_run + 16);
+  const std::size_t audio_offset = u32_at(out, audio_run + 16);
+  FOC_CHECK(video_offset == index_size + 8);
+  FOC_CHECK(audio_offset == video_offset + picture.size());
+  FOC_CHECK(out[audio_offset] == std::byte{0xFF} && out[audio_offset + 2] == std::byte{9});
+
+  // The audio run: its own track number and start time, two blocks, both starting points.
+  const std::size_t video_track = find_box(out, "tfhd");
+  const std::size_t audio_track = find_box(out, "tfhd", video_track + 8);
+  FOC_CHECK(u32_at(out, video_track + 12) == 1 && u32_at(out, audio_track + 12) == 2);
+  const std::size_t audio_time = find_box(out, "tfdt", find_box(out, "tfdt") + 8);
+  FOC_CHECK(u32_at(out, audio_time + 16) == 8192);
+  FOC_CHECK(u32_at(out, audio_run + 12) == 2);
+  FOC_CHECK(u32_at(out, audio_run + 20) == 4096 && u32_at(out, audio_run + 24) == 5);
+  FOC_CHECK(u32_at(out, audio_run + 28) == 0x02000000 && u32_at(out, audio_run + 40) == 0x02000000);
+}
+
 }  // namespace

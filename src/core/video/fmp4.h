@@ -1,12 +1,14 @@
 // Fragmented MP4: the container a device can play while it is still arriving.
 //
-// A stream is one initialisation part (what the video is: size, codec, the decoder's
-// parameter sets) followed by fragments, each a small index plus the frames it
-// describes. Nothing in a fragment refers forwards, so it can be sent the moment it
-// is made, and the stream has no stated end.
+// A stream is one initialisation part (what is in it: the video's size and codec and
+// the decoder's parameter sets; the audio's format) followed by fragments, each a
+// small index plus the frames it describes. Nothing in a fragment refers forwards,
+// so it can be sent the moment it is made, and the stream has no stated end.
 //
-// H.264 video only, for now. Windows' own writer does this for H.264 but refuses
-// HEVC and cannot interleave our lossless audio, so the packaging is ours.
+// H.264 video, and optionally FLAC audio as a second track: our own lossless frames,
+// carried untouched. Windows' own writer does this for H.264 but refuses HEVC and
+// cannot carry FLAC, so the packaging is ours. It only copies bytes and fills in
+// index tables: no audio or video is processed here.
 #pragma once
 
 #include <cstddef>
@@ -15,6 +17,9 @@
 #include <vector>
 
 namespace foc::video {
+
+inline constexpr std::uint32_t kVideoTrackId = 1;
+inline constexpr std::uint32_t kAudioTrackId = 2;
 
 // The decoder's parameter sets, as found in front of a keyframe, without their
 // start codes.
@@ -34,11 +39,29 @@ struct VideoTrack {
   H264Parameters parameters;
 };
 
-// One frame inside a fragment.
+// A FLAC track. Its time units are samples: a block of 4096 samples lasts 4096.
+struct AudioTrack {
+  std::uint32_t sample_rate = 0;
+  std::uint16_t channels = 0;
+  std::uint16_t bits_per_sample = 0;
+  // The stream description FLAC puts at the start of a file (STREAMINFO, 34 bytes).
+  std::vector<std::byte> stream_info;
+};
+
+// One frame (video) or block (audio) inside a fragment.
 struct FragmentSample {
   std::uint32_t bytes = 0;
   std::uint32_t duration = 0;  // in the track's time units
-  bool key = false;            // a decoder can start here
+  bool key = false;            // a decoder can start here (every audio block is one)
+};
+
+// One track's share of a fragment.
+struct TrackRun {
+  std::uint32_t track = kVideoTrackId;
+  // The time of its first sample, in the track's units, from the start of the stream.
+  std::uint64_t decode_time = 0;
+  std::span<const FragmentSample> samples;
+  std::span<const std::byte> data;  // the samples one after another
 };
 
 // An encoder hands frames over with their units separated by start codes
@@ -49,13 +72,19 @@ struct FragmentSample {
 std::size_t h264_frame_for_mp4(std::span<const std::byte> frame, std::vector<std::byte>& out,
                                H264Parameters* parameters);
 
-// The initialisation part: sent once, first.
-[[nodiscard]] std::vector<std::byte> fmp4_initialisation(const VideoTrack& track);
+// The stream description out of a FLAC stream header ("fLaC" + description), as
+// FlacEncoder::stream_header() returns it. Empty if that is not what it was given.
+[[nodiscard]] std::vector<std::byte> flac_stream_info(std::span<const std::byte> stream_header);
 
-// Appends one fragment to `out`. `sequence` counts fragments from 1; `decode_time`
-// is the time of its first frame, in the track's units, from the start of the
-// stream; `data` is the frames one after another in MP4 form, `samples` their sizes
-// and durations.
+// The initialisation part: sent once, first. `audio` is the second track, if any.
+[[nodiscard]] std::vector<std::byte> fmp4_initialisation(const VideoTrack& video,
+                                                         const AudioTrack* audio = nullptr);
+
+// Appends one fragment to `out`: one index covering every run, then the runs' data
+// in the same order. `sequence` counts fragments from 1.
+void fmp4_fragment(std::vector<std::byte>& out, std::uint32_t sequence, std::span<const TrackRun> runs);
+
+// The same for video alone.
 void fmp4_fragment(std::vector<std::byte>& out, std::uint32_t sequence, std::uint64_t decode_time,
                    std::span<const FragmentSample> samples, std::span<const std::byte> data);
 
