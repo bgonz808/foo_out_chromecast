@@ -47,7 +47,7 @@
 #include "core/pcm_stream.h"
 #include "core/stream_server.h"
 #include "core/trace.h"
-#include "core/video/encoder_catalog.h"
+#include "core/video/encode/encoder_catalog.h"
 #include "test_video.h"
 
 // The Windows networking headers pulled in by core/net.h must come first.

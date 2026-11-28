@@ -2,7 +2,7 @@
 #include <span>
 #include <vector>
 
-#include "core/video/encoder_catalog.h"
+#include "core/video/encode/encoder_catalog.h"
 #include "testing.h"
 
 namespace {

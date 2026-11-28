@@ -4,7 +4,7 @@
 #include <cstddef>
 
 #include "core/attributes.h"
-#include "core/video/import_redirect.h"
+#include "core/video/host/import_redirect.h"
 #include "testing.h"
 
 namespace {

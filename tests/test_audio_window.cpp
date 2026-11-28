@@ -4,7 +4,7 @@
 #include <numbers>
 #include <vector>
 
-#include "core/video/audio_window.h"
+#include "core/video/host/audio_window.h"
 #include "testing.h"
 
 namespace {

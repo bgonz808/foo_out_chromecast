@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-#include "core/video/fmp4.h"
+#include "core/video/package/fmp4.h"
 #include "testing.h"
 
 namespace {

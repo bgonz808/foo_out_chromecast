@@ -24,7 +24,7 @@
 
 #include "core/attributes.h"
 #include "core/sync.h"
-#include "core/video/audio_window.h"
+#include "core/video/host/audio_window.h"
 #include "layout_colours.h"
 
 namespace foc {

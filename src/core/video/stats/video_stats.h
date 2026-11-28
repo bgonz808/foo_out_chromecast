@@ -19,7 +19,7 @@
 #include "core/attributes.h"
 #include "core/rolling_counts.h"
 #include "core/rolling_series.h"
-#include "frame_kind.h"
+#include "core/video/encode/frame_kind.h"
 
 namespace foc::video {
 

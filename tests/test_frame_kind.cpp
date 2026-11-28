@@ -4,7 +4,7 @@
 #include <span>
 #include <vector>
 
-#include "core/video/frame_kind.h"
+#include "core/video/encode/frame_kind.h"
 #include "testing.h"
 
 namespace {

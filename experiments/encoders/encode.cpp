@@ -22,11 +22,11 @@
 #include <psapi.h>
 
 #include "core/flac/encoder.h"
-#include "core/video/fmp4.h"
-#include "core/video/frame_kind.h"
+#include "core/video/encode/frame_kind.h"
+#include "core/video/package/fmp4.h"
 
-#include <array>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -89,7 +89,7 @@ struct Packager {
   std::vector<std::byte> data;                      // the frames of the fragment being built
   std::vector<foc::video::FragmentSample> samples;  // and their index
   std::uint32_t sequence = 0;
-  std::uint64_t frames = 0;         // packaged so far
+  std::uint64_t frames = 0;          // packaged so far
   std::uint64_t fragment_start = 0;  // number of the first frame in `data`
   unsigned per_fragment = 60;
   bool started = false;
@@ -118,10 +118,11 @@ void flush_fragment() {
   if (g_packager.flac) {
     const std::uint64_t total = g_packager.pcm.size() / g_packager.frame_bytes;
     const std::uint64_t until =
-        ((g_packager.fragment_start + g_packager.samples.size()) * g_packager.audio.sample_rate) / g_packager.fps;
+        ((g_packager.fragment_start + g_packager.samples.size()) * g_packager.audio.sample_rate) /
+        g_packager.fps;
     while (g_packager.audio_frames_done < until && g_packager.audio_frames_done < total) {
-      const std::uint64_t take =
-          (std::min)(static_cast<std::uint64_t>(foc::FlacEncoder::kBlockSize), total - g_packager.audio_frames_done);
+      const std::uint64_t take = (std::min)(static_cast<std::uint64_t>(foc::FlacEncoder::kBlockSize),
+                                            total - g_packager.audio_frames_done);
       const std::size_t before = sound.size();
       g_packager.flac->write_pcm(
           std::span<const std::byte>(g_packager.pcm)
@@ -179,8 +180,8 @@ void package_frame(const BYTE* bytes, DWORD length, foc::video::FrameKind kind) 
     std::fwrite(init.data(), 1, init.size(), g_packager.file);
     g_packager.started = true;
   }
-  g_packager.samples.push_back(
-      foc::video::FragmentSample{.bytes = static_cast<std::uint32_t>(added), .duration = kUnitsPerFrame, .key = key});
+  g_packager.samples.push_back(foc::video::FragmentSample{
+      .bytes = static_cast<std::uint32_t>(added), .duration = kUnitsPerFrame, .key = key});
   ++g_packager.frames;
 }
 
@@ -229,7 +230,9 @@ void audit(IMFSample* sample, DWORD bytes, unsigned fps) {
   }
 }
 
-bool has(const char* key) { return g_options.count(key) != 0; }
+bool has(const char* key) {
+  return g_options.count(key) != 0;
+}
 unsigned number(const char* key, unsigned fallback) {
   return has(key) ? static_cast<unsigned>(std::atoi(g_options[key].c_str())) : fallback;
 }
@@ -256,16 +259,18 @@ IMFTransform* find_encoder(const GUID& subtype, const std::wstring& vendor, bool
     if (factory != nullptr && SUCCEEDED(factory->EnumAdapters1(number("adapter", 0), &adapter))) {
       DXGI_ADAPTER_DESC1 description = {};
       adapter->GetDesc1(&description);
-      where->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8*>(&description.AdapterLuid), sizeof(LUID));
+      where->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8*>(&description.AdapterLuid),
+                     sizeof(LUID));
     }
-    const HRESULT listed = MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-                                    nullptr, &output, where, &found, &count);
+    const HRESULT listed =
+        MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, nullptr,
+                 &output, where, &found, &count);
     std::printf("encoders tied to graphics card %u: %u (0x%08lX)\n", number("adapter", 0), count,
                 static_cast<unsigned long>(listed));
   } else {
     MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
-              (software ? MFT_ENUM_FLAG_SYNCMFT : MFT_ENUM_FLAG_HARDWARE) | MFT_ENUM_FLAG_SORTANDFILTER, nullptr, &output,
-              &found, &count);
+              (software ? MFT_ENUM_FLAG_SYNCMFT : MFT_ENUM_FLAG_HARDWARE) | MFT_ENUM_FLAG_SORTANDFILTER,
+              nullptr, &output, &found, &count);
   }
   IMFTransform* chosen = nullptr;
   for (UINT32 index = 0; index < count; ++index) {
@@ -277,7 +282,8 @@ IMFTransform* find_encoder(const GUID& subtype, const std::wstring& vendor, bool
     if (chosen == nullptr && match && skip > 0) {
       --skip;  // index=N: pass over the first N that match
     } else if (chosen == nullptr && match) {
-      const HRESULT activated = found[index]->ActivateObject(__uuidof(IMFTransform), reinterpret_cast<void**>(&chosen));
+      const HRESULT activated =
+          found[index]->ActivateObject(__uuidof(IMFTransform), reinterpret_cast<void**>(&chosen));
       if (FAILED(activated)) {
         std::printf("a matching encoder would not start (0x%08lX)\n", static_cast<unsigned long>(activated));
         chosen = nullptr;
@@ -311,7 +317,8 @@ IMFMediaType* video_type(const GUID& subtype, UINT32 width, UINT32 height, UINT3
 double private_megabytes() {
   PROCESS_MEMORY_COUNTERS_EX counters = {};
   counters.cb = sizeof(counters);
-  K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
+  K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+                          sizeof(counters));
   return static_cast<double>(counters.PrivateUsage) / 1048576.0;
 }
 double g_memory_before = 0;
@@ -352,7 +359,8 @@ int run(int argc, char** argv) {
         std::fread(all.data(), 1, all.size(), wav);
         std::fclose(wav);
         for (size_t at = 12; at + 8 <= all.size();) {
-          const unsigned length = all[at + 4] | (all[at + 5] << 8) | (all[at + 6] << 16) | (all[at + 7] << 24);
+          const unsigned length =
+              all[at + 4] | (all[at + 5] << 8) | (all[at + 6] << 16) | (all[at + 7] << 24);
           if (std::memcmp(&all[at], "data", 4) == 0) {
             const size_t bytes = (std::min)(static_cast<size_t>(length), all.size() - at - 8) & ~size_t{3};
             g_packager.pcm.resize(bytes);
@@ -374,8 +382,9 @@ int run(int argc, char** argv) {
   }
   const std::string vendor = has("vendor") ? g_options["vendor"] : "8086";
   const bool software = number("sw", 0) != 0;
-  IMFTransform* encoder = find_encoder(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264,
-                                       std::wstring(vendor.begin(), vendor.end()), software, number("index", 0));
+  IMFTransform* encoder =
+      find_encoder(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264, std::wstring(vendor.begin(), vendor.end()),
+                   software, number("index", 0));
   if (encoder == nullptr) {
     std::printf("FAILED: no hardware encoder from vendor %s\n", vendor.c_str());
     return 1;
@@ -398,9 +407,10 @@ int run(int argc, char** argv) {
       std::wprintf(L"graphics device for the encoder: %ls\n", description.Description);
       ID3D11Device* device = nullptr;
       ID3D11DeviceContext* context = nullptr;
-      const HRESULT made = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
-                                             D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr,
-                                             0, D3D11_SDK_VERSION, &device, nullptr, &context);
+      const HRESULT made =
+          D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                            D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                            D3D11_SDK_VERSION, &device, nullptr, &context);
       if (ok(made, "creating the graphics device")) {
         ID3D11Multithread* shared = nullptr;
         device->QueryInterface(__uuidof(ID3D11Multithread), reinterpret_cast<void**>(&shared));
@@ -425,7 +435,8 @@ int run(int argc, char** argv) {
     VariantInit(&wanted);
     wanted.vt = VT_UI4;
     wanted.ulVal = value;
-    std::printf("  set %-22s = %-8u -> 0x%08lX\n", label, value, static_cast<unsigned long>(api->SetValue(&what, &wanted)));
+    std::printf("  set %-22s = %-8u -> 0x%08lX\n", label, value,
+                static_cast<unsigned long>(api->SetValue(&what, &wanted)));
   };
   const auto set_flag = [api](const GUID& what, const char* label, bool value) {
     VARIANT wanted;
@@ -478,8 +489,9 @@ int run(int argc, char** argv) {
     output->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8);
     output->SetUINT32(MF_MT_MPEG2_LEVEL, number("level", eAVEncH265VLevel4_1));
   } else {
-    output->SetUINT32(MF_MT_MPEG2_PROFILE, has("profile") && g_options["profile"] == "main" ? eAVEncH264VProfile_Main
-                                                                                             : eAVEncH264VProfile_High);
+    output->SetUINT32(MF_MT_MPEG2_PROFILE, has("profile") && g_options["profile"] == "main"
+                                               ? eAVEncH264VProfile_Main
+                                               : eAVEncH264VProfile_High);
     if (has("level")) {
       output->SetUINT32(MF_MT_MPEG2_LEVEL, number("level", 51));
     }
@@ -495,7 +507,8 @@ int run(int argc, char** argv) {
     VARIANT got;
     VariantInit(&got);
     if (SUCCEEDED(api->GetValue(&what, &got))) {
-      std::printf("  encoder reports %-22s = %lu\n", label, got.vt == VT_BOOL ? (got.boolVal != 0 ? 1UL : 0UL) : got.ulVal);
+      std::printf("  encoder reports %-22s = %lu\n", label,
+                  got.vt == VT_BOOL ? (got.boolVal != 0 ? 1UL : 0UL) : got.ulVal);
     }
   };
   report(CODECAPI_AVEncCommonRateControlMode, "rate control mode");
@@ -505,7 +518,8 @@ int run(int argc, char** argv) {
 
   IMFMediaEventGenerator* events = nullptr;
   if (!software &&
-      !ok(encoder->QueryInterface(__uuidof(IMFMediaEventGenerator), reinterpret_cast<void**>(&events)), "event source")) {
+      !ok(encoder->QueryInterface(__uuidof(IMFMediaEventGenerator), reinterpret_cast<void**>(&events)),
+          "event source")) {
     return 1;
   }
   encoder->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
@@ -550,7 +564,7 @@ int run(int argc, char** argv) {
         whole->Lock(&bytes, nullptr, &length);
         written += std::fwrite(bytes, 1, length, out);
         audit(data.pSample, length, fps);
-          tally_kind(bytes, length);
+        tally_kind(bytes, length);
         whole->Unlock();
         whole->Release();
       }
@@ -574,19 +588,19 @@ int run(int argc, char** argv) {
   };
   if (software) {
     while (read_frame(in, frame, frame_bytes)) {
-        if (has("cut") && fed >= number("cut", 0)) {
-          for (size_t index = 0; index < static_cast<size_t>(width) * height; ++index) {
-            frame[index] = static_cast<unsigned char>(255 - frame[index]);  // a hard cut: the picture inverted
-          }
+      if (has("cut") && fed >= number("cut", 0)) {
+        for (size_t index = 0; index < static_cast<size_t>(width) * height; ++index) {
+          frame[index] = static_cast<unsigned char>(255 - frame[index]);  // a hard cut: the picture inverted
         }
-        if (has("force") && fed == number("force", 0)) {
-          VARIANT now;
-          VariantInit(&now);
-          now.vt = VT_UI4;
-          now.ulVal = 1;
-          std::printf("  frame %u: keyframe requested -> 0x%08lX\n", fed,
-                      static_cast<unsigned long>(api->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &now)));
-        }
+      }
+      if (has("force") && fed == number("force", 0)) {
+        VARIANT now;
+        VariantInit(&now);
+        now.vt = VT_UI4;
+        now.ulVal = 1;
+        std::printf("  frame %u: keyframe requested -> 0x%08lX\n", fed,
+                    static_cast<unsigned long>(api->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &now)));
+      }
       IMFMediaBuffer* buffer = nullptr;
       MFCreateMemoryBuffer(static_cast<DWORD>(frame_bytes), &buffer);
       BYTE* bytes = nullptr;
@@ -633,7 +647,8 @@ int run(int argc, char** argv) {
       if (read_frame(in, frame, frame_bytes)) {
         if (has("cut") && fed >= number("cut", 0)) {
           for (size_t index = 0; index < static_cast<size_t>(width) * height; ++index) {
-            frame[index] = static_cast<unsigned char>(255 - frame[index]);  // a hard cut: the picture inverted
+            frame[index] =
+                static_cast<unsigned char>(255 - frame[index]);  // a hard cut: the picture inverted
           }
         }
         if (has("force") && fed == number("force", 0)) {
@@ -672,7 +687,8 @@ int run(int argc, char** argv) {
       MFT_OUTPUT_STREAM_INFO info = {};
       encoder->GetOutputStreamInfo(0, &info);
       MFT_OUTPUT_DATA_BUFFER data = {};
-      if ((info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) == 0) {
+      if ((info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) ==
+          0) {
         IMFMediaBuffer* room = nullptr;
         MFCreateMemoryBuffer(info.cbSize, &room);
         MFCreateSample(&data.pSample);
@@ -694,7 +710,7 @@ int run(int argc, char** argv) {
           DWORD length = 0;
           whole->Lock(&bytes, nullptr, &length);
           written += std::fwrite(bytes, 1, length, out);
-        audit(data.pSample, length, fps);
+          audit(data.pSample, length, fps);
           tally_kind(bytes, length);
           whole->Unlock();
           whole->Release();
@@ -719,16 +735,19 @@ int run(int argc, char** argv) {
   if (g_packager.file != nullptr) {
     flush_fragment();
     std::fclose(g_packager.file);
-    std::printf("PACKAGED audio: %llu blocks, %llu samples\n", static_cast<unsigned long long>(g_packager.audio_blocks),
+    std::printf("PACKAGED audio: %llu blocks, %llu samples\n",
+                static_cast<unsigned long long>(g_packager.audio_blocks),
                 static_cast<unsigned long long>(g_packager.audio_frames_done));
     std::printf("PACKAGED %llu frames in %u fragments\n", static_cast<unsigned long long>(g_packager.frames),
                 g_packager.sequence);
   }
-  std::printf("AUDIT (from the encoder's own sample attributes): picture type on %u of %u frames: %u IDR, %u I, %u P, %u B; "
-              "keyframe flag on %u\n",
-              g_audit.typed, produced, g_audit.idr, g_audit.i, g_audit.p, g_audit.b, g_audit.clean_points);
-  std::printf("PLUGIN frame reader: %u key, %u I, %u P, %u B, %u unknown\n", g_kinds[1], g_kinds[2], g_kinds[3],
-              g_kinds[4], g_kinds[0]);
+  std::printf(
+      "AUDIT (from the encoder's own sample attributes): picture type on %u of %u frames: %u IDR, %u I, %u "
+      "P, %u B; "
+      "keyframe flag on %u\n",
+      g_audit.typed, produced, g_audit.idr, g_audit.i, g_audit.p, g_audit.b, g_audit.clean_points);
+  std::printf("PLUGIN frame reader: %u key, %u I, %u P, %u B, %u unknown\n", g_kinds[1], g_kinds[2],
+              g_kinds[3], g_kinds[4], g_kinds[0]);
   if (g_audit.with_qp > 0) {
     std::printf("AUDIT quantiser on %u frames: mean %.1f, range %u to %u\n", g_audit.with_qp,
                 static_cast<double>(g_audit.qp_sum) / g_audit.with_qp, g_audit.qp_low, g_audit.qp_high);
@@ -738,9 +757,12 @@ int run(int argc, char** argv) {
   std::printf("AUDIT bitrate: largest frame %zu bytes; per-second %.2f to %.2f Mbit/s\n", g_audit.largest,
               g_audit.second_low, g_audit.second_high);
   g_memory_peak = (std::max)(g_memory_peak, private_megabytes());
-  std::printf("MEMORY before the encoder %.0f MB, peak while encoding %.0f MB, so the encoder and its frames took %.0f MB\n",
-              g_memory_before, g_memory_peak, g_memory_peak - g_memory_before);
-  std::printf("RESULT frames_in=%u frames_out=%u bytes=%zu kbps=%.0f encode_fps=%.0f\n", fed, produced, written,
+  std::printf(
+      "MEMORY before the encoder %.0f MB, peak while encoding %.0f MB, so the encoder and its frames took "
+      "%.0f MB\n",
+      g_memory_before, g_memory_peak, g_memory_peak - g_memory_before);
+  std::printf("RESULT frames_in=%u frames_out=%u bytes=%zu kbps=%.0f encode_fps=%.0f\n", fed, produced,
+              written,
               fed > 0 ? static_cast<double>(written) * 8.0 / (static_cast<double>(fed) / fps) / 1000.0 : 0.0,
               seconds > 0 ? fed / seconds : 0.0);
   return 0;

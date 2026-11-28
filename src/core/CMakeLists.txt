@@ -30,22 +30,22 @@ add_library(foc_core STATIC
   tls_client.h
   trace.cpp
   trace.h
-  video/encoder_catalog.cpp
-  video/encoder_catalog.h
-  video/fmp4.cpp
-  video/fmp4.h
-  video/frame_kind.cpp
-  video/frame_kind.h
-  video/audio_window.cpp
-  video/audio_window.h
-  video/h264_encoder.cpp
-  video/h264_encoder.h
-  video/import_redirect.cpp
-  video/import_redirect.h
-  video/media_foundation.h
-  video/nv12.cpp
-  video/nv12.h
-  video/video_stats.h)
+  video/encode/encoder_catalog.cpp
+  video/encode/encoder_catalog.h
+  video/package/fmp4.cpp
+  video/package/fmp4.h
+  video/encode/frame_kind.cpp
+  video/encode/frame_kind.h
+  video/host/audio_window.cpp
+  video/host/audio_window.h
+  video/encode/h264_encoder.cpp
+  video/encode/h264_encoder.h
+  video/host/import_redirect.cpp
+  video/host/import_redirect.h
+  video/encode/media_foundation.h
+  video/encode/nv12.cpp
+  video/encode/nv12.h
+  video/stats/video_stats.h)
 
 # The per-sample loops: sample conversion and FLAC encoding. Optimised for speed,
 # unlike everything else (measured: 1.6 to 1.8 times slower at /O1).

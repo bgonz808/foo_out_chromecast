@@ -1,8 +1,8 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "core/video/frame_kind.h"
-#include "core/video/video_stats.h"
+#include "core/video/encode/frame_kind.h"
+#include "core/video/stats/video_stats.h"
 #include "testing.h"
 
 namespace {

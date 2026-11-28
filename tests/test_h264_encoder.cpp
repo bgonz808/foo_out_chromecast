@@ -3,10 +3,10 @@
 #include <iostream>
 #include <vector>
 
-#include "core/video/encoder_catalog.h"
-#include "core/video/frame_kind.h"
-#include "core/video/h264_encoder.h"
-#include "core/video/nv12.h"
+#include "core/video/encode/encoder_catalog.h"
+#include "core/video/encode/frame_kind.h"
+#include "core/video/encode/h264_encoder.h"
+#include "core/video/encode/nv12.h"
 #include "testing.h"
 
 namespace {

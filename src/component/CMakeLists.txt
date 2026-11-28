@@ -14,16 +14,16 @@ add_library(foo_out_chromecast SHARED
   device_volume.h
   output_chromecast.cpp
   charts.h
-  layout_colours.h
+  video/layout_colours.h
   preferences.cpp
   resume.cpp
   settings.cpp
   settings.h
   status.cpp
   status.h
-  video_preview.cpp
-  vis_host.cpp
-  vis_host.h
+  video/video_preview.cpp
+  video/vis_host.cpp
+  video/vis_host.h
   "${FOC_GENERATED_DIR}/version.rc")
 
 target_include_directories(foo_out_chromecast PRIVATE "${FOC_GENERATED_DIR}")
