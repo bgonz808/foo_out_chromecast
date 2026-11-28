@@ -2,6 +2,11 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.26
+
+- Status page: the level history strips use a logarithmic brightness with a floor,
+  so a level visited only briefly is visible.
+
 ## 0.0.25
 
 - Status page: the percentile names under the histogram are a size smaller, with
