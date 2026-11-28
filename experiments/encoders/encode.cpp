@@ -10,6 +10,9 @@
 #include <windows.h>
 
 #include <codecapi.h>
+#include <d3d11.h>
+#include <d3d11_4.h>
+#include <dxgi.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
@@ -28,6 +31,64 @@ namespace {
 
 std::map<std::string, std::string> g_options;
 
+// What the encoder itself reports on each output frame: picture type, quantiser,
+// keyframe flag. Reading these costs nothing and needs no parser.
+struct Audit {
+  unsigned typed = 0;
+  unsigned idr = 0;
+  unsigned i = 0;
+  unsigned p = 0;
+  unsigned b = 0;
+  unsigned clean_points = 0;
+  unsigned with_qp = 0;
+  unsigned long long qp_sum = 0;
+  unsigned qp_low = 1000;
+  unsigned qp_high = 0;
+  size_t largest = 0;
+  size_t second_bytes = 0;
+  unsigned second_frames = 0;
+  double second_low = 1e12;
+  double second_high = 0;
+};
+Audit g_audit;
+
+void audit(IMFSample* sample, DWORD bytes, unsigned fps) {
+  UINT32 type = 0;
+  if (SUCCEEDED(sample->GetUINT32(MFSampleExtension_VideoEncodePictureType, &type))) {
+    ++g_audit.typed;
+    if (type == eAVEncH264PictureType_IDR) {
+      ++g_audit.idr;
+    } else if (type == eAVEncH264PictureType_P) {
+      ++g_audit.p;
+    } else if (type == eAVEncH264PictureType_B) {
+      ++g_audit.b;
+    } else {
+      ++g_audit.i;
+    }
+  }
+  UINT32 clean = 0;
+  if (SUCCEEDED(sample->GetUINT32(MFSampleExtension_CleanPoint, &clean)) && clean != 0) {
+    ++g_audit.clean_points;
+  }
+  UINT64 qp = 0;
+  if (SUCCEEDED(sample->GetUINT64(MFSampleExtension_VideoEncodeQP, &qp))) {
+    const unsigned luma = static_cast<unsigned>(qp & 0xFFFF);
+    ++g_audit.with_qp;
+    g_audit.qp_sum += luma;
+    g_audit.qp_low = luma < g_audit.qp_low ? luma : g_audit.qp_low;
+    g_audit.qp_high = luma > g_audit.qp_high ? luma : g_audit.qp_high;
+  }
+  g_audit.largest = bytes > g_audit.largest ? bytes : g_audit.largest;
+  g_audit.second_bytes += bytes;
+  if (++g_audit.second_frames == fps) {
+    const double megabits = static_cast<double>(g_audit.second_bytes) * 8.0 / 1e6;
+    g_audit.second_low = megabits < g_audit.second_low ? megabits : g_audit.second_low;
+    g_audit.second_high = megabits > g_audit.second_high ? megabits : g_audit.second_high;
+    g_audit.second_bytes = 0;
+    g_audit.second_frames = 0;
+  }
+}
+
 bool has(const char* key) { return g_options.count(key) != 0; }
 unsigned number(const char* key, unsigned fallback) {
   return has(key) ? static_cast<unsigned>(std::atoi(g_options[key].c_str())) : fallback;
@@ -41,13 +102,31 @@ bool ok(HRESULT result, const char* step) {
   return true;
 }
 
-IMFTransform* find_encoder(const GUID& subtype, const std::wstring& vendor, bool software) {
+IMFTransform* find_encoder(const GUID& subtype, const std::wstring& vendor, bool software, unsigned skip) {
   const MFT_REGISTER_TYPE_INFO output = {MFMediaType_Video, subtype};
   IMFActivate** found = nullptr;
   UINT32 count = 0;
-  MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
-            (software ? MFT_ENUM_FLAG_SYNCMFT : MFT_ENUM_FLAG_HARDWARE) | MFT_ENUM_FLAG_SORTANDFILTER, nullptr, &output,
-            &found, &count);
+  if (has("adapter") && !software) {
+    // Ask for encoders tied to that card specifically.
+    IDXGIFactory1* factory = nullptr;
+    CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory));
+    IDXGIAdapter1* adapter = nullptr;
+    IMFAttributes* where = nullptr;
+    MFCreateAttributes(&where, 1);
+    if (factory != nullptr && SUCCEEDED(factory->EnumAdapters1(number("adapter", 0), &adapter))) {
+      DXGI_ADAPTER_DESC1 description = {};
+      adapter->GetDesc1(&description);
+      where->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8*>(&description.AdapterLuid), sizeof(LUID));
+    }
+    const HRESULT listed = MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+                                    nullptr, &output, where, &found, &count);
+    std::printf("encoders tied to graphics card %u: %u (0x%08lX)\n", number("adapter", 0), count,
+                static_cast<unsigned long>(listed));
+  } else {
+    MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
+              (software ? MFT_ENUM_FLAG_SYNCMFT : MFT_ENUM_FLAG_HARDWARE) | MFT_ENUM_FLAG_SORTANDFILTER, nullptr, &output,
+              &found, &count);
+  }
   IMFTransform* chosen = nullptr;
   for (UINT32 index = 0; index < count; ++index) {
     wchar_t* id = nullptr;
@@ -55,8 +134,16 @@ IMFTransform* find_encoder(const GUID& subtype, const std::wstring& vendor, bool
     found[index]->GetAllocatedString(MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, &id, &length);
     const bool match = software || (id != nullptr && std::wstring(id).find(vendor) != std::wstring::npos);
     CoTaskMemFree(id);
-    if (chosen == nullptr && match &&
-        SUCCEEDED(found[index]->ActivateObject(__uuidof(IMFTransform), reinterpret_cast<void**>(&chosen)))) {
+    if (chosen == nullptr && match && skip > 0) {
+      --skip;  // index=N: pass over the first N that match
+    } else if (chosen == nullptr && match) {
+      const HRESULT activated = found[index]->ActivateObject(__uuidof(IMFTransform), reinterpret_cast<void**>(&chosen));
+      if (FAILED(activated)) {
+        std::printf("a matching encoder would not start (0x%08lX)\n", static_cast<unsigned long>(activated));
+        chosen = nullptr;
+        found[index]->Release();
+        continue;
+      }
       wchar_t* name = nullptr;
       found[index]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &name, &length);
       std::wprintf(L"encoder: %ls\n", name != nullptr ? name : L"?");
@@ -99,7 +186,7 @@ int run(int argc, char** argv) {
   const std::string vendor = has("vendor") ? g_options["vendor"] : "8086";
   const bool software = number("sw", 0) != 0;
   IMFTransform* encoder = find_encoder(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264,
-                                       std::wstring(vendor.begin(), vendor.end()), software);
+                                       std::wstring(vendor.begin(), vendor.end()), software, number("index", 0));
   if (encoder == nullptr) {
     std::printf("FAILED: no hardware encoder from vendor %s\n", vendor.c_str());
     return 1;
@@ -108,6 +195,37 @@ int run(int argc, char** argv) {
   encoder->GetAttributes(&attributes);
   if (!software) {
     attributes->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, 1);
+  }
+
+  // adapter=N: a Direct3D 11 device on that graphics card, handed to the encoder. Some
+  // hardware encoders will not start, or choose a different internal path, without one.
+  if (has("adapter")) {
+    IDXGIFactory1* factory = nullptr;
+    CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory));
+    IDXGIAdapter1* adapter = nullptr;
+    if (factory != nullptr && SUCCEEDED(factory->EnumAdapters1(number("adapter", 0), &adapter))) {
+      DXGI_ADAPTER_DESC1 description = {};
+      adapter->GetDesc1(&description);
+      std::wprintf(L"graphics device for the encoder: %ls\n", description.Description);
+      ID3D11Device* device = nullptr;
+      ID3D11DeviceContext* context = nullptr;
+      const HRESULT made = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                                             D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr,
+                                             0, D3D11_SDK_VERSION, &device, nullptr, &context);
+      if (ok(made, "creating the graphics device")) {
+        ID3D11Multithread* shared = nullptr;
+        device->QueryInterface(__uuidof(ID3D11Multithread), reinterpret_cast<void**>(&shared));
+        if (shared != nullptr) {
+          shared->SetMultithreadProtected(TRUE);
+        }
+        IMFDXGIDeviceManager* manager = nullptr;
+        UINT token = 0;
+        MFCreateDXGIDeviceManager(&token, &manager);
+        manager->ResetDevice(device, token);
+        ok(encoder->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(manager)),
+           "handing the device to the encoder");
+      }
+    }
   }
 
   // ---- properties first, before any type is set
@@ -171,7 +289,11 @@ int run(int argc, char** argv) {
     output->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8);
     output->SetUINT32(MF_MT_MPEG2_LEVEL, eAVEncH265VLevel4_1);
   } else {
-    output->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
+    output->SetUINT32(MF_MT_MPEG2_PROFILE, has("profile") && g_options["profile"] == "main" ? eAVEncH264VProfile_Main
+                                                                                             : eAVEncH264VProfile_High);
+    if (has("level")) {
+      output->SetUINT32(MF_MT_MPEG2_LEVEL, number("level", 51));
+    }
   }
   if (!ok(encoder->SetOutputType(0, output, 0), "output type")) {
     return 1;
@@ -238,6 +360,7 @@ int run(int argc, char** argv) {
         DWORD length = 0;
         whole->Lock(&bytes, nullptr, &length);
         written += std::fwrite(bytes, 1, length, out);
+        audit(data.pSample, length, fps);
         whole->Unlock();
         whole->Release();
       }
@@ -352,6 +475,8 @@ int run(int argc, char** argv) {
           DWORD length = 0;
           whole->Lock(&bytes, nullptr, &length);
           written += std::fwrite(bytes, 1, length, out);
+        audit(data.pSample, length, fps);
+          audit(data.pSample, length, fps);
           whole->Unlock();
           whole->Release();
         }
@@ -372,6 +497,17 @@ int run(int argc, char** argv) {
   const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
   std::fclose(in);
   std::fclose(out);
+  std::printf("AUDIT (from the encoder's own sample attributes): picture type on %u of %u frames: %u IDR, %u I, %u P, %u B; "
+              "keyframe flag on %u\n",
+              g_audit.typed, produced, g_audit.idr, g_audit.i, g_audit.p, g_audit.b, g_audit.clean_points);
+  if (g_audit.with_qp > 0) {
+    std::printf("AUDIT quantiser on %u frames: mean %.1f, range %u to %u\n", g_audit.with_qp,
+                static_cast<double>(g_audit.qp_sum) / g_audit.with_qp, g_audit.qp_low, g_audit.qp_high);
+  } else {
+    std::printf("AUDIT quantiser: not reported\n");
+  }
+  std::printf("AUDIT bitrate: largest frame %zu bytes; per-second %.2f to %.2f Mbit/s\n", g_audit.largest,
+              g_audit.second_low, g_audit.second_high);
   std::printf("RESULT frames_in=%u frames_out=%u bytes=%zu kbps=%.0f encode_fps=%.0f\n", fed, produced, written,
               fed > 0 ? static_cast<double>(written) * 8.0 / (static_cast<double>(fed) / fps) / 1000.0 : 0.0,
               seconds > 0 ? fed / seconds : 0.0);
