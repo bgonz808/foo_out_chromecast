@@ -31,6 +31,8 @@
 
 #include <wingdi.h>
 
+#include <psapi.h>
+
 namespace {
 
 std::mutex g_log_mutex;
@@ -642,6 +644,15 @@ class HostApi : public foobar2000_api {
 
 class Receiver : public ui_element_instance_callback_receiver {};
 
+// What the whole process holds privately, and what it has in physical memory.
+void note_memory(const char* when) {
+  PROCESS_MEMORY_COUNTERS_EX counters = {};
+  counters.cb = sizeof(counters);
+  K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
+  note("MEMORY %s: private %.2f MB, in physical memory %.2f MB", when,
+       static_cast<double>(counters.PrivateUsage) / 1048576.0, static_cast<double>(counters.WorkingSetSize) / 1048576.0);
+}
+
 using GetInterface = foobar2000_client*(__cdecl*)(foobar2000_api*, HINSTANCE);
 
 void run(std::wstring dll, int seconds, foobar2000_api* real) {
@@ -653,7 +664,9 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
     note("cannot copy the component (error %lu)", GetLastError());
     return;
   }
+  note_memory("before loading the copy");
   const HMODULE module = LoadLibraryW(copy.c_str());
+  note_memory("copy loaded");
   if (module == nullptr) {
     note("cannot load the copy (error %lu)", GetLastError());
     return;
@@ -701,7 +714,8 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
            element->get_subclass() == ui_element_subclass_playback_visualisation ? "yes" : "no");
       const char* wanted = std::getenv("FOC_VIS_ELEMENT");
       const bool matches = wanted == nullptr || std::strstr(name.c_str(), wanted) != nullptr;
-      if (chosen.is_empty() && matches && element->get_subclass() == ui_element_subclass_playback_visualisation) {
+      if (chosen.is_empty() && matches &&
+          (wanted != nullptr || element->get_subclass() == ui_element_subclass_playback_visualisation)) {
         chosen = element;
         note("  -> chosen");
       }
@@ -739,6 +753,7 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
     note("element window %p, %ldx%ld", static_cast<void*>(instance->get_wnd()), area.right, area.bottom);
   }
 
+  note_memory("element created");
   if (g_step_mode && instance.is_valid()) {
     // Let it settle for a moment with ordinary messages, then take over.
     const auto settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
@@ -751,6 +766,7 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
       Sleep(5);
     }
     step_frames(instance->get_wnd(), seconds);
+    note_memory("after stepping");
     note("after stepping: %u counter reads, %u queue timers", g_counter_reads.load(), g_queue_timers.load());
     note_waits("WaitForSingleObject", g_wait_object);
     note("  gated waits: %u", g_gated_waits.load());
