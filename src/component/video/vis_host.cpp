@@ -34,8 +34,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr const wchar_t* kHostWindowClass = L"foo_out_chromecast.vis_host";
-constexpr DWORD kLoopWaitMs = 10;
-constexpr std::chrono::milliseconds kPictureEvery{33};
+constexpr DWORD kLoopWaitMs = 4;
 constexpr double kSoundKeptSeconds = 4.0;
 // The copy's clock runs this far behind the end of the sound it has been given, so
 // that what it asks for around "now" has arrived.
@@ -58,8 +57,22 @@ class Story {
       sound_->restart(time);  // a jump in the stream: what was held is from elsewhere
     }
     sound_->append(interleaved);
-    clock_ = sound_->end() - kClockLagSeconds;
+    if (clock_follows_sound_) {
+      clock_ = sound_->end() - kClockLagSeconds;
+      clock_set_ = Clock::now();
+    }
+  }
+
+  // From here on the clock is whoever calls this's to set.
+  void set_clock(double time) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    clock_follows_sound_ = false;
+    clock_ = time;
     clock_set_ = Clock::now();
+  }
+  void let_clock_follow_sound() FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    clock_follows_sound_ = true;
   }
 
   void set_position(double track_seconds) FOC_EXCLUDES(mutex_) {
@@ -152,6 +165,7 @@ class Story {
   mutable Mutex mutex_;
   std::unique_ptr<video::AudioWindow> sound_ FOC_GUARDED_BY(mutex_);
   double clock_ FOC_GUARDED_BY(mutex_) = 0.0;
+  bool clock_follows_sound_ FOC_GUARDED_BY(mutex_) = true;
   Clock::time_point clock_set_ FOC_GUARDED_BY(mutex_) = Clock::now();
   double position_ FOC_GUARDED_BY(mutex_) = 0.0;
   Clock::time_point position_set_ FOC_GUARDED_BY(mutex_) = Clock::now();
@@ -700,7 +714,6 @@ class LoadedCopy {
 
   void run() {
     load();
-    Clock::time_point next_picture = Clock::now();
     for (;;) {
       MsgWaitForMultipleObjects(1, &wake_, FALSE, kLoopWaitMs, QS_ALLINPUT);
       std::vector<std::function<void()>> tasks;
@@ -722,11 +735,8 @@ class LoadedCopy {
         TranslateMessage(&message);
         DispatchMessageW(&message);
       }
-      if (Clock::now() >= next_picture) {
-        next_picture = Clock::now() + kPictureEvery;
-        for (const std::shared_ptr<OnCopyThread>& resident : std::vector(residents_)) {
-          resident->picture();
-        }
+      for (const std::shared_ptr<OnCopyThread>& resident : std::vector(residents_)) {
+        resident->picture();  // each decides whether one is due
       }
     }
     for (const std::shared_ptr<OnCopyThread>& resident : std::exchange(residents_, {})) {
@@ -816,8 +826,13 @@ void register_host_window_class() {
 class VisualiserHost::Session : public OnCopyThread, public std::enable_shared_from_this<Session> {
  public:
   Session(LoadedCopy* copy FOC_LIFETIMEBOUND, const GUID& which, int width, int height,
-          std::vector<std::byte> settings)
-      : copy_(copy), which_(which), width_(width), height_(height), settings_(std::move(settings)) {}
+          int pictures_per_second, std::vector<std::byte> settings)
+      : copy_(copy),
+        which_(which),
+        width_(width),
+        height_(height),
+        picture_every_(std::chrono::microseconds(std::chrono::seconds(1)) / std::max(pictures_per_second, 1)),
+        settings_(std::move(settings)) {}
 
   [[nodiscard]] LoadedCopy* copy() const noexcept { return copy_; }
   [[nodiscard]] State state() const noexcept { return state_.load(); }
@@ -880,9 +895,11 @@ class VisualiserHost::Session : public OnCopyThread, public std::enable_shared_f
   // On the copy's thread: reads the window's picture.
   void picture() override {
     constexpr UINT kWholeContent = 2;  // PW_RENDERFULLCONTENT: also what the graphics card drew
-    if (state_.load() != State::Running || memory_ == nullptr || bits_ == nullptr) {
+    if (state_.load() != State::Running || memory_ == nullptr || bits_ == nullptr ||
+        Clock::now() < next_picture_) {
       return;
     }
+    next_picture_ = Clock::now() + picture_every_;
     if (PrintWindow(window_, memory_, kWholeContent) == 0) {
       return;
     }
@@ -966,6 +983,8 @@ class VisualiserHost::Session : public OnCopyThread, public std::enable_shared_f
   GUID which_;
   int width_;
   int height_;
+  std::chrono::microseconds picture_every_;
+  Clock::time_point next_picture_ = Clock::now();  // the copy's thread only
   std::vector<std::byte> settings_;
   std::atomic<State> state_{State::Starting};
   mutable Mutex mutex_;
@@ -991,7 +1010,7 @@ VisualiserHost::~VisualiserHost() {
   }
 }
 
-void VisualiserHost::start(const GUID& which, int width, int height) {
+void VisualiserHost::start(const GUID& which, int width, int height, int pictures_per_second) {
   stop();
   const std::wstring component = component_file_of(which);
   LoadedCopy* copy = component.empty() ? nullptr : Copies::instance().of(component);
@@ -1006,7 +1025,8 @@ void VisualiserHost::start(const GUID& which, int width, int height) {
     const std::span<const std::byte> bytes(static_cast<const std::byte*>(stored->data()), stored->size());
     settings.assign(bytes.begin(), bytes.end());
   }
-  session_ = std::make_shared<Session>(copy, which, width, height, std::move(settings));
+  copy->story().let_clock_follow_sound();
+  session_ = std::make_shared<Session>(copy, which, width, height, pictures_per_second, std::move(settings));
   copy->post([session = session_] {
     session->open();
     session->copy()->add(session);
@@ -1048,6 +1068,12 @@ void VisualiserHost::set_track(const metadb_handle_ptr& track) {
       tell_track(session->copy()->client(), session->copy()->story(), track);
     }
   });
+}
+
+void VisualiserHost::set_clock(double time) {
+  if (session_ != nullptr) {
+    session_->copy()->story().set_clock(time);
+  }
 }
 
 void VisualiserHost::set_position(double track_seconds) {

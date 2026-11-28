@@ -2,6 +2,16 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.39
+
+- Fixed: the cast picture moved in jerks ("staccato" bars). foobar2000 hands the
+  sound over in bursts, and frames were made in bursts as it arrived, each showing
+  whatever the visualiser had last drawn; the visualiser's picture was also read only
+  30 times a second. Frames are now made at a steady pace half a second behind the
+  sound that has arrived, the visualiser's clock is set to each frame's own time, and
+  its picture is read 60 times a second. While the device's buffer is first filled
+  (much faster than real time) the picture still repeats.
+
 ## 0.0.38
 
 - Added (experimental, off unless turned on): the visualiser's picture is cast with

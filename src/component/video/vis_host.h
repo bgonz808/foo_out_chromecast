@@ -36,6 +36,8 @@ struct HostedFrame {
 
 class VisualiserHost {
  public:
+  static constexpr int kPreviewPicturesPerSecond = 30;
+
   enum class State : std::uint8_t { Idle, Starting, Running, Failed };
 
   VisualiserHost();
@@ -48,7 +50,8 @@ class VisualiserHost {
   // Starts a private copy of the element `which` (as installed in foobar2000),
   // drawing at this size with the settings last kept for it. Returns at once: state()
   // says how it went. Call from foobar2000's main thread.
-  void start(const GUID& which, int width, int height);
+  // `pictures_per_second` is how often its picture is read.
+  void start(const GUID& which, int width, int height, int pictures_per_second = kPreviewPicturesPerSecond);
   // Takes the element down. The copy of its component stays loaded.
   void stop();
 
@@ -62,6 +65,10 @@ class VisualiserHost {
             double time);
   // What it should believe is playing.
   void set_track(const metadb_handle_ptr& track);
+  // Sets the copy's clock: the time in the stream it is to believe it is now. The
+  // clock runs on from there in real time. Until this is first called, the clock
+  // follows the end of the sound given.
+  void set_clock(double time);
   // Where in that track the sound just given is, in seconds; it runs on from there.
   void set_position(double track_seconds);
 

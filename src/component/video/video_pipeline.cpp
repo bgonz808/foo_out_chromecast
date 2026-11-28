@@ -29,7 +29,21 @@ namespace {
 // is never late by much, long enough to cost nothing.
 constexpr std::chrono::milliseconds kIdleWait{4};
 // Frames made before the thread looks at what has arrived again.
-constexpr int kMostFramesAtOnce = 8;
+constexpr std::uint64_t kMostFramesAtOnce = 8;
+// The output is given its sound in bursts (a quarter of a second at a time, say), so
+// the sound's head moves in steps. Frames are made at a steady pace instead, this far
+// behind the head: far enough that the next burst has always arrived.
+constexpr double kHoldBackSeconds = 0.5;
+// Further behind than this (the start of a stream, when the device's buffer is being
+// filled much faster than real time), frames are made as fast as they can be.
+constexpr double kCatchUpSeconds = 1.5;
+// How strongly the pace is pulled towards the hold-back, and how far it may differ
+// from real time.
+constexpr double kPull = 0.1;
+constexpr double kSlowest = 0.9;
+constexpr double kFastest = 1.1;
+// Frames that may be owed after the thread was held up: more would come out as a burst.
+constexpr double kMostCredit = 4.0;
 // Frames a stream's queue keeps when nobody is taking them.
 constexpr std::size_t kQueuedSeconds = 8;
 constexpr std::uint32_t kMiddleEffort = 50;
@@ -164,7 +178,8 @@ class VideoPipeline::Worker {
           encoder.hardware() ? "hardware" : "software");
     }
     blank();
-    host_.start(setup_.visualiser, static_cast<int>(setup_.width), static_cast<int>(setup_.height));
+    host_.start(setup_.visualiser, static_cast<int>(setup_.width), static_cast<int>(setup_.height),
+                static_cast<int>(setup_.frames_per_second));
 
     std::deque<Piece> taken;
     for (;;) {
@@ -172,7 +187,7 @@ class VideoPipeline::Worker {
       bool new_track = false;
       {
         MutexLock lock(mutex_);
-        if (incoming_.empty() && !stopping_ && frames_made_ >= frames_due()) {
+        if (incoming_.empty() && !stopping_) {
           (void)arrived_.wait_for(lock, kIdleWait);
         }
         if (stopping_) {
@@ -190,7 +205,7 @@ class VideoPipeline::Worker {
       }
       taken.clear();
       if (!failed_.load()) {
-        make_frames(encoder, kMostFramesAtOnce);
+        make_frames(encoder, frames_allowed());
       }
       if (!host_failure_told_ && host_.state() == VisualiserHost::State::Failed) {
         host_failure_told_ = true;
@@ -209,7 +224,7 @@ class VideoPipeline::Worker {
       // to it, and is closed.
       if (active_.frames != nullptr) {
         if (!failed_.load()) {
-          make_frames(encoder, -1);
+          make_frames(encoder, frames_due());
         }
         active_.frames->end();
       }
@@ -222,6 +237,8 @@ class VideoPipeline::Worker {
       frames_made_ = 0;
       stream_base_ = encoder_fed_;
       key_wanted_ = true;
+      credit_ = 0.0;
+      paced_at_ = std::chrono::steady_clock::now();
       if (failed_.load() && active_.frames != nullptr) {
         active_.frames->end();
       }
@@ -239,14 +256,39 @@ class VideoPipeline::Worker {
     return active_.sample_rate == 0 ? 0 : (sound_frames_ * setup_.frames_per_second) / active_.sample_rate;
   }
 
-  // Encodes frames up to the sound's head, at most `most` of them (all if negative),
-  // each showing the visualiser's latest picture.
-  void make_frames(video::H264Encoder& encoder, int most) {
+  // The frame number frames may be made up to right now: a steady pace, a little
+  // behind the sound's head.
+  [[nodiscard]] std::uint64_t frames_allowed() {
+    const auto now = std::chrono::steady_clock::now();
+    const double elapsed = std::chrono::duration<double>(now - std::exchange(paced_at_, now)).count();
+    const std::uint64_t due = frames_due();
+    if (due <= frames_made_) {
+      credit_ = 0.0;
+      return frames_made_;
+    }
+    const double rate = setup_.frames_per_second;
+    const double behind = static_cast<double>(due - frames_made_) / rate;
+    if (behind > kCatchUpSeconds) {
+      credit_ = 0.0;
+      return std::min(due, frames_made_ + kMostFramesAtOnce);
+    }
+    // Close to the head: slower than real time when nearer than the hold-back,
+    // faster when further, so that the distance settles there.
+    const double pace = std::clamp(1.0 + (kPull * (behind - kHoldBackSeconds)), kSlowest, kFastest);
+    credit_ = std::min(credit_ + (elapsed * rate * pace), kMostCredit);
+    const auto whole = static_cast<std::uint64_t>(credit_);
+    credit_ -= static_cast<double>(whole);
+    return std::min(due, frames_made_ + whole);
+  }
+
+  // Encodes the frames before number `until`, each showing the visualiser's latest
+  // picture, with the visualiser's clock at that frame's time.
+  void make_frames(video::H264Encoder& encoder, std::uint64_t until) {
     if (active_.frames == nullptr) {
       return;
     }
-    const std::uint64_t due = frames_due();
-    for (int made = 0; frames_made_ < due && (most < 0 || made < most); ++made) {
+    while (frames_made_ < until) {
+      host_.set_clock(static_cast<double>(frames_made_) / setup_.frames_per_second);
       if (host_.latest(picture_.number, picture_) && std::cmp_equal(picture_.width, setup_.width) &&
           std::cmp_equal(picture_.height, setup_.height)) {
         video::bgra_to_nv12(picture_.pixels, setup_.width, setup_.height, nv12_);
@@ -301,6 +343,8 @@ class VideoPipeline::Worker {
   std::uint64_t encoder_fed_ = 0;   // pictures given to the encoder, ever
   std::uint64_t stream_base_ = 0;   // the encoder's number for that stream's first frame
   bool key_wanted_ = true;
+  double credit_ = 0.0;  // frames the pace has allowed and that are not yet made
+  std::chrono::steady_clock::time_point paced_at_ = std::chrono::steady_clock::now();
   bool host_failure_told_ = false;
   std::thread thread_;  // last: it uses everything above
 };
