@@ -7,6 +7,8 @@
 //   cast_probe art <host> [port] [delay]     withholds the artwork: does audio wait for it?
 //   cast_probe fields <host> [port] [secs]   every metadata field labelled with its own name
 //   cast_probe volume <host> [port]          requests low volume levels; prints what the device reports
+//   cast_probe soak <host> <port> <bits> <seconds> [router]  a long tone with pings to the device
+//                                            and the router alongside, to place a delay
 //   cast_probe format <host> <port> <bits> [rate] [x]  plays the tone in that format (x: extensible WAV
 //   header) cast_probe meta <host> [port] [seconds]  same tone; a third of the way in, ask the device to
 //                                            change the on-screen title in place
@@ -15,6 +17,7 @@
 // power on); `discover` only listens.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -37,6 +40,11 @@
 #include "core/pcm_stream.h"
 #include "core/stream_server.h"
 #include "core/trace.h"
+
+// The Windows networking headers pulled in by core/net.h must come first.
+#include <iphlpapi.h>
+// IcmpAPI.h relies on the declarations above: keep it after them.
+#include <IcmpAPI.h>
 
 namespace {
 
@@ -557,6 +565,126 @@ int bench() {
   return 0;
 }
 
+// Pings one address a few times a second on its own thread and remembers every
+// round trip. Diagnostic only: run next to a stream, it shows whether a delay is
+// on the way to the router (the wireless hop from this machine), beyond it, or
+// neither (the device itself).
+class Pinger {
+ public:
+  Pinger(std::string label, std::string address) : label_(std::move(label)), address_(std::move(address)) {
+    thread_ = std::thread([this] { run(); });
+  }
+  ~Pinger() {
+    stop_.store(true);
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+  }
+  Pinger(const Pinger&) = delete;
+  Pinger& operator=(const Pinger&) = delete;
+  Pinger(Pinger&&) = delete;
+  Pinger& operator=(Pinger&&) = delete;
+
+  // Call after the destructor's join is not possible; so: stop, then report.
+  void report() {
+    stop_.store(true);
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+    std::vector<std::uint32_t> sorted = times_;
+    std::ranges::sort(sorted);
+    const auto at = [&sorted](std::size_t numerator, std::size_t denominator) {
+      return sorted.empty() ? 0U
+                            : sorted[std::min(sorted.size() - 1, (sorted.size() * numerator) / denominator)];
+    };
+    constexpr std::size_t kPercent = 100;
+    constexpr std::size_t kP99 = 99;
+    std::cout << "ping " << label_ << " (" << address_ << "): " << times_.size() << " replies, " << lost_
+              << " lost; ms median " << at(1, 2) << ", p99 " << at(kP99, kPercent) << ", max "
+              << (sorted.empty() ? 0U : sorted.back()) << '\n';
+  }
+
+ private:
+  void run() {
+    constexpr auto kInterval = 200ms;  // five a second: a half-second delay shows in two or three
+    constexpr DWORD kTimeoutMs = 2000;
+    constexpr std::uint32_t kNotableMs = 100;
+    constexpr std::size_t kPayloadBytes = 32;
+    constexpr std::size_t kReplyBytes = sizeof(ICMP_ECHO_REPLY) + kPayloadBytes + 8;
+    IPAddr target = 0;  // an IPv4 address in network order, which is what inet_pton writes
+    HANDLE icmp = IcmpCreateFile();
+    if (inet_pton(AF_INET, address_.c_str(), &target) != 1 || icmp == INVALID_HANDLE_VALUE) {
+      std::cout << "ping " << label_ << ": cannot start" << '\n';
+      return;
+    }
+    std::array<char, kPayloadBytes> payload{};
+    std::array<std::byte, kReplyBytes> reply{};
+    const auto began = std::chrono::steady_clock::now();
+    while (!stop_.load()) {
+      const auto sent = std::chrono::steady_clock::now();
+      const DWORD replies = IcmpSendEcho(icmp, target, payload.data(), static_cast<WORD>(payload.size()),
+                                         nullptr, reply.data(), static_cast<DWORD>(reply.size()), kTimeoutMs);
+      const auto elapsed =
+          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - sent);
+      const double at_seconds = std::chrono::duration<double>(sent - began).count();
+      if (replies == 0) {
+        ++lost_;
+        std::cout << "ping " << label_ << ": no reply at " << at_seconds << " s" << '\n';
+      } else {
+        const auto ms = static_cast<std::uint32_t>(elapsed.count());
+        times_.push_back(ms);
+        if (ms >= kNotableMs) {
+          std::cout << "ping " << label_ << ": " << ms << " ms at " << at_seconds << " s" << '\n';
+        }
+      }
+      std::this_thread::sleep_until(sent + kInterval);
+    }
+    IcmpCloseHandle(icmp);
+  }
+
+  const std::string label_;
+  const std::string address_;
+  std::atomic<bool> stop_{false};
+  std::vector<std::uint32_t> times_;
+  std::uint32_t lost_ = 0;
+  std::thread thread_;
+};
+
+// cast_probe soak <host> <port> <bits> <seconds> <router>: a long tone, with pings to
+// the device and to the router running alongside.
+int soak(const foc::CastEndpoint& endpoint, std::span<const std::string_view> arguments) {
+  constexpr std::uint16_t kDefaultBits = 16;
+  constexpr int kDefaultSoakSeconds = 300;
+  constexpr std::size_t kBitsArgument = 3;
+  constexpr std::size_t kSecondsArgument = 4;
+  constexpr std::size_t kRouterArgument = 5;
+  const foc::PcmFormat format{.sample_rate = kCdFormat.sample_rate,
+                              .channels = 2,
+                              .bits_per_sample = arguments.size() > kBitsArgument
+                                                     ? parse_or(arguments[kBitsArgument], kDefaultBits)
+                                                     : kDefaultBits};
+  const int seconds = arguments.size() > kSecondsArgument
+                          ? parse_or(arguments[kSecondsArgument], kDefaultSoakSeconds)
+                          : kDefaultSoakSeconds;
+  Pinger device("device", endpoint.host);
+  std::optional<Pinger> router;
+  if (arguments.size() > kRouterArgument) {
+    router.emplace("router", std::string(arguments[kRouterArgument]));
+  }
+  // Zero bits: pings only, to watch the network while something else is playing.
+  int result = 0;
+  if (format.bits_per_sample == 0) {
+    std::this_thread::sleep_for(std::chrono::seconds(seconds));
+  } else {
+    result = tone(endpoint, seconds, false, format);
+  }
+  device.report();
+  if (router) {
+    router->report();
+  }
+  return result;
+}
+
 // cast_probe format <host> <port> <bits> [rate]: does the device play this format?
 int format_test(const foc::CastEndpoint& endpoint, std::span<const std::string_view> arguments) {
   constexpr std::uint16_t kDefaultBits = 24;
@@ -628,6 +756,9 @@ int run(std::span<const std::string_view> arguments) {
       .port = arguments.size() > 2 ? parse_or(arguments[2], kDefaultPort) : kDefaultPort};
   if (command == "connect") {
     return connect(endpoint);
+  }
+  if (command == "soak") {
+    return soak(endpoint, arguments);
   }
   if (command == "format") {
     return format_test(endpoint, arguments);
