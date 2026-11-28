@@ -2,7 +2,9 @@
 // and what it looks like, without foobar2000's help and without a Cast device.
 //
 //   foc_capture list                               visible windows that have a title
-//   foc_capture <part of a window title> <out.mp4> [seconds] [fps] [kbit/s] [sw]
+//   foc_capture <part of a window title> <out.mp4> [seconds] [fps] [kbit/s] [hw|sw] [gpu]
+//
+// `gpu` is a graphics card's number from `list`; without it Windows' default is used.
 //
 // The window is read with Windows.Graphics.Capture (frames arrive as textures on
 // the graphics card), copied there into the encoder's own textures, and encoded by
@@ -15,6 +17,7 @@
 #include <d3d11.h>
 #include <d3d11_4.h>
 #include <dxgi.h>
+#include <dxgi1_2.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
@@ -31,7 +34,10 @@
 #include <cstdint>
 #include <exception>
 #include <iostream>
+#include <iterator>
+#include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -60,6 +66,7 @@ struct Options {
   std::uint32_t fps = 60;
   std::uint32_t kbps = 8000;
   bool hardware = true;
+  std::optional<std::uint32_t> adapter;  // which graphics card; none = Windows' default
 };
 
 std::string narrow(std::wstring_view text) {
@@ -104,7 +111,27 @@ HWND find_window(std::wstring_view part) {
   return nullptr;
 }
 
+// The graphics cards Windows knows, in its order.
+com_ptr<IDXGIAdapter1> adapter_at(std::uint32_t index) {
+  com_ptr<IDXGIFactory1> factory;
+  check_hresult(CreateDXGIFactory1(winrt::guid_of<IDXGIFactory1>(), factory.put_void()));
+  com_ptr<IDXGIAdapter1> adapter;
+  if (factory->EnumAdapters1(index, adapter.put()) < 0) {
+    return nullptr;
+  }
+  return adapter;
+}
+
+std::string name_of(IDXGIAdapter1& adapter) {
+  DXGI_ADAPTER_DESC1 description{};
+  check_hresult(adapter.GetDesc1(&description));
+  return narrow(std::wstring_view(std::data(description.Description)));
+}
+
 int list_windows() {
+  for (std::uint32_t index = 0; const com_ptr<IDXGIAdapter1> adapter = adapter_at(index); ++index) {
+    std::cout << "graphics card " << index << ": " << name_of(*adapter) << '\n';
+  }
   for (HWND window = GetTopWindow(nullptr); window != nullptr; window = GetWindow(window, GW_HWNDNEXT)) {
     const std::wstring title = title_of(window);
     if (IsWindowVisible(window) == 0 || title.empty()) {
@@ -126,13 +153,21 @@ struct Graphics {
   com_ptr<IMFDXGIDeviceManager> manager;
 };
 
-Graphics open_graphics() {
+Graphics open_graphics(std::optional<std::uint32_t> chosen) {
   Graphics graphics;
-  check_hresult(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                                  static_cast<UINT>(D3D11_CREATE_DEVICE_BGRA_SUPPORT) |
-                                      static_cast<UINT>(D3D11_CREATE_DEVICE_VIDEO_SUPPORT),
-                                  nullptr, 0, D3D11_SDK_VERSION, graphics.device.put(), nullptr,
-                                  graphics.context.put()));
+  const com_ptr<IDXGIAdapter1> adapter = chosen ? adapter_at(*chosen) : nullptr;
+  if (chosen && !adapter) {
+    throw std::runtime_error("there is no graphics card with that number");
+  }
+  // A named card must be opened with the driver type left open.
+  check_hresult(D3D11CreateDevice(
+      adapter.get(), adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
+      static_cast<UINT>(D3D11_CREATE_DEVICE_BGRA_SUPPORT) |
+          static_cast<UINT>(D3D11_CREATE_DEVICE_VIDEO_SUPPORT),
+      nullptr, 0, D3D11_SDK_VERSION, graphics.device.put(), nullptr, graphics.context.put()));
+  com_ptr<IDXGIAdapter> used;
+  check_hresult(graphics.device.as<IDXGIDevice>()->GetAdapter(used.put()));
+  std::cout << "graphics card: " << name_of(*used.as<IDXGIAdapter1>()) << '\n';
   // Media Foundation's threads use the device as well.
   graphics.device.as<ID3D11Multithread>()->SetMultithreadProtected(TRUE);
   com_ptr<::IInspectable> inspectable;
@@ -268,7 +303,7 @@ int capture(const Options& options) {
     return 1;
   }
   std::cout << "window: " << narrow(title_of(window)) << '\n';
-  const Graphics graphics = open_graphics();
+  const Graphics graphics = open_graphics(options.adapter);
 
   const auto factory = winrt::get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
   GraphicsCaptureItem item{nullptr};
@@ -357,13 +392,14 @@ int run(std::span<wchar_t*> arguments) {
   constexpr std::size_t kFps = 4;
   constexpr std::size_t kKbps = 5;
   constexpr std::size_t kEncoder = 6;
+  constexpr std::size_t kAdapter = 7;
   if (arguments.size() == 2 && std::wstring_view(arguments[1]) == L"list") {
     return list_windows();
   }
   if (arguments.size() < 3) {
     std::cout
         << "usage:\n  foc_capture list\n  foc_capture <part of a window title> <out.mp4> [seconds] [fps] "
-           "[kbit/s] [sw]\n";
+           "[kbit/s] [hw|sw] [gpu]\n";
     return 2;
   }
   Options options;
@@ -374,6 +410,10 @@ int run(std::span<wchar_t*> arguments) {
   options.fps = arguments.size() > kFps ? std::max(parse_or(arguments[kFps], options.fps), 1U) : options.fps;
   options.kbps = arguments.size() > kKbps ? parse_or(arguments[kKbps], options.kbps) : options.kbps;
   options.hardware = arguments.size() <= kEncoder || std::wstring_view(arguments[kEncoder]) != L"sw";
+
+  if (arguments.size() > kAdapter) {
+    options.adapter = parse_or(arguments[kAdapter], 0);
+  }
 
   winrt::init_apartment(winrt::apartment_type::multi_threaded);
   check_hresult(MFStartup(MF_VERSION));
