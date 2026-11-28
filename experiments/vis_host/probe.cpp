@@ -29,6 +29,8 @@
 #include <thread>
 #include <vector>
 
+#include <wingdi.h>
+
 namespace {
 
 std::mutex g_log_mutex;
@@ -60,9 +62,234 @@ std::atomic<unsigned long> g_stream_thread{0};
 // The clock the copy sees. Real time for now; the point of the experiment is that
 // it is ours to set.
 double g_speed = 1.0;
+// Step mode: time stands still except when the host moves it on by one frame.
+std::atomic<bool> g_step_mode{false};
+std::atomic<double> g_virtual_time{0.0};
 double clock_now() {
+  if (g_step_mode) {
+    return g_virtual_time.load();
+  }
   return g_speed * std::chrono::duration<double>(std::chrono::steady_clock::now() - g_started).count();
 }
+
+// ---- the copy's timers, taken over ------------------------------------------------
+// The copy's calls to these Windows functions are redirected to us by rewriting the
+// copy's own import table in memory (only the copy's; nothing on disk, nothing of
+// foobar2000's). In step mode no real timer exists: the host fires them.
+struct TimerRecord {
+  HWND window;
+  UINT_PTR id;
+  UINT interval;
+  TIMERPROC procedure;
+};
+std::mutex g_timer_mutex;
+std::vector<TimerRecord> g_timers;
+std::atomic<unsigned> g_invalidations{0};
+std::atomic<unsigned> g_swaps{0};
+std::atomic<unsigned> g_counter_reads{0};
+std::atomic<unsigned> g_queue_timers{0};
+
+UINT_PTR WINAPI hooked_set_timer(HWND window, UINT_PTR id, UINT interval, TIMERPROC procedure) {
+  note("SetTimer(window %p, id %llu, every %u ms, %s) on thread %lu", static_cast<void*>(window),
+       static_cast<unsigned long long>(id), interval, procedure != nullptr ? "callback" : "WM_TIMER",
+       GetCurrentThreadId());
+  if (!g_step_mode) {
+    return SetTimer(window, id, interval, procedure);
+  }
+  const std::lock_guard<std::mutex> lock(g_timer_mutex);
+  static UINT_PTR invented = 0x7000;
+  if (id == 0) {
+    id = ++invented;
+  }
+  for (TimerRecord& timer : g_timers) {
+    if (timer.window == window && timer.id == id) {
+      timer.interval = interval;
+      timer.procedure = procedure;
+      return id;
+    }
+  }
+  g_timers.push_back(TimerRecord{window, id, interval, procedure});
+  return id;
+}
+
+BOOL WINAPI hooked_kill_timer(HWND window, UINT_PTR id) {
+  if (!g_step_mode) {
+    return KillTimer(window, id);
+  }
+  const std::lock_guard<std::mutex> lock(g_timer_mutex);
+  std::erase_if(g_timers, [&](const TimerRecord& timer) { return timer.window == window && timer.id == id; });
+  return TRUE;
+}
+
+BOOL WINAPI hooked_invalidate(HWND window, const RECT* area, BOOL erase) {
+  ++g_invalidations;
+  return InvalidateRect(window, area, erase);
+}
+
+BOOL WINAPI hooked_swap(HDC context) {
+  ++g_swaps;
+  return SwapBuffers(context);
+}
+
+BOOL WINAPI hooked_counter(LARGE_INTEGER* value) {
+  ++g_counter_reads;
+  return QueryPerformanceCounter(value);
+}
+
+BOOL WINAPI hooked_queue_timer(PHANDLE timer, HANDLE queue, WAITORTIMERCALLBACK callback, PVOID parameter, DWORD due,
+                               DWORD period, ULONG flags) {
+  ++g_queue_timers;
+  note("CreateTimerQueueTimer(due %lu ms, period %lu ms) on thread %lu", due, period, GetCurrentThreadId());
+  return CreateTimerQueueTimer(timer, queue, callback, parameter, due, period, flags);
+}
+
+struct Redirect {
+  const char* library;
+  const char* function;
+  void* replacement;
+};
+
+// Rewrites entries of the import table of `module` (the private copy).
+void redirect_imports(HMODULE module, const std::vector<Redirect>& redirects) {
+  auto* base = reinterpret_cast<unsigned char*>(module);
+  const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+  const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+  const IMAGE_DATA_DIRECTORY& directory = headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+  if (directory.VirtualAddress == 0) {
+    return;
+  }
+  for (auto* imported = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + directory.VirtualAddress);
+       imported->Name != 0; ++imported) {
+    const char* library = reinterpret_cast<const char*>(base + imported->Name);
+    if (imported->OriginalFirstThunk == 0) {
+      continue;
+    }
+    const auto* names = reinterpret_cast<const IMAGE_THUNK_DATA*>(base + imported->OriginalFirstThunk);
+    auto* slots = reinterpret_cast<IMAGE_THUNK_DATA*>(base + imported->FirstThunk);
+    for (; names->u1.AddressOfData != 0; ++names, ++slots) {
+      if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) {
+        continue;
+      }
+      const auto* by_name = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData);
+      for (const Redirect& redirect : redirects) {
+        if (_stricmp(library, redirect.library) == 0 && std::strcmp(by_name->Name, redirect.function) == 0) {
+          DWORD previous = 0;
+          VirtualProtect(&slots->u1.Function, sizeof(void*), PAGE_READWRITE, &previous);
+          slots->u1.Function = reinterpret_cast<ULONG_PTR>(redirect.replacement);
+          VirtualProtect(&slots->u1.Function, sizeof(void*), previous, &previous);
+          note("redirected the copy's %s!%s", library, redirect.function);
+        }
+      }
+    }
+  }
+}
+
+// Reads the window's picture into memory and returns a checksum of it; the picture
+// itself is kept in `pixels` (32-bit, top-down).
+unsigned read_picture(HWND window, int width, int height, std::vector<unsigned>& pixels, HDC memory, HBITMAP bitmap) {
+  constexpr UINT kClientOnlyFullContent = 0x1 | 0x2;  // PW_CLIENTONLY | PW_RENDERFULLCONTENT
+  PrintWindow(window, memory, kClientOnlyFullContent);
+  BITMAPINFO info = {};
+  info.bmiHeader.biSize = sizeof(info.bmiHeader);
+  info.bmiHeader.biWidth = width;
+  info.bmiHeader.biHeight = -height;
+  info.bmiHeader.biPlanes = 1;
+  info.bmiHeader.biBitCount = 32;
+  pixels.resize(static_cast<size_t>(width) * static_cast<size_t>(height));
+  GetDIBits(memory, bitmap, 0, static_cast<UINT>(height), pixels.data(), &info, DIB_RGB_COLORS);
+  unsigned sum = 0;
+  for (size_t index = 0; index < pixels.size(); index += 7) {
+    sum = sum * 31 + pixels[index];
+  }
+  return sum;
+}
+
+void save_picture(const std::string& file, int width, int height, const std::vector<unsigned>& pixels) {
+  FILE* out = std::fopen(file.c_str(), "wb");
+  if (out == nullptr) {
+    return;
+  }
+  BITMAPFILEHEADER header = {};
+  BITMAPINFOHEADER info = {};
+  info.biSize = sizeof(info);
+  info.biWidth = width;
+  info.biHeight = -height;
+  info.biPlanes = 1;
+  info.biBitCount = 32;
+  header.bfType = 0x4D42;
+  header.bfOffBits = sizeof(header) + sizeof(info);
+  header.bfSize = header.bfOffBits + static_cast<DWORD>(pixels.size() * 4);
+  std::fwrite(&header, sizeof(header), 1, out);
+  std::fwrite(&info, sizeof(info), 1, out);
+  std::fwrite(pixels.data(), 4, pixels.size(), out);
+  std::fclose(out);
+}
+
+// Offline rendering: for each frame, move the clock on by exactly 1/60 s, fire the
+// copy's timers, let it paint, read the picture. As fast as the machine goes.
+void step_frames(HWND element, int seconds) {
+  RECT area = {};
+  GetClientRect(element, &area);
+  const int width = area.right;
+  const int height = area.bottom;
+  const HDC screen = GetDC(nullptr);
+  const HDC memory = CreateCompatibleDC(screen);
+  const HBITMAP bitmap = CreateCompatibleBitmap(screen, width, height);
+  SelectObject(memory, bitmap);
+  ReleaseDC(nullptr, screen);
+  std::vector<unsigned> pixels;
+  const char* frames_to = std::getenv("FOC_VIS_FRAMES");
+  const bool read_back = std::getenv("FOC_VIS_NOREAD") == nullptr;
+
+  unsigned steps = 0;
+  unsigned changed = 0;
+  unsigned previous = 0;
+  const unsigned time_before = g_time_calls.load();
+  const auto started = std::chrono::steady_clock::now();
+  const auto deadline = started + std::chrono::seconds(seconds);
+  while (std::chrono::steady_clock::now() < deadline) {
+    g_virtual_time.store(static_cast<double>(steps) / 60.0);
+    std::vector<TimerRecord> timers;
+    {
+      const std::lock_guard<std::mutex> lock(g_timer_mutex);
+      timers = g_timers;
+    }
+    for (const TimerRecord& timer : timers) {
+      if (timer.procedure != nullptr) {
+        timer.procedure(timer.window, WM_TIMER, timer.id, GetTickCount());
+      } else {
+        SendMessageW(timer.window, WM_TIMER, timer.id, 0);
+      }
+    }
+    MSG message;
+    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE) != 0) {
+      TranslateMessage(&message);
+      DispatchMessageW(&message);
+    }
+    RedrawWindow(element, nullptr, nullptr, RDW_UPDATENOW | RDW_ALLCHILDREN);
+    if (read_back) {
+      const unsigned sum = read_picture(element, width, height, pixels, memory, bitmap);
+      if (sum != previous) {
+        ++changed;
+        previous = sum;
+      }
+      if (frames_to != nullptr && (steps == 90 || steps == 91)) {
+        save_picture(std::string(frames_to) + (steps == 90 ? "-a.bmp" : "-b.bmp"), width, height, pixels);
+      }
+    }
+    ++steps;
+  }
+  const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+  note("STEP RESULT: %u frames in %.2f s = %.0f frames/s, i.e. %.2fx real time at 60 fps; picture read back: %s; "
+       "%u of them differed from the one before",
+       steps, wall, steps / wall, steps / wall / 60.0, read_back ? "yes" : "no", changed);
+  note("  per frame: %.2f time requests; in total %u invalidations, %u buffer swaps, %u timers held",
+       steps > 0 ? static_cast<double>(g_time_calls.load() - time_before) / steps : 0.0, g_invalidations.load(),
+       g_swaps.load(), static_cast<unsigned>(g_timers.size()));
+  DeleteObject(bitmap);
+  DeleteDC(memory);
+}
+
 
 void fill_audio(audio_chunk& chunk, double offset, double length) {
   const auto samples = static_cast<size_t>((std::max)(1.0, length * kRate));
@@ -315,6 +542,12 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
   }
   note("copy loaded at %p (the original, if loaded, is at %p)", static_cast<void*>(module),
        static_cast<void*>(GetModuleHandleW(dll.substr(dll.find_last_of(L"\\/") + 1).c_str())));
+  redirect_imports(module, {{"USER32.dll", "SetTimer", reinterpret_cast<void*>(&hooked_set_timer)},
+                            {"USER32.dll", "KillTimer", reinterpret_cast<void*>(&hooked_kill_timer)},
+                            {"USER32.dll", "InvalidateRect", reinterpret_cast<void*>(&hooked_invalidate)},
+                            {"GDI32.dll", "SwapBuffers", reinterpret_cast<void*>(&hooked_swap)},
+                            {"KERNEL32.dll", "QueryPerformanceCounter", reinterpret_cast<void*>(&hooked_counter)},
+                            {"KERNEL32.dll", "CreateTimerQueueTimer", reinterpret_cast<void*>(&hooked_queue_timer)}});
   const auto get_interface = reinterpret_cast<GetInterface>(GetProcAddress(module, "foobar2000_get_interface"));
   if (get_interface == nullptr) {
     note("the copy has no foobar2000_get_interface export");
@@ -384,6 +617,24 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
     note("element window %p, %ldx%ld", static_cast<void*>(instance->get_wnd()), area.right, area.bottom);
   }
 
+  if (g_step_mode && instance.is_valid()) {
+    // Let it settle for a moment with ordinary messages, then take over.
+    const auto settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (std::chrono::steady_clock::now() < settle) {
+      MSG message;
+      while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE) != 0) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+      }
+      Sleep(5);
+    }
+    step_frames(instance->get_wnd(), seconds);
+    note("after stepping: %u counter reads, %u queue timers", g_counter_reads.load(), g_queue_timers.load());
+    instance.release();
+    DestroyWindow(window);
+    note("done");
+    return;
+  }
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
   auto report = std::chrono::steady_clock::now() + std::chrono::seconds(2);
   while (std::chrono::steady_clock::now() < deadline) {
@@ -416,7 +667,8 @@ class Probe : public initquit {
     if (const char* speed = std::getenv("FOC_VIS_SPEED"); speed != nullptr) {
       g_speed = std::atof(speed);
     }
-    note("clock speed %.2fx", g_speed);
+    g_step_mode = std::getenv("FOC_VIS_STEP") != nullptr;
+    note("clock speed %.2fx, step mode %s", g_speed, g_step_mode ? "on" : "off");
     const char* seconds = std::getenv("FOC_VIS_SECONDS");
     note("probe starting on foobar2000's main thread %lu", GetCurrentThreadId());
     std::thread(run, std::wstring(pfc::stringcvt::string_wide_from_utf8(dll).get_ptr()),
