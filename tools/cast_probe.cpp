@@ -13,6 +13,11 @@
 //   header) cast_probe meta <host> [port] [seconds]  same tone; a third of the way in, ask the device to
 //                                            change the on-screen title in place
 //
+//   cast_probe video <host> <port> [width height fps profile b-frames seconds kbps hw]
+//                                            plays a generated H.264 clip: does the device take it?
+//   cast_probe videofile <out.mp4> [width height fps profile b-frames seconds kbps hw]
+//                                            only writes that clip, for inspection
+//
 // `connect` and `tone` change what the device is doing (a TV may switch input or
 // power on); `discover` only listens.
 #include <algorithm>
@@ -24,6 +29,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <numbers>
@@ -40,6 +46,7 @@
 #include "core/pcm_stream.h"
 #include "core/stream_server.h"
 #include "core/trace.h"
+#include "test_video.h"
 
 // The Windows networking headers pulled in by core/net.h must come first.
 #include <iphlpapi.h>
@@ -734,6 +741,133 @@ int format_test(const foc::CastEndpoint& endpoint, std::span<const std::string_v
   return tone(endpoint, seconds, false, format, form);
 }
 
+// The clip's description from the command line: width height fps profile b-frames
+// seconds kbps hw, each optional, starting at `first`.
+foc::tools::VideoSpec parse_video_spec(std::span<const std::string_view> arguments, std::size_t first) {
+  foc::tools::VideoSpec spec;
+  const auto number = [&arguments, first](std::size_t offset, std::uint32_t fallback) {
+    return arguments.size() > first + offset ? parse_or(arguments[first + offset], fallback) : fallback;
+  };
+  constexpr std::size_t kProfile = 3;
+  constexpr std::size_t kBFrames = 4;
+  constexpr std::size_t kSeconds = 5;
+  constexpr std::size_t kKbps = 6;
+  constexpr std::size_t kHardware = 7;
+  spec.width = number(0, spec.width);
+  spec.height = number(1, spec.height);
+  spec.fps = number(2, spec.fps);
+  if (arguments.size() > first + kProfile) {
+    const std::string_view name = arguments[first + kProfile];
+    if (name == "baseline") {
+      spec.profile = foc::tools::H264Profile::Baseline;
+    } else if (name == "main") {
+      spec.profile = foc::tools::H264Profile::Main;
+    }
+  }
+  spec.b_frames = number(kBFrames, spec.b_frames);
+  spec.seconds = number(kSeconds, spec.seconds);
+  spec.kbps = number(kKbps, spec.kbps);
+  spec.hardware = arguments.size() > first + kHardware && arguments[first + kHardware] == "hw";
+  return spec;
+}
+
+void print_video_spec(const foc::tools::VideoSpec& spec) {
+  std::cout << "clip: " << spec.width << "x" << spec.height << " at " << spec.fps << " fps, H.264 "
+            << foc::tools::profile_name(spec.profile) << ", " << spec.b_frames << " B-frames, "
+            << spec.seconds << " s at " << spec.kbps << " kbit/s, "
+            << (spec.hardware ? "hardware" : "software") << " encoder\n";
+}
+
+int video_file(std::span<const std::string_view> arguments) {
+  if (arguments.size() < 2) {
+    std::cout
+        << "usage: cast_probe videofile <out.mp4> [width height fps profile b-frames seconds kbps hw]\n";
+    return 2;
+  }
+  const foc::tools::VideoSpec spec = parse_video_spec(arguments, 2);
+  print_video_spec(spec);
+  std::vector<std::byte> clip;
+  const std::string error = foc::tools::make_test_video(spec, clip);
+  if (!error.empty()) {
+    std::cout << "error: " << error << '\n';
+    return 1;
+  }
+  std::ofstream output(std::string(arguments[1]), std::ios::binary);
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the clip's bytes as chars
+  output.write(reinterpret_cast<const char*>(clip.data()), static_cast<std::streamsize>(clip.size()));
+  std::cout << (output ? "written: " : "error: cannot write ") << clip.size() << " bytes\n";
+  return output ? 0 : 1;
+}
+
+// Does the device play this clip? Reports every change of state, how often it
+// stopped to buffer after it had started, and how it ended.
+int video_test(const foc::CastEndpoint& endpoint, std::span<const std::string_view> arguments) {
+  constexpr std::size_t kFirstSpecArgument = 3;
+  constexpr std::chrono::seconds kGrace{20};
+  const foc::tools::VideoSpec spec = parse_video_spec(arguments, kFirstSpecArgument);
+  print_video_spec(spec);
+  auto resource = std::make_shared<foc::StreamServer::Resource>();
+  resource->content_type = "video/mp4";
+  resource->extension = ".mp4";
+  if (const std::string error = foc::tools::make_test_video(spec, resource->data); !error.empty()) {
+    std::cout << "error: " << error << '\n';
+    return 1;
+  }
+  std::cout << "clip size: " << resource->data.size() << " bytes\n";
+  foc::StreamServer server(0);
+  if (!server.ok()) {
+    std::cout << "error: " << server.error() << '\n';
+    return 1;
+  }
+  const std::string path = server.publish_resource(std::move(resource));
+  foc::CastSession session(endpoint);
+  if (!wait_ready(session)) {
+    return 1;
+  }
+  foc::LoadRequest request;
+  request.load_id = 1;
+  request.http_port = server.port();
+  request.path = path;
+  request.content_type = "video/mp4";
+  request.title = "cast_probe video test";
+  request.duration_seconds = spec.seconds;
+  session.load(std::move(request));
+
+  foc::PlayerState last_state = foc::PlayerState::Unknown;
+  bool played = false;
+  int stalls = 0;
+  double position = 0.0;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(spec.seconds) + kGrace;
+  while (std::chrono::steady_clock::now() < deadline) {
+    const foc::SessionSnapshot snapshot = session.snapshot();
+    if (snapshot.phase == foc::SessionPhase::Failed) {
+      std::cout << "RESULT: session failed: " << snapshot.error << '\n';
+      return 1;
+    }
+    if (snapshot.media.load_failed || snapshot.media.idle_reason == foc::IdleReason::Error) {
+      std::cout << "RESULT: rejected by the device" << (played ? " after it had started" : "") << '\n';
+      return 1;
+    }
+    if (snapshot.media.player_state != last_state) {
+      last_state = snapshot.media.player_state;
+      position = snapshot.media.position_at(std::chrono::steady_clock::now());
+      std::cout << "player: " << player_state_name(last_state) << " at " << position << " s\n";
+      if (last_state == foc::PlayerState::Buffering && played) {
+        ++stalls;
+      }
+      played = played || last_state == foc::PlayerState::Playing;
+    }
+    if (snapshot.media.idle_reason == foc::IdleReason::Finished) {
+      std::cout << "RESULT: played to the end, " << stalls << " stops to buffer after starting\n";
+      return 0;
+    }
+    std::this_thread::sleep_for(kPollInterval);
+  }
+  std::cout << "RESULT: did not finish in time (last state " << player_state_name(last_state) << " at "
+            << position << " s, " << stalls << " stops to buffer)\n";
+  return 1;
+}
+
 int usage() {
   std::cout << "usage:\n"
                "  cast_probe discover [seconds]\n"
@@ -744,6 +878,8 @@ int usage() {
                "  cast_probe art <host> [port] [artwork-delay-seconds]\n"
                "  cast_probe fields <host> [port] [seconds]\n"
                "  cast_probe volume <host> [port]\n"
+               "  cast_probe video <host> <port> [width height fps profile b-frames seconds kbps hw]\n"
+               "  cast_probe videofile <out.mp4> [width height fps profile b-frames seconds kbps hw]\n"
                "  cast_probe bench\n";
   return 2;
 }
@@ -753,6 +889,9 @@ std::optional<int> run_without_device(std::span<const std::string_view> argument
   const std::string_view command = arguments.front();
   if (command == "bench") {
     return bench();
+  }
+  if (command == "videofile") {
+    return video_file(arguments);
   }
   if (command == "discover") {
     return discover(arguments.size() > 1 ? parse_or(arguments[1], kDefaultDiscoverSeconds)
@@ -785,6 +924,9 @@ int run(std::span<const std::string_view> arguments) {
   }
   if (command == "soak") {
     return soak(endpoint, arguments);
+  }
+  if (command == "video") {
+    return video_test(endpoint, arguments);
   }
   if (command == "format") {
     return format_test(endpoint, arguments);
