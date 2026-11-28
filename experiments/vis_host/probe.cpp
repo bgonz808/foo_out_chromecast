@@ -464,21 +464,45 @@ void start_recording(ID3D11Device* device, UINT width, UINT height) {
   const unsigned kbps = number("FOC_VIS_KBPS", 6000);
   IMFMediaType* encoded = picture_type(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264, g_recorder.width, g_recorder.height);
   encoded->SetUINT32(MF_MT_AVG_BITRATE, kbps * 1000);
+  const char* profile = std::getenv("FOC_VIS_PROFILE");
+  const bool main_profile = profile != nullptr && std::strcmp(profile, "main") == 0;
   if (hevc) {
     encoded->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8);
   } else {
-    encoded->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
+    encoded->SetUINT32(MF_MT_MPEG2_PROFILE, main_profile ? eAVEncH264VProfile_Main : eAVEncH264VProfile_High);
   }
   IMFMediaType* raw = picture_type(MFVideoFormat_ARGB32, g_recorder.width, g_recorder.height);
+  // FOC_VIS_COLOR=709: say exactly which colour conversion is meant, on both sides.
+  // Without it the converter and the television each make their own assumption.
+  const bool tagged = std::getenv("FOC_VIS_COLOR") != nullptr;
+  if (tagged) {
+    encoded->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
+    encoded->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
+    encoded->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
+    encoded->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
+    raw->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
+    raw->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_sRGB);
+    raw->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_0_255);
+  }
   IMFAttributes* tuning = nullptr;
   MFCreateAttributes(&tuning, 4);
-  tuning->SetUINT32(CODECAPI_AVEncMPVGOPSize, kFps * 2);
+  // FOC_VIS_GOP: seconds between keyframes (default 2).
+  tuning->SetUINT32(CODECAPI_AVEncMPVGOPSize, kFps * number("FOC_VIS_GOP", 2));
   if (std::getenv("FOC_VIS_BFRAMES") != nullptr) {
     tuning->SetUINT32(CODECAPI_AVEncMPVDefaultBPictureCount, number("FOC_VIS_BFRAMES", 0));
+  }
+  // FOC_VIS_QUALITY: aim for a picture quality (0..100) and let the bitrate follow,
+  // instead of aiming for a bitrate.
+  if (std::getenv("FOC_VIS_QUALITY") != nullptr) {
+    tuning->SetUINT32(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_Quality);
+    tuning->SetUINT32(CODECAPI_AVEncCommonQuality, number("FOC_VIS_QUALITY", 70));
   }
   if (std::getenv("FOC_VIS_QVS") != nullptr) {
     tuning->SetUINT32(CODECAPI_AVEncCommonQualityVsSpeed, number("FOC_VIS_QVS", 50));
   }
+  note("RECORDER: profile %s, colour %s, rate control %s", hevc ? "main" : (main_profile ? "main" : "high"),
+       tagged ? "declared BT.709 limited range" : "undeclared",
+       std::getenv("FOC_VIS_QUALITY") != nullptr ? "by quality" : "by bitrate");
   note("RECORDER: %s at %u kbit/s, B-frames %s, quality-vs-speed %s", hevc ? "HEVC" : "H.264", kbps,
        std::getenv("FOC_VIS_BFRAMES") != nullptr ? std::getenv("FOC_VIS_BFRAMES") : "default",
        std::getenv("FOC_VIS_QVS") != nullptr ? std::getenv("FOC_VIS_QVS") : "default");
@@ -567,6 +591,30 @@ void record_frame(IDXGISwapChain* chain) {
     surface->GetSubresourceIndex(&index);
     const D3D11_BOX box = {0, 0, 0, g_recorder.width, g_recorder.height, 1};
     context->CopySubresourceRegion(target, index, 0, 0, 0, buffer, 0, &box);
+    if (g_recorder.frames == 900 && !g_present_save.empty()) {
+      D3D11_TEXTURE2D_DESC wanted = {};
+      buffer->GetDesc(&wanted);
+      wanted.Usage = D3D11_USAGE_STAGING;
+      wanted.BindFlags = 0;
+      wanted.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      wanted.MiscFlags = 0;
+      ID3D11Texture2D* staging = nullptr;
+      if (SUCCEEDED(device->CreateTexture2D(&wanted, nullptr, &staging))) {
+        context->CopyResource(staging, buffer);
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (SUCCEEDED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
+          std::vector<unsigned> pixels;
+          for (UINT row = 0; row < wanted.Height; ++row) {
+            const auto* line = reinterpret_cast<const unsigned*>(static_cast<const unsigned char*>(mapped.pData) +
+                                                                 static_cast<size_t>(row) * mapped.RowPitch);
+            pixels.insert(pixels.end(), line, line + wanted.Width);
+          }
+          context->Unmap(staging, 0);
+          save_picture(g_present_save, static_cast<int>(wanted.Width), static_cast<int>(wanted.Height), pixels);
+        }
+        staging->Release();
+      }
+    }
     DWORD length = 0;
     media->GetMaxLength(&length);
     media->SetCurrentLength(length);
