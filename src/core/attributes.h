@@ -12,4 +12,9 @@
 #define FOC_LIFETIMEBOUND
 #endif
 
+// A promise that, inside the function, nothing else reaches the memory this pointer
+// reaches. Without it the compiler must assume an output buffer might overlap an
+// input, and either tests for that at run time or gives up vectorising the loop.
+#define FOC_RESTRICT __restrict
+
 // NOLINTEND(cppcoreguidelines-macro-usage)

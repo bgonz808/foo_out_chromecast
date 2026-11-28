@@ -187,7 +187,8 @@ constexpr unsigned kLags = kMaxLpcOrder + 1;
 
 // out[lag] = sum over the block of data[i] * data[i - lag]. The compiler may add the
 // terms in any order, which is what lets it use vector instructions.
-FOC_FLAC_KERNEL void autocorrelate_kernel(const double* data, std::size_t count, double* out) {
+FOC_FLAC_KERNEL void autocorrelate_kernel(const double* FOC_RESTRICT data, std::size_t count,
+                                          double* FOC_RESTRICT out) {
 #ifdef __clang__
 #pragma clang fp reassociate(on)
 #endif
@@ -203,8 +204,9 @@ FOC_FLAC_KERNEL void autocorrelate_kernel(const double* data, std::size_t count,
 // The prediction error for a predictor of exactly `Order` taps, in 32-bit arithmetic.
 // A fixed tap count lets the compiler unroll the sum and vectorise across samples.
 template <unsigned Order>
-FOC_FLAC_KERNEL void residual_taps(const std::int32_t* data, std::size_t count,
-                                   const std::int32_t* coefficients, unsigned shift, std::int32_t* out) {
+FOC_FLAC_KERNEL void residual_taps(const std::int32_t* FOC_RESTRICT data, std::size_t count,
+                                   const std::int32_t* FOC_RESTRICT coefficients, unsigned shift,
+                                   std::int32_t* FOC_RESTRICT out) {
   std::array<std::int32_t, Order> taps{};
   std::copy(coefficients, coefficients + Order, taps.begin());
   for (std::size_t index = Order; index < count; ++index) {
@@ -249,7 +251,8 @@ FOC_FLAC_KERNEL void residual_kernel(const std::int32_t* data, std::size_t count
 }
 
 // totals[k] = sum of |k-th difference| over the block, skipping the first four samples.
-FOC_FLAC_KERNEL void fixed_totals_kernel(const std::int32_t* data, std::size_t count, std::uint64_t* totals) {
+FOC_FLAC_KERNEL void fixed_totals_kernel(const std::int32_t* FOC_RESTRICT data, std::size_t count,
+                                         std::uint64_t* FOC_RESTRICT totals) {
   std::uint64_t total0 = 0;
   std::uint64_t total1 = 0;
   std::uint64_t total2 = 0;
@@ -506,11 +509,11 @@ FixedChoice choose_fixed(std::span<const std::int32_t> samples, unsigned bits_pe
 void fixed_subframe(std::span<const std::int32_t> samples, unsigned order, unsigned bits_per_sample,
                     unsigned parameter_bits, Subframe& subframe) {
   const std::size_t count = samples.size();
-  const std::int32_t* const data = samples.data();
+  const std::int32_t* FOC_RESTRICT const data = samples.data();
   subframe.kind = Kind::Fixed;
   subframe.order = order;
   subframe.residual.resize(count - order);
-  std::int32_t* const out = subframe.residual.data();
+  std::int32_t* FOC_RESTRICT const out = subframe.residual.data();
   // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): indices stay inside `samples`
   switch (order) {
     case 0:
@@ -976,8 +979,8 @@ void FlacEncoder::write_pcm(std::span<const std::byte> pcm, std::vector<std::byt
     for (std::size_t channel = 0; channel < channels; ++channel) {
       std::vector<std::int32_t>& samples = pending_.at(channel);
       samples.resize(held + take);
-      std::int32_t* const to = samples.data() + held;
-      const std::byte* from = source + (channel * width);
+      std::int32_t* FOC_RESTRICT const to = samples.data() + held;
+      const std::byte* FOC_RESTRICT from = source + (channel * width);
       if (format_.bits_per_sample == kSixteen) {
         for (std::size_t index = 0; index < take; ++index, from += frame_bytes) {
           const unsigned raw =
@@ -1047,10 +1050,10 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
     work.mid.resize(frames);
     work.side.resize(frames);
     // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): all four hold `frames` values
-    const std::int32_t* const left = pending_.at(0).data();
-    const std::int32_t* const right = pending_.at(1).data();
-    std::int32_t* const mid_out = work.mid.data();
-    std::int32_t* const side_out = work.side.data();
+    const std::int32_t* FOC_RESTRICT const left = pending_.at(0).data();
+    const std::int32_t* FOC_RESTRICT const right = pending_.at(1).data();
+    std::int32_t* FOC_RESTRICT const mid_out = work.mid.data();
+    std::int32_t* FOC_RESTRICT const side_out = work.side.data();
     for (std::size_t index = 0; index < frames; ++index) {
       // Samples of at most 24 bits: the sum and the difference fit 32 bits.
       mid_out[index] =

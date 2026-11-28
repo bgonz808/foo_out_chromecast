@@ -173,7 +173,23 @@ class PcmStream {
   [[nodiscard]] std::uint64_t attach_reader() FOC_EXCLUDES(mutex_);
   // False once `reader_token` has been superseded or the stream aborted.
   [[nodiscard]] bool reader_active(std::uint64_t reader_token) const FOC_EXCLUDES(mutex_);
-  // Blocks up to `timeout` for data. Always returns whole frames.
+  // What a reader may send next, as a view into the stream's own buffer: no copy is
+  // made. The audio is in `first` followed by `second` (the second piece is empty
+  // unless the buffer wraps there); both hold whole frames. The view stays valid -
+  // the producer cannot overwrite it - until the reader calls consume().
+  struct View {
+    ReadStatus status = ReadStatus::Timeout;
+    std::span<const std::byte> first;
+    std::span<const std::byte> second;
+    [[nodiscard]] std::size_t bytes() const noexcept { return first.size() + second.size(); }
+  };
+  // Blocks up to `timeout` for audio the pacing allows, at most `max_bytes` of it.
+  [[nodiscard]] View peek(std::uint64_t reader_token, std::size_t max_bytes,
+                          std::chrono::milliseconds timeout) FOC_EXCLUDES(mutex_);
+  // Releases the first `bytes` of what peek() showed: the reader is done with them.
+  void consume(std::uint64_t reader_token, std::size_t bytes) FOC_EXCLUDES(mutex_);
+
+  // peek(), a copy into `out`, and consume() in one call. Always whole frames.
   [[nodiscard]] ReadResult read(std::uint64_t reader_token, std::span<std::byte> out,
                                 std::chrono::milliseconds timeout) FOC_EXCLUDES(mutex_);
 

@@ -140,6 +140,42 @@ FOC_TEST(stream_delivers_what_was_written_across_wraparound) {
   FOC_CHECK(stream.frames_written() == 60 && stream.frames_read() == 60);
 }
 
+// peek() shows audio without copying or releasing it; consume() releases it. Where
+// the buffer wraps, the view comes in two pieces.
+FOC_TEST(stream_peek_shows_and_consume_releases) {
+  PcmStream stream(kCd, PcmStream::Options{.capacity_frames = 8, .lead_frames = 0});
+  const std::uint64_t token = stream.attach_reader();
+  const std::array<float, 12> six_frames{0.0F,  0.0F,  0.25F,  0.25F,  0.5F,   0.5F,
+                                         -0.5F, -0.5F, -0.25F, -0.25F, 0.125F, 0.125F};
+  FOC_CHECK(stream.write(six_frames) == 6);
+
+  PcmStream::View view = stream.peek(token, 1024, 0ms);
+  FOC_CHECK(view.status == PcmStream::ReadStatus::Data);
+  FOC_CHECK(view.first.size() == 24 && view.second.empty());
+  FOC_CHECK(sample16(view.first, 2) == 8192 && sample16(view.first, 4) == 16384);
+  // Not released yet: only two of the eight frames are free, and a second look
+  // shows the same audio.
+  FOC_CHECK(stream.writable_frames() == 2);
+  FOC_CHECK(stream.frames_read() == 0);
+  FOC_CHECK(stream.peek(token, 1024, 0ms).first.data() == view.first.data());
+
+  stream.consume(token, 16);  // four frames
+  FOC_CHECK(stream.frames_read() == 4);
+  FOC_CHECK(stream.writable_frames() == 6);
+
+  // Six more frames: two fit before the end of the buffer, four wrap to its start.
+  FOC_CHECK(stream.write(six_frames) == 6);
+  view = stream.peek(token, 1024, 0ms);
+  FOC_CHECK(view.status == PcmStream::ReadStatus::Data);
+  FOC_CHECK(view.bytes() == 32);
+  FOC_CHECK(view.first.size() == 16 && view.second.size() == 16);
+  FOC_CHECK(sample16(view.first, 0) == -8192);   // frame 5 of the first write
+  FOC_CHECK(sample16(view.second, 0) == 16384);  // frame 3 of the second
+  stream.consume(token, view.bytes());
+  FOC_CHECK(stream.frames_read() == 12);
+  FOC_CHECK(stream.peek(token, 1024, 0ms).status == PcmStream::ReadStatus::Timeout);
+}
+
 FOC_TEST(stream_applies_backpressure) {
   PcmStream stream(kCd, {.capacity_frames = 4, .lead_frames = 0});
   FOC_CHECK(stream.writable_frames() == 4);

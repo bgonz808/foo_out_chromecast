@@ -573,10 +573,13 @@ class FlacOutput {
                                      .channels = format.channels,
                                      .bits_per_sample = format.bits_per_sample}) {}
 
-  // Little-endian PCM in, whole encoded frames out (possibly none).
-  [[nodiscard]] std::span<const std::byte> encode(std::span<const std::byte> pcm) FOC_LIFETIMEBOUND {
+  // Little-endian PCM in (two pieces, the second possibly empty), whole encoded
+  // frames out (possibly none).
+  [[nodiscard]] std::span<const std::byte> encode(std::span<const std::byte> first,
+                                                  std::span<const std::byte> second) FOC_LIFETIMEBOUND {
     encoded_.clear();
-    encoder_.write_pcm(pcm, encoded_);
+    encoder_.write_pcm(first, encoded_);
+    encoder_.write_pcm(second, encoded_);
     return encoded_;
   }
 
@@ -620,12 +623,13 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
   if (stream.flac()) {
     flac.emplace(format);
   }
-  // Room for one whole paced batch, so the send interval - not this buffer - decides
-  // how often the thread wakes (16 KB is only 93 ms of CD audio, 14 ms of 24/192).
-  std::vector<std::byte> buffer(std::max(kSendChunkBytes, stream.batch_bytes()));
+  // One whole paced batch per send, so the send interval decides how often the
+  // thread wakes (16 KB is only 93 ms of CD audio, 14 ms of 24/192). The audio is
+  // sent, or encoded, straight from the stream's buffer.
+  const std::size_t batch_bytes = std::max(kSendChunkBytes, stream.batch_bytes());
   // Let Windows take one whole batch in a single send: with its default send buffer
   // a large batch blocks partway and costs the thread several wakeups.
-  const int send_buffer = static_cast<int>(std::min<std::size_t>(buffer.size(), kMaxSocketSendBuffer));
+  const int send_buffer = static_cast<int>(std::min<std::size_t>(batch_bytes, kMaxSocketSendBuffer));
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the Winsock option interface
   (void)setsockopt(client, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&send_buffer),
                    sizeof(send_buffer));
@@ -643,15 +647,26 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
   const std::chrono::milliseconds tick =
       std::max<std::chrono::milliseconds>(kReadTick, stream.batch_duration() + kReadTickMargin);
   while (keep_going()) {
-    const PcmStream::ReadResult result = stream.read(token, buffer, tick);
+    const PcmStream::View view = stream.peek(token, batch_bytes, tick);
     stats.observe();
-    switch (result.status) {
+    switch (view.status) {
       case PcmStream::ReadStatus::Data: {
         const std::optional<TcpSendInfo> before = query_tcp_send_info(client);
         const auto send_started = std::chrono::steady_clock::now();
-        const std::span<const std::byte> pcm = std::span<const std::byte>(buffer).first(result.count);
-        const std::span<const std::byte> outgoing = flac ? flac->encode(pcm) : pcm;
-        if (!send_all(client, outgoing, keep_going)) {
+        std::size_t sent_bytes = view.bytes();
+        bool delivered = false;
+        if (flac) {
+          // Encoding copies the audio out of the stream's buffer, so the stream can
+          // have that space back before the (possibly slow) send.
+          const std::span<const std::byte> encoded = flac->encode(view.first, view.second);
+          stream.consume(token, view.bytes());
+          sent_bytes = encoded.size();
+          delivered = send_all(client, encoded, keep_going);
+        } else {
+          delivered = send_all(client, view.first, keep_going) && send_all(client, view.second, keep_going);
+          stream.consume(token, view.bytes());
+        }
+        if (!delivered) {
           log(LogLevel::Debug, "stream server: device closed the stream connection");
           return;
         }
@@ -667,7 +682,7 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
         const auto network_ms = static_cast<std::uint32_t>(
             static_cast<std::uint64_t>(send_time.count()) -
             std::min<std::uint64_t>(static_cast<std::uint64_t>(send_time.count()), device_full_ms));
-        stats.add(outgoing.size());
+        stats.add(sent_bytes);
         stream.note_delivery_delay(network_ms);
         stats.observe();
         // A send that the network held up this long is the usual start of an audible
@@ -679,7 +694,7 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
           log(LogLevel::Info,
               "stream server: the device took {} ms to accept {} bytes of audio (device not reading: {} ms, "
               "network congestion: {} ms, retransmitted: {} bytes, timeouts: {}, round trip: {} ms)",
-              send_time.count(), result.count, health.receiver_limited_ms, health.network_limited_ms,
+              send_time.count(), sent_bytes, health.receiver_limited_ms, health.network_limited_ms,
               health.retransmitted_bytes, health.timeouts, health.rtt_ms);
         }
         break;

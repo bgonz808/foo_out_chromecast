@@ -42,7 +42,8 @@ static_assert(FLT_EVAL_METHOD == 0, "kRoundToInteger rounding requires strict do
 // must have room for samples.size() * Bytes bytes. Branch-free so that it vectorises:
 // this loop is the plugin's entire per-sample cost.
 template <unsigned Bytes, std::floating_point Sample>
-void convert_block(std::span<const Sample> samples, std::byte* out, double scale, double full_scale) {
+void convert_block(std::span<const Sample> samples, std::byte* FOC_RESTRICT out, double scale,
+                   double full_scale) {
   const double low = -full_scale;
   const double high = full_scale - 1.0;
   // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): the caller sized
@@ -330,8 +331,8 @@ std::size_t PcmStream::paced_allowance_frames(Clock::time_point now) const {
   return remaining <= 0.0 ? 0 : static_cast<std::size_t>(remaining);
 }
 
-PcmStream::ReadResult PcmStream::read(std::uint64_t reader_token, std::span<std::byte> out,
-                                      std::chrono::milliseconds timeout) {
+PcmStream::View PcmStream::peek(std::uint64_t reader_token, std::size_t max_bytes,
+                                std::chrono::milliseconds timeout) {
   const std::size_t frame_bytes = format_.bytes_per_frame();
   const Clock::time_point deadline = Clock::now() + timeout;
   while (true) {
@@ -339,16 +340,16 @@ PcmStream::ReadResult PcmStream::read(std::uint64_t reader_token, std::span<std:
     {
       MutexLock lock(mutex_);
       if (aborted_) {
-        return {.status = ReadStatus::Aborted, .count = 0};
+        return {.status = ReadStatus::Aborted, .first = {}, .second = {}};
       }
       if (reader_token != reader_token_) {
-        return {.status = ReadStatus::Superseded, .count = 0};
+        return {.status = ReadStatus::Superseded, .first = {}, .second = {}};
       }
 
       const Clock::time_point now = Clock::now();
       const std::size_t buffered_frames = buffered_bytes() / frame_bytes;
       const std::size_t allowance = paced_allowance_frames(now);
-      const std::size_t room = out.size() / frame_bytes;
+      const std::size_t room = max_bytes / frame_bytes;
       const std::size_t frames = std::min({buffered_frames, allowance, room});
       // When pacing (not data) is the limit, hold back until a whole batch may go:
       // many small sends cost far more than a few larger ones. When data is the limit
@@ -356,22 +357,21 @@ PcmStream::ReadResult PcmStream::read(std::uint64_t reader_token, std::span<std:
       const std::size_t batch = std::min(batch_frames_, room);
       const bool pacing_limited = allowance < buffered_frames;
       if (frames > 0 && (!pacing_limited || frames >= batch)) {
+        // Nothing is copied or released here. The producer only ever writes into
+        // free space, and this stretch stays counted as occupied until consume().
         const std::size_t bytes = frames * frame_bytes;
         const std::span<const std::byte> ring(ring_);
         const std::size_t first = std::min(bytes, capacity_bytes_ - head_);
-        std::ranges::copy(ring.subspan(head_, first), out.begin());
-        std::ranges::copy(ring.first(bytes - first), out.subspan(first).begin());
-        head_ = (head_ + bytes) % capacity_bytes_;
-        size_ -= bytes;
-        frames_read_ += frames;
-        return {.status = ReadStatus::Data, .count = bytes};
+        return {.status = ReadStatus::Data,
+                .first = ring.subspan(head_, first),
+                .second = ring.first(bytes - first)};
       }
 
       if (buffered_frames == 0 && finished_) {
-        return {.status = ReadStatus::End, .count = 0};
+        return {.status = ReadStatus::End, .first = {}, .second = {}};
       }
       if (now >= deadline) {
-        return {.status = ReadStatus::Timeout, .count = 0};
+        return {.status = ReadStatus::Timeout, .first = {}, .second = {}};
       }
       if (pacing_limited) {
         // Sleep until the allowance has grown to a batch. Nothing signals that, and
@@ -391,6 +391,31 @@ PcmStream::ReadResult PcmStream::read(std::uint64_t reader_token, std::span<std:
       sleep_paced(pace);
     }
   }
+}
+
+void PcmStream::consume(std::uint64_t reader_token, std::size_t bytes) {
+  const MutexLock lock(mutex_);
+  // A reader that has been replaced, or a stream that was aborted (and emptied)
+  // meanwhile, has nothing left to release.
+  if (reader_token != reader_token_ || aborted_) {
+    return;
+  }
+  const std::size_t released = std::min(bytes, size_);
+  head_ = (head_ + released) % capacity_bytes_;
+  size_ -= released;
+  frames_read_ += released / format_.bytes_per_frame();
+}
+
+PcmStream::ReadResult PcmStream::read(std::uint64_t reader_token, std::span<std::byte> out,
+                                      std::chrono::milliseconds timeout) {
+  const View view = peek(reader_token, out.size(), timeout);
+  if (view.status != ReadStatus::Data) {
+    return {.status = view.status, .count = 0};
+  }
+  std::ranges::copy(view.first, out.begin());
+  std::ranges::copy(view.second, out.subspan(view.first.size()).begin());
+  consume(reader_token, view.bytes());
+  return {.status = ReadStatus::Data, .count = view.bytes()};
 }
 
 void PcmStream::set_lead_frames(std::size_t frames) {

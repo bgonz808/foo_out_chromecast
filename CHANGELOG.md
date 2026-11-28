@@ -2,6 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.33
+
+- Changed: audio is sent (or encoded) straight from the stream's buffer; the copy
+  into a separate send buffer is gone. The sender is shown a view of what it may
+  send and releases it afterwards.
+- Changed: the per-sample loops promise the compiler that their buffers do not
+  overlap.
+
 ## 0.0.32
 
 - Less copying and allocating on the audio path: the FLAC encoder keeps its
