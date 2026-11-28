@@ -15,6 +15,7 @@
 //
 //   cast_probe video <host> <port> [width height fps profile b-frames seconds kbps hw]
 //                                            plays a generated H.264 clip: does the device take it?
+//   cast_probe encoders                      the video encoders Windows offers, and the one to use
 //   cast_probe videofile <out.mp4> [width height fps profile b-frames seconds kbps hw]
 //                                            only writes that clip, for inspection
 //
@@ -46,6 +47,7 @@
 #include "core/pcm_stream.h"
 #include "core/stream_server.h"
 #include "core/trace.h"
+#include "core/video/encoder_catalog.h"
 #include "test_video.h"
 
 // The Windows networking headers pulled in by core/net.h must come first.
@@ -868,6 +870,38 @@ int video_test(const foc::CastEndpoint& endpoint, std::span<const std::string_vi
   return 1;
 }
 
+void print_choice(std::span<const foc::video::EncoderInfo> encoders, bool device_plays_hevc) {
+  const foc::video::EncoderInfo* chosen = foc::video::choose_encoder(encoders, device_plays_hevc);
+  std::cout << (device_plays_hevc ? "for a device that plays HEVC: "
+                                  : "for a device that plays only H.264: ");
+  if (chosen == nullptr) {
+    std::cout << "no usable encoder\n";
+    return;
+  }
+  const foc::video::EncoderSettings settings = foc::video::default_settings(*chosen);
+  std::cout << chosen->name << ", ";
+  if (settings.rate_control == foc::video::RateControl::Quality) {
+    std::cout << "quality " << settings.quality;
+  } else {
+    std::cout << "constant " << settings.kbps << " kbit/s";
+  }
+  std::cout << ", effort " << settings.effort << ", keyframe every " << settings.keyframe_seconds
+            << " s, low-latency " << (settings.low_latency ? "on" : "off") << '\n';
+}
+
+int list_video_encoders() {
+  const std::vector<foc::video::EncoderInfo> encoders = foc::video::list_encoders();
+  for (const foc::video::EncoderInfo& encoder : encoders) {
+    std::cout << foc::video::codec_name(encoder.codec) << ' ' << (encoder.hardware ? "hardware" : "software")
+              << ": " << encoder.name << (encoder.vendor.empty() ? "" : " [" + encoder.vendor + "]")
+              << (encoder.starts ? "" : "  (listed, but will not start)")
+              << (encoder.takes_textures ? "  takes Direct3D 11 textures" : "") << '\n';
+  }
+  print_choice(encoders, true);
+  print_choice(encoders, false);
+  return encoders.empty() ? 1 : 0;
+}
+
 int usage() {
   std::cout << "usage:\n"
                "  cast_probe discover [seconds]\n"
@@ -880,6 +914,7 @@ int usage() {
                "  cast_probe volume <host> [port]\n"
                "  cast_probe video <host> <port> [width height fps profile b-frames seconds kbps hw]\n"
                "  cast_probe videofile <out.mp4> [width height fps profile b-frames seconds kbps hw]\n"
+               "  cast_probe encoders\n"
                "  cast_probe bench\n";
   return 2;
 }
@@ -892,6 +927,9 @@ std::optional<int> run_without_device(std::span<const std::string_view> argument
   }
   if (command == "videofile") {
     return video_file(arguments);
+  }
+  if (command == "encoders") {
+    return list_video_encoders();
   }
   if (command == "discover") {
     return discover(arguments.size() > 1 ? parse_or(arguments[1], kDefaultDiscoverSeconds)

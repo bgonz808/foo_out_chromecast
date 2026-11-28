@@ -27,14 +27,17 @@ add_library(foc_core STATIC
   tls_client.cpp
   tls_client.h
   trace.cpp
-  trace.h)
+  trace.h
+  video/encoder_catalog.cpp
+  video/encoder_catalog.h)
 
 # The per-sample loops: sample conversion and FLAC encoding. Optimised for speed,
 # unlike everything else (measured: 1.6 to 1.8 times slower at /O1).
 set_source_files_properties(pcm_stream.cpp flac/encoder.cpp PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:/O2>")
 
 target_include_directories(foc_core PUBLIC "${CMAKE_SOURCE_DIR}/src")
-target_link_libraries(foc_core PUBLIC ws2_32 dnsapi secur32 bcrypt advapi32 qwave)
+# mfplat, mfuuid, ole32: Media Foundation, for the video encoders (video/).
+target_link_libraries(foc_core PUBLIC ws2_32 dnsapi secur32 bcrypt advapi32 qwave mfplat mfuuid ole32)
 # Trim <Windows.h>; PRIVATE because the component needs the full header for the SDK.
 target_compile_definitions(foc_core PRIVATE WIN32_LEAN_AND_MEAN)
 foc_first_party(foc_core)
