@@ -527,7 +527,8 @@ void start_recording(ID3D11Device* device, UINT width, UINT height) {
   }
   IMFAttributes* settings = nullptr;
   MFCreateAttributes(&settings, 4);
-  settings->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_FMPEG4);
+  // FOC_VIS_PLAINMP4: an ordinary MP4 instead of a fragmented one.
+  settings->SetGUID(MF_TRANSCODE_CONTAINERTYPE, std::getenv("FOC_VIS_PLAINMP4") != nullptr ? MFTranscodeContainerType_MPEG4 : MFTranscodeContainerType_FMPEG4);
   settings->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
   settings->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, 1);
   settings->SetUnknown(MF_SINK_WRITER_D3D_MANAGER, manager);
@@ -549,6 +550,8 @@ void start_recording(ID3D11Device* device, UINT width, UINT height) {
   const bool main_profile = profile != nullptr && std::strcmp(profile, "main") == 0;
   if (hevc) {
     encoded->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8);
+    // Microsoft's HEVC encoder page lists the level without marking it optional.
+    encoded->SetUINT32(MF_MT_MPEG2_LEVEL, number("FOC_VIS_LEVEL", eAVEncH265VLevel4_1));
   } else {
     encoded->SetUINT32(MF_MT_MPEG2_PROFILE, main_profile ? eAVEncH264VProfile_Main : eAVEncH264VProfile_High);
   }
@@ -1162,7 +1165,9 @@ void step_frames(HWND element, int seconds) {
       if (presented > 0) {
         g_virtual_time.store((static_cast<double>(presented) + 1.0) / 60.0);
       }
-      g_pace_time.store(g_pace_time.load() + 1.0 / 60.0);
+      // A fixed step a little longer than a frame, so that by the copy's own schedule
+      // it is always time: the same every run (the nudging below is only a fallback).
+      g_pace_time.store(g_pace_time.load() + 0.0170);
       const auto wait_started = std::chrono::steady_clock::now();
       const auto give_up = wait_started + std::chrono::milliseconds(presented > 0 ? 100 : 5);
       auto last_nudge = wait_started;
