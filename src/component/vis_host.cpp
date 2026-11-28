@@ -1,0 +1,1080 @@
+#include "vis_host.h"
+
+#include <SDK/component.h>
+#include <SDK/configStore.h>
+
+#include <dwmapi.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <deque>
+#include <exception>
+#include <functional>
+#include <map>
+#include <memory>
+#include <span>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "core/attributes.h"
+#include "core/sync.h"
+#include "core/video/audio_window.h"
+#include "layout_colours.h"
+
+namespace foc {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+constexpr const char* kElementSettingsPrefix = "foo_out_chromecast.video.element.";
+constexpr const wchar_t* kHostWindowClass = L"foo_out_chromecast.vis_host";
+constexpr DWORD kLoopWaitMs = 10;
+constexpr std::chrono::milliseconds kPictureEvery{33};
+constexpr double kSoundKeptSeconds = 4.0;
+// The copy's clock runs this far behind the end of the sound it has been given, so
+// that what it asks for around "now" has arrived.
+constexpr double kClockLagSeconds = 0.05;
+constexpr std::uint32_t kDefaultRate = 44100;
+
+// ---------------------------------------------------------------------------------
+// The story a copy is told: the sound, the time, what is playing. Shared by the host,
+// which writes it, and the stand-in services, through which the copy reads it.
+class Story {
+ public:
+  void give_sound(std::span<const float> interleaved, std::uint32_t rate, std::uint32_t channels, double time)
+      FOC_EXCLUDES(mutex_) {
+    constexpr double kGapSeconds = 0.005;
+    const MutexLock lock(mutex_);
+    if (sound_ == nullptr || sound_->sample_rate() != rate || sound_->channels() != channels) {
+      sound_ = std::make_unique<video::AudioWindow>(rate, channels, kSoundKeptSeconds);
+      sound_->restart(time);
+    } else if (std::abs(time - sound_->end()) > kGapSeconds) {
+      sound_->restart(time);  // a jump in the stream: what was held is from elsewhere
+    }
+    sound_->append(interleaved);
+    clock_ = sound_->end() - kClockLagSeconds;
+    clock_set_ = Clock::now();
+  }
+
+  void set_position(double track_seconds) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    position_ = track_seconds;
+    position_set_ = Clock::now();
+  }
+
+  // The time in the stream, and in the track, as the copy is to believe them.
+  [[nodiscard]] double now() const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return clock_ + std::chrono::duration<double>(Clock::now() - clock_set_).count();
+  }
+  [[nodiscard]] double position() const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return position_ + std::chrono::duration<double>(Clock::now() - position_set_).count();
+  }
+
+  // `frames` frames of sound from `time`, as samples of every channel in turn (or one
+  // channel, if the copy asked for that). Returns the rate; fills `channels`.
+  std::uint32_t read_sound(double time, double seconds, std::vector<float>& out,
+                           std::uint32_t& channels) const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    const bool mono = mono_.load();
+    const std::uint32_t rate = sound_ != nullptr ? sound_->sample_rate() : kDefaultRate;
+    const auto frames = static_cast<std::size_t>(std::max(1.0, seconds * rate));
+    if (sound_ == nullptr) {
+      channels = mono ? 1 : 2;
+      out.assign(frames * channels, 0.0F);
+      return rate;
+    }
+    channels = mono ? 1 : sound_->channels();
+    sound_->read(time, frames, mono, out);
+    return rate;
+  }
+
+  // The spectrum around `time`: `size` / 2 values for each channel in turn, bin by bin.
+  std::uint32_t read_spectrum(double time, std::size_t size, std::vector<float>& out,
+                              std::uint32_t& channels) const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    const bool mono = mono_.load();
+    const std::uint32_t rate = sound_ != nullptr ? sound_->sample_rate() : kDefaultRate;
+    if (sound_ == nullptr) {
+      channels = mono ? 1 : 2;
+      out.assign((std::max<std::size_t>(size, 2) / 2) * channels, 0.0F);
+      return rate;
+    }
+    channels = mono ? 1 : sound_->channels();
+    video::SpectrumScratch scratch;
+    sound_->spectrum(time, size, mono, out, scratch);
+    return rate;
+  }
+
+  void set_mono(bool mono) noexcept { mono_.store(mono); }
+
+  void set_track(const metadb_handle_ptr& track) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    track_ = track;
+  }
+  [[nodiscard]] metadb_handle_ptr track() const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return track_;
+  }
+
+  // Playback listeners the copy registered with us.
+  void add_listener(play_callback* listener) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    listeners_.push_back(listener);
+  }
+  void remove_listener(play_callback* listener) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    std::erase(listeners_, listener);
+  }
+  [[nodiscard]] std::vector<play_callback*> listeners() const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return listeners_;
+  }
+
+  // "Call me back on the main thread": kept until the copy's thread comes round.
+  void queue_callback(service_ptr_t<main_thread_callback> callback) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    callbacks_.push_back(std::move(callback));
+  }
+  [[nodiscard]] std::vector<service_ptr_t<main_thread_callback>> take_callbacks() FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return std::exchange(callbacks_, {});
+  }
+
+ private:
+  mutable Mutex mutex_;
+  std::unique_ptr<video::AudioWindow> sound_ FOC_GUARDED_BY(mutex_);
+  double clock_ FOC_GUARDED_BY(mutex_) = 0.0;
+  Clock::time_point clock_set_ FOC_GUARDED_BY(mutex_) = Clock::now();
+  double position_ FOC_GUARDED_BY(mutex_) = 0.0;
+  Clock::time_point position_set_ FOC_GUARDED_BY(mutex_) = Clock::now();
+  metadb_handle_ptr track_ FOC_GUARDED_BY(mutex_);
+  std::vector<play_callback*> listeners_ FOC_GUARDED_BY(mutex_);
+  std::vector<service_ptr_t<main_thread_callback>> callbacks_ FOC_GUARDED_BY(mutex_);
+  std::atomic<bool> mono_{false};
+};
+
+// ---------------------------------------------------------------------------------
+// The stand-in services: what the copy gets when it asks foobar2000 for the few
+// things we answer ourselves. They implement the SDK's interfaces, whose shapes this
+// project's lint rules would reject.
+// NOLINTBEGIN
+
+void put_samples(audio_chunk& chunk, const std::vector<float>& samples, std::uint32_t rate,
+                 std::uint32_t channels) {
+  const std::size_t frames = channels == 0 ? 0 : samples.size() / channels;
+  chunk.set_srate(rate);
+  chunk.set_channels(channels);
+  chunk.set_data_size(frames * channels);
+  audio_sample* data = chunk.get_data();
+  for (std::size_t index = 0; index < frames * channels; ++index) {
+    data[index] = static_cast<audio_sample>(samples[index]);
+  }
+  chunk.set_sample_count(frames);
+}
+
+class StandInStream : public visualisation_stream_v3 {
+ public:
+  explicit StandInStream(Story* story FOC_LIFETIMEBOUND) : story_(story) {}
+  bool get_absolute_time(double& value) override {
+    value = story_->now();
+    return true;
+  }
+  bool get_chunk_absolute(audio_chunk& chunk, double offset, double length) override {
+    std::vector<float> samples;
+    std::uint32_t channels = 0;
+    const std::uint32_t rate = story_->read_sound(offset, length, samples, channels);
+    put_samples(chunk, samples, rate, channels);
+    return true;
+  }
+  bool get_spectrum_absolute(audio_chunk& chunk, double offset, unsigned fft_size) override {
+    std::vector<float> bins;
+    std::uint32_t channels = 0;
+    const std::uint32_t rate = story_->read_spectrum(offset, fft_size, bins, channels);
+    put_samples(chunk, bins, rate, channels);
+    return true;
+  }
+  void make_fake_chunk_absolute(audio_chunk& chunk, double offset, double length) override {
+    get_chunk_absolute(chunk, offset, length);
+  }
+  void make_fake_spectrum_absolute(audio_chunk& chunk, double offset, unsigned fft_size) override {
+    get_spectrum_absolute(chunk, offset, fft_size);
+  }
+  void request_backlog(double) override {}
+  void set_channel_mode(t_uint32 mode) override { story_->set_mono(mode == channel_mode_mono); }
+  void chunk_to_spectrum(const audio_chunk& chunk, audio_chunk& spectrum, double centre_offset) override {
+    // The spectrum of the sound it was handed.
+    const std::size_t frames = chunk.get_sample_count();
+    const unsigned channels = chunk.get_channels();
+    std::size_t size = 2;
+    while (size * 2 <= frames) {
+      size *= 2;
+    }
+    const auto centre = static_cast<std::size_t>(std::max(0.0, centre_offset * chunk.get_srate()));
+    const std::size_t first =
+        centre > size / 2 ? std::min(centre - size / 2, frames > size ? frames - size : 0) : 0;
+    const audio_sample* source = chunk.get_data();
+    std::vector<float> all((size / 2) * channels);
+    std::vector<float> one(size);
+    std::vector<float> bins(size / 2);
+    video::SpectrumScratch scratch;
+    for (unsigned channel = 0; channel < channels; ++channel) {
+      for (std::size_t index = 0; index < size; ++index) {
+        const std::size_t frame = first + index;
+        one[index] = frame < frames ? static_cast<float>(source[frame * channels + channel]) : 0.0F;
+      }
+      video::magnitude_spectrum(one, bins, scratch);
+      for (std::size_t bin = 0; bin < bins.size(); ++bin) {
+        all[bin * channels + channel] = bins[bin];
+      }
+    }
+    put_samples(spectrum, all, chunk.get_srate(), channels);
+  }
+
+ private:
+  Story* story_;
+};
+
+class StandInManager : public visualisation_manager {
+ public:
+  explicit StandInManager(Story* story FOC_LIFETIMEBOUND) : story_(story) {}
+  void create_stream(service_ptr_t<visualisation_stream>& out, unsigned) override {
+    out = fb2k::service_new<StandInStream>(story_);
+  }
+
+ private:
+  Story* story_;
+};
+
+// Playback events: the copy should hear about our stream, not about the player.
+class StandInPlayCallbacks : public play_callback_manager_v2 {
+ public:
+  explicit StandInPlayCallbacks(Story* story FOC_LIFETIMEBOUND) : story_(story) {}
+  void register_callback(play_callback* callback, unsigned, bool) override { story_->add_listener(callback); }
+  void unregister_callback(play_callback* callback) override { story_->remove_listener(callback); }
+  void set_callback_merit(play_callback*, fb2k::callback_merit_t) override {}
+
+ private:
+  Story* story_;
+};
+
+// Playback state: what our stream is doing - playing, at our clock.
+class StandInPlayback : public playback_control_v4 {
+ public:
+  explicit StandInPlayback(Story* story FOC_LIFETIMEBOUND) : story_(story) {}
+  bool get_now_playing(metadb_handle_ptr& out) override {
+    out = story_->track();
+    return out.is_valid();
+  }
+  void start(t_track_command, bool) override {}
+  void stop() override {}
+  bool is_playing() override { return true; }
+  bool is_paused() override { return false; }
+  void pause(bool) override {}
+  bool get_stop_after_current() override { return false; }
+  void set_stop_after_current(bool) override {}
+  void set_volume(float) override {}
+  float get_volume() override { return 0.0F; }
+  void volume_up() override {}
+  void volume_down() override {}
+  void volume_mute_toggle() override {}
+  void playback_seek(double) override {}
+  void playback_seek_delta(double) override {}
+  bool playback_can_seek() override { return false; }
+  double playback_get_position() override { return story_->position(); }
+  bool playback_format_title(titleformat_hook*, pfc::string_base& out,
+                             const service_ptr_t<class titleformat_object>&, titleformat_text_filter*,
+                             t_display_level) override {
+    out.reset();
+    return false;
+  }
+  float get_volume_step() override { return 1.0F; }
+  bool custom_volume_is_active() override { return false; }
+  int custom_volume_get() override { return 0; }
+  void custom_volume_set(int) override {}
+  int custom_volume_min() override { return 0; }
+  int custom_volume_max() override { return 0; }
+  void restart() override {}
+  service_ptr_t<class volume_control> get_volume_interface() override { return nullptr; }
+
+ private:
+  Story* story_;
+};
+
+// The media library: "there is none". A visualiser has no business with it, and the
+// real one may only be used from foobar2000's main thread.
+class StandInLibrary : public library_manager_v6 {
+ public:
+  bool is_item_in_library(const metadb_handle_ptr&) override { return false; }
+  bool is_item_addable(const metadb_handle_ptr&) override { return false; }
+  bool is_path_addable(const char*) override { return false; }
+  bool get_relative_path(const metadb_handle_ptr&, pfc::string_base&) override { return false; }
+  void enum_items(enum_callback&) override {}
+  void add_items(const pfc::list_base_const_t<metadb_handle_ptr>&) override {}
+  void remove_items(const pfc::list_base_const_t<metadb_handle_ptr>&) override {}
+  void add_items_async(const pfc::list_base_const_t<metadb_handle_ptr>&) override {}
+  void on_files_deleted_sorted(const pfc::list_base_const_t<const char*>&) override {}
+  void get_all_items(pfc::list_base_t<metadb_handle_ptr>& out) override { out.remove_all(); }
+  bool is_library_enabled() override { return false; }
+  void show_preferences() override {}
+  void rescan() override {}
+  void check_dead_entries(const pfc::list_base_t<metadb_handle_ptr>&) override {}
+  bool is_rescan_running() override { return false; }
+  void rescan_async(fb2k::hwnd_t, completion_notify_ptr) override {}
+  void check_dead_entries_async(const pfc::list_base_const_t<metadb_handle_ptr>&, fb2k::hwnd_t,
+                                completion_notify_ptr) override {}
+  bool get_new_file_pattern_tracks(pfc::string_base&, pfc::string_base&) override { return false; }
+  bool get_new_file_pattern_images(pfc::string_base&, pfc::string_base&) override { return false; }
+  void register_callback(library_callback_dynamic*) override {}
+  void unregister_callback(library_callback_dynamic*) override {}
+  void register_callback_v2(library_callback_v2_dynamic*) override {}
+  void unregister_callback_v2(library_callback_v2_dynamic*) override {}
+  bool is_initialized() override { return true; }
+  size_t library_status(const GUID&, size_t, void*, size_t) override { return 0; }
+  void set_callback_merit(library_callback_v2_dynamic*, fb2k::callback_merit_t) override {}
+};
+
+// DSP settings: "no DSPs". The real service is main-thread only.
+class StandInDsp : public dsp_config_manager_v3 {
+ public:
+  void get_core_settings(dsp_chain_config& out) override { out.remove_all(); }
+  void set_core_settings(const dsp_chain_config&) override {}
+  bool configure_popup(dsp_chain_config&, fb2k::hwnd_t, const char*) override { return false; }
+  fb2k::hwnd_t configure_embedded(const dsp_chain_config&, fb2k::hwnd_t, unsigned, bool) override {
+    return nullptr;
+  }
+  void configure_embedded_retrieve(fb2k::hwnd_t, dsp_chain_config&) override {}
+  void configure_embedded_change(fb2k::hwnd_t, const dsp_chain_config&) override {}
+  size_t get_preset_count() override { return 0; }
+  void get_preset_name(size_t, pfc::string_base& out) override { out.reset(); }
+  void get_preset_data(size_t, dsp_chain_config& out) override { out.remove_all(); }
+  void select_preset(size_t) override {}
+  size_t get_selected_preset() override { return 0; }
+  service_ptr acquire_live_edit_scope() override { return nullptr; }
+  bool test_live_edit_scope() override { return false; }
+};
+
+// "Call me back on the main thread": the copy's main thread is ours.
+class StandInMainThreadCallbacks : public main_thread_callback_manager {
+ public:
+  explicit StandInMainThreadCallbacks(Story* story FOC_LIFETIMEBOUND) : story_(story) {}
+  void add_callback(service_ptr_t<main_thread_callback> callback) override {
+    story_->queue_callback(callback);
+  }
+
+ private:
+  Story* story_;
+};
+
+// What the copy sees as foobar2000.
+class HostApi : public foobar2000_api {
+ public:
+  HostApi(foobar2000_api* real FOC_LIFETIMEBOUND, DWORD thread, Story* story) : real_(real), thread_(thread) {
+    manager_ = fb2k::service_new<StandInManager>(story);
+    play_callbacks_ = fb2k::service_new<StandInPlayCallbacks>(story);
+    playback_ = fb2k::service_new<StandInPlayback>(story);
+    library_ = fb2k::service_new<StandInLibrary>();
+    dsp_ = fb2k::service_new<StandInDsp>();
+    callbacks_ = fb2k::service_new<StandInMainThreadCallbacks>(story);
+  }
+  void set_client(foobar2000_client* client) { client_ = client; }
+
+  service_class_ref service_enum_find_class(const GUID& guid) FOC_LIFETIMEBOUND override {
+    const MutexLock lock(mutex_);
+    for (Entry& entry : classes_) {
+      if (entry.guid == guid) {
+        return &entry;
+      }
+    }
+    classes_.push_back(Entry{guid, real_->service_enum_find_class(guid), stand_in_for(guid), {}});
+    Entry& entry = classes_.back();
+    if (client_ != nullptr) {
+      // What the copy itself offers of this kind: its own, not the original's.
+      for (service_factory_base* factory = client_->get_service_list(); factory != nullptr;
+           factory = factory->__internal__next) {
+        if (factory->get_class_guid() == guid) {
+          entry.local.push_back(factory);
+        }
+      }
+    }
+    return &entry;
+  }
+  t_size service_enum_get_count(service_class_ref reference) override {
+    const Entry& entry = *static_cast<const Entry*>(reference);
+    if (entry.stand_in.is_valid()) {
+      return 1;
+    }
+    return real_->service_enum_get_count(entry.real) + entry.local.size();
+  }
+  bool service_enum_create(service_ptr_t<service_base>& out, service_class_ref reference,
+                           t_size index) override {
+    const Entry& entry = *static_cast<const Entry*>(reference);
+    if (entry.stand_in.is_valid()) {
+      out = entry.stand_in;
+      return true;
+    }
+    const t_size real_count = real_->service_enum_get_count(entry.real);
+    if (index < real_count) {
+      return real_->service_enum_create(out, entry.real, index);
+    }
+    if (index - real_count < entry.local.size()) {
+      entry.local[index - real_count]->instance_create(out);
+      return true;
+    }
+    return false;
+  }
+  fb2k::hwnd_t get_main_window() override { return real_->get_main_window(); }
+  // For the copy, "the main thread" is the thread it runs on.
+  bool assert_main_thread() override { return GetCurrentThreadId() == thread_; }
+  bool is_main_thread() override { return GetCurrentThreadId() == thread_; }
+  bool is_shutting_down() override { return real_->is_shutting_down(); }
+  const char* get_profile_path() override { return real_->get_profile_path(); }
+  bool is_initializing() override { return false; }
+  bool is_portable_mode_enabled() override { return real_->is_portable_mode_enabled(); }
+  bool is_quiet_mode_enabled() override { return real_->is_quiet_mode_enabled(); }
+
+ private:
+  struct Entry {
+    GUID guid;
+    service_class_ref real;
+    service_ptr_t<service_base> stand_in;  // ours, for the kinds we answer
+    std::vector<service_factory_base*> local;
+  };
+  service_ptr_t<service_base> stand_in_for(const GUID& guid) const {
+    if (guid == visualisation_manager::class_guid) {
+      return manager_;
+    }
+    if (guid == play_callback_manager::class_guid) {
+      return play_callbacks_;
+    }
+    if (guid == playback_control::class_guid) {
+      return playback_;
+    }
+    if (guid == library_manager::class_guid) {
+      return library_;
+    }
+    if (guid == dsp_config_manager::class_guid) {
+      return dsp_;
+    }
+    if (guid == main_thread_callback_manager::class_guid) {
+      return callbacks_;
+    }
+    return nullptr;
+  }
+
+  foobar2000_api* real_;
+  DWORD thread_;
+  foobar2000_client* client_ = nullptr;
+  Mutex mutex_;
+  std::deque<Entry> classes_;  // a deque: entries never move, and their addresses are the references
+  service_ptr_t<service_base> manager_;
+  service_ptr_t<service_base> play_callbacks_;
+  service_ptr_t<service_base> playback_;
+  service_ptr_t<service_base> library_;
+  service_ptr_t<service_base> dsp_;
+  service_ptr_t<service_base> callbacks_;
+};
+
+using GetInterface = foobar2000_client* (*)(foobar2000_api*, HINSTANCE);
+
+// Every service of one kind that the copy itself registered.
+template <typename Service, typename Visit>
+void for_each_of_the_copy(foobar2000_client* client, Visit visit) {
+  for (service_factory_base* factory = client->get_service_list(); factory != nullptr;
+       factory = factory->__internal__next) {
+    if (factory->get_class_guid() != Service::class_guid) {
+      continue;
+    }
+    service_ptr_t<service_base> made;
+    factory->instance_create(made);
+    service_ptr_t<Service> service;
+    if (made.is_valid() && made->service_query_t(service)) {
+      visit(service);
+    }
+  }
+}
+
+// What foobar2000 does for a component at start-up, done for the copy: the start-up
+// stages are announced and its start-up routines run. Not for a component that is a
+// whole user interface: its start-up would begin far more than a visualiser.
+void start_up(foobar2000_client* client) {
+  bool whole_interface = false;
+  for_each_of_the_copy<user_interface>(
+      client, [&whole_interface](const service_ptr_t<user_interface>&) { whole_interface = true; });
+  if (whole_interface) {
+    return;
+  }
+  const auto announce = [client](t_uint32 stage) {
+    for_each_of_the_copy<init_stage_callback>(
+        client,
+        [stage](const service_ptr_t<init_stage_callback>& listener) { listener->on_init_stage(stage); });
+  };
+  announce(init_stages::before_config_read);
+  announce(init_stages::after_config_read);
+  announce(init_stages::before_library_init);
+  for_each_of_the_copy<initquit>(client, [](const service_ptr_t<initquit>& routine) { routine->on_init(); });
+  announce(init_stages::before_ui_init);
+  announce(init_stages::after_ui_init);
+  announce(init_stages::after_library_init);
+}
+
+service_ptr_t<ui_element> element_of_the_copy(foobar2000_client* client, const GUID& which) {
+  service_ptr_t<ui_element> found;
+  for_each_of_the_copy<ui_element>(client, [&found, &which](const service_ptr_t<ui_element>& element) {
+    if (found.is_empty() && element->get_guid() == which) {
+      found = element;
+    }
+  });
+  return found;
+}
+
+void tell_track(foobar2000_client* client, Story& story, const metadb_handle_ptr& track) {
+  story.set_track(track);
+  if (track.is_empty()) {
+    return;
+  }
+  for_each_of_the_copy<play_callback_static>(
+      client, [&track](const service_ptr_t<play_callback_static>& listener) {
+        listener->on_playback_starting(playback_control::track_command_play, false);
+        listener->on_playback_new_track(track);
+      });
+  for (play_callback* listener : story.listeners()) {
+    listener->on_playback_starting(playback_control::track_command_play, false);
+    listener->on_playback_new_track(track);
+  }
+}
+
+// The component file an installed element comes from: the module its code is in.
+std::wstring component_file_of(const GUID& which) {
+  service_ptr_t<ui_element> element;
+  if (!ui_element::g_find(element, which)) {
+    return {};
+  }
+  // An object's first word points into the module that implements it.
+  void* const code = *reinterpret_cast<void**>(element.get_ptr());
+  HMODULE module = nullptr;
+  if (GetModuleHandleExW(
+          GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+          static_cast<LPCWSTR>(code), &module) == 0) {
+    return {};
+  }
+  std::wstring path(MAX_PATH, L'\0');
+  for (;;) {
+    const DWORD length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
+    if (length == 0) {
+      return {};
+    }
+    if (length < path.size()) {
+      path.resize(length);
+      return path;
+    }
+    path.resize(path.size() * 2);
+  }
+}
+
+std::string utf8(const std::wstring& text) {
+  return pfc::stringcvt::string_utf8_from_wide(text.c_str()).get_ptr();
+}
+
+// NOLINTEND
+
+// ---------------------------------------------------------------------------------
+
+// Deletes the copies earlier runs left in the temporary folder. One still in use (by
+// this run or another foobar2000) cannot be deleted, and stays.
+void remove_old_copies(const std::wstring& folder) {
+  WIN32_FIND_DATAW found{};
+  HANDLE search = FindFirstFileW((folder + L"foc-vis-copy-*.dll").c_str(), &found);
+  if (search == INVALID_HANDLE_VALUE) {
+    return;
+  }
+  for (bool more = true; more; more = FindNextFileW(search, &found) != 0) {
+    DeleteFileW((folder + static_cast<const wchar_t*>(found.cFileName)).c_str());
+  }
+  FindClose(search);
+}
+
+// Something that lives on a copy's thread: its element and window.
+class OnCopyThread {
+ public:
+  OnCopyThread() = default;
+  virtual ~OnCopyThread() = default;
+  OnCopyThread(const OnCopyThread&) = delete;
+  OnCopyThread& operator=(const OnCopyThread&) = delete;
+  OnCopyThread(OnCopyThread&&) = delete;
+  OnCopyThread& operator=(OnCopyThread&&) = delete;
+  virtual void picture() = 0;  // time to take one
+  virtual void close() = 0;
+};
+
+// One component, loaded a second time from a temporary file, with the thread it runs on.
+class LoadedCopy {
+ public:
+  explicit LoadedCopy(std::wstring original) : original_(std::move(original)) {
+    thread_ = std::thread([this] { run(); });
+  }
+  ~LoadedCopy() { quit(); }
+  LoadedCopy(const LoadedCopy&) = delete;
+  LoadedCopy& operator=(const LoadedCopy&) = delete;
+  LoadedCopy(LoadedCopy&&) = delete;
+  LoadedCopy& operator=(LoadedCopy&&) = delete;
+
+  [[nodiscard]] Story& story() noexcept FOC_LIFETIMEBOUND { return story_; }
+
+  // Runs `task` on the copy's thread, after it has loaded.
+  void post(std::function<void()> task) FOC_EXCLUDES(mutex_) {
+    {
+      const MutexLock lock(mutex_);
+      if (quitting_) {
+        return;
+      }
+      tasks_.push_back(std::move(task));
+    }
+    SetEvent(wake_);
+  }
+
+  // Ends the thread, taking down whatever lives on it. The component stays loaded:
+  // unloading code that other threads may still be inside is not safe.
+  void quit() FOC_EXCLUDES(mutex_) {
+    {
+      const MutexLock lock(mutex_);
+      quitting_ = true;
+    }
+    SetEvent(wake_);
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+  }
+
+  // For use on the copy's thread only.
+  [[nodiscard]] foobar2000_client* client() const noexcept { return client_; }
+  [[nodiscard]] const std::string& problem() const noexcept FOC_LIFETIMEBOUND { return problem_; }
+  void add(std::shared_ptr<OnCopyThread> resident) { residents_.push_back(std::move(resident)); }
+  void remove(const std::shared_ptr<OnCopyThread>& resident) { std::erase(residents_, resident); }
+
+ private:
+  void load() {
+    static std::atomic<unsigned> serial{0};
+    std::wstring folder(MAX_PATH + 1, L'\0');
+    folder.resize(GetTempPathW(static_cast<DWORD>(folder.size()), folder.data()));
+    const std::wstring copy = folder + L"foc-vis-copy-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+                              std::to_wstring(serial.fetch_add(1)) + L".dll";
+    remove_old_copies(folder);
+    if (CopyFileW(original_.c_str(), copy.c_str(), FALSE) == 0) {
+      problem_ = "The visualiser's component could not be copied.";
+      return;
+    }
+    HMODULE module = LoadLibraryW(copy.c_str());
+    if (module == nullptr) {
+      problem_ = "The copy of the visualiser's component could not be loaded.";
+      return;
+    }
+    // The entry every component exports.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    void* const entry = reinterpret_cast<void*>(GetProcAddress(module, "foobar2000_get_interface"));
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    const auto get_interface = reinterpret_cast<GetInterface>(entry);
+    if (get_interface == nullptr) {
+      problem_ = "The visualiser's component is not a foobar2000 component.";
+      return;
+    }
+    api_ = std::make_unique<HostApi>(g_foobar2000_api, GetCurrentThreadId(), &story_);
+    try {
+      foobar2000_client* client = get_interface(api_.get(), module);
+      api_->set_client(client);
+      client->set_library_path(utf8(copy).c_str(), "foc-vis-copy");
+      client->services_init(true);
+      start_up(client);
+      client_ = client;
+    } catch (const std::exception& error) {
+      problem_ = std::string("The copy of the visualiser's component failed to start: ") + error.what();
+    }
+  }
+
+  void run() {
+    load();
+    Clock::time_point next_picture = Clock::now();
+    for (;;) {
+      MsgWaitForMultipleObjects(1, &wake_, FALSE, kLoopWaitMs, QS_ALLINPUT);
+      std::vector<std::function<void()>> tasks;
+      bool quitting = false;
+      {
+        const MutexLock lock(mutex_);
+        tasks.swap(tasks_);
+        quitting = quitting_;
+      }
+      for (const std::function<void()>& task : tasks) {
+        task();
+      }
+      if (quitting) {
+        break;
+      }
+      run_callbacks();
+      MSG message{};
+      while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE) != 0) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+      }
+      if (Clock::now() >= next_picture) {
+        next_picture = Clock::now() + kPictureEvery;
+        for (const std::shared_ptr<OnCopyThread>& resident : std::vector(residents_)) {
+          resident->picture();
+        }
+      }
+    }
+    for (const std::shared_ptr<OnCopyThread>& resident : std::exchange(residents_, {})) {
+      resident->close();
+    }
+  }
+
+  // The calls the copy asked to have made "on the main thread".
+  void run_callbacks() {
+    for (const service_ptr_t<main_thread_callback>& callback : story_.take_callbacks()) {
+      try {
+        callback->callback_run();
+      } catch (const std::exception&) {
+        continue;  // its own affair; the next one still runs
+      }
+    }
+  }
+
+  std::wstring original_;
+  Story story_;
+  HANDLE wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  Mutex mutex_;
+  std::vector<std::function<void()>> tasks_ FOC_GUARDED_BY(mutex_);
+  bool quitting_ FOC_GUARDED_BY(mutex_) = false;
+  // The copy's thread only:
+  std::unique_ptr<HostApi> api_;
+  foobar2000_client* client_ = nullptr;
+  std::string problem_;
+  std::vector<std::shared_ptr<OnCopyThread>> residents_;
+  std::thread thread_;  // last: it uses everything above
+};
+
+// The copies loaded so far, by the component file they were made from. Never unloaded.
+class Copies {
+ public:
+  static Copies& instance() {
+    static Copies copies;
+    return copies;
+  }
+  LoadedCopy* of(const std::wstring& component) FOC_LIFETIMEBOUND FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    if (closed_) {
+      return nullptr;
+    }
+    std::unique_ptr<LoadedCopy>& copy = copies_[component];
+    if (copy == nullptr) {
+      copy = std::make_unique<LoadedCopy>(component);
+    }
+    return copy.get();
+  }
+  void close() FOC_EXCLUDES(mutex_) {
+    std::vector<LoadedCopy*> all;
+    {
+      const MutexLock lock(mutex_);
+      closed_ = true;
+      for (const auto& [name, copy] : copies_) {
+        all.push_back(copy.get());
+      }
+    }
+    for (LoadedCopy* copy : all) {
+      copy->quit();
+    }
+  }
+
+ private:
+  Mutex mutex_;
+  std::map<std::wstring, std::unique_ptr<LoadedCopy>> copies_ FOC_GUARDED_BY(mutex_);
+  bool closed_ FOC_GUARDED_BY(mutex_) = false;
+};
+
+void register_host_window_class() {
+  static const ATOM registered = [] {
+    WNDCLASSEXW description{};
+    description.cbSize = sizeof(description);
+    description.lpfnWndProc = DefWindowProcW;
+    description.hInstance = core_api::get_my_instance();
+    description.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    description.lpszClassName = kHostWindowClass;
+    return RegisterClassExW(&description);
+  }();
+  (void)registered;
+}
+
+}  // namespace
+
+// One element hosted in a copy: its hidden window, the element, and its pictures.
+class VisualiserHost::Session : public OnCopyThread, public std::enable_shared_from_this<Session> {
+ public:
+  Session(LoadedCopy* copy FOC_LIFETIMEBOUND, const GUID& which, int width, int height,
+          std::vector<std::byte> settings)
+      : copy_(copy), which_(which), width_(width), height_(height), settings_(std::move(settings)) {}
+
+  [[nodiscard]] LoadedCopy* copy() const noexcept { return copy_; }
+  [[nodiscard]] State state() const noexcept { return state_.load(); }
+  [[nodiscard]] std::string problem() const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return problem_;
+  }
+  [[nodiscard]] bool latest(std::uint64_t after, HostedFrame& out) const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    if (frame_.number <= after) {
+      return false;
+    }
+    out = frame_;
+    return true;
+  }
+
+  // On the copy's thread: makes the window and the element.
+  void open() {
+    if (copy_->client() == nullptr) {
+      fail(copy_->problem().empty() ? "The visualiser's component could not be started." : copy_->problem());
+      return;
+    }
+    try {
+      const service_ptr_t<ui_element> element = element_of_the_copy(copy_->client(), which_);
+      if (element.is_empty()) {
+        fail("The visualiser was not found in the copy of its component.");
+        return;
+      }
+      register_host_window_class();
+      window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kHostWindowClass, L"",
+                                WS_POPUP | WS_CLIPCHILDREN, 0, 0, width_, height_, nullptr, nullptr,
+                                core_api::get_my_instance(), nullptr);
+      if (window_ == nullptr) {
+        fail("The hidden window for the visualiser could not be made.");
+        return;
+      }
+      // Cloaked: Windows composes it as usual, and never shows it.
+      BOOL cloak = TRUE;
+      DwmSetWindowAttribute(window_, DWMWA_CLOAK, &cloak, sizeof(cloak));
+      ShowWindow(window_, SW_SHOWNOACTIVATE);
+      ui_element_config::ptr settings = element->get_default_configuration();
+      if (!settings_.empty()) {
+        settings = ui_element_config::g_create(which_, settings_.data(), settings_.size());
+      }
+      callback_ = fb2k::service_new<Callback>(&receiver_);
+      instance_ = element->instantiate(window_, settings, callback_);
+      if (instance_.is_empty()) {
+        fail("The visualiser did not start.");
+        return;
+      }
+      SetWindowPos(instance_->get_wnd(), nullptr, 0, 0, width_, height_,
+                   SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+      make_canvas();
+      state_.store(State::Running);
+    } catch (const std::exception& error) {
+      fail(std::string("The visualiser failed to start: ") + error.what());
+    }
+  }
+
+  // On the copy's thread: reads the window's picture.
+  void picture() override {
+    constexpr UINT kWholeContent = 2;  // PW_RENDERFULLCONTENT: also what the graphics card drew
+    if (state_.load() != State::Running || memory_ == nullptr || bits_ == nullptr) {
+      return;
+    }
+    if (PrintWindow(window_, memory_, kWholeContent) == 0) {
+      return;
+    }
+    const auto count = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_);
+    const MutexLock lock(mutex_);
+    frame_.width = width_;
+    frame_.height = height_;
+    frame_.pixels.resize(count);
+    std::memcpy(frame_.pixels.data(), bits_, count * sizeof(std::uint32_t));
+    ++frame_.number;
+  }
+
+  // On the copy's thread: takes everything down.
+  void close() override {
+    try {
+      if (instance_.is_valid()) {
+        HWND window = instance_->get_wnd();
+        if (window != nullptr && IsWindow(window) != 0) {
+          DestroyWindow(window);
+        }
+        instance_.release();
+      }
+    } catch (const std::exception&) {
+      instance_.detach();  // it would not go quietly: let go of it without asking again
+    }
+    if (callback_.is_valid()) {
+      callback_->orphan();
+      callback_.release();
+    }
+    if (memory_ != nullptr) {
+      SelectObject(memory_, previous_);
+      DeleteDC(memory_);
+      memory_ = nullptr;
+    }
+    if (bitmap_ != nullptr) {
+      DeleteObject(bitmap_);
+      bitmap_ = nullptr;
+      bits_ = nullptr;
+    }
+    if (window_ != nullptr) {
+      DestroyWindow(window_);
+      window_ = nullptr;
+    }
+    if (state_.load() != State::Failed) {
+      state_.store(State::Idle);
+    }
+  }
+
+ private:
+  using Receiver = LayoutColours;
+  using Callback = ui_element_instance_callback_impl<ui_element_instance_callback_receiver>;
+
+  void fail(std::string why) FOC_EXCLUDES(mutex_) {
+    {
+      const MutexLock lock(mutex_);
+      problem_ = std::move(why);
+    }
+    state_.store(State::Failed);
+  }
+
+  // The bitmap the window's picture is read into: 32-bit, top row first.
+  void make_canvas() {
+    constexpr WORD kBitsPerPixel = 32;
+    BITMAPINFO description{};
+    description.bmiHeader.biSize = sizeof(description.bmiHeader);
+    description.bmiHeader.biWidth = width_;
+    description.bmiHeader.biHeight = -height_;
+    description.bmiHeader.biPlanes = 1;
+    description.bmiHeader.biBitCount = kBitsPerPixel;
+    description.bmiHeader.biCompression = BI_RGB;
+    HDC screen = GetDC(nullptr);
+    memory_ = CreateCompatibleDC(screen);
+    bitmap_ = CreateDIBSection(screen, &description, DIB_RGB_COLORS, &bits_, nullptr, 0);
+    ReleaseDC(nullptr, screen);
+    if (memory_ != nullptr && bitmap_ != nullptr) {
+      previous_ = SelectObject(memory_, bitmap_);
+    }
+  }
+
+  LoadedCopy* copy_;
+  GUID which_;
+  int width_;
+  int height_;
+  std::vector<std::byte> settings_;
+  std::atomic<State> state_{State::Starting};
+  mutable Mutex mutex_;
+  std::string problem_ FOC_GUARDED_BY(mutex_);
+  HostedFrame frame_ FOC_GUARDED_BY(mutex_);
+  // The copy's thread only:
+  HWND window_ = nullptr;
+  Receiver receiver_;
+  service_ptr_t<Callback> callback_;
+  ui_element_instance_ptr instance_;
+  HDC memory_ = nullptr;
+  HBITMAP bitmap_ = nullptr;
+  HGDIOBJ previous_ = nullptr;
+  void* bits_ = nullptr;
+};
+
+VisualiserHost::VisualiserHost() = default;
+VisualiserHost::~VisualiserHost() {
+  try {
+    stop();
+  } catch (const std::exception&) {
+    session_.reset();  // it could not even be asked to stop: let go of it
+  }
+}
+
+void VisualiserHost::start(const GUID& which, int width, int height) {
+  stop();
+  const std::wstring component = component_file_of(which);
+  LoadedCopy* copy = component.empty() ? nullptr : Copies::instance().of(component);
+  if (copy == nullptr) {
+    return;
+  }
+  // The settings last kept for this element (by the preview, through its own menu).
+  std::vector<std::byte> settings;
+  const std::string key = std::string(kElementSettingsPrefix) + pfc::print_guid(which).c_str();
+  const fb2k::memBlockRef stored = fb2k::configStore::get()->getConfigBlob(key.c_str());
+  if (stored.is_valid() && stored->size() > 0) {
+    const std::span<const std::byte> bytes(static_cast<const std::byte*>(stored->data()), stored->size());
+    settings.assign(bytes.begin(), bytes.end());
+  }
+  session_ = std::make_shared<Session>(copy, which, width, height, std::move(settings));
+  copy->post([session = session_] {
+    session->open();
+    session->copy()->add(session);
+  });
+}
+
+void VisualiserHost::stop() {
+  if (session_ == nullptr) {
+    return;
+  }
+  session_->copy()->post([session = session_] {
+    session->close();
+    session->copy()->remove(session);
+  });
+  session_.reset();
+}
+
+VisualiserHost::State VisualiserHost::state() const {
+  return session_ == nullptr ? State::Idle : session_->state();
+}
+
+std::string VisualiserHost::problem() const {
+  return session_ == nullptr ? std::string() : session_->problem();
+}
+
+void VisualiserHost::feed(std::span<const float> interleaved, std::uint32_t sample_rate,
+                          std::uint32_t channels, double time) {
+  if (session_ != nullptr && sample_rate != 0 && channels != 0) {
+    session_->copy()->story().give_sound(interleaved, sample_rate, channels, time);
+  }
+}
+
+void VisualiserHost::set_track(const metadb_handle_ptr& track) {
+  if (session_ == nullptr) {
+    return;
+  }
+  session_->copy()->post([session = session_, track] {
+    if (session->copy()->client() != nullptr) {
+      tell_track(session->copy()->client(), session->copy()->story(), track);
+    }
+  });
+}
+
+void VisualiserHost::set_position(double track_seconds) {
+  if (session_ != nullptr) {
+    session_->copy()->story().set_position(track_seconds);
+  }
+}
+
+bool VisualiserHost::latest(std::uint64_t after, HostedFrame& out) const {
+  return session_ != nullptr && session_->latest(after, out);
+}
+
+void shut_down_visualiser_hosts() {
+  Copies::instance().close();
+}
+
+namespace {
+
+// NOLINTBEGIN
+class HostsQuit : public initquit {
+ public:
+  void on_init() override {}
+  void on_quit() override { shut_down_visualiser_hosts(); }
+};
+initquit_factory_t<HostsQuit> g_hosts_quit;
+// NOLINTEND
+
+}  // namespace
+
+}  // namespace foc

@@ -48,6 +48,8 @@
 #include <vector>
 
 #include "core/attributes.h"
+#include "layout_colours.h"
+#include "vis_host.h"
 
 namespace foc {
 namespace {
@@ -205,6 +207,8 @@ constexpr D2D1_RECT_F kBarArea{.left = 340.0F, .top = 1026.0F, .right = 1860.0F,
 // element's own settings under its identifier.
 constexpr const char* kVisualiserKey = "foo_out_chromecast.video.visualiser";
 constexpr const char* kElementSettingsPrefix = "foo_out_chromecast.video.element.";
+// Whether the preview draws the visualiser the way the cast will: through a private copy.
+constexpr const char* kAsCastKey = "foo_out_chromecast.video.preview_as_cast";
 
 std::string settings_key(const GUID& element) {
   return std::string(kElementSettingsPrefix) + pfc::print_guid(element).c_str();
@@ -325,29 +329,7 @@ class Hosted {
   }
 
  private:
-  // What the element may ask of its host. It is given the picture's own colours, so
-  // that it sits in the layout instead of standing out in the system's.
-  class Receiver : public ui_element_instance_callback_receiver {
-   public:
-    bool query_color(const GUID& what, t_ui_color& out) override {
-      constexpr t_ui_color kPanel = RGB(0x16, 0x18, 0x1F);
-      constexpr t_ui_color kText = RGB(0xC9, 0xCE, 0xD8);
-      constexpr t_ui_color kAccent = RGB(0x4C, 0x8D, 0xF6);
-      constexpr t_ui_color kTrack = RGB(0x2A, 0x2E, 0x39);
-      if (what == ui_color_background) {
-        out = kPanel;
-      } else if (what == ui_color_text) {
-        out = kText;
-      } else if (what == ui_color_highlight) {
-        out = kAccent;
-      } else if (what == ui_color_selection) {
-        out = kTrack;
-      } else {
-        return false;
-      }
-      return true;
-    }
-  };
+  using Receiver = LayoutColours;
 
   using Callback = ui_element_instance_callback_impl<ui_element_instance_callback_receiver>;
   // The object the element holds on to; it passes questions on to `receiver_`.
@@ -373,6 +355,7 @@ class Preview {
       titleformat_compiler::get()->compile_safe(scripts_.at(index), kScripts.at(index));
     }
     chosen_ = fb2k::configStore::get()->getConfigGUID(kVisualiserKey);
+    as_cast_ = fb2k::configStore::get()->getConfigBool(kAsCastKey, false);
     try {
       visualisation_manager::get()->create_stream(spectrum_, visualisation_manager::KStreamFlagNewFFT);
     } catch (const std::exception&) {
@@ -397,10 +380,16 @@ class Preview {
   void choose(const GUID& visualiser) {
     chosen_ = visualiser;
     fb2k::configStore::get()->setConfigGUID(kVisualiserKey, visualiser);
-    visualiser_.close();
-    bar_.close();
-    hosted_tried_ = false;
-    problem_.clear();
+    restart_hosted();
+  }
+
+  [[nodiscard]] bool as_cast() const noexcept { return as_cast_; }
+  // Chooses how the visualiser is drawn: as an ordinary second instance in a child
+  // window, or - as the cast will - by a private copy whose pictures are composed in.
+  void set_as_cast(bool as_cast) {
+    as_cast_ = as_cast;
+    fb2k::configStore::get()->setConfigBool(kAsCastKey, as_cast);
+    restart_hosted();
   }
 
   // One tick of the timer: re-read what is playing; ask for a picture if one is due.
@@ -410,17 +399,17 @@ class Preview {
       if (target_ != nullptr) {
         discard_graphics();
         factory_.Reset();
-        visualiser_.close();
-        bar_.close();
-        hosted_tried_ = false;
+        restart_hosted();
       }
       return;
     }
     host_elements(window);
     const bool changed = refresh();
+    const bool new_picture = feed_copy();
     // Our own spectrum and bar move with the music; hosted elements draw themselves.
-    const bool moving = now_.playing && !now_.paused && !(visualiser_.open() && bar_.open());
-    if (moving || changed || shared_->cover_changed || target_ == nullptr) {
+    const bool ours_move = !(visualiser_.open() || offline_picture_ != nullptr) || !bar_.open();
+    const bool moving = now_.playing && !now_.paused && ours_move;
+    if (moving || changed || new_picture || shared_->cover_changed || target_ == nullptr) {
       InvalidateRect(window, nullptr, FALSE);
     }
   }
@@ -489,7 +478,12 @@ class Preview {
       return;
     }
     hosted_tried_ = true;
-    if (chosen_ != pfc::guid_null && !visualiser_.start(window, chosen_)) {
+    if (chosen_ != pfc::guid_null && as_cast_) {
+      constexpr float kHalf = 0.5F;
+      offline_.start(chosen_, static_cast<int>((kVisualiserArea.right - kVisualiserArea.left) + kHalf),
+                     static_cast<int>((kVisualiserArea.bottom - kVisualiserArea.top) + kHalf));
+      offline_.set_track(track_);
+    } else if (chosen_ != pfc::guid_null && !visualiser_.start(window, chosen_)) {
       problem_ = L"The chosen visualiser could not be started: showing the built-in spectrum.";
     }
     const GUID minibar = find_element_named("minibar");
@@ -497,6 +491,82 @@ class Preview {
       (void)bar_.start(window, minibar);
     }
     InvalidateRect(window, nullptr, FALSE);
+  }
+
+  // Takes the hosted elements down; they are started again at the next tick.
+  void restart_hosted() {
+    visualiser_.close();
+    bar_.close();
+    offline_.stop();
+    offline_frame_ = HostedFrame{};
+    offline_picture_.Reset();
+    fed_until_ = -1.0;
+    hosted_tried_ = false;
+    problem_.clear();
+  }
+
+  // Gives the private copy the sound that has been played since last time, and takes
+  // its latest picture. True if there is a new picture to show.
+  bool feed_copy() {
+    constexpr double kLongestGap = 0.5;  // more than this unfed: start afresh
+    constexpr double kFirstStretch = 0.1;
+    if (offline_.state() == VisualiserHost::State::Idle) {
+      return false;
+    }
+    if (offline_.state() == VisualiserHost::State::Failed) {
+      const std::string why = offline_.problem();
+      const bool told = !problem_.empty();
+      problem_ = wide(why) + L" Showing the built-in spectrum.";
+      offline_picture_.Reset();
+      return !told;
+    }
+    double now = 0.0;
+    if (spectrum_.is_valid() && spectrum_->get_absolute_time(now)) {
+      if (fed_until_ < 0.0 || now < fed_until_ || now - fed_until_ > kLongestGap) {
+        fed_until_ = now - kFirstStretch;
+      }
+      if (now > fed_until_ && spectrum_->get_chunk_absolute(feed_chunk_, fed_until_, now - fed_until_) &&
+          feed_chunk_.get_sample_count() > 0) {
+        const std::size_t frames = feed_chunk_.get_sample_count();
+        const std::size_t channels = feed_chunk_.get_channel_count();
+        const audio_sample* samples = feed_chunk_.get_data();
+        feed_.resize(frames * channels);
+        for (std::size_t index = 0; index < feed_.size(); ++index) {
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic): frames x channels samples
+          feed_.at(index) = static_cast<float>(samples[index]);
+        }
+        offline_.feed(feed_, feed_chunk_.get_srate(), static_cast<std::uint32_t>(channels), fed_until_);
+        offline_.set_position(now_.position);
+        fed_until_ += static_cast<double>(frames) / feed_chunk_.get_srate();
+      }
+    }
+    return offline_.latest(offline_frame_.number, offline_frame_);
+  }
+
+  // The private copy's latest picture, on the graphics card.
+  void take_copy_picture() {
+    constexpr std::uint32_t kBytesPerPixel = 4;
+    if (offline_frame_.number == 0 || offline_frame_.number == offline_shown_) {
+      return;
+    }
+    const D2D1_SIZE_U size =
+        D2D1::SizeU(static_cast<UINT32>(offline_frame_.width), static_cast<UINT32>(offline_frame_.height));
+    if (offline_picture_ != nullptr) {
+      const D2D1_SIZE_U held = offline_picture_->GetPixelSize();
+      if (held.width != size.width || held.height != size.height) {
+        offline_picture_.Reset();
+      }
+    }
+    if (offline_picture_ == nullptr &&
+        target_->CreateBitmap(
+            size,
+            D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)),
+            &offline_picture_) < 0) {
+      return;
+    }
+    (void)offline_picture_->CopyFromMemory(nullptr, offline_frame_.pixels.data(),
+                                           size.width * kBytesPerPixel);
+    offline_shown_ = offline_frame_.number;
   }
 
   // ---- what is playing
@@ -531,6 +601,7 @@ class Preview {
     const bool new_track = track != track_;
     if (new_track) {
       track_ = track;
+      offline_.set_track(track_);
       request_cover();
       changed = true;
     }
@@ -677,6 +748,8 @@ class Preview {
     brush_.Reset();
     picture_.Reset();
     frame_.Reset();
+    offline_picture_.Reset();
+    offline_shown_ = 0;
     target_.Reset();
   }
 
@@ -814,7 +887,11 @@ class Preview {
     fill(D2D1::RectF(0, 0, kCanvasWidth, kBandTop), kBackground);
 
     // Where the visualiser goes: a hosted one covers this; otherwise the spectrum.
-    if (!visualiser_.open()) {
+    take_copy_picture();
+    if (offline_picture_ != nullptr) {
+      canvas_->DrawBitmap(offline_picture_.Get(), kVisualiserArea, 1.0F,
+                          D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    } else if (!visualiser_.open()) {
       draw_spectrum(kVisualiserArea);
       label(kProblemPlace, 3, problem_, kVisualiserArea, kDim);
     }
@@ -882,7 +959,15 @@ class Preview {
   Hosted bar_;                 // the waveform minibar, when installed
   bool hosted_tried_ = false;  // whether they have been started since the window came into view
   std::wstring problem_;       // shown in the visualiser's place if it could not be started
-  bool cover_lost_ = false;    // the cover went with the graphics objects and must be fetched again
+  // Drawing the visualiser as the cast will: by a private copy, fed by us.
+  bool as_cast_ = false;
+  VisualiserHost offline_;
+  HostedFrame offline_frame_;        // its latest picture
+  std::uint64_t offline_shown_ = 0;  // the number of the picture now on the graphics card
+  double fed_until_ = -1.0;          // the stream time up to which it has been given sound
+  audio_chunk_impl feed_chunk_;
+  std::vector<float> feed_;
+  bool cover_lost_ = false;  // the cover went with the graphics objects and must be fetched again
 
   ComPtr<ID2D1Factory> factory_;
   ComPtr<ID2D1HwndRenderTarget> target_;
@@ -890,6 +975,7 @@ class Preview {
   ComPtr<ID2D1Bitmap> picture_;            // what `frame_` draws into
   ComPtr<ID2D1SolidColorBrush> brush_;
   ComPtr<ID2D1Bitmap> cover_;
+  ComPtr<ID2D1Bitmap> offline_picture_;
   ID2D1RenderTarget* canvas_ = nullptr;  // what is being drawn into, during a paint
   ComPtr<IDWriteFactory> text_factory_;
   std::array<ComPtr<IDWriteTextFormat>, 4> formats_;
@@ -917,6 +1003,7 @@ Preview* preview_of(HWND window) {
 }
 
 void show_menu(HWND window, Preview& preview, POINT at) {
+  constexpr std::size_t kAsCast = 99;
   constexpr std::size_t kFirstVisualiser = 100;  // menu numbers from here choose a visualiser
   HMENU menu = CreatePopupMenu();
   if (menu == nullptr) {
@@ -934,6 +1021,9 @@ void show_menu(HWND window, Preview& preview, POINT at) {
     AppendMenuW(menu, flags, index + 1, choice.label);
   }
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING | (preview.as_cast() ? MF_CHECKED : MF_UNCHECKED), kAsCast,
+              L"Draw the visualiser as the cast will (private copy)");
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   const std::vector<ElementChoice> visualisers = list_visualisers();
   AppendMenuW(menu, MF_STRING | (preview.chosen() == pfc::guid_null ? MF_CHECKED : MF_UNCHECKED),
               kFirstVisualiser, L"Built-in spectrum");
@@ -948,6 +1038,8 @@ void show_menu(HWND window, Preview& preview, POINT at) {
     preview.choose(visualisers.at(chosen - kFirstVisualiser - 1).id);
   } else if (chosen == kFirstVisualiser) {
     preview.choose(pfc::guid_null);
+  } else if (chosen == kAsCast) {
+    preview.set_as_cast(!preview.as_cast());
   } else if (chosen > 0 && chosen <= kSizes.size()) {
     preview.set_height(kSizes.at(chosen - 1).height);
   }
