@@ -19,6 +19,7 @@ add_library(foc_core STATIC
   net.cpp
   net.h
   rolling_counts.h
+  rolling_series.h
   pcm_stream.cpp
   pcm_stream.h
   stream_server.cpp

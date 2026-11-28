@@ -3,10 +3,12 @@
 // keyframes are and why each was sent, how long frames take, and the bitrate second
 // by second.
 //
-// Nothing here stores frames or grows: histograms are RollingCounts (the primitive
-// the delivery-delay histogram is built on too), the
-// timeline and the keyframe log are fixed-size rings. One thread adds; whoever wants
-// to show the figures copies the object under its own lock.
+// Nothing here stores frames or grows. Histograms are RollingCounts (the primitive
+// the delivery-delay histogram is built on too); the charts over time are
+// RollingSeries (video and audio bitrate each second) and RollingGrid (heat maps:
+// bytes and frames by frame type each second; keyframe gaps by length every ten
+// seconds); the keyframe log is a fixed ring. One thread adds; whoever wants to show
+// the figures copies the object under its own lock.
 #pragma once
 
 #include <algorithm>
@@ -14,7 +16,9 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "core/attributes.h"
 #include "core/rolling_counts.h"
+#include "core/rolling_series.h"
 #include "frame_kind.h"
 
 namespace foc::video {
@@ -62,6 +66,11 @@ class VideoStats {
   static constexpr std::size_t kKinds = 5;  // FrameKind has five values
   static constexpr std::size_t kTimelineSeconds = 120;
   static constexpr std::size_t kKeyframeLog = 8;
+  // The keyframe-gap heat map: one column every ten seconds, ten minutes kept.
+  static constexpr std::uint32_t kGapColumnSeconds = 10;
+  static constexpr std::size_t kGapColumns = 60;
+  using KindGrid = RollingGrid<kKinds, kTimelineSeconds>;
+  using GapGrid = RollingGrid<KeyframeGapScale::kEdges.size(), kGapColumns>;
   // A frame this small means the picture was effectively still: it cost nothing.
   static constexpr std::uint32_t kNearEmptyBytes = 256;
 
@@ -114,7 +123,9 @@ class VideoStats {
     if (frame.kind == FrameKind::Key) {
       if (seen_keyframe_) {
         const std::uint64_t gap_tenths = ((frames_ - last_keyframe_) * kTenthsPerSecond) / frames_per_second_;
-        keyframe_gap_.record(static_cast<std::uint32_t>(std::min<std::uint64_t>(gap_tenths, UINT32_MAX)));
+        const auto gap = static_cast<std::uint32_t>(std::min<std::uint64_t>(gap_tenths, UINT32_MAX));
+        keyframe_gap_.record(gap);
+        gaps_over_time_.add(RollingCounts<KeyframeGapScale>::bucket_of(gap), 1);
       }
       seen_keyframe_ = true;
       last_keyframe_ = frames_;
@@ -123,14 +134,31 @@ class VideoStats {
       ++keyframe_count_;
     }
 
+    kind_bytes_.add(static_cast<std::size_t>(frame.kind), frame.bytes);
+    kind_frames_.add(static_cast<std::size_t>(frame.kind), 1);
     second_bits_ += std::uint64_t{frame.bytes} * kBitsPerByte;
     ++frames_;
     if (frames_ % frames_per_second_ == 0) {
+      // A second of video is complete: every chart over time moves on one step.
       constexpr std::uint64_t kBitsPerKilobit = 1000;
-      timeline_.at(seconds_ % kTimelineSeconds) = static_cast<std::uint32_t>(second_bits_ / kBitsPerKilobit);
-      ++seconds_;
+      video_kbps_.push(static_cast<std::uint32_t>(second_bits_ / kBitsPerKilobit));
+      audio_kbps_.push(static_cast<std::uint32_t>(audio_second_bits_ / kBitsPerKilobit));
+      kind_bytes_.advance();
+      kind_frames_.advance();
       second_bits_ = 0;
+      audio_second_bits_ = 0;
+      if (video_kbps_.pushed() % kGapColumnSeconds == 0) {
+        gaps_over_time_.advance();
+      }
     }
+  }
+
+  // Audio sent alongside: counted into the second of video being filled, so that the
+  // two bitrates share a time axis.
+  void add_audio(std::uint32_t bytes) noexcept {
+    constexpr std::uint32_t kBitsPerByte = 8;
+    audio_second_bits_ += std::uint64_t{bytes} * kBitsPerByte;
+    audio_bytes_ += bytes;
   }
 
   // Starts a new generation in every histogram; call every few minutes.
@@ -200,12 +228,36 @@ class VideoStats {
 
   // Whole seconds recorded, and the bitrate of one of the last kTimelineSeconds of
   // them in kbit/s: `ago` 0 is the most recent complete second. 0 if not recorded.
-  [[nodiscard]] std::uint64_t seconds() const noexcept { return seconds_; }
+  [[nodiscard]] std::uint64_t seconds() const noexcept { return video_kbps_.pushed(); }
   [[nodiscard]] std::uint32_t kbps_seconds_ago(std::size_t ago) const noexcept {
-    if (ago >= kTimelineSeconds || ago >= seconds_) {
-      return 0;
+    return video_kbps_.ago(ago);
+  }
+  // The same for the audio sent alongside, and the total of audio bytes.
+  [[nodiscard]] std::uint32_t audio_kbps_seconds_ago(std::size_t ago) const noexcept {
+    return audio_kbps_.ago(ago);
+  }
+  [[nodiscard]] std::uint64_t audio_bytes() const noexcept { return audio_bytes_; }
+  // The highest second among those kept, video and audio together: the top of the
+  // bitrate chart.
+  [[nodiscard]] std::uint32_t peak_kbps() const noexcept {
+    std::uint32_t peak = 0;
+    for (std::size_t ago = 0; ago < video_kbps_.size(); ++ago) {
+      peak = std::max(peak, video_kbps_.ago(ago) + audio_kbps_.ago(ago));
     }
-    return timeline_.at((seconds_ - 1 - ago) % kTimelineSeconds);
+    return peak;
+  }
+
+  // Heat maps. Bytes and frames by frame type, one column a second (rows in
+  // FrameKind's order); keyframe gaps by length (rows on KeyframeGapScale), one
+  // column every kGapColumnSeconds.
+  [[nodiscard]] const KindGrid& kind_bytes_over_time() const noexcept FOC_LIFETIMEBOUND {
+    return kind_bytes_;
+  }
+  [[nodiscard]] const KindGrid& kind_frames_over_time() const noexcept FOC_LIFETIMEBOUND {
+    return kind_frames_;
+  }
+  [[nodiscard]] const GapGrid& keyframe_gaps_over_time() const noexcept FOC_LIFETIMEBOUND {
+    return gaps_over_time_;
   }
 
   // The most recent keyframes, newest first: `ago` 0 is the latest. An entry with
@@ -227,11 +279,16 @@ class VideoStats {
   RollingCounts<MicrosScale> encode_time_;
   RollingCounts<MicrosScale> draw_time_;
   RollingCounts<KeyframeGapScale> keyframe_gap_;
-  std::array<std::uint32_t, kTimelineSeconds> timeline_{};
+  RollingSeries<std::uint32_t, kTimelineSeconds> video_kbps_;
+  RollingSeries<std::uint32_t, kTimelineSeconds> audio_kbps_;
+  KindGrid kind_bytes_;
+  KindGrid kind_frames_;
+  GapGrid gaps_over_time_;
   std::array<KeyframeEntry, kKeyframeLog> keyframes_{};
   std::uint64_t frames_ = 0;
-  std::uint64_t seconds_ = 0;
   std::uint64_t second_bits_ = 0;
+  std::uint64_t audio_second_bits_ = 0;
+  std::uint64_t audio_bytes_ = 0;
   std::uint64_t near_empty_ = 0;
   std::uint64_t keyframe_count_ = 0;
   std::uint64_t last_keyframe_ = 0;

@@ -26,9 +26,14 @@ class RollingCounts {
   static constexpr std::size_t kGenerations = 3;
   using Counts = std::array<std::uint64_t, kBuckets>;
 
-  void record(std::uint32_t value) noexcept {
+  // Which bucket a value belongs in: the last one whose edge it reaches.
+  [[nodiscard]] static std::size_t bucket_of(std::uint32_t value) noexcept {
     const auto above = std::ranges::upper_bound(Scale::kEdges, value);
-    const auto bucket = static_cast<std::size_t>(above - Scale::kEdges.begin()) - 1;
+    return static_cast<std::size_t>(above - Scale::kEdges.begin()) - 1;
+  }
+
+  void record(std::uint32_t value) noexcept {
+    const std::size_t bucket = bucket_of(value);
     Generation& current = generations_.front();
     ++current.counts.at(bucket);
     current.largest = std::max(current.largest, value);

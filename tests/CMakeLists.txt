@@ -10,6 +10,7 @@ add_executable(foc_tests
   test_main.cpp
   test_pcm_stream.cpp
   test_stream_server.cpp
+  test_rolling_series.cpp
   test_video_stats.cpp
   testing.h)
 target_link_libraries(foc_tests PRIVATE foc_core)

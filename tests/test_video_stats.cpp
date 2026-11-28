@@ -132,4 +132,69 @@ FOC_TEST(video_stats_histograms_roll_and_count_still_frames) {
   FOC_CHECK(stats.kind(FrameKind::Predicted).frames == 3);  // totals are not windowed
 }
 
+// Audio counted alongside shares the video's seconds, and the chart's top covers both.
+FOC_TEST(video_stats_keeps_audio_bitrate_beside_video) {
+  VideoStats stats(4, 640, 360);
+  stats.add_audio(500);  // 4000 bits in the first second
+  for (int index = 0; index < 4; ++index) {
+    stats.add(frame(FrameKind::Predicted, 1000));  // 32000 bits
+  }
+  stats.add_audio(1000);
+  stats.add_audio(1000);  // 16000 bits in the second
+  for (int index = 0; index < 4; ++index) {
+    stats.add(frame(FrameKind::Predicted, 250));  // 8000 bits
+  }
+  stats.add_audio(9999);  // a second not yet complete
+  FOC_CHECK(stats.audio_kbps_seconds_ago(0) == 16 && stats.audio_kbps_seconds_ago(1) == 4);
+  FOC_CHECK(stats.kbps_seconds_ago(0) == 8 && stats.kbps_seconds_ago(1) == 32);
+  FOC_CHECK(stats.peak_kbps() == 36);  // the first second: 32 video + 4 audio
+  FOC_CHECK(stats.audio_bytes() == 500 + 2000 + 9999);
+}
+
+// Each second gets a column of bytes and frames by frame type.
+FOC_TEST(video_stats_keeps_frame_types_over_time) {
+  VideoStats stats(4, 640, 360);
+  stats.add(frame(FrameKind::Key, 9000, 0, KeyframeReason::Start));
+  stats.add(frame(FrameKind::Bidirectional, 100));
+  stats.add(frame(FrameKind::Bidirectional, 300));
+  stats.add(frame(FrameKind::Predicted, 1000));
+  for (int index = 0; index < 4; ++index) {
+    stats.add(frame(FrameKind::Predicted, 500));
+  }
+  const auto key = static_cast<std::size_t>(FrameKind::Key);
+  const auto predicted = static_cast<std::size_t>(FrameKind::Predicted);
+  const auto both_ways = static_cast<std::size_t>(FrameKind::Bidirectional);
+  const auto& bytes = stats.kind_bytes_over_time();
+  const auto& frames = stats.kind_frames_over_time();
+  FOC_CHECK(bytes.columns() == 2 && frames.columns() == 2);
+  FOC_CHECK(bytes.ago(1).at(key) == 9000 && bytes.ago(1).at(both_ways) == 400 &&
+            bytes.ago(1).at(predicted) == 1000);
+  FOC_CHECK(frames.ago(1).at(key) == 1 && frames.ago(1).at(both_ways) == 2 &&
+            frames.ago(1).at(predicted) == 1);
+  FOC_CHECK(bytes.ago(0).at(key) == 0 && bytes.ago(0).at(predicted) == 2000 &&
+            frames.ago(0).at(predicted) == 4);
+  FOC_CHECK(bytes.largest() == 9000);
+}
+
+// Keyframe gaps are also kept by when they happened: a column every ten seconds,
+// its rows the same lengths as the histogram's.
+FOC_TEST(video_stats_keeps_keyframe_gaps_over_time) {
+  VideoStats stats(2, 640, 360);  // two frames a second
+  // Keyframes every second for ten seconds, then every five seconds for ten.
+  for (int index = 0; index < 20; ++index) {
+    stats.add(
+        frame(index % 2 == 0 ? FrameKind::Key : FrameKind::Predicted, 100, 0, KeyframeReason::Interval));
+  }
+  for (int index = 0; index < 20; ++index) {
+    stats.add(
+        frame(index % 10 == 0 ? FrameKind::Key : FrameKind::Predicted, 100, 0, KeyframeReason::Interval));
+  }
+  const auto& gaps = stats.keyframe_gaps_over_time();
+  FOC_CHECK(gaps.columns() == 2);
+  // Rows: 0 s, 0.5 s, 1 s, 2 s, 5 s, ... The first ten seconds hold nine gaps of 1 s.
+  FOC_CHECK(gaps.ago(1).at(2) == 9 && gaps.ago(1).at(4) == 0);
+  // The next ten: one more gap of 1 s (to the keyframe that opens them), then one of 5 s.
+  FOC_CHECK(gaps.ago(0).at(2) == 1 && gaps.ago(0).at(4) == 1);
+}
+
 }  // namespace
