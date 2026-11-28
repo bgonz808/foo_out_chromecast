@@ -43,6 +43,8 @@
 #include <mferror.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <mftransform.h>
+#include <strmif.h>
 #include <gl/GL.h>
 #include <dxgi1_3.h>
 
@@ -510,6 +512,77 @@ void start_recording(ID3D11Device* device, UINT width, UINT height) {
       !check(g_recorder.writer->SetInputMediaType(g_recorder.video, raw, g_tune ? tuning : nullptr), "video input")) {
     return;
   }
+  // Ask the encoder itself: which one it is, and whether it takes B-frames and more
+  // reference frames when told directly (FOC_VIS_DIRECT_B, FOC_VIS_REFS), and what it
+  // then reports back.
+  {
+    IMFTransform* transform = nullptr;
+    if (SUCCEEDED(g_recorder.writer->GetServiceForStream(g_recorder.video, GUID_NULL, __uuidof(IMFTransform),
+                                                         reinterpret_cast<void**>(&transform))) &&
+        transform != nullptr) {
+      IMFAttributes* about = nullptr;
+      if (SUCCEEDED(transform->GetAttributes(&about)) && about != nullptr) {
+        wchar_t name[256] = {};
+        UINT32 length = 0;
+        if (SUCCEEDED(about->GetString(MFT_FRIENDLY_NAME_Attribute, name, 255, &length))) {
+          note("ENCODER: %s", pfc::stringcvt::string_utf8_from_wide(name).get_ptr());
+        } else {
+          note("ENCODER: gives no name");
+        }
+        UINT32 hardware = 0;
+        about->GetUINT32(MFT_ENUM_HARDWARE_URL_Attribute, &hardware);
+        about->Release();
+      }
+      transform->Release();
+    }
+    ICodecAPI* codec_api = nullptr;
+    if (SUCCEEDED(g_recorder.writer->GetServiceForStream(g_recorder.video, GUID_NULL, __uuidof(ICodecAPI),
+                                                         reinterpret_cast<void**>(&codec_api))) &&
+        codec_api != nullptr) {
+      const auto set = [codec_api](const GUID& what, const char* label, unsigned value) {
+        VARIANT wanted;
+        VariantInit(&wanted);
+        wanted.vt = VT_UI4;
+        wanted.ulVal = value;
+        const HRESULT result = codec_api->SetValue(&what, &wanted);
+        note("ENCODER: set %s = %u -> 0x%08lX", label, value, static_cast<unsigned long>(result));
+      };
+      const auto get = [codec_api](const GUID& what, const char* label) {
+        VARIANT got;
+        VariantInit(&got);
+        const HRESULT result = codec_api->GetValue(&what, &got);
+        if (SUCCEEDED(result)) {
+          note("ENCODER: reports %s = %lu (supported: %s)", label, got.ulVal,
+               codec_api->IsSupported(&what) == S_OK ? "yes" : "no");
+        } else {
+          note("ENCODER: %s not readable (0x%08lX; supported: %s)", label, static_cast<unsigned long>(result),
+               codec_api->IsSupported(&what) == S_OK ? "yes" : "no");
+        }
+      };
+      if (std::getenv("FOC_VIS_DIRECT_B") != nullptr) {
+        VARIANT off;
+        VariantInit(&off);
+        off.vt = VT_BOOL;
+        off.boolVal = VARIANT_FALSE;
+        note("ENCODER: set low-latency off -> 0x%08lX",
+             static_cast<unsigned long>(codec_api->SetValue(&CODECAPI_AVLowLatencyMode, &off)));
+        set(CODECAPI_AVEncMPVDefaultBPictureCount, "B-frames", number("FOC_VIS_DIRECT_B", 2));
+      }
+      if (std::getenv("FOC_VIS_REFS") != nullptr) {
+        set(CODECAPI_AVEncVideoMaxNumRefFrame, "reference frames", number("FOC_VIS_REFS", 4));
+      }
+      get(CODECAPI_AVEncMPVDefaultBPictureCount, "B-frames");
+      get(CODECAPI_AVEncVideoMaxNumRefFrame, "reference frames");
+      get(CODECAPI_AVEncCommonRateControlMode, "rate control mode");
+      get(CODECAPI_AVEncCommonQualityVsSpeed, "quality-vs-speed");
+      get(CODECAPI_AVEncCommonQuality, "quality");
+      get(CODECAPI_AVEncMPVGOPSize, "keyframe interval in frames");
+      codec_api->Release();
+    } else {
+      note("ENCODER: offers no settings interface");
+    }
+  }
+
   // Sound, so that the file can be judged by eye and ear. AAC here only because this
   // is a test file; the plugin's own audio stays lossless.
   IMFMediaType* compressed = nullptr;
