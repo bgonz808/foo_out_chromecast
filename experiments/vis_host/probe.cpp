@@ -22,6 +22,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -58,7 +59,10 @@ std::atomic<unsigned long> g_stream_thread{0};
 
 // The clock the copy sees. Real time for now; the point of the experiment is that
 // it is ours to set.
-double clock_now() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - g_started).count(); }
+double g_speed = 1.0;
+double clock_now() {
+  return g_speed * std::chrono::duration<double>(std::chrono::steady_clock::now() - g_started).count();
+}
 
 void fill_audio(audio_chunk& chunk, double offset, double length) {
   const auto samples = static_cast<size_t>((std::max)(1.0, length * kRate));
@@ -156,12 +160,58 @@ class FakePlayCallbacks : public play_callback_manager_v2 {
   }
 };
 
+// Playback state for the copy: what OUR stream is doing ("playing", at our clock),
+// not what the main player is doing. The real service is main-thread only.
+class FakePlayback : public playback_control_v4 {
+ public:
+  bool get_now_playing(metadb_handle_ptr& /*out*/) override { return false; }
+  void start(t_track_command /*command*/, bool /*paused*/) override {}
+  void stop() override {}
+  bool is_playing() override {
+    if (!asked_.exchange(true)) {
+      note("playback_control::is_playing on thread %lu  <-- answered by us: playing", GetCurrentThreadId());
+    }
+    return true;
+  }
+  bool is_paused() override { return false; }
+  void pause(bool /*state*/) override {}
+  bool get_stop_after_current() override { return false; }
+  void set_stop_after_current(bool /*state*/) override {}
+  void set_volume(float /*value*/) override {}
+  float get_volume() override { return 0.0F; }
+  void volume_up() override {}
+  void volume_down() override {}
+  void volume_mute_toggle() override {}
+  void playback_seek(double /*time*/) override {}
+  void playback_seek_delta(double /*delta*/) override {}
+  bool playback_can_seek() override { return false; }
+  double playback_get_position() override { return clock_now(); }
+  bool playback_format_title(titleformat_hook* /*hook*/, pfc::string_base& out,
+                             const service_ptr_t<class titleformat_object>& /*script*/,
+                             titleformat_text_filter* /*filter*/, t_display_level /*level*/) override {
+    out.reset();
+    return false;
+  }
+  float get_volume_step() override { return 1.0F; }
+  bool custom_volume_is_active() override { return false; }
+  int custom_volume_get() override { return 0; }
+  void custom_volume_set(int /*value*/) override {}
+  int custom_volume_min() override { return 0; }
+  int custom_volume_max() override { return 0; }
+  void restart() override {}
+  service_ptr_t<class volume_control> get_volume_interface() override { return nullptr; }
+
+ private:
+  std::atomic<bool> asked_{false};
+};
+
 // What the private copy sees as "foobar2000".
 class HostApi : public foobar2000_api {
  public:
   HostApi(foobar2000_api* real, DWORD thread) : real_(real), thread_(thread) {
     manager_ = new service_impl_t<FakeManager>();
     play_callbacks_ = new service_impl_t<FakePlayCallbacks>();
+    playback_ = new service_impl_t<FakePlayback>();
   }
   void set_client(foobar2000_client* client) { client_ = client; }
 
@@ -189,7 +239,8 @@ class HostApi : public foobar2000_api {
   }
   t_size service_enum_get_count(service_class_ref reference) override {
     const Entry& entry = *static_cast<const Entry*>(reference);
-    if (entry.guid == visualisation_manager::class_guid || entry.guid == play_callback_manager::class_guid) {
+    if (entry.guid == visualisation_manager::class_guid || entry.guid == play_callback_manager::class_guid ||
+        entry.guid == playback_control::class_guid) {
       return 1;
     }
     return real_->service_enum_get_count(entry.real) + entry.local.size();
@@ -202,6 +253,10 @@ class HostApi : public foobar2000_api {
     }
     if (entry.guid == play_callback_manager::class_guid) {
       out = play_callbacks_;
+      return true;
+    }
+    if (entry.guid == playback_control::class_guid) {
+      out = playback_;
       return true;
     }
     const t_size real_count = real_->service_enum_get_count(entry.real);
@@ -237,6 +292,7 @@ class HostApi : public foobar2000_api {
   std::deque<Entry> classes_;  // a deque: entries never move, their addresses are the references
   service_ptr_t<service_base> manager_;
   service_ptr_t<service_base> play_callbacks_;
+  service_ptr_t<service_base> playback_;
 };
 
 class Receiver : public ui_element_instance_callback_receiver {};
@@ -288,8 +344,11 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
       element->get_name(name);
       note("the copy offers a UI element: \"%s\" (visualisation: %s)", name.c_str(),
            element->get_subclass() == ui_element_subclass_playback_visualisation ? "yes" : "no");
-      if (chosen.is_empty()) {
+      const char* wanted = std::getenv("FOC_VIS_ELEMENT");
+      const bool matches = wanted == nullptr || std::strstr(name.c_str(), wanted) != nullptr;
+      if (chosen.is_empty() && matches && element->get_subclass() == ui_element_subclass_playback_visualisation) {
         chosen = element;
+        note("  -> chosen");
       }
     }
   }
@@ -354,6 +413,10 @@ class Probe : public initquit {
       return;
     }
     g_log = std::fopen(log, "w");
+    if (const char* speed = std::getenv("FOC_VIS_SPEED"); speed != nullptr) {
+      g_speed = std::atof(speed);
+    }
+    note("clock speed %.2fx", g_speed);
     const char* seconds = std::getenv("FOC_VIS_SECONDS");
     note("probe starting on foobar2000's main thread %lu", GetCurrentThreadId());
     std::thread(run, std::wstring(pfc::stringcvt::string_wide_from_utf8(dll).get_ptr()),
