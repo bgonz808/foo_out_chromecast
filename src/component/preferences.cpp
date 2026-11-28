@@ -201,32 +201,47 @@ class Canvas {
       }
     }
     SelectObject(dc_, normal_font);
-    DeleteObject(count_font);
     for (std::size_t index = 0; index < counts.size(); ++index) {
       const int column = left_ + (static_cast<int>(index) * slot);
       const std::wstring label = wide(axis_label(DelayHistogram::kLowerEdgesMs.at(index)));
-      TextOutW(dc_, column, y_ + line_ + height + 2, label.c_str(), static_cast<int>(label.size()));
+      SIZE extent{};
+      GetTextExtentPoint32W(dc_, label.c_str(), static_cast<int>(label.size()), &extent);
+      // The first label is wider than its bar: end it where its bar ends, so it
+      // grows into the margin and not over its neighbour.
+      const int start = index == 0 ? column + slot - kBarGap - static_cast<int>(extent.cx) : column;
+      TextOutW(dc_, start, y_ + line_ + height + 2, label.c_str(), static_cast<int>(label.size()));
     }
     y_ += (line_ * 2) + height + 2;
-    // Below the axis: a tick where each named value falls, and its name where there
-    // is room for it.
+    // Below the axis: a tick where each named value falls, with its name and, under
+    // that, its value in ms - both in the smaller font, and only where there is room.
     const int tick = std::max(line_ / kStripDivisor, 2);
-    int free_from = left_;
+    int free_from = left_ - margin_;
+    int row = line_;
     SetTextColor(dc_, theme_.text);
+    SelectObject(dc_, count_font);
     for (const Marker& marker : markers) {
       const int column = left_ + axis_position(marker.value_ms, slot);
       fill(dc_, RECT{column, y_, column + 1, y_ + tick}, theme_.text);
       const std::wstring name = wide(marker.name);
-      SIZE extent{};
-      GetTextExtentPoint32W(dc_, name.c_str(), static_cast<int>(name.size()), &extent);
-      const int start =
-          std::clamp(column - static_cast<int>(extent.cx / 2), left_, right_ - static_cast<int>(extent.cx));
+      const std::wstring value = std::to_wstring(marker.value_ms);
+      SIZE name_extent{};
+      SIZE value_extent{};
+      GetTextExtentPoint32W(dc_, name.c_str(), static_cast<int>(name.size()), &name_extent);
+      GetTextExtentPoint32W(dc_, value.c_str(), static_cast<int>(value.size()), &value_extent);
+      const int width = static_cast<int>(std::max(name_extent.cx, value_extent.cx));
+      row = static_cast<int>(name_extent.cy);
+      const int start = std::clamp(column - (width / 2), left_ - margin_, std::max(right_ - width, left_));
       if (start >= free_from) {
-        TextOutW(dc_, start, y_ + tick, name.c_str(), static_cast<int>(name.size()));
-        free_from = start + static_cast<int>(extent.cx) + kBarGap;
+        TextOutW(dc_, start + ((width - static_cast<int>(name_extent.cx)) / 2), y_ + tick, name.c_str(),
+                 static_cast<int>(name.size()));
+        TextOutW(dc_, start + ((width - static_cast<int>(value_extent.cx)) / 2), y_ + tick + row,
+                 value.c_str(), static_cast<int>(value.size()));
+        free_from = start + width + kBarGap + kBarGap;
       }
     }
-    y_ += tick + line_ + (line_ / 4);
+    SelectObject(dc_, normal_font);
+    DeleteObject(count_font);
+    y_ += tick + (row * 2) + (line_ / 4);
   }
 
   // Where a delay falls along the histogram's axis, in pixels from its left edge:

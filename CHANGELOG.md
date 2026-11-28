@@ -2,6 +2,11 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.25
+
+- Status page: the percentile names under the histogram are a size smaller, with
+  each value in ms beneath its name; the first axis label no longer overlaps the next.
+
 ## 0.0.24
 
 - Added: after a restart, playback resumes by itself if the device is still playing
