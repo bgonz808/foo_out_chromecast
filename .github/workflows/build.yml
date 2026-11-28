@@ -1,0 +1,76 @@
+# Builds, analyses, tests and packages the component on every push, and attaches
+# the package to a GitHub release when a version tag (v*) is pushed.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: write  # only used to publish a release for a tag
+    env:
+      # The project requires LLVM 23 or newer; the runner ships an older one.
+      LLVM_VERSION: 23.1.6
+      LLVM_ROOT: C:\llvm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LLVM
+        shell: pwsh
+        run: |
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/LLVM-$env:LLVM_VERSION-win64.exe"
+          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\llvm.exe"
+          Start-Process "$env:RUNNER_TEMP\llvm.exe" -ArgumentList '/S', "/D=$env:LLVM_ROOT" -Wait
+          & "$env:LLVM_ROOT\bin\clang-cl.exe" --version
+
+      - name: Toolchain in use
+        shell: pwsh
+        run: |
+          cmake --version
+          ninja --version
+          & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -all -products * -property installationVersion
+          Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" | Select-Object -ExpandProperty Name
+
+      # Debug build under clang-tidy with warnings as errors, then the unit tests.
+      - name: Static analysis build (x64)
+        run: |
+          cmake --preset x64
+          cmake --build --preset x64-debug
+
+      - name: Unit tests (x64)
+        run: ctest --preset x64-debug --output-on-failure
+
+      # x86, x64 and ARM64EC release builds, tests, and the installable package.
+      - name: Release package
+        run: cmake -P cmake/BuildRelease.cmake
+
+      - name: Digests
+        shell: pwsh
+        run: Get-Content dist\SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foo_out_chromecast
+          path: dist/
+          if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $flags = @('--verify-tag', '--title', $tag, '--notes', "See CHANGELOG.md. Digests are in SHA256SUMS.txt.")
+          if ($tag -match '-') { $flags += '--prerelease' }
+          gh release create $tag (Get-ChildItem dist -File | ForEach-Object FullName) @flags
