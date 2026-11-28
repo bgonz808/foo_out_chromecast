@@ -25,6 +25,7 @@ struct StatusSnapshot {
   std::uint32_t lead_configured_ms = 0;  // the setting
   std::uint32_t lead_ms = 0;             // in use (the adaptive lead may have deepened it)
   std::uint32_t send_interval_ms = 0;
+  bool flac = false;                 // the stream goes out as FLAC, not WAV
   std::uint32_t queued_ms = 0;       // audio waiting in the plugin
   std::uint32_t device_ms = 0;       // audio sent and not yet played, by the device's reported position
   bool delay_observed = false;       // whether the last second measured anything

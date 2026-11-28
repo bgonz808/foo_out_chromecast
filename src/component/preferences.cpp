@@ -345,10 +345,10 @@ void draw(HDC dc, const RECT& client) {
     return;
   }
   canvas.text(std::format("{}: {}", status.device, status.state));
-  canvas.text(
-      std::format("{} Hz, {}-bit    send interval {} ms    foobar2000 buffer {} ms", status.sample_rate,
-                  status.bits_per_sample, status.send_interval_ms, status.buffer_ms),
-      true);
+  canvas.text(std::format("{} Hz, {}-bit, as {}    send interval {} ms    foobar2000 buffer {} ms",
+                          status.sample_rate, status.bits_per_sample, status.flac ? "FLAC" : "WAV",
+                          status.send_interval_ms, status.buffer_ms),
+              true);
   canvas.heading("Buffers");
   canvas.text(status.lead_ms == status.lead_configured_ms
                   ? std::format("Device buffer lead: {} ms", status.lead_ms)

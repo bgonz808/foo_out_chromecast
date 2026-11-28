@@ -174,8 +174,11 @@ std::uint64_t feed_tone(foc::PcmStream& stream, std::uint64_t generated, std::ui
   return generated;
 }
 
+// How the test stream is packaged.
+enum class HeaderForm : std::uint8_t { Plain, Extensible, Flac };
+
 int tone(const foc::CastEndpoint& endpoint, int seconds, bool update_metadata, const foc::PcmFormat& format,
-         bool extensible_header = false) {
+         HeaderForm extensible_header = HeaderForm::Plain) {
   foc::StreamServer server(0);
   if (!server.ok()) {
     std::cout << "error: " << server.error() << '\n';
@@ -186,7 +189,8 @@ int tone(const foc::CastEndpoint& endpoint, int seconds, bool update_metadata, c
       format, foc::PcmStream::Options{.capacity_frames = format.sample_rate,
                                       .lead_frames = std::size_t{format.sample_rate} * kLeadSeconds,
                                       .send_interval = foc::kDefaultSendInterval,
-                                      .extensible_header = extensible_header});
+                                      .extensible_header = extensible_header == HeaderForm::Extensible,
+                                      .flac = extensible_header == HeaderForm::Flac});
   const std::string path = server.publish(stream);
 
   foc::CastSession session(endpoint);
@@ -197,7 +201,7 @@ int tone(const foc::CastEndpoint& endpoint, int seconds, bool update_metadata, c
   request.load_id = 1;
   request.http_port = server.port();
   request.path = path;
-  request.content_type = std::string(foc::PcmStream::content_type());
+  request.content_type = std::string(stream->content_type());
   request.title = update_metadata ? "ONE - before the update" : "cast_probe test tone";
   if (update_metadata) {
     request.artist = "first artist";
@@ -330,7 +334,7 @@ int queue_test(const foc::CastEndpoint& endpoint, int seconds, bool declare_dura
     request.load_id = id;
     request.http_port = server.port();
     request.path = track.path;
-    request.content_type = std::string(foc::PcmStream::content_type());
+    request.content_type = std::string("audio/wav");
     request.title = title;
     request.artist = "queue test";
     request.duration_seconds = declare_duration ? static_cast<double>(seconds) : 0.0;
@@ -442,7 +446,7 @@ int display_test(const foc::CastEndpoint& endpoint, DisplayTest test) {
   test.request.load_id = 1;
   test.request.http_port = server.port();
   test.request.path = server.publish(stream);
-  test.request.content_type = std::string(foc::PcmStream::content_type());
+  test.request.content_type = std::string("audio/wav");
   test.request.image_path = art_path;
 
   foc::CastSession session(endpoint);
@@ -690,6 +694,18 @@ int soak(const foc::CastEndpoint& endpoint, std::span<const std::string_view> ar
   return result;
 }
 
+std::string_view container_name(HeaderForm form) {
+  switch (form) {
+    case HeaderForm::Flac:
+      return "FLAC";
+    case HeaderForm::Extensible:
+      return "WAV, extensible header";
+    case HeaderForm::Plain:
+      break;
+  }
+  return "WAV";
+}
+
 // cast_probe format <host> <port> <bits> [rate]: does the device play this format?
 int format_test(const foc::CastEndpoint& endpoint, std::span<const std::string_view> arguments) {
   constexpr std::uint16_t kDefaultBits = 24;
@@ -704,13 +720,18 @@ int format_test(const foc::CastEndpoint& endpoint, std::span<const std::string_v
                                                      : kDefaultBits};
   std::cout << "format: " << format.sample_rate << " Hz, " << format.bits_per_sample << "-bit" << '\n';
   constexpr std::size_t kHeaderArgument = 5;
-  const bool extensible = arguments.size() > kHeaderArgument && arguments[kHeaderArgument] == "x";
-  std::cout << "header: " << (extensible ? "extensible" : "plain") << '\n';
+  HeaderForm form = HeaderForm::Plain;
+  if (arguments.size() > kHeaderArgument && arguments[kHeaderArgument] == "x") {
+    form = HeaderForm::Extensible;
+  } else if (arguments.size() > kHeaderArgument && arguments[kHeaderArgument] == "f") {
+    form = HeaderForm::Flac;
+  }
+  std::cout << "container: " << container_name(form) << '\n';
   constexpr std::size_t kSecondsArgument = 6;
   const int seconds = arguments.size() > kSecondsArgument
                           ? parse_or(arguments[kSecondsArgument], kDefaultToneSeconds)
                           : kDefaultToneSeconds;
-  return tone(endpoint, seconds, false, format, extensible);
+  return tone(endpoint, seconds, false, format, form);
 }
 
 int usage() {

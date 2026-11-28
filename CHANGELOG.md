@@ -2,6 +2,13 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.29
+
+- Added: "Send FLAC instead of WAV" (off by default). The stream is encoded with
+  the project's own FLAC encoder as it is sent. Lossless; roughly a third fewer
+  bytes on typical music. The status page shows which is in use.
+- cast_probe format: "f" as the header argument sends FLAC.
+
 ## 0.0.28
 
 - Changed defaults, following what proved stable on a device: "Device buffer lead"

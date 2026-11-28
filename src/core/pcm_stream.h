@@ -76,6 +76,7 @@ class PcmStream {
     // sends; it must stay well below the lead.
     std::chrono::milliseconds send_interval = kDefaultSendInterval;
     bool extensible_header = false;
+    bool flac = false;  // send FLAC instead of WAV
   };
 
   enum class ReadStatus : std::uint8_t {
@@ -93,8 +94,12 @@ class PcmStream {
   PcmStream(const PcmFormat& format, const Options& options);
 
   [[nodiscard]] const PcmFormat& format() const noexcept FOC_LIFETIMEBOUND { return format_; }
-  [[nodiscard]] static constexpr std::string_view content_type() noexcept { return "audio/wav"; }
-  [[nodiscard]] std::vector<std::byte> header() const { return make_wav_header(format_, extensible_header_); }
+  // FLAC when the stream was created so, else WAV. The audio is the same either
+  // way; FLAC is encoded as the stream is sent.
+  [[nodiscard]] bool flac() const noexcept { return flac_; }
+  [[nodiscard]] std::string_view content_type() const noexcept { return flac_ ? "audio/flac" : "audio/wav"; }
+  // What goes out before any audio.
+  [[nodiscard]] std::vector<std::byte> header() const;
 
   // ---- producer side (never blocks)
 
@@ -188,6 +193,7 @@ class PcmStream {
   // Frames released per send while pacing; 1 when pacing is off.
   const std::size_t batch_frames_;  // frames per paced send
   const bool extensible_header_;
+  const bool flac_;
   std::atomic<std::uint32_t> max_late_wake_ms_{0};
   std::atomic<std::uint32_t> waits_for_audio_{0};
   static constexpr std::uint32_t kNoDeliverySample = 0xFFFFFFFF;

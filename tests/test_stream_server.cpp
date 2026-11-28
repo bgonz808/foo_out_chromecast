@@ -3,6 +3,8 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -79,6 +81,59 @@ FOC_TEST(stream_server_serves_a_published_stream) {
     FOC_CHECK(body.size() == 244 && body[44] == '\x00' && body[45] == '\x40');  // 0.5 -> 0x4000
   }
   FOC_CHECK(stream->frames_read() == 100);
+}
+
+// A FLAC stream, fetched the way a device would. The audio is a fixed sequence of
+// whole-numbered samples, so an outside check can regenerate it: when
+// FOC_FLAC_DUMP names a file, the fetched stream is written there for the reference
+// decoder (see tools/flac_verify.py and the project notes).
+FOC_TEST(stream_server_serves_flac) {
+  constexpr PcmFormat kStereo{.sample_rate = 44100, .channels = 2, .bits_per_sample = 16};
+  constexpr std::size_t kFrames = 10000;  // two full blocks and a partial one
+  constexpr std::uint32_t kMultiplier = 1103515245;
+  constexpr std::uint32_t kIncrement = 12345;
+  constexpr float kFullScale = 32768.0F;
+  StreamServer server(0);
+  FOC_CHECK(server.ok());
+  const auto stream = std::make_shared<PcmStream>(kStereo, PcmStream::Options{.capacity_frames = kFrames,
+                                                                              .lead_frames = 0,
+                                                                              .send_interval = 50ms,
+                                                                              .extensible_header = false,
+                                                                              .flac = true});
+  std::vector<float> samples;
+  std::uint32_t state = 1;
+  for (std::size_t index = 0; index < kFrames * 2; ++index) {
+    state = (state * kMultiplier) + kIncrement;
+    // A whole number in [-16384, 16383]: exact as a float, exact as a 16-bit sample.
+    samples.push_back(static_cast<float>(static_cast<int>((state >> 16U) & 0x7FFFU) - 16384) / kFullScale);
+  }
+  FOC_CHECK(stream->write(samples) == kFrames);
+  stream->finish();
+
+  const std::string path = server.publish(stream);
+  FOC_CHECK(path.ends_with(".flac"));
+  const std::string response = fetch(server.port(), "GET " + path + " HTTP/1.1\r\nHost: test\r\n\r\n");
+  FOC_CHECK(response.starts_with("HTTP/1.1 200 OK\r\n"));
+  FOC_CHECK(response.find("Content-Type: audio/flac\r\n") != std::string::npos);
+  const std::size_t body_start = response.find("\r\n\r\n");
+  FOC_CHECK(body_start != std::string::npos);
+  if (body_start != std::string::npos) {
+    const std::string_view body = std::string_view(response).substr(body_start + 4);
+    constexpr std::size_t kStreamHeader = 42;  // "fLaC", a block header and the stream description
+    FOC_CHECK(body.starts_with("fLaC"));
+    FOC_CHECK(body.size() > kStreamHeader && body.size() < kFrames * 4);  // smaller than the PCM
+    // The first frame starts right after: the sync code, fixed block size.
+    FOC_CHECK(body.size() > kStreamHeader + 1 && static_cast<unsigned char>(body[kStreamHeader]) == 0xFF &&
+              static_cast<unsigned char>(body[kStreamHeader + 1]) == 0xF8);
+    std::array<char, MAX_PATH> dump{};
+    const DWORD length =
+        GetEnvironmentVariableA("FOC_FLAC_DUMP", dump.data(), static_cast<DWORD>(dump.size()));
+    if (length > 0 && length < dump.size()) {
+      std::ofstream(dump.data(), std::ios::binary)
+          .write(body.data(), static_cast<std::streamsize>(body.size()));
+    }
+  }
+  FOC_CHECK(stream->frames_read() == kFrames);
 }
 
 FOC_TEST(stream_server_rejects_what_it_does_not_serve) {

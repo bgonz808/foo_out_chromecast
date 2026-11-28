@@ -1,5 +1,7 @@
 #include "stream_server.h"
 
+#include "flac/encoder.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -199,7 +201,7 @@ std::string StreamServer::publish(std::shared_ptr<PcmStream> stream) {
   if (!token) {
     return {};
   }
-  std::string path = "/stream/" + *token + ".wav";
+  std::string path = "/stream/" + *token + (stream->flac() ? ".flac" : ".wav");
   const MutexLock lock(mutex_);
   streams_.insert_or_assign(path, std::move(stream));
   return path;
@@ -464,8 +466,7 @@ void StreamServer::serve(Socket client) {
     (void)send_text(client.get(), response_head("404 Not Found", {}), stop_requested_);
     return;
   }
-  if (!send_text(client.get(), response_head("200 OK", PcmStream::content_type()), stop_requested_) ||
-      is_head) {
+  if (!send_text(client.get(), response_head("200 OK", stream->content_type()), stop_requested_) || is_head) {
     return;
   }
   serve_stream(client.get(), *stream);
@@ -559,6 +560,64 @@ class StreamTraceStats {
 
 }  // namespace
 
+namespace {
+
+// Turns the PCM taken from a stream into FLAC on its way to the device. A block is
+// 4096 frames (93 ms of CD audio); what does not yet fill one waits for the next
+// call, so up to that much lags behind - nothing next to the seconds the device
+// holds.
+class FlacOutput {
+ public:
+  explicit FlacOutput(const PcmFormat& format)
+      : bytes_per_sample_(format.bits_per_sample / kBitsInByte),
+        encoder_(FlacEncoder::Format{.sample_rate = format.sample_rate,
+                                     .channels = format.channels,
+                                     .bits_per_sample = format.bits_per_sample}) {}
+
+  // Little-endian PCM in, whole encoded frames out (possibly none).
+  [[nodiscard]] std::span<const std::byte> encode(std::span<const std::byte> pcm) FOC_LIFETIMEBOUND {
+    samples_.clear();
+    encoded_.clear();
+    const std::uint32_t sign_bit = std::uint32_t{1} << ((bytes_per_sample_ * kBitsInByte) - 1);
+    for (std::size_t position = 0; position + bytes_per_sample_ <= pcm.size();
+         position += bytes_per_sample_) {
+      std::uint32_t raw = 0;
+      for (std::size_t byte = bytes_per_sample_; byte-- > 0;) {
+        raw = (raw << kBitsInByte) | std::to_integer<std::uint32_t>(pcm[position + byte]);
+      }
+      // Two's complement of that width: the upper half of the range is negative.
+      samples_.push_back(static_cast<std::int32_t>(
+          raw >= sign_bit ? std::int64_t{raw} - (std::int64_t{sign_bit} * 2) : std::int64_t{raw}));
+    }
+    encoder_.write(samples_, encoded_);
+    return encoded_;
+  }
+
+  // The final, shorter block.
+  [[nodiscard]] std::span<const std::byte> finish() FOC_LIFETIMEBOUND {
+    encoded_.clear();
+    encoder_.finish(encoded_);
+    return encoded_;
+  }
+
+ private:
+  static constexpr unsigned kBitsInByte = 8;
+  std::size_t bytes_per_sample_;
+  FlacEncoder encoder_;
+  std::vector<std::int32_t> samples_;
+  std::vector<std::byte> encoded_;
+};
+
+// The encoder's last, partial block, if the stream is FLAC.
+template <typename KeepGoing>
+void send_flac_tail(SOCKET client, std::optional<FlacOutput>& flac, const KeepGoing& keep_going) {
+  if (flac) {
+    (void)send_all(client, flac->finish(), keep_going);
+  }
+}
+
+}  // namespace
+
 // Pumps a live stream into the connection until it ends or either side gives up.
 void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
   const std::uint64_t token = stream.attach_reader();
@@ -573,6 +632,10 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
   log(LogLevel::Debug, "stream server: audio marked as media traffic: {}",
       mark_as_media_traffic(client) ? "yes" : "no");
   StreamTraceStats stats(client, stream);
+  std::optional<FlacOutput> flac;
+  if (stream.flac()) {
+    flac.emplace(format);
+  }
   // Room for one whole paced batch, so the send interval - not this buffer - decides
   // how often the thread wakes (16 KB is only 93 ms of CD audio, 14 ms of 24/192).
   std::vector<std::byte> buffer(std::max(kSendChunkBytes, stream.batch_bytes()));
@@ -602,7 +665,9 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
       case PcmStream::ReadStatus::Data: {
         const std::optional<TcpSendInfo> before = query_tcp_send_info(client);
         const auto send_started = std::chrono::steady_clock::now();
-        if (!send_all(client, std::span<const std::byte>(buffer).first(result.count), keep_going)) {
+        const std::span<const std::byte> pcm = std::span<const std::byte>(buffer).first(result.count);
+        const std::span<const std::byte> outgoing = flac ? flac->encode(pcm) : pcm;
+        if (!send_all(client, outgoing, keep_going)) {
           log(LogLevel::Debug, "stream server: device closed the stream connection");
           return;
         }
@@ -618,7 +683,7 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
         const auto network_ms = static_cast<std::uint32_t>(
             static_cast<std::uint64_t>(send_time.count()) -
             std::min<std::uint64_t>(static_cast<std::uint64_t>(send_time.count()), device_full_ms));
-        stats.add(result.count);
+        stats.add(outgoing.size());
         stream.note_delivery_delay(network_ms);
         stats.observe();
         // A send that the network held up this long is the usual start of an audible
@@ -643,6 +708,7 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
         break;
       case PcmStream::ReadStatus::End:
         // Orderly end of stream: the device plays out what it has buffered.
+        send_flac_tail(client, flac, keep_going);
         shutdown(client, SD_SEND);
         return;
       case PcmStream::ReadStatus::Aborted:

@@ -539,6 +539,7 @@ class OutputChromecast : public output_impl {
     report.lead_configured_ms = settings::lead_ms();
     report.lead_ms = lead_ms_;
     report.send_interval_ms = in_use_.send_interval_ms;
+    report.flac = flac_in_use_;
     report.queued_ms = queued_ms;
     report.device_ms = device_ms;
     report.delay_observed = delay_ms.has_value();
@@ -648,11 +649,14 @@ class OutputChromecast : public output_impl {
         .attenuation_db = settings::stream_attenuation_db(),
         .device_volume = device_volume_,
         .per_track = per_track_};
+    flac_in_use_ = settings::stream_flac();
     Segment segment;
     segment.stream = std::make_shared<PcmStream>(
         format_, PcmStream::Options{.capacity_frames = capacity_frames(),
                                     .lead_frames = static_cast<std::size_t>(lead_frames),
-                                    .send_interval = std::chrono::milliseconds(send_interval_ms())});
+                                    .send_interval = std::chrono::milliseconds(send_interval_ms()),
+                                    .extensible_header = false,
+                                    .flac = settings::stream_flac()});
     segment.stream->set_paused(paused_);
     segment.path = server_->publish(segment.stream);
     if (segment.path.empty()) {
@@ -667,7 +671,7 @@ class OutputChromecast : public output_impl {
     request.load_id = segment.load_id;
     request.http_port = server_->port();
     request.path = segment.path;
-    request.content_type = std::string(PcmStream::content_type());
+    request.content_type = std::string(segment.stream->content_type());
     request.title = title_.empty() ? std::string("foobar2000") : title_;
     request.artist = artist_;
     request.album = album_;
@@ -762,6 +766,7 @@ class OutputChromecast : public output_impl {
   std::shared_ptr<DeviceVolume> volume_;
   std::shared_ptr<LinkProfile> link_;
   std::uint32_t lead_ms_ = 0;  // the lead the current stream runs with
+  bool flac_in_use_ = false;
 
   PcmFormat format_;
   // Oldest first; the last one is the stream being written.

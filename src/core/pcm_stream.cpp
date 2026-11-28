@@ -1,5 +1,7 @@
 #include "pcm_stream.h"
 
+#include "flac/encoder.h"
+
 #include <algorithm>
 #include <array>
 #include <cfloat>
@@ -150,7 +152,18 @@ PcmStream::PcmStream(const PcmFormat& format, const Options& options)
                                               options.send_interval.count(), 1))) /
                                              static_cast<std::size_t>(kOneSecond.count()))),
       extensible_header_(options.extensible_header),
+      flac_(options.flac),
       ring_(capacity_bytes_) {}
+
+std::vector<std::byte> PcmStream::header() const {
+  if (flac_) {
+    return FlacEncoder(FlacEncoder::Format{.sample_rate = format_.sample_rate,
+                                           .channels = format_.channels,
+                                           .bits_per_sample = format_.bits_per_sample})
+        .stream_header();
+  }
+  return make_wav_header(format_, extensible_header_);
+}
 
 std::size_t PcmStream::writable_frames() const {
   const MutexLock lock(mutex_);
