@@ -384,6 +384,19 @@ int run(int argc, char** argv) {
   };
   if (software) {
     while (std::fread(frame.data(), 1, frame_bytes, in) == frame_bytes) {
+        if (has("cut") && fed >= number("cut", 0)) {
+          for (size_t index = 0; index < static_cast<size_t>(width) * height; ++index) {
+            frame[index] = static_cast<unsigned char>(255 - frame[index]);  // a hard cut: the picture inverted
+          }
+        }
+        if (has("force") && fed == number("force", 0)) {
+          VARIANT now;
+          VariantInit(&now);
+          now.vt = VT_UI4;
+          now.ulVal = 1;
+          std::printf("  frame %u: keyframe requested -> 0x%08lX\n", fed,
+                      static_cast<unsigned long>(api->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &now)));
+        }
       IMFMediaBuffer* buffer = nullptr;
       MFCreateMemoryBuffer(static_cast<DWORD>(frame_bytes), &buffer);
       BYTE* bytes = nullptr;
@@ -428,6 +441,19 @@ int run(int argc, char** argv) {
         continue;
       }
       if (std::fread(frame.data(), 1, frame_bytes, in) == frame_bytes) {
+        if (has("cut") && fed >= number("cut", 0)) {
+          for (size_t index = 0; index < static_cast<size_t>(width) * height; ++index) {
+            frame[index] = static_cast<unsigned char>(255 - frame[index]);  // a hard cut: the picture inverted
+          }
+        }
+        if (has("force") && fed == number("force", 0)) {
+          VARIANT now;
+          VariantInit(&now);
+          now.vt = VT_UI4;
+          now.ulVal = 1;
+          std::printf("  frame %u: keyframe requested -> 0x%08lX\n", fed,
+                      static_cast<unsigned long>(api->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &now)));
+        }
         IMFMediaBuffer* buffer = nullptr;
         MFCreateMemoryBuffer(static_cast<DWORD>(frame_bytes), &buffer);
         BYTE* bytes = nullptr;
