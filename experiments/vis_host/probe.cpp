@@ -2171,6 +2171,21 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
 class Probe : public initquit {
  public:
   void on_init() override {
+    // FOC_VIS_LIST=<file>: write every UI element's identifier and name there, and nothing else.
+    if (const char* list = std::getenv("FOC_VIS_LIST"); list != nullptr) {
+      if (FILE* out = std::fopen(list, "w"); out != nullptr) {
+        service_enum_t<ui_element> all;
+        service_ptr_t<ui_element> element;
+        while (all.next(element)) {
+          pfc::string8 name;
+          element->get_name(name);
+          std::fprintf(out, "%s %s %s\n", pfc::print_guid(element->get_guid()).get_ptr(),
+                       element->get_subclass() == ui_element_subclass_playback_visualisation ? "vis" : "-", name.c_str());
+        }
+        std::fclose(out);
+      }
+      return;
+    }
     const char* dll = std::getenv("FOC_VIS_DLL");
     const char* log = std::getenv("FOC_VIS_LOG");
     if (dll == nullptr || log == nullptr) {

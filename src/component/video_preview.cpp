@@ -18,7 +18,16 @@
 //  - The cover is read, decoded and scaled down on a background thread; only the
 //    small result is kept, on the graphics card.
 //  - The text is laid out once per change, not once per picture.
+//
+// Other components' elements can stand in the picture, as child windows: the
+// visualiser chosen from the right-click menu, and the waveform minibar as the
+// progress bar when it is installed. Each is an ordinary second instance of the
+// element, as if it had been added to a layout; its own right-click menu sets it up,
+// and those settings are kept for the cast to use. Without them (or if one fails to
+// start) the built-in spectrum and a plain bar are drawn.
 #include <SDK/foobar2000.h>
+
+#include <SDK/configStore.h>
 
 #include <d2d1.h>
 #include <d2d1helper.h>
@@ -82,7 +91,8 @@ constexpr std::size_t kFormatLine = 5;
 constexpr std::size_t kNothingPlace = 6;
 constexpr std::size_t kElapsedPlace = 7;
 constexpr std::size_t kTotalPlace = 8;
-constexpr std::size_t kPlaces = 9;
+constexpr std::size_t kProblemPlace = 9;
+constexpr std::size_t kPlaces = 10;
 
 std::wstring wide(std::string_view text) {
   if (text.empty()) {
@@ -187,6 +197,174 @@ void decode_cover(const album_art_data_ptr& file, CoverPixels& out) {
   }
 }
 
+// Where the layout leaves room for other components' elements, on the canvas.
+constexpr D2D1_RECT_F kVisualiserArea{.left = 60.0F, .top = 60.0F, .right = 1860.0F, .bottom = 700.0F};
+constexpr D2D1_RECT_F kBarArea{.left = 340.0F, .top = 1026.0F, .right = 1860.0F, .bottom = 1068.0F};
+
+// Settings: the visualiser chosen (none: the built-in spectrum), and each hosted
+// element's own settings under its identifier.
+constexpr const char* kVisualiserKey = "foo_out_chromecast.video.visualiser";
+constexpr const char* kElementSettingsPrefix = "foo_out_chromecast.video.element.";
+
+std::string settings_key(const GUID& element) {
+  return std::string(kElementSettingsPrefix) + pfc::print_guid(element).c_str();
+}
+
+struct ElementChoice {
+  GUID id{};
+  std::wstring name;
+};
+
+// Every visualisation element installed, except this one: the preview of the cast is
+// not something to cast.
+std::vector<ElementChoice> list_visualisers() {
+  std::vector<ElementChoice> found;
+  service_enum_t<ui_element> all;
+  service_ptr_t<ui_element> element;
+  while (all.next(element)) {
+    if (element->get_subclass() != ui_element_subclass_playback_visualisation ||
+        element->get_guid() == kPreviewGuid) {
+      continue;
+    }
+    pfc::string8 name;
+    element->get_name(name);
+    found.push_back(ElementChoice{.id = element->get_guid(),
+                                  .name = wide(std::string_view(name.c_str(), name.length()))});
+  }
+  std::ranges::sort(found, {}, &ElementChoice::name);
+  return found;
+}
+
+// The element whose name contains `part` (lower case), whatever its kind. Null if none.
+GUID find_element_named(std::string_view part) {
+  service_enum_t<ui_element> all;
+  service_ptr_t<ui_element> element;
+  while (all.next(element)) {
+    pfc::string8 name;
+    element->get_name(name);
+    std::string lower(name.c_str(), name.length());
+    std::ranges::transform(lower, lower.begin(), [](char character) {
+      return (character >= 'A' && character <= 'Z') ? static_cast<char>(character - 'A' + 'a') : character;
+    });
+    if (lower.find(part) != std::string::npos) {
+      return element->get_guid();
+    }
+  }
+  return pfc::guid_null;
+}
+
+// Another component's element shown inside ours, as a child window.
+class Hosted {
+ public:
+  Hosted() = default;
+  ~Hosted() {
+    close();
+    if (callback_.is_valid()) {
+      callback_->orphan();  // an element still holding it now talks to nobody
+    }
+  }
+  Hosted(const Hosted&) = delete;
+  Hosted& operator=(const Hosted&) = delete;
+  Hosted(Hosted&&) = delete;
+  Hosted& operator=(Hosted&&) = delete;
+
+  [[nodiscard]] bool open() const noexcept { return instance_.is_valid(); }
+
+  // Makes an instance of the element as a child of `parent`, with the settings it
+  // was last left with. False if it cannot be made.
+  bool start(HWND parent, const GUID& which) {
+    close();
+    try {
+      service_ptr_t<ui_element> element;
+      if (!ui_element::g_find(element, which)) {
+        return false;
+      }
+      ui_element_config::ptr settings = element->get_default_configuration();
+      const fb2k::memBlockRef stored = fb2k::configStore::get()->getConfigBlob(settings_key(which).c_str());
+      if (stored.is_valid() && stored->size() > 0) {
+        settings = ui_element_config::g_create(which, stored->data(), stored->size());
+      }
+      instance_ = element->instantiate(parent, settings, callback());
+      id_ = which;
+    } catch (const std::exception&) {
+      instance_.release();
+    }
+    return instance_.is_valid();
+  }
+
+  // Remembers the element's settings and takes it down.
+  void close() {
+    if (instance_.is_empty()) {
+      return;
+    }
+    try {
+      const ui_element_config::ptr settings = instance_->get_configuration();
+      if (settings.is_valid()) {
+        fb2k::configStore::get()->setConfigBlob(settings_key(id_).c_str(), settings->get_data(),
+                                                settings->get_data_size());
+      }
+    } catch (const std::exception&) {
+      id_ = pfc::guid_null;  // its settings could not be read: the earlier ones stay
+    }
+    HWND window = instance_->get_wnd();
+    if (window != nullptr && IsWindow(window) != 0) {
+      DestroyWindow(window);
+    }
+    instance_.release();
+    placed_ = RECT{};
+  }
+
+  // Moves it to `area` of the parent window, if it is not there already.
+  void place(const RECT& area) {
+    if (instance_.is_empty() || EqualRect(&area, &placed_) != 0) {
+      return;
+    }
+    placed_ = area;
+    SetWindowPos(instance_->get_wnd(), nullptr, area.left, area.top, area.right - area.left,
+                 area.bottom - area.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  }
+
+ private:
+  // What the element may ask of its host. It is given the picture's own colours, so
+  // that it sits in the layout instead of standing out in the system's.
+  class Receiver : public ui_element_instance_callback_receiver {
+   public:
+    bool query_color(const GUID& what, t_ui_color& out) override {
+      constexpr t_ui_color kPanel = RGB(0x16, 0x18, 0x1F);
+      constexpr t_ui_color kText = RGB(0xC9, 0xCE, 0xD8);
+      constexpr t_ui_color kAccent = RGB(0x4C, 0x8D, 0xF6);
+      constexpr t_ui_color kTrack = RGB(0x2A, 0x2E, 0x39);
+      if (what == ui_color_background) {
+        out = kPanel;
+      } else if (what == ui_color_text) {
+        out = kText;
+      } else if (what == ui_color_highlight) {
+        out = kAccent;
+      } else if (what == ui_color_selection) {
+        out = kTrack;
+      } else {
+        return false;
+      }
+      return true;
+    }
+  };
+
+  using Callback = ui_element_instance_callback_impl<ui_element_instance_callback_receiver>;
+  // The object the element holds on to; it passes questions on to `receiver_`.
+  ui_element_instance_callback_ptr callback() {
+    if (callback_.is_empty()) {
+      callback_ = fb2k::service_new<Callback>(&receiver_);
+    }
+    return callback_;
+  }
+
+  Receiver receiver_;
+  service_ptr_t<Callback> callback_;
+  ui_element_instance_ptr instance_;
+  GUID id_{};
+  RECT placed_{};
+};
+
 class Preview {
  public:
   explicit Preview(HWND window) : shared_(std::make_shared<Shared>()) {
@@ -194,6 +372,7 @@ class Preview {
     for (std::size_t index = 0; index < kScripts.size(); ++index) {
       titleformat_compiler::get()->compile_safe(scripts_.at(index), kScripts.at(index));
     }
+    chosen_ = fb2k::configStore::get()->getConfigGUID(kVisualiserKey);
     try {
       visualisation_manager::get()->create_stream(spectrum_, visualisation_manager::KStreamFlagNewFFT);
     } catch (const std::exception&) {
@@ -213,6 +392,17 @@ class Preview {
     frame_.Reset();  // drawn at another size from now on
   }
 
+  [[nodiscard]] GUID chosen() const noexcept { return chosen_; }
+  // Chooses the visualiser shown; null is the built-in spectrum.
+  void choose(const GUID& visualiser) {
+    chosen_ = visualiser;
+    fb2k::configStore::get()->setConfigGUID(kVisualiserKey, visualiser);
+    visualiser_.close();
+    bar_.close();
+    hosted_tried_ = false;
+    problem_.clear();
+  }
+
   // One tick of the timer: re-read what is playing; ask for a picture if one is due.
   void tick(HWND window) {
     if (IsWindowVisible(window) == 0 || IsIconic(GetAncestor(window, GA_ROOT)) != 0) {
@@ -220,11 +410,16 @@ class Preview {
       if (target_ != nullptr) {
         discard_graphics();
         factory_.Reset();
+        visualiser_.close();
+        bar_.close();
+        hosted_tried_ = false;
       }
       return;
     }
+    host_elements(window);
     const bool changed = refresh();
-    const bool moving = now_.playing && !now_.paused;  // the spectrum moves
+    // Our own spectrum and bar move with the music; hosted elements draw themselves.
+    const bool moving = now_.playing && !now_.paused && !(visualiser_.open() && bar_.open());
     if (moving || changed || shared_->cover_changed || target_ == nullptr) {
       InvalidateRect(window, nullptr, FALSE);
     }
@@ -242,6 +437,14 @@ class Preview {
       const float scale = std::min(width / kCanvasWidth, height / kCanvasHeight);
       const float left = (width - (kCanvasWidth * scale)) / 2;
       const float top = (height - (kCanvasHeight * scale)) / 2;
+      const auto in_window = [scale, left, top](const D2D1_RECT_F& area) {
+        return RECT{.left = std::lround(left + (area.left * scale)),
+                    .top = std::lround(top + (area.top * scale)),
+                    .right = std::lround(left + (area.right * scale)),
+                    .bottom = std::lround(top + (area.bottom * scale))};
+      };
+      visualiser_.place(in_window(kVisualiserArea));
+      bar_.place(in_window(kBarArea));
       if (frame_ != nullptr) {
         // A simulated resolution: the picture is drawn at that size first.
         frame_->BeginDraw();
@@ -279,6 +482,23 @@ class Preview {
   }
 
  private:
+  // Starts the elements that stand in the picture: once each time the window comes
+  // into view. One that cannot be started leaves its place to our own drawing.
+  void host_elements(HWND window) {
+    if (hosted_tried_) {
+      return;
+    }
+    hosted_tried_ = true;
+    if (chosen_ != pfc::guid_null && !visualiser_.start(window, chosen_)) {
+      problem_ = L"The chosen visualiser could not be started: showing the built-in spectrum.";
+    }
+    const GUID minibar = find_element_named("minibar");
+    if (minibar != pfc::guid_null) {
+      (void)bar_.start(window, minibar);
+    }
+    InvalidateRect(window, nullptr, FALSE);
+  }
+
   // ---- what is playing
 
   // Re-reads what is playing. True if anything the picture shows has changed.
@@ -584,7 +804,6 @@ class Preview {
     constexpr float kCoverSize = 240.0F;
     constexpr float kTextLeft = kMargin + kCoverSize + 40.0F;
     constexpr float kTextRight = kCanvasWidth - kMargin;
-    constexpr float kGapAboveBand = 40.0F;
     constexpr float kCoverTop = kBandTop + 30.0F;
     constexpr float kFirstLineDown = 22.0F;
     // Line heights: title, artist, album, the small lines.
@@ -594,8 +813,11 @@ class Preview {
     }
     fill(D2D1::RectF(0, 0, kCanvasWidth, kBandTop), kBackground);
 
-    // Where the visualiser goes.
-    draw_spectrum(D2D1::RectF(kMargin, kMargin, kCanvasWidth - kMargin, kBandTop - kGapAboveBand));
+    // Where the visualiser goes: a hosted one covers this; otherwise the spectrum.
+    if (!visualiser_.open()) {
+      draw_spectrum(kVisualiserArea);
+      label(kProblemPlace, 3, problem_, kVisualiserArea, kDim);
+    }
 
     // The band along the bottom: cover, text, progress.
     fill(D2D1::RectF(0, kBandTop, kCanvasWidth, kCanvasHeight), kPanel);
@@ -621,17 +843,21 @@ class Preview {
             D2D1::RectF(kTextLeft, kCoverTop, kTextRight, kCoverTop + kRowHeights[0]), kDim);
     }
 
-    // Progress: the bar (the waveform bar's place, later), the times, the format.
-    constexpr float kBarTop = 1034.0F;
-    constexpr float kBarHeight = 10.0F;
-    constexpr float kTimesTop = 992.0F;
-    const D2D1_RECT_F bar = D2D1::RectF(kTextLeft, kBarTop, kTextRight, kBarTop + kBarHeight);
-    fill(bar, kTrack);
-    if (now_.length > 0.0) {
-      const auto share = static_cast<float>(std::clamp(now_.position / now_.length, 0.0, 1.0));
-      fill(D2D1::RectF(bar.left, bar.top, bar.left + ((bar.right - bar.left) * share), bar.bottom), kAccent);
+    // Progress: the times and the format, then the bar (the waveform minibar when hosted).
+    constexpr float kPlainBarHeight = 10.0F;
+    constexpr float kTimesTop = 986.0F;
+    if (!bar_.open()) {
+      const float middle = (kBarArea.top + kBarArea.bottom) / 2;
+      const D2D1_RECT_F bar = D2D1::RectF(kBarArea.left, middle - (kPlainBarHeight / 2), kBarArea.right,
+                                          middle + (kPlainBarHeight / 2));
+      fill(bar, kTrack);
+      if (now_.length > 0.0) {
+        const auto share = static_cast<float>(std::clamp(now_.position / now_.length, 0.0, 1.0));
+        fill(D2D1::RectF(bar.left, bar.top, bar.left + ((bar.right - bar.left) * share), bar.bottom),
+             kAccent);
+      }
     }
-    const D2D1_RECT_F times = D2D1::RectF(kTextLeft, kTimesTop, kTextRight, kBarTop - 4.0F);
+    const D2D1_RECT_F times = D2D1::RectF(kTextLeft, kTimesTop, kTextRight, kBarArea.top - 2.0F);
     label(kElapsedPlace, 3, now_.elapsed, times, kText);
     label(kTotalPlace, 3, now_.total, times, kText, DWRITE_TEXT_ALIGNMENT_TRAILING);
     label(kFormatLine, 3, now_.lines.at(kFormatLine), times, kDim, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -651,7 +877,12 @@ class Preview {
   NowPlaying now_;
   int ticks_since_text_ = 0;
   int height_ = kFitWindow;
-  bool cover_lost_ = false;  // the cover went with the graphics objects and must be fetched again
+  GUID chosen_{};  // the visualiser to host; null for the built-in spectrum
+  Hosted visualiser_;
+  Hosted bar_;                 // the waveform minibar, when installed
+  bool hosted_tried_ = false;  // whether they have been started since the window came into view
+  std::wstring problem_;       // shown in the visualiser's place if it could not be started
+  bool cover_lost_ = false;    // the cover went with the graphics objects and must be fetched again
 
   ComPtr<ID2D1Factory> factory_;
   ComPtr<ID2D1HwndRenderTarget> target_;
@@ -685,7 +916,8 @@ Preview* preview_of(HWND window) {
   return reinterpret_cast<Preview*>(GetWindowLongPtrW(window, GWLP_USERDATA));
 }
 
-void choose_size(HWND window, Preview& preview, POINT at) {
+void show_menu(HWND window, Preview& preview, POINT at) {
+  constexpr std::size_t kFirstVisualiser = 100;  // menu numbers from here choose a visualiser
   HMENU menu = CreatePopupMenu();
   if (menu == nullptr) {
     return;
@@ -701,12 +933,25 @@ void choose_size(HWND window, Preview& preview, POINT at) {
     }
     AppendMenuW(menu, flags, index + 1, choice.label);
   }
-  const int chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, window, nullptr);
-  DestroyMenu(menu);
-  if (chosen > 0) {
-    preview.set_height(kSizes.at(static_cast<std::size_t>(chosen) - 1).height);
-    InvalidateRect(window, nullptr, FALSE);
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  const std::vector<ElementChoice> visualisers = list_visualisers();
+  AppendMenuW(menu, MF_STRING | (preview.chosen() == pfc::guid_null ? MF_CHECKED : MF_UNCHECKED),
+              kFirstVisualiser, L"Built-in spectrum");
+  for (std::size_t index = 0; index < visualisers.size(); ++index) {
+    AppendMenuW(menu, MF_STRING | (preview.chosen() == visualisers.at(index).id ? MF_CHECKED : MF_UNCHECKED),
+                kFirstVisualiser + 1 + index, visualisers.at(index).name.c_str());
   }
+  const auto chosen = static_cast<std::size_t>(
+      TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, window, nullptr));
+  DestroyMenu(menu);
+  if (chosen > kFirstVisualiser && chosen - kFirstVisualiser - 1 < visualisers.size()) {
+    preview.choose(visualisers.at(chosen - kFirstVisualiser - 1).id);
+  } else if (chosen == kFirstVisualiser) {
+    preview.choose(pfc::guid_null);
+  } else if (chosen > 0 && chosen <= kSizes.size()) {
+    preview.set_height(kSizes.at(chosen - 1).height);
+  }
+  InvalidateRect(window, nullptr, FALSE);
 }
 
 LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -744,7 +989,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
           at = POINT{.x = 0, .y = 0};
           ClientToScreen(window, &at);
         }
-        choose_size(window, *preview, at);
+        show_menu(window, *preview, at);
         return 0;
       }
       break;
