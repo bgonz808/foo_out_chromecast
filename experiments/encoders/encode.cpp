@@ -19,9 +19,12 @@
 #include <mftransform.h>
 #include <strmif.h>
 
+#include <psapi.h>
+
 #include "core/video/frame_kind.h"
 
 #include <array>
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -198,7 +201,18 @@ IMFMediaType* video_type(const GUID& subtype, UINT32 width, UINT32 height, UINT3
   return type;
 }
 
+// This process's private memory right now, in MB.
+double private_megabytes() {
+  PROCESS_MEMORY_COUNTERS_EX counters = {};
+  counters.cb = sizeof(counters);
+  K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
+  return static_cast<double>(counters.PrivateUsage) / 1048576.0;
+}
+double g_memory_before = 0;
+double g_memory_peak = 0;
+
 int run(int argc, char** argv) {
+  g_memory_before = private_megabytes();
   if (argc < 6) {
     std::printf("usage: foc_encode <frames.nv12> <width> <height> <fps> <out> [key=value ...]\n");
     return 2;
@@ -503,6 +517,9 @@ int run(int argc, char** argv) {
         sample->Release();
         buffer->Release();
         ++fed;
+        if (fed % 30 == 0) {
+          g_memory_peak = (std::max)(g_memory_peak, private_megabytes());
+        }
       } else {
         draining = true;
         encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
@@ -569,6 +586,9 @@ int run(int argc, char** argv) {
   }
   std::printf("AUDIT bitrate: largest frame %zu bytes; per-second %.2f to %.2f Mbit/s\n", g_audit.largest,
               g_audit.second_low, g_audit.second_high);
+  g_memory_peak = (std::max)(g_memory_peak, private_megabytes());
+  std::printf("MEMORY before the encoder %.0f MB, peak while encoding %.0f MB, so the encoder and its frames took %.0f MB\n",
+              g_memory_before, g_memory_peak, g_memory_peak - g_memory_before);
   std::printf("RESULT frames_in=%u frames_out=%u bytes=%zu kbps=%.0f encode_fps=%.0f\n", fed, produced, written,
               fed > 0 ? static_cast<double>(written) * 8.0 / (static_cast<double>(fed) / fps) / 1000.0 : 0.0,
               seconds > 0 ? fed / seconds : 0.0);
