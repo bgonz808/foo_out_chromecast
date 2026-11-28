@@ -31,6 +31,23 @@ namespace {
 
 std::map<std::string, std::string> g_options;
 
+bool has(const char* key);
+unsigned number(const char* key, unsigned fallback);
+
+// The next frame; at the end of the file, starts over while loops remain.
+bool read_frame(FILE* in, std::vector<unsigned char>& frame, size_t bytes) {
+  static unsigned remaining = number("loops", 1);
+  if (std::fread(frame.data(), 1, bytes, in) == bytes) {
+    return true;
+  }
+  if (remaining > 1) {
+    --remaining;
+    std::fseek(in, 0, SEEK_SET);
+    return std::fread(frame.data(), 1, bytes, in) == bytes;
+  }
+  return false;
+}
+
 // What the encoder itself reports on each output frame: picture type, quantiser,
 // keyframe flag. Reading these costs nothing and needs no parser.
 struct Audit {
@@ -383,7 +400,7 @@ int run(int argc, char** argv) {
     return got;
   };
   if (software) {
-    while (std::fread(frame.data(), 1, frame_bytes, in) == frame_bytes) {
+    while (read_frame(in, frame, frame_bytes)) {
         if (has("cut") && fed >= number("cut", 0)) {
           for (size_t index = 0; index < static_cast<size_t>(width) * height; ++index) {
             frame[index] = static_cast<unsigned char>(255 - frame[index]);  // a hard cut: the picture inverted
@@ -440,7 +457,7 @@ int run(int argc, char** argv) {
       if (draining) {
         continue;
       }
-      if (std::fread(frame.data(), 1, frame_bytes, in) == frame_bytes) {
+      if (read_frame(in, frame, frame_bytes)) {
         if (has("cut") && fed >= number("cut", 0)) {
           for (size_t index = 0; index < static_cast<size_t>(width) * height; ++index) {
             frame[index] = static_cast<unsigned char>(255 - frame[index]);  // a hard cut: the picture inverted
