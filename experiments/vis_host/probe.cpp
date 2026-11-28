@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <complex>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +33,9 @@
 #include <wingdi.h>
 
 #include <psapi.h>
+
+#include <d3d11.h>
+#include <dxgi1_3.h>
 
 namespace {
 
@@ -276,6 +280,175 @@ ATOM WINAPI hooked_register_class_old(const WNDCLASSW* description) {
   return atom;
 }
 
+// ---- the copy's own graphics, watched ------------------------------------------------
+// A visualiser that draws with Direct3D finishes each frame by calling Present on
+// its swap chain. That is the exact moment its picture is complete, and the picture
+// is right there, on the graphics card. To see that call, the swap chain object the
+// copy is given gets a private table of functions (a copy of the real one with two
+// entries replaced). Only that one object is changed; nothing in Windows' own code
+// or tables is.
+void save_picture(const std::string& file, int width, int height, const std::vector<unsigned>& pixels);
+void** g_factory_table = nullptr;
+void** g_chain_table = nullptr;
+std::atomic<unsigned> g_presents{0};
+std::atomic<unsigned> g_present_distinct{0};
+std::atomic<long long> g_present_read_microseconds{0};
+unsigned g_present_previous = 0;
+std::string g_present_save;
+
+void** private_table(void* object, void**& original) {
+  constexpr size_t kEntries = 64;
+  auto** slot = static_cast<void***>(object);
+  original = *slot;
+  auto** table = new void*[kEntries];
+  std::memcpy(table, original, kEntries * sizeof(void*));
+  *slot = table;
+  return table;
+}
+
+void read_back_buffer(IDXGISwapChain* chain) {
+  const auto started = std::chrono::steady_clock::now();
+  ID3D11Texture2D* buffer = nullptr;
+  if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&buffer))) || buffer == nullptr) {
+    return;
+  }
+  ID3D11Device* device = nullptr;
+  buffer->GetDevice(&device);
+  ID3D11DeviceContext* context = nullptr;
+  device->GetImmediateContext(&context);
+  D3D11_TEXTURE2D_DESC description = {};
+  buffer->GetDesc(&description);
+  static ID3D11Texture2D* staging = nullptr;
+  static UINT staging_width = 0;
+  static UINT staging_height = 0;
+  if (staging == nullptr || staging_width != description.Width || staging_height != description.Height) {
+    if (staging != nullptr) {
+      staging->Release();
+      staging = nullptr;
+    }
+    D3D11_TEXTURE2D_DESC wanted = description;
+    wanted.Usage = D3D11_USAGE_STAGING;
+    wanted.BindFlags = 0;
+    wanted.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    wanted.MiscFlags = 0;
+    wanted.SampleDesc.Count = 1;
+    device->CreateTexture2D(&wanted, nullptr, &staging);
+    staging_width = description.Width;
+    staging_height = description.Height;
+    note("the copy's swap chain: %ux%u, format %u, %u samples", description.Width, description.Height,
+         static_cast<unsigned>(description.Format), description.SampleDesc.Count);
+  }
+  if (staging != nullptr && description.SampleDesc.Count == 1) {
+    context->CopyResource(staging, buffer);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (SUCCEEDED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
+      unsigned sum = 0;
+      std::vector<unsigned> pixels;
+      const bool save = !g_present_save.empty() && g_presents.load() == 91;
+      for (UINT row = 0; row < description.Height; ++row) {
+        const auto* line = reinterpret_cast<const unsigned*>(static_cast<const unsigned char*>(mapped.pData) +
+                                                             static_cast<size_t>(row) * mapped.RowPitch);
+        for (UINT column = row % 7; column < description.Width; column += 7) {
+          sum = sum * 31 + line[column];
+        }
+        if (save) {
+          pixels.insert(pixels.end(), line, line + description.Width);
+        }
+      }
+      context->Unmap(staging, 0);
+      if (sum != g_present_previous) {
+        g_present_previous = sum;
+        ++g_present_distinct;
+      }
+      if (save) {
+        save_picture(g_present_save, static_cast<int>(description.Width), static_cast<int>(description.Height), pixels);
+      }
+    }
+  }
+  context->Release();
+  device->Release();
+  buffer->Release();
+  g_present_read_microseconds += std::chrono::duration_cast<std::chrono::microseconds>(
+                                     std::chrono::steady_clock::now() - started)
+                                     .count();
+}
+
+using PresentFunction = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+using Present1Function = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);
+void** g_chain_original = nullptr;
+
+HRESULT STDMETHODCALLTYPE hooked_present(IDXGISwapChain* chain, UINT interval, UINT flags) {
+  ++g_presents;
+  read_back_buffer(chain);
+  // In step mode the display's refresh must not pace the copy.
+  return reinterpret_cast<PresentFunction>(g_chain_original[8])(chain, g_step_mode ? 0 : interval, flags);
+}
+
+HRESULT STDMETHODCALLTYPE hooked_present1(IDXGISwapChain1* chain, UINT interval, UINT flags,
+                                          const DXGI_PRESENT_PARAMETERS* parameters) {
+  ++g_presents;
+  read_back_buffer(chain);
+  return reinterpret_cast<Present1Function>(g_chain_original[22])(chain, g_step_mode ? 0 : interval, flags, parameters);
+}
+
+void watch_chain(IDXGISwapChain1* chain, const char* how) {
+  note("the copy created a swap chain (%s) at %p on thread %lu  <-- we now see its Present", how,
+       static_cast<void*>(chain), GetCurrentThreadId());
+  g_chain_table = private_table(chain, g_chain_original);
+  g_chain_table[8] = reinterpret_cast<void*>(&hooked_present);
+  g_chain_table[22] = reinterpret_cast<void*>(&hooked_present1);
+}
+
+void** g_factory_original = nullptr;
+using ForComposition = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory2*, IUnknown*, const DXGI_SWAP_CHAIN_DESC1*,
+                                                   IDXGIOutput*, IDXGISwapChain1**);
+using ForHwnd = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*,
+                                            const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
+
+HRESULT STDMETHODCALLTYPE hooked_for_composition(IDXGIFactory2* factory, IUnknown* device,
+                                                 const DXGI_SWAP_CHAIN_DESC1* description, IDXGIOutput* output,
+                                                 IDXGISwapChain1** chain) {
+  const HRESULT result =
+      reinterpret_cast<ForComposition>(g_factory_original[24])(factory, device, description, output, chain);
+  if (SUCCEEDED(result) && chain != nullptr && *chain != nullptr) {
+    watch_chain(*chain, "for composition");
+  }
+  return result;
+}
+
+HRESULT STDMETHODCALLTYPE hooked_for_hwnd(IDXGIFactory2* factory, IUnknown* device, HWND window,
+                                          const DXGI_SWAP_CHAIN_DESC1* description,
+                                          const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen, IDXGIOutput* output,
+                                          IDXGISwapChain1** chain) {
+  const HRESULT result = reinterpret_cast<ForHwnd>(g_factory_original[15])(factory, device, window, description,
+                                                                           fullscreen, output, chain);
+  if (SUCCEEDED(result) && chain != nullptr && *chain != nullptr) {
+    watch_chain(*chain, "for a window");
+  }
+  return result;
+}
+
+HRESULT WINAPI hooked_create_factory(UINT flags, REFIID interface_id, void** factory) {
+  const HRESULT result = CreateDXGIFactory2(flags, interface_id, factory);
+  note("CreateDXGIFactory2 -> 0x%08lX on thread %lu", static_cast<unsigned long>(result), GetCurrentThreadId());
+  if (SUCCEEDED(result) && factory != nullptr && *factory != nullptr && g_factory_table == nullptr) {
+    g_factory_table = private_table(*factory, g_factory_original);
+    g_factory_table[15] = reinterpret_cast<void*>(&hooked_for_hwnd);
+    g_factory_table[24] = reinterpret_cast<void*>(&hooked_for_composition);
+  }
+  return result;
+}
+
+HRESULT WINAPI hooked_create_device(IDXGIAdapter* adapter, D3D_DRIVER_TYPE type, HMODULE software, UINT flags,
+                                    const D3D_FEATURE_LEVEL* levels, UINT level_count, UINT version,
+                                    ID3D11Device** device, D3D_FEATURE_LEVEL* level, ID3D11DeviceContext** context) {
+  const HRESULT result =
+      D3D11CreateDevice(adapter, type, software, flags, levels, level_count, version, device, level, context);
+  note("D3D11CreateDevice(driver type %d, flags 0x%X) -> 0x%08lX on thread %lu", static_cast<int>(type), flags,
+       static_cast<unsigned long>(result), GetCurrentThreadId());
+  return result;
+}
+
 struct Redirect {
   const char* library;
   const char* function;
@@ -380,6 +553,9 @@ void step_frames(HWND element, int seconds) {
   std::vector<unsigned> pixels;
   const char* frames_to = std::getenv("FOC_VIS_FRAMES");
   const bool read_back = std::getenv("FOC_VIS_NOREAD") == nullptr;
+  if (frames_to != nullptr) {
+    g_present_save = std::string(frames_to) + "-present.bmp";
+  }
   g_read_by_copy = std::getenv("FOC_VIS_BITBLT") != nullptr;
   double read_seconds = 0.0;
 
@@ -446,6 +622,11 @@ void step_frames(HWND element, int seconds) {
        steps, wall, steps / wall, steps / wall / 60.0, read_back ? "yes" : "no", changed);
   note("  read-back by %s: %.2f ms per frame of %dx%d", g_read_by_copy ? "BitBlt" : "PrintWindow",
        steps > 0 ? read_seconds * 1000.0 / steps : 0.0, width, height);
+  if (g_presents.load() > 0) {
+    note("  at the copy's own Present: %u presents, %u distinct pictures, %.2f ms per read", g_presents.load(),
+         g_present_distinct.load(),
+         static_cast<double>(g_present_read_microseconds.load()) / 1000.0 / g_presents.load());
+  }
   note("  per frame: %.2f time requests; in total %u invalidations, %u buffer swaps, %u timers held",
        steps > 0 ? static_cast<double>(g_time_calls.load() - time_before) / steps : 0.0, g_invalidations.load(),
        g_swaps.load(), static_cast<unsigned>(g_timers.size()));
@@ -474,22 +655,78 @@ void fill_audio(audio_chunk& chunk, double offset, double length) {
   chunk.set_sample_count(samples);
 }
 
-void fill_spectrum(audio_chunk& chunk, double offset, unsigned fft_size) {
-  const unsigned channels = g_channels.load();
-  const size_t bins = fft_size >= 2 ? fft_size / 2 : 1;
-  chunk.set_srate(kRate);
-  chunk.set_channels(channels);
-  chunk.set_data_size(bins * channels);
-  audio_sample* data = chunk.get_data();
-  const double centre = static_cast<double>(bins) * (0.12 + 0.08 * std::sin(2 * kPi * 0.25 * offset));
-  for (size_t bin = 0; bin < bins; ++bin) {
-    const double distance = (static_cast<double>(bin) - centre) / (static_cast<double>(bins) / 60.0);
-    const auto value = static_cast<audio_sample>(std::exp(-distance * distance));
-    for (unsigned channel = 0; channel < channels; ++channel) {
-      data[bin * channels + channel] = value;
+// Magnitudes of a windowed FFT of `samples` (one channel, a power of two long),
+// scaled so that a full-scale sine reads about 1.
+std::vector<double> magnitudes(std::vector<std::complex<double>> samples) {
+  const size_t count = samples.size();
+  for (size_t index = 0; index < count; ++index) {
+    samples[index] *= 0.5 - 0.5 * std::cos(2 * kPi * static_cast<double>(index) / static_cast<double>(count));
+  }
+  for (size_t index = 1, reversed = 0; index < count; ++index) {
+    size_t bit = count >> 1;
+    for (; (reversed & bit) != 0; bit >>= 1) {
+      reversed ^= bit;
+    }
+    reversed ^= bit;
+    if (index < reversed) {
+      std::swap(samples[index], samples[reversed]);
     }
   }
-  chunk.set_sample_count(bins);
+  for (size_t length = 2; length <= count; length <<= 1) {
+    const std::complex<double> step = std::polar(1.0, -2 * kPi / static_cast<double>(length));
+    for (size_t start = 0; start < count; start += length) {
+      std::complex<double> twist = 1.0;
+      for (size_t index = 0; index < length / 2; ++index) {
+        const std::complex<double> even = samples[start + index];
+        const std::complex<double> odd = samples[start + index + length / 2] * twist;
+        samples[start + index] = even + odd;
+        samples[start + index + length / 2] = even - odd;
+        twist *= step;
+      }
+    }
+  }
+  std::vector<double> result(count / 2);
+  for (size_t bin = 0; bin < result.size(); ++bin) {
+    result[bin] = std::abs(samples[bin]) * 4.0 / static_cast<double>(count);
+  }
+  return result;
+}
+
+// The spectrum of `source` (interleaved), written per channel into `spectrum`.
+void spectrum_of(const audio_sample* source, size_t frames, unsigned channels, size_t first, size_t fft_size,
+                 audio_chunk& spectrum) {
+  const size_t bins = fft_size / 2;
+  spectrum.set_srate(kRate);
+  spectrum.set_channels(channels);
+  spectrum.set_data_size(bins * channels);
+  audio_sample* out = spectrum.get_data();
+  for (unsigned channel = 0; channel < channels; ++channel) {
+    std::vector<std::complex<double>> samples(fft_size);
+    for (size_t index = 0; index < fft_size; ++index) {
+      const size_t frame = first + index;
+      samples[index] = frame < frames ? static_cast<double>(source[frame * channels + channel]) : 0.0;
+    }
+    const std::vector<double> values = magnitudes(std::move(samples));
+    for (size_t bin = 0; bin < bins; ++bin) {
+      out[bin * channels + channel] = static_cast<audio_sample>(values[bin]);
+    }
+  }
+  spectrum.set_sample_count(bins);
+}
+
+size_t power_of_two_at_most(size_t value) {
+  size_t result = 2;
+  while (result * 2 <= value) {
+    result *= 2;
+  }
+  return result;
+}
+
+void fill_spectrum(audio_chunk& chunk, double offset, unsigned fft_size) {
+  const size_t size = power_of_two_at_most(fft_size >= 2 ? fft_size : 2);
+  audio_chunk_impl audio;
+  fill_audio(audio, offset - (static_cast<double>(size) / kRate) / 2, static_cast<double>(size) / kRate);
+  spectrum_of(audio.get_data(), audio.get_sample_count(), audio.get_channels(), 0, size, chunk);
 }
 
 class FakeStream : public visualisation_stream_v3 {
@@ -528,7 +765,13 @@ class FakeStream : public visualisation_stream_v3 {
     g_channels = mode == channel_mode_mono ? 1U : 2U;
   }
   void chunk_to_spectrum(audio_chunk const& chunk, audio_chunk& spectrum, double centre_offset) override {
-    fill_spectrum(spectrum, centre_offset, static_cast<unsigned>(chunk.get_sample_count()));
+    // The real thing: the spectrum of the audio it was handed, not a canned one.
+    const size_t frames = chunk.get_sample_count();
+    const size_t size = power_of_two_at_most(frames >= 2 ? frames : 2);
+    const auto centre = static_cast<size_t>((std::max)(0.0, centre_offset * chunk.get_srate()));
+    const size_t first = centre > size / 2 ? (std::min)(centre - size / 2, frames > size ? frames - size : 0) : 0;
+    spectrum_of(chunk.get_data(), frames, chunk.get_channels(), first, size, spectrum);
+    spectrum.set_srate(chunk.get_srate());
   }
 };
 
@@ -741,6 +984,8 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
                             {"KERNEL32.dll", "CreateTimerQueueTimer", reinterpret_cast<void*>(&hooked_queue_timer)},
                             {"KERNEL32.dll", "WaitForSingleObject", reinterpret_cast<void*>(&hooked_wait_object)},
                             {"USER32.dll", "CreateWindowExW", reinterpret_cast<void*>(&hooked_create_window)},
+                            {"dxgi.dll", "CreateDXGIFactory2", reinterpret_cast<void*>(&hooked_create_factory)},
+                            {"d3d11.dll", "D3D11CreateDevice", reinterpret_cast<void*>(&hooked_create_device)},
                             {"USER32.dll", "RegisterClassExW", reinterpret_cast<void*>(&hooked_register_class)},
                             {"USER32.dll", "RegisterClassW", reinterpret_cast<void*>(&hooked_register_class_old)},
                             {"MSVCP140.dll", "_Query_perf_counter", reinterpret_cast<void*>(&hooked_library_counter)},
