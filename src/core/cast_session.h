@@ -34,7 +34,10 @@ enum class SessionPhase : std::uint8_t {
   Connecting,  // TCP connect / TLS handshake in progress
   Launching,   // waiting for the receiver application to start
   Ready,       // receiver application is running and accepts media commands
-  Failed       // terminal; see SessionSnapshot::error
+  // The connection was lost after the session had been up. The device keeps playing
+  // what it holds; the session is reconnecting and will rejoin it.
+  Reconnecting,
+  Failed  // terminal; see SessionSnapshot::error
 };
 
 // Why a session failed.

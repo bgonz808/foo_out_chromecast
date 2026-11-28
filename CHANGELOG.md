@@ -2,6 +2,19 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.18
+
+- Added: surviving a network outage. Losing the control connection after the
+  session was up is no longer fatal: the plugin reconnects (for up to two minutes)
+  and rejoins the receiver application without reloading, while the device plays
+  on from its buffer. If the application or the stream did not survive, it is
+  started and loaded again. The audio connection keeps retransmitting for up to
+  two minutes instead of Windows' default of about ten seconds, so TCP resumes
+  exactly where it stopped when the network returns.
+- Changed: the device buffer lead, fixed or adaptive, can go up to 60 s.
+- Status page: events moved above the charts; median, p90 and p99 of the last
+  ten minutes.
+
 ## 0.0.17
 
 - Added: Preferences > Playback > Output > Chromecast, a live view: device and

@@ -14,6 +14,7 @@
 #include <format>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "core/attributes.h"
 #include "status.h"
@@ -168,8 +169,7 @@ class Canvas {
       const int bar = (static_cast<int>(seconds.at(index)) * height) / highest;
       fill(dc_, RECT{column, area.bottom - std::max(bar, 1), column + 1, area.bottom}, theme_.accent);
     }
-    y_ += height + (line_ / 2);
-    text(std::format("scale: {} ms", highest), true);
+    y_ += height + (line_ / 4);
   }
 
  private:
@@ -181,8 +181,8 @@ class Canvas {
 
   static constexpr int kMinWidthLines = 20;
   static constexpr int kRowGapDivisor = 4;
-  static constexpr int kChartLines = 5;
-  static constexpr int kTimelineLines = 3;
+  static constexpr int kChartLines = 4;
+  static constexpr int kTimelineLines = 2;
   static constexpr int kBarGap = 3;
 
   HDC dc_;
@@ -218,19 +218,33 @@ void draw(HDC dc, const RECT& client) {
                                 status.lead_ms, status.lead_configured_ms));
   canvas.level("On the device, not yet played", status.device_ms, std::max(status.lead_ms, status.device_ms));
   canvas.level("Waiting in the plugin", status.queued_ms, std::max(status.buffer_ms, status.queued_ms));
-  canvas.heading("Delivery delays, seconds observed in each range (last 30 to 60 minutes)");
-  canvas.histogram(status.delays);
-  canvas.text(std::format("last second: {} ms    longest in the window: {} ms", status.last_delay_ms,
-                          status.worst_delay_ms));
-  canvas.heading("Longest delay in each second, last 10 minutes");
-  canvas.timeline(status.timeline);
   canvas.heading("Recent events");
   if (status.events.empty()) {
     canvas.text("none", true);
   }
-  for (const std::string& event : status.events) {
-    canvas.text(event);
+  constexpr std::size_t kEventsShown = 4;
+  const std::size_t first_event =
+      status.events.size() > kEventsShown ? status.events.size() - kEventsShown : 0;
+  for (std::size_t index = first_event; index < status.events.size(); ++index) {
+    canvas.text(status.events.at(index));
   }
+  canvas.heading("Delivery delays, seconds observed in each range (last 30 to 60 minutes)");
+  canvas.histogram(status.delays);
+  canvas.heading("Longest delay in each second, last 10 minutes");
+  canvas.timeline(status.timeline);
+  // Exact, from the per-second values kept for the timeline.
+  std::vector<std::uint16_t> sorted = status.timeline;
+  std::ranges::sort(sorted);
+  const auto percentile = [&sorted](std::size_t percent) -> unsigned {
+    constexpr std::size_t kWhole = 100;
+    return sorted.empty() ? 0U : sorted.at(std::min(sorted.size() - 1, (sorted.size() * percent) / kWhole));
+  };
+  constexpr std::size_t kMedian = 50;
+  constexpr std::size_t kP90 = 90;
+  constexpr std::size_t kP99 = 99;
+  canvas.text(std::format("median {} ms    p90 {} ms    p99 {} ms    longest {} ms (window: {} ms)",
+                          percentile(kMedian), percentile(kP90), percentile(kP99),
+                          sorted.empty() ? 0U : sorted.back(), status.worst_delay_ms));
   SelectObject(dc, old_font);
 }
 

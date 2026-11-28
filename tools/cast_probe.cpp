@@ -80,6 +80,8 @@ std::string_view phase_name(foc::SessionPhase phase) {
       return "launching";
     case foc::SessionPhase::Ready:
       return "ready";
+    case foc::SessionPhase::Reconnecting:
+      return "reconnecting";
     case foc::SessionPhase::Failed:
       return "failed";
   }

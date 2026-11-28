@@ -41,7 +41,7 @@ constexpr GUID kDebugGuid = {0xdd043e9b, 0xc61d, 0x450d, {0x8a, 0x1b, 0x17, 0xd2
 
 constexpr std::uint64_t kMaxPort = std::numeric_limits<std::uint16_t>::max();
 constexpr std::uint64_t kDefaultLeadMs = 3000;
-constexpr std::uint64_t kMaxLeadMs = 30000;
+constexpr std::uint64_t kMaxLeadMs = 60000;
 constexpr std::uint64_t kMaxSampleRate = 192000;
 constexpr std::uint64_t kMaxVolumePercent = 100;
 constexpr std::uint64_t kMaxAttenuationDb = 60;
@@ -82,8 +82,9 @@ advconfig_string_factory g_manual("Extra devices ([Name=]host[:port]; ...)",
                                   kPriorityManual, "");
 advconfig_integer_factory g_http_port("HTTP port (0 = automatic)", "foo_out_chromecast.http_port",
                                       kHttpPortGuid, kBranchGuid, kPriorityHttpPort, 0, 0, kMaxPort);
-advconfig_integer_factory g_lead("Device buffer lead (ms, 0 = unlimited)", "foo_out_chromecast.lead_ms",
-                                 kLeadGuid, kBranchGuid, kPriorityLead, kDefaultLeadMs, 0, kMaxLeadMs);
+advconfig_integer_factory g_lead("Device buffer lead (ms, up to 60000; 0 = unlimited)",
+                                 "foo_out_chromecast.lead_ms", kLeadGuid, kBranchGuid, kPriorityLead,
+                                 kDefaultLeadMs, 0, kMaxLeadMs);
 advconfig_integer_factory g_sample_rate("Force sample rate (Hz, 0 = keep source)",
                                         "foo_out_chromecast.sample_rate", kSampleRateGuid, kBranchGuid,
                                         kPrioritySampleRate, 0, 0, kMaxSampleRate);
@@ -115,7 +116,7 @@ advconfig_string_factory g_album("Screen album (title formatting)", "foo_out_chr
                                  kAlbumGuid, kBranchGuid, kPriorityAlbum, "%album%");
 advconfig_checkbox_factory g_cover_art("Show cover art", "foo_out_chromecast.cover_art", kCoverArtGuid,
                                        kBranchGuid, kPriorityCoverArt, true);
-advconfig_checkbox_factory g_adaptive_lead("Deepen the device buffer when the network stalls (up to 30 s)",
+advconfig_checkbox_factory g_adaptive_lead("Deepen the device buffer when the network stalls (up to 60 s)",
                                            "foo_out_chromecast.adaptive_lead", kAdaptiveLeadGuid, kBranchGuid,
                                            kPriorityAdaptiveLead, true);
 advconfig_checkbox_factory g_per_track("Update screen on track change (~0.5s silence between tracks)",

@@ -58,6 +58,9 @@ constexpr auto kSupersedeWait = 750ms;
 // sleeps when no deadline is nearer.
 constexpr DWORD kLoopTickMs = 250;
 constexpr auto kMaxIdleWait = 5000ms;
+// After losing the connection: how long to keep trying to get back, and how often.
+constexpr auto kReconnectBudget = 120s;
+constexpr DWORD kReconnectPauseMs = 1000;
 // Only the slow housekeeping waits (heartbeat, position check) get timer slack;
 // anything a seek or stop is waiting on stays exact.
 constexpr auto kMinTolerantWait = 1000ms;
@@ -92,6 +95,8 @@ std::string_view phase_name(SessionPhase phase) noexcept {
       return "launching";
     case SessionPhase::Ready:
       return "ready";
+    case SessionPhase::Reconnecting:
+      return "reconnecting";
     case SessionPhase::Failed:
       return "failed";
   }
@@ -184,8 +189,16 @@ class CastSession::Worker {
   void run() {
     prefer_efficiency_for_this_thread();  // control messages and timeouts only
     try {
-      if (connect()) {
-        event_loop();
+      while (true) {
+        if (connect()) {
+          event_loop();
+        }
+        if (local_.phase != SessionPhase::Reconnecting || stop_requested()) {
+          break;
+        }
+        reset_transport();
+        // A pause between attempts; a request from the owner (such as stop) cuts it short.
+        (void)WaitForSingleObject(shared_->wake.get(), kReconnectPauseMs);
       }
       close_gracefully();
     } catch (const std::exception& error) {
@@ -221,6 +234,45 @@ class CastSession::Worker {
       publish();
     }
     return false;
+  }
+
+  // A network failure. Before the session was ever up, or once reconnecting has
+  // gone on too long, that is fatal. Otherwise it is not: the device plays on from
+  // its buffer, and run() reconnects and rejoins it.
+  bool lost(std::string message) {
+    const Clock::time_point now = Clock::now();
+    if (!ever_ready_ || stop_requested() || local_.phase == SessionPhase::Failed) {
+      return fail(SessionFailure::Error, std::move(message));
+    }
+    if (!lost_at_) {
+      lost_at_ = now;
+      log(LogLevel::Info, "{}: connection lost ({}); reconnecting", endpoint_.host, message);
+    }
+    if (now - *lost_at_ > kReconnectBudget) {
+      return fail(SessionFailure::Error, std::move(message));
+    }
+    local_.phase = SessionPhase::Reconnecting;
+    publish();
+    return false;
+  }
+
+  // Drops everything tied to the old connection. What was loaded is remembered: it
+  // decides, after rejoining, whether the device is still playing our stream.
+  void reset_transport() {
+    socket_.reset();
+    tls_.reset();
+    assembler_ = CastFrameAssembler{};
+    out_.clear();
+    out_sent_ = 0;
+    transport_id_.clear();
+    app_session_id_.clear();
+    media_session_id_.reset();
+    load_request_id_.reset();
+    awaiting_ack_ = false;
+    abandon_on_ack_ = false;
+    deferred_load_.reset();
+    stop_at_.reset();
+    rejoining_ = true;
   }
 
   void publish() {
@@ -308,7 +360,7 @@ class CastSession::Worker {
       }
     }
     if (!socket_.valid()) {
-      return stop_requested() ? false : fail(SessionFailure::Error, "cannot connect to the device: " + error);
+      return stop_requested() ? false : lost("cannot connect to the device: " + error);
     }
 
     const BOOL no_delay = TRUE;
@@ -324,7 +376,7 @@ class CastSession::Worker {
     }
 
     if (!tls_.start(to_wide(endpoint_.host), out_)) {
-      return fail(SessionFailure::Error, tls_.error());
+      return lost(tls_.error());
     }
     deadline_ = Clock::now() + kHandshakeTimeout;
     last_receive_ = Clock::now();
@@ -404,14 +456,14 @@ class CastSession::Worker {
   [[nodiscard]] bool on_socket_event() {
     WSANETWORKEVENTS events{};
     if (WSAEnumNetworkEvents(socket_.get(), socket_event_.get(), &events) != 0) {
-      return fail(SessionFailure::Error, "socket error: " + last_socket_error_text());
+      return lost("socket error: " + last_socket_error_text());
     }
     const auto mask = static_cast<unsigned long>(events.lNetworkEvents);
     if ((mask & static_cast<unsigned long>(FD_READ | FD_CLOSE)) != 0 && !drain_socket()) {
       return false;
     }
     if ((mask & static_cast<unsigned long>(FD_CLOSE)) != 0) {
-      return fail(SessionFailure::Error, "the device closed the connection");
+      return lost("the device closed the connection");
     }
     return true;
   }
@@ -431,12 +483,12 @@ class CastSession::Worker {
         continue;
       }
       if (received == 0) {
-        return fail(SessionFailure::Error, "the device closed the connection");
+        return lost("the device closed the connection");
       }
       if (WSAGetLastError() == WSAEWOULDBLOCK) {
         return true;
       }
-      return fail(SessionFailure::Error, "receive failed: " + last_socket_error_text());
+      return lost("receive failed: " + last_socket_error_text());
     }
   }
 
@@ -453,7 +505,7 @@ class CastSession::Worker {
       if (WSAGetLastError() == WSAEWOULDBLOCK) {
         return true;  // FD_WRITE will wake the loop
       }
-      return fail(SessionFailure::Error, "send failed: " + last_socket_error_text());
+      return lost("send failed: " + last_socket_error_text());
     }
     out_.clear();
     out_sent_ = 0;
@@ -464,10 +516,10 @@ class CastSession::Worker {
     const bool was_established = tls_.state() == TlsClient::State::Established;
     std::vector<std::byte> plain;
     if (!tls_.receive(data, out_, plain)) {
-      return fail(SessionFailure::Error, tls_.error());
+      return lost(tls_.error());
     }
     if (tls_.state() == TlsClient::State::Closed) {
-      return fail(SessionFailure::Error, "the device closed the TLS session");
+      return lost("the device closed the TLS session");
     }
     last_receive_ = Clock::now();
     if (!was_established && tls_.state() == TlsClient::State::Established) {
@@ -514,7 +566,7 @@ class CastSession::Worker {
       return;
     }
     if (!tls_.send(frame, out_)) {
-      fail(SessionFailure::Error, tls_.error());
+      lost(tls_.error());
     }
   }
 
@@ -529,6 +581,14 @@ class CastSession::Worker {
     local_.phase = SessionPhase::Launching;
     deadline_ = Clock::now() + kLaunchTimeout;
     send_simple(kNamespaceConnection, kPlatformReceiverId, "CONNECT");
+    if (rejoining_) {
+      // Ask what is running before launching anything: if our receiver application
+      // is still there, it is still playing, and must only be rejoined.
+      send_json(kNamespaceReceiver, kPlatformReceiverId,
+                json::ObjectBuilder().add("type", "GET_STATUS").add("requestId", next_request_id()).build());
+      last_ping_ = Clock::now();
+      return;
+    }
     send_json(kNamespaceReceiver, kPlatformReceiverId,
               json::ObjectBuilder()
                   .add("type", "LAUNCH")
@@ -543,13 +603,13 @@ class CastSession::Worker {
   [[nodiscard]] bool service_timers() {
     const Clock::time_point now = Clock::now();
     if (tls_.state() != TlsClient::State::Established) {
-      return now < deadline_ ? true : fail(SessionFailure::Error, "timed out during the TLS handshake");
+      return now < deadline_ ? true : lost("timed out during the TLS handshake");
     }
     if (local_.phase == SessionPhase::Launching && now >= deadline_) {
-      return fail(SessionFailure::Error, "the receiver application did not start");
+      return lost("the receiver application did not start");
     }
     if (now - last_receive_ > kLivenessTimeout) {
-      return fail(SessionFailure::Error, "the device stopped responding");
+      return lost("the device stopped responding");
     }
     const bool ping_due = now - last_ping_ >= kPingInterval;
     if (ping_due) {
@@ -938,7 +998,7 @@ class CastSession::Worker {
 
   [[nodiscard]] bool on_close(std::string_view source) {
     if (source == kPlatformReceiverId) {
-      return fail(SessionFailure::Error, "the device closed the session");
+      return lost("the device closed the session");
     }
     if (!transport_id_.empty() && source == transport_id_) {
       return fail(SessionFailure::Interrupted, "the receiver application was closed");
@@ -983,6 +1043,14 @@ class CastSession::Worker {
       if (local_.phase == SessionPhase::Ready) {
         return fail(SessionFailure::Interrupted, "another application took over the device");
       }
+      if (rejoining_) {
+        // The receiver application went away while we were disconnected. Start it
+        // again and load the stream again.
+        rejoining_ = false;
+        log(LogLevel::Info, "{}: the receiver application is gone; starting it again", endpoint_.host);
+        launch();
+        reload_current();
+      }
       return true;  // still launching
     }
     const std::string_view transport = application->string_at("transportId").value_or("");
@@ -998,7 +1066,18 @@ class CastSession::Worker {
     app_session_id_ = application->string_at("sessionId").value_or("");
     send_simple(kNamespaceConnection, transport_id_, "CONNECT");
     local_.phase = SessionPhase::Ready;
-    log(LogLevel::Info, "{}: receiver application ready", endpoint_.host);
+    ever_ready_ = true;
+    if (rejoining_) {
+      rejoining_ = false;
+      adopt_on_status_ = true;
+      log(LogLevel::Info, "{}: reconnected after {} s; rejoining playback", endpoint_.host,
+          lost_at_ ? std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - *lost_at_).count() : 0);
+      send_json(kNamespaceMedia, transport_id_,
+                json::ObjectBuilder().add("type", "GET_STATUS").add("requestId", next_request_id()).build());
+    } else {
+      log(LogLevel::Info, "{}: receiver application ready", endpoint_.host);
+    }
+    lost_at_.reset();
     return true;
   }
 
@@ -1050,11 +1129,51 @@ class CastSession::Worker {
           continue;
         }
         local_.media.acknowledged = true;
+      } else if (adopt_on_status_) {
+        // After rejoining: the media session playing the stream we loaded is ours.
+        if (!is_loaded_stream(entry)) {
+          continue;
+        }
+        adopt_on_status_ = false;
+        media_session_id_ = id;
+        local_.media.acknowledged = true;
+        log(LogLevel::Info, "{}: playback carried on while disconnected", endpoint_.host);
       } else if (media_session_id_ != id) {
         continue;  // some other (older) media session
       }
       update_media(entry);
     }
+    if (adopt_on_status_) {
+      // The device is no longer playing our stream: load it again.
+      adopt_on_status_ = false;
+      log(LogLevel::Info, "{}: playback did not survive the disconnection; loading the stream again",
+          endpoint_.host);
+      reload_current();
+    }
+  }
+
+  [[nodiscard]] bool is_loaded_stream(const json::Value& entry) const {
+    const json::Value* media = entry.find("media");
+    return loaded_ && media != nullptr && media->string_at("contentId").value_or("").ends_with(loaded_->path);
+  }
+
+  // Makes the stream that was loaded pending again, as if just requested.
+  void reload_current() {
+    if (!loaded_) {
+      return;
+    }
+    local_.media = MediaSnapshot{};
+    put_back(std::move(loaded_), {});
+    loaded_.reset();
+  }
+
+  void launch() {
+    send_json(kNamespaceReceiver, kPlatformReceiverId,
+              json::ObjectBuilder()
+                  .add("type", "LAUNCH")
+                  .add("appId", options_.app_id)
+                  .add("requestId", next_request_id())
+                  .build());
   }
 
   void update_media(const json::Value& entry) {
@@ -1181,6 +1300,12 @@ class CastSession::Worker {
   std::vector<Upcoming> upcoming_;
   std::optional<std::int64_t> load_request_id_;
   bool awaiting_ack_ = false;
+  // Reconnection: whether the session has ever been up, when the connection was
+  // lost, and where rejoining has got to.
+  bool ever_ready_ = false;
+  bool rejoining_ = false;
+  bool adopt_on_status_ = false;
+  std::optional<Clock::time_point> lost_at_;
   bool abandon_on_ack_ = false;
   std::optional<bool> applied_paused_;
   std::optional<double> applied_volume_;

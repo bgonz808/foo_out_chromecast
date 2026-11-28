@@ -38,6 +38,9 @@ class TlsClient {
   TlsClient(TlsClient&&) = delete;
   TlsClient& operator=(TlsClient&&) = delete;
 
+  // Forgets the current session so that start() can be used again on a new connection.
+  void reset();
+
   // Begins the handshake; appends the ClientHello to `net_out`.
   [[nodiscard]] bool start(std::wstring_view server_name, std::vector<std::byte>& net_out);
 

@@ -24,6 +24,7 @@ constexpr auto kRequestTimeout = 5s;
 constexpr auto kReadTick = 200ms;
 constexpr auto kReadTickMargin = 50ms;
 constexpr auto kSlowSend = 500ms;
+constexpr DWORD kMaxRetransmitSeconds = 120;
 constexpr std::size_t kMaxSocketSendBuffer = std::size_t{4} * 1024 * 1024;
 // Longest a request for a reserved resource is held open waiting for its content.
 // Cover art from a network-backed source can take seconds; the device shows its
@@ -581,6 +582,14 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the Winsock option interface
   (void)setsockopt(client, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&send_buffer),
                    sizeof(send_buffer));
+  // By default Windows gives up on a connection after about ten seconds of
+  // unanswered retransmissions. The device holds far more audio than that, so keep
+  // trying for much longer: when the network returns, TCP carries on exactly where
+  // it stopped, with nothing lost and nothing for the device to notice.
+  const DWORD max_retransmit_seconds = kMaxRetransmitSeconds;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the Winsock option interface
+  (void)setsockopt(client, IPPROTO_TCP, TCP_MAXRT, reinterpret_cast<const char*>(&max_retransmit_seconds),
+                   sizeof(max_retransmit_seconds));
   // The read gives up now and then so this loop can notice a stopped server or a
   // vanished device. That must take longer than one paced batch, or every send
   // costs a second, useless wakeup.

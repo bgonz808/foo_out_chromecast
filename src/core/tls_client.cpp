@@ -249,6 +249,10 @@ struct TlsClient::Impl {
 TlsClient::TlsClient() : impl_(std::make_unique<Impl>()) {}
 TlsClient::~TlsClient() = default;
 
+void TlsClient::reset() {
+  impl_ = std::make_unique<Impl>();
+}
+
 TlsClient::State TlsClient::state() const noexcept {
   return impl_->state;
 }

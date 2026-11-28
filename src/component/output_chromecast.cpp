@@ -469,7 +469,7 @@ class OutputChromecast : public output_impl {
   [[nodiscard]] std::uint32_t lead_for(std::uint32_t worst_ms) const {
     constexpr std::uint32_t kOutageFactor = 2;
     constexpr std::uint32_t kMarginMs = 1000;
-    constexpr std::uint32_t kMaxLeadMs = 30000;
+    constexpr std::uint32_t kMaxLeadMs = 60000;
     constexpr std::uint32_t kMaxDigitalVolumeLeadMs = 5000;
     const std::uint32_t base = settings::lead_ms();
     if (base == 0 || !settings::adaptive_lead()) {
