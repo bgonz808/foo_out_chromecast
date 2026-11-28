@@ -801,18 +801,51 @@ int video_file(std::span<const std::string_view> arguments) {
   return output ? 0 : 1;
 }
 
+// Reads a whole file. False if it cannot be read or is empty.
+bool read_whole_file(std::string_view name, std::vector<std::byte>& out) {
+  std::ifstream input(std::string(name), std::ios::binary);
+  input.seekg(0, std::ios::end);
+  const std::streamoff size = input ? static_cast<std::streamoff>(input.tellg()) : 0;
+  out.resize(static_cast<std::size_t>(std::max<std::streamoff>(size, 0)));
+  input.seekg(0);
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the file's bytes as chars
+  input.read(reinterpret_cast<char*>(out.data()), size);
+  return static_cast<bool>(input) && !out.empty();
+}
+
+// The clip to cast: an existing .mp4 file (its length in seconds may follow), or one
+// made to order from the description. False, after saying why, if there is none.
+bool prepare_clip(std::span<const std::string_view> arguments, foc::tools::VideoSpec& spec,
+                  std::vector<std::byte>& clip) {
+  constexpr std::uint32_t kFileSeconds = 6;
+  if (!arguments.empty() && arguments.front().ends_with(".mp4")) {
+    if (!read_whole_file(arguments.front(), clip)) {
+      std::cout << "error: cannot read " << arguments.front() << '\n';
+      return false;
+    }
+    spec.seconds = arguments.size() > 1 ? parse_or(arguments[1], kFileSeconds) : kFileSeconds;
+    std::cout << "file: " << arguments.front() << ", " << spec.seconds << " s\n";
+    return true;
+  }
+  spec = parse_video_spec(arguments, 0);
+  print_video_spec(spec);
+  if (const std::string error = foc::tools::make_test_video(spec, clip); !error.empty()) {
+    std::cout << "error: " << error << '\n';
+    return false;
+  }
+  return true;
+}
+
 // Does the device play this clip? Reports every change of state, how often it
 // stopped to buffer after it had started, and how it ended.
 int video_test(const foc::CastEndpoint& endpoint, std::span<const std::string_view> arguments) {
   constexpr std::size_t kFirstSpecArgument = 3;
   constexpr std::chrono::seconds kGrace{20};
-  const foc::tools::VideoSpec spec = parse_video_spec(arguments, kFirstSpecArgument);
-  print_video_spec(spec);
   auto resource = std::make_shared<foc::StreamServer::Resource>();
   resource->content_type = "video/mp4";
   resource->extension = ".mp4";
-  if (const std::string error = foc::tools::make_test_video(spec, resource->data); !error.empty()) {
-    std::cout << "error: " << error << '\n';
+  foc::tools::VideoSpec spec;
+  if (!prepare_clip(arguments.subspan(kFirstSpecArgument), spec, resource->data)) {
     return 1;
   }
   std::cout << "clip size: " << resource->data.size() << " bytes\n";
@@ -913,6 +946,7 @@ int usage() {
                "  cast_probe fields <host> [port] [seconds]\n"
                "  cast_probe volume <host> [port]\n"
                "  cast_probe video <host> <port> [width height fps profile b-frames seconds kbps hw]\n"
+               "  cast_probe video <host> <port> <file.mp4> [seconds]\n"
                "  cast_probe videofile <out.mp4> [width height fps profile b-frames seconds kbps hw]\n"
                "  cast_probe encoders\n"
                "  cast_probe bench\n";
