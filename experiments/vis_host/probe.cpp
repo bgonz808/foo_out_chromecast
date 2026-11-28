@@ -35,6 +35,7 @@
 #include <psapi.h>
 
 #include <d3d11.h>
+#include <gl/GL.h>
 #include <dxgi1_3.h>
 
 namespace {
@@ -77,6 +78,9 @@ double clock_now() {
   }
   return g_speed * std::chrono::duration<double>(std::chrono::steady_clock::now() - g_started).count();
 }
+
+void run_queued_callbacks();
+std::atomic<unsigned> g_callbacks_run{0};
 
 // ---- the copy's timers, taken over ------------------------------------------------
 // The copy's calls to these Windows functions are redirected to us by rewriting the
@@ -132,9 +136,68 @@ BOOL WINAPI hooked_invalidate(HWND window, const RECT* area, BOOL erase) {
   return InvalidateRect(window, area, erase);
 }
 
+std::atomic<unsigned> g_swap_distinct{0};
+std::atomic<long long> g_swap_read_microseconds{0};
+unsigned g_swap_previous = 0;
+std::string g_swap_save;
+void save_picture(const std::string& file, int width, int height, const std::vector<unsigned>& pixels);
+
+// An OpenGL visualiser finishes each frame with SwapBuffers: the picture is complete
+// and still in the back buffer. In step mode we read it there and do not swap, so
+// the display's refresh does not pace the copy; and each finished frame moves the
+// clock on by one frame, however many the copy chooses to draw per step.
 BOOL WINAPI hooked_swap(HDC context) {
-  ++g_swaps;
-  return SwapBuffers(context);
+  const unsigned number = ++g_swaps;
+  if (!g_step_mode) {
+    return SwapBuffers(context);
+  }
+  const auto started = std::chrono::steady_clock::now();
+  RECT area = {};
+  GetClientRect(WindowFromDC(context), &area);
+  static std::vector<unsigned> pixels;
+  pixels.resize(static_cast<size_t>(area.right) * static_cast<size_t>(area.bottom));
+  if (!pixels.empty()) {
+    constexpr GLenum kBgra = 0x80E1;
+    glReadPixels(0, 0, area.right, area.bottom, kBgra, GL_UNSIGNED_BYTE, pixels.data());
+    unsigned sum = 0;
+    for (size_t index = 0; index < pixels.size(); index += 7) {
+      sum = sum * 31 + pixels[index];
+    }
+    if (sum != g_swap_previous) {
+      g_swap_previous = sum;
+      ++g_swap_distinct;
+    }
+    if (number == 91 && !g_swap_save.empty()) {
+      std::vector<unsigned> upright(pixels.size());  // OpenGL's rows run bottom to top
+      for (LONG row = 0; row < area.bottom; ++row) {
+        std::memcpy(&upright[static_cast<size_t>(row) * area.right],
+                    &pixels[static_cast<size_t>(area.bottom - 1 - row) * area.right],
+                    static_cast<size_t>(area.right) * sizeof(unsigned));
+      }
+      save_picture(g_swap_save, area.right, area.bottom, upright);
+    }
+  }
+  g_swap_read_microseconds += std::chrono::duration_cast<std::chrono::microseconds>(
+                                  std::chrono::steady_clock::now() - started)
+                                  .count();
+  g_virtual_time.store(static_cast<double>(number) / 60.0);
+  return TRUE;
+}
+
+// The wall clock, for a copy that paces itself by it.
+std::atomic<unsigned> g_wall_reads{0};
+void WINAPI hooked_wall_clock(LPFILETIME value) {
+  ++g_wall_reads;
+  GetSystemTimeAsFileTime(value);
+  if (g_step_mode && value != nullptr) {
+    static const FILETIME base = *value;
+    ULARGE_INTEGER ticks;
+    ticks.LowPart = base.dwLowDateTime;
+    ticks.HighPart = base.dwHighDateTime;
+    ticks.QuadPart += static_cast<ULONGLONG>(g_virtual_time.load() * 10'000'000.0);
+    value->dwLowDateTime = ticks.LowPart;
+    value->dwHighDateTime = ticks.HighPart;
+  }
 }
 
 // The high-resolution clock as the copy sees it. In step mode it shows our frame
@@ -555,6 +618,7 @@ void step_frames(HWND element, int seconds) {
   const bool read_back = std::getenv("FOC_VIS_NOREAD") == nullptr;
   if (frames_to != nullptr) {
     g_present_save = std::string(frames_to) + "-present.bmp";
+    g_swap_save = std::string(frames_to) + "-swap.bmp";
   }
   g_read_by_copy = std::getenv("FOC_VIS_BITBLT") != nullptr;
   double read_seconds = 0.0;
@@ -566,7 +630,9 @@ void step_frames(HWND element, int seconds) {
   const auto started = std::chrono::steady_clock::now();
   const auto deadline = started + std::chrono::seconds(seconds);
   while (std::chrono::steady_clock::now() < deadline) {
-    g_virtual_time.store(static_cast<double>(steps) / 60.0);
+    if (g_swaps.load() == 0) {
+      g_virtual_time.store(static_cast<double>(steps) / 60.0);  // otherwise each finished frame moves it
+    }
     std::vector<TimerRecord> timers;
     {
       const std::lock_guard<std::mutex> lock(g_timer_mutex);
@@ -596,6 +662,7 @@ void step_frames(HWND element, int seconds) {
         Sleep(0);
       }
     }
+    run_queued_callbacks();
     MSG message;
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE) != 0) {
       TranslateMessage(&message);
@@ -627,6 +694,13 @@ void step_frames(HWND element, int seconds) {
          g_present_distinct.load(),
          static_cast<double>(g_present_read_microseconds.load()) / 1000.0 / g_presents.load());
   }
+  if (g_swaps.load() > 0) {
+    note("  at the copy's own buffer swap: %u frames = %.0f frames/s (%.2fx real time), %u distinct, %.2f ms per read",
+         g_swaps.load(), g_swaps.load() / wall, g_swaps.load() / wall / 60.0, g_swap_distinct.load(),
+         static_cast<double>(g_swap_read_microseconds.load()) / 1000.0 / g_swaps.load());
+  }
+  note("  clock reads: %u high-resolution, %u wall; %u main-thread call-backs run by us", g_counter_reads.load(),
+       g_wall_reads.load(), g_callbacks_run.load());
   note("  per frame: %.2f time requests; in total %u invalidations, %u buffer swaps, %u timers held",
        steps > 0 ? static_cast<double>(g_time_calls.load() - time_before) / steps : 0.0, g_invalidations.load(),
        g_swaps.load(), static_cast<unsigned>(g_timers.size()));
@@ -855,6 +929,102 @@ class FakePlayback : public playback_control_v4 {
   std::atomic<bool> asked_{false};
 };
 
+// The media library, for the copy: "there is none". The real one is main-thread only,
+// and a visualiser has no business changing it.
+class FakeLibrary : public library_manager_v6 {
+ public:
+  bool is_item_in_library(const metadb_handle_ptr& /*item*/) override {
+    if (!asked_.exchange(true)) {
+      note("library_manager::is_item_in_library on thread %lu  <-- answered by us: no", GetCurrentThreadId());
+    }
+    return false;
+  }
+  bool is_item_addable(const metadb_handle_ptr& /*item*/) override { return false; }
+  bool is_path_addable(const char* /*path*/) override { return false; }
+  bool get_relative_path(const metadb_handle_ptr& /*item*/, pfc::string_base& /*out*/) override { return false; }
+  void enum_items(enum_callback& /*callback*/) override {}
+  void add_items(const pfc::list_base_const_t<metadb_handle_ptr>& /*data*/) override {}
+  void remove_items(const pfc::list_base_const_t<metadb_handle_ptr>& /*data*/) override {}
+  void add_items_async(const pfc::list_base_const_t<metadb_handle_ptr>& /*data*/) override {}
+  void on_files_deleted_sorted(const pfc::list_base_const_t<const char*>& /*data*/) override {}
+  void get_all_items(pfc::list_base_t<metadb_handle_ptr>& out) override { out.remove_all(); }
+  bool is_library_enabled() override { return false; }
+  void show_preferences() override {}
+  void rescan() override {}
+  void check_dead_entries(const pfc::list_base_t<metadb_handle_ptr>& /*list*/) override {}
+  bool is_rescan_running() override { return false; }
+  void rescan_async(fb2k::hwnd_t /*parent*/, completion_notify_ptr /*notify*/) override {}
+  void check_dead_entries_async(const pfc::list_base_const_t<metadb_handle_ptr>& /*list*/, fb2k::hwnd_t /*parent*/,
+                                completion_notify_ptr /*notify*/) override {}
+  bool get_new_file_pattern_tracks(pfc::string_base& /*directory*/, pfc::string_base& /*format*/) override {
+    return false;
+  }
+  bool get_new_file_pattern_images(pfc::string_base& /*directory*/, pfc::string_base& /*format*/) override {
+    return false;
+  }
+  void register_callback(library_callback_dynamic* /*callback*/) override {}
+  void unregister_callback(library_callback_dynamic* /*callback*/) override {}
+  void register_callback_v2(library_callback_v2_dynamic* /*callback*/) override {}
+  void unregister_callback_v2(library_callback_v2_dynamic* /*callback*/) override {}
+  bool is_initialized() override { return true; }
+  size_t library_status(const GUID& /*what*/, size_t /*first*/, void* /*second*/, size_t /*bytes*/) override { return 0; }
+  void set_callback_merit(library_callback_v2_dynamic* /*callback*/, fb2k::callback_merit_t /*merit*/) override {}
+
+ private:
+  std::atomic<bool> asked_{false};
+};
+
+// DSP settings, for the copy: "no DSPs". The real service is main-thread only.
+class FakeDsp : public dsp_config_manager_v3 {
+ public:
+  void get_core_settings(dsp_chain_config& out) override {
+    note("dsp_config_manager::get_core_settings on thread %lu  <-- answered by us: none", GetCurrentThreadId());
+    out.remove_all();
+  }
+  void set_core_settings(const dsp_chain_config& /*data*/) override {}
+  bool configure_popup(dsp_chain_config& /*data*/, fb2k::hwnd_t /*parent*/, const char* /*title*/) override {
+    return false;
+  }
+  fb2k::hwnd_t configure_embedded(const dsp_chain_config& /*data*/, fb2k::hwnd_t /*parent*/, unsigned /*id*/,
+                                  bool /*from_modal*/) override {
+    return nullptr;
+  }
+  void configure_embedded_retrieve(fb2k::hwnd_t /*window*/, dsp_chain_config& /*data*/) override {}
+  void configure_embedded_change(fb2k::hwnd_t /*window*/, const dsp_chain_config& /*data*/) override {}
+  size_t get_preset_count() override { return 0; }
+  void get_preset_name(size_t /*index*/, pfc::string_base& out) override { out.reset(); }
+  void get_preset_data(size_t /*index*/, dsp_chain_config& out) override { out.remove_all(); }
+  void select_preset(size_t /*which*/) override {}
+  size_t get_selected_preset() override { return 0; }
+  service_ptr acquire_live_edit_scope() override { return nullptr; }
+  bool test_live_edit_scope() override { return false; }
+};
+
+// "Call me back on the main thread", for the copy: its main thread is ours, so the
+// calls are queued here and run by the host's loop (run_queued_callbacks).
+std::mutex g_callback_mutex;
+std::vector<service_ptr_t<main_thread_callback>> g_callback_queue;
+
+class FakeMainThreadCallbacks : public main_thread_callback_manager {
+ public:
+  void add_callback(service_ptr_t<main_thread_callback> callback) override {
+    const std::lock_guard<std::mutex> lock(g_callback_mutex);
+    g_callback_queue.push_back(callback);
+  }
+};
+
+void run_queued_callbacks() {
+  std::vector<service_ptr_t<main_thread_callback>> ready;
+  {
+    const std::lock_guard<std::mutex> lock(g_callback_mutex);
+    ready.swap(g_callback_queue);
+  }
+  for (service_ptr_t<main_thread_callback>& callback : ready) {
+    callback->callback_run();
+    ++g_callbacks_run;
+  }
+}
+
 // What the private copy sees as "foobar2000".
 class HostApi : public foobar2000_api {
  public:
@@ -862,6 +1032,9 @@ class HostApi : public foobar2000_api {
     manager_ = new service_impl_t<FakeManager>();
     play_callbacks_ = new service_impl_t<FakePlayCallbacks>();
     playback_ = new service_impl_t<FakePlayback>();
+    library_ = new service_impl_t<FakeLibrary>();
+    dsp_ = new service_impl_t<FakeDsp>();
+    callbacks_ = new service_impl_t<FakeMainThreadCallbacks>();
   }
   void set_client(foobar2000_client* client) { client_ = client; }
 
@@ -890,7 +1063,8 @@ class HostApi : public foobar2000_api {
   t_size service_enum_get_count(service_class_ref reference) override {
     const Entry& entry = *static_cast<const Entry*>(reference);
     if (entry.guid == visualisation_manager::class_guid || entry.guid == play_callback_manager::class_guid ||
-        entry.guid == playback_control::class_guid) {
+        entry.guid == playback_control::class_guid || entry.guid == library_manager::class_guid ||
+        entry.guid == dsp_config_manager::class_guid || entry.guid == main_thread_callback_manager::class_guid) {
       return 1;
     }
     return real_->service_enum_get_count(entry.real) + entry.local.size();
@@ -907,6 +1081,18 @@ class HostApi : public foobar2000_api {
     }
     if (entry.guid == playback_control::class_guid) {
       out = playback_;
+      return true;
+    }
+    if (entry.guid == library_manager::class_guid) {
+      out = library_;
+      return true;
+    }
+    if (entry.guid == dsp_config_manager::class_guid) {
+      out = dsp_;
+      return true;
+    }
+    if (entry.guid == main_thread_callback_manager::class_guid) {
+      out = callbacks_;
       return true;
     }
     const t_size real_count = real_->service_enum_get_count(entry.real);
@@ -943,6 +1129,9 @@ class HostApi : public foobar2000_api {
   service_ptr_t<service_base> manager_;
   service_ptr_t<service_base> play_callbacks_;
   service_ptr_t<service_base> playback_;
+  service_ptr_t<service_base> library_;
+  service_ptr_t<service_base> dsp_;
+  service_ptr_t<service_base> callbacks_;
 };
 
 class Receiver : public ui_element_instance_callback_receiver {};
@@ -980,6 +1169,7 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
                             {"USER32.dll", "KillTimer", reinterpret_cast<void*>(&hooked_kill_timer)},
                             {"USER32.dll", "InvalidateRect", reinterpret_cast<void*>(&hooked_invalidate)},
                             {"GDI32.dll", "SwapBuffers", reinterpret_cast<void*>(&hooked_swap)},
+                            {"KERNEL32.dll", "GetSystemTimeAsFileTime", reinterpret_cast<void*>(&hooked_wall_clock)},
                             {"KERNEL32.dll", "QueryPerformanceCounter", reinterpret_cast<void*>(&hooked_counter)},
                             {"KERNEL32.dll", "CreateTimerQueueTimer", reinterpret_cast<void*>(&hooked_queue_timer)},
                             {"KERNEL32.dll", "WaitForSingleObject", reinterpret_cast<void*>(&hooked_wait_object)},
@@ -1008,6 +1198,28 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
   // original; nobody runs them for the copy unless we do. Only on request: for a
   // large component (the whole Default UI) they would start far more than a visualiser.
   if (std::getenv("FOC_VIS_INIT") != nullptr) {
+    // foobar2000 announces its start-up in stages; components hook their own set-up
+    // to them. In foobar2000's order, with the start-up routines after the third.
+    const auto announce = [client](t_uint32 stage) {
+      unsigned heard = 0;
+      for (service_factory_base* factory = client->get_service_list(); factory != nullptr;
+           factory = factory->__internal__next) {
+        if (factory->get_class_guid() != init_stage_callback::class_guid) {
+          continue;
+        }
+        service_ptr_t<service_base> made;
+        factory->instance_create(made);
+        service_ptr_t<init_stage_callback> listener;
+        if (made.is_valid() && made->service_query_t(listener)) {
+          listener->on_init_stage(stage);
+          ++heard;
+        }
+      }
+      note("start-up stage %u announced to %u of the copy's listeners", stage, heard);
+    };
+    announce(init_stages::before_config_read);
+    announce(init_stages::after_config_read);
+    announce(init_stages::before_library_init);
     unsigned started = 0;
     for (service_factory_base* factory = client->get_service_list(); factory != nullptr;
          factory = factory->__internal__next) {
@@ -1023,6 +1235,9 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
       }
     }
     note("ran %u of the copy's start-up routines", started);
+    announce(init_stages::before_ui_init);
+    announce(init_stages::after_ui_init);
+    announce(init_stages::after_library_init);
   }
 
   service_ptr_t<ui_element> chosen;
@@ -1119,6 +1334,7 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
     // Let it settle for a moment with ordinary messages, then take over.
     const auto settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
     while (std::chrono::steady_clock::now() < settle) {
+      run_queued_callbacks();
       MSG message;
       while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE) != 0) {
         TranslateMessage(&message);
@@ -1141,6 +1357,7 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
   auto report = std::chrono::steady_clock::now() + std::chrono::seconds(2);
   while (std::chrono::steady_clock::now() < deadline) {
     MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
+    run_queued_callbacks();
     MSG message;
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE) != 0) {
       TranslateMessage(&message);
