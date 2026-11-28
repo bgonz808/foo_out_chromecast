@@ -443,6 +443,7 @@ void StreamServer::serve(Socket client) {
   }
   log(LogLevel::Debug, "stream server: {} {}", request->method, request->path);
 
+  const auto asked = std::chrono::steady_clock::now();
   if (const std::optional<ResourceAnswer> answer = await_resource(request->path); answer) {
     if (!answer->redirect.empty()) {
       (void)send_text(client.get(), redirect_head(answer->redirect), stop_requested_);
@@ -455,7 +456,15 @@ void StreamServer::serve(Socket client) {
     }
     const std::string head_text = response_head("200 OK", resource->content_type, resource->data.size());
     if (send_text(client.get(), head_text, stop_requested_) && !is_head) {
-      (void)send_all(client.get(), resource->data, [this] { return !stop_requested_.load(); });
+      const auto found = std::chrono::steady_clock::now();
+      const bool complete =
+          send_all(client.get(), resource->data, [this] { return !stop_requested_.load(); });
+      const auto elapsed_ms = [](std::chrono::steady_clock::duration time) {
+        return static_cast<std::uint32_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(time).count());
+      };
+      trace::art_served(static_cast<std::uint32_t>(resource->data.size()), elapsed_ms(found - asked),
+                        elapsed_ms(std::chrono::steady_clock::now() - found), complete);
     }
     shutdown(client.get(), SD_SEND);
     return;

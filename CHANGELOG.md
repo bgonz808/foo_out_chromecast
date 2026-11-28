@@ -2,6 +2,13 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.34
+
+- Added: trace events for cover art (`ArtLoaded`: size and lookup time;
+  `ArtServed`: size, wait, transfer time).
+- Build: the CI's actions are pinned to commits, and the LLVM archive is checked
+  against its published SHA-256 before use.
+
 ## 0.0.33
 
 - Changed: audio is sent (or encoded) straight from the stream's buffer; the copy

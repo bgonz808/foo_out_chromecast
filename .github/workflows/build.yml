@@ -21,9 +21,12 @@ jobs:
     env:
       # The project requires LLVM 23 or newer; the runner ships an older one.
       LLVM_VERSION: 23.1.6
+      # SHA-256 of that release's Windows archive, as published with the release.
+      LLVM_SHA256: 16af05919cf36958dfb4ddaa4fc4d9d4ff577f5daeb76bc112ea49cd8ced82b2
       LLVM_ROOT: C:\llvm
     steps:
-      - uses: actions/checkout@v4
+      # Actions are pinned to a commit: a tag can be moved, a commit cannot.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The official archive, unpacked: no installer, nothing added to PATH.
       - name: Install LLVM
@@ -32,6 +35,8 @@ jobs:
           $name = "clang+llvm-$env:LLVM_VERSION-x86_64-pc-windows-msvc"
           $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/$name.tar.xz"
           curl.exe --fail --location --silent --show-error --output "$env:RUNNER_TEMP\llvm.tar.xz" $url
+          $actual = (Get-FileHash "$env:RUNNER_TEMP\llvm.tar.xz" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:LLVM_SHA256) { throw "LLVM archive digest mismatch: got $actual" }
           New-Item -ItemType Directory -Force $env:LLVM_ROOT | Out-Null
           tar.exe -xf "$env:RUNNER_TEMP\llvm.tar.xz" -C $env:LLVM_ROOT --strip-components=1
           & "$env:LLVM_ROOT\bin\clang-cl.exe" --version
@@ -69,7 +74,7 @@ jobs:
         shell: pwsh
         run: Get-Content dist\SHA256SUMS.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: foo_out_chromecast
           path: dist/

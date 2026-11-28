@@ -3,7 +3,9 @@
 #include <SDK/abort_callback_impl.h>
 #include <SDK/album_art.h>
 
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <span>
 #include <utility>
@@ -11,6 +13,7 @@
 #include "core/image_type.h"
 #include "core/log.h"
 #include "core/sync.h"
+#include "core/trace.h"
 
 namespace foc {
 namespace {
@@ -61,12 +64,17 @@ CoverArtRequest::CoverArtRequest(const metadb_handle_ptr& track, std::shared_ptr
     : state_(std::make_shared<State>(std::move(server))) {
   fb2k::splitTask([state = state_, track] {
     std::shared_ptr<const StreamServer::Resource> cover;
+    const auto started = std::chrono::steady_clock::now();
     try {
       cover = fetch_cover(track, state->abort);
     } catch (const std::exception& error) {
       // No cover, unreadable file, or cancelled: all mean "show no picture".
       log(LogLevel::Debug, "no cover art: {}", error.what());
     }
+    const auto took =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+    trace::art_loaded(static_cast<std::uint32_t>(cover ? cover->data.size() : 0),
+                      static_cast<std::uint32_t>(took.count()));
     // Answers a device that is already waiting for the picture. A no-op if the
     // request was destroyed meanwhile: the reserved path has been withdrawn.
     std::string content_path = state->server->resolve_resource(state->reserved_path, std::move(cover));

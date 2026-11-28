@@ -78,6 +78,17 @@ void load_deferred(std::string_view device) noexcept {
                     TraceLoggingCountedUtf8String(device.data(), length_of(device), "Device"));
 }
 
+void art_loaded(std::uint32_t bytes, std::uint32_t load_ms) noexcept {
+  TraceLoggingWrite(g_provider, "ArtLoaded", TraceLoggingUInt32(bytes, "Bytes"),
+                    TraceLoggingUInt32(load_ms, "LoadMs"));
+}
+
+void art_served(std::uint32_t bytes, std::uint32_t wait_ms, std::uint32_t send_ms, bool complete) noexcept {
+  TraceLoggingWrite(g_provider, "ArtServed", TraceLoggingUInt32(bytes, "Bytes"),
+                    TraceLoggingUInt32(wait_ms, "WaitMs"), TraceLoggingUInt32(send_ms, "SendMs"),
+                    TraceLoggingBool(complete, "Complete"));
+}
+
 void stream_start(std::uint32_t sample_rate, std::uint32_t channels, std::uint32_t bits_per_sample) noexcept {
   TraceLoggingWrite(g_provider, "StreamStart", TraceLoggingUInt32(sample_rate, "SampleRate"),
                     TraceLoggingUInt32(channels, "Channels"),

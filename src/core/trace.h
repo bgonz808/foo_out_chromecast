@@ -38,6 +38,13 @@ void pacing(bool enabled) noexcept;
 // A load request was held back because an earlier one is still being processed.
 void load_deferred(std::string_view device) noexcept;
 
+// The lookup of a track's cover finished: its size as stored (0 if there is none
+// a device can show) and how long foobar2000 took to produce it.
+void art_loaded(std::uint32_t bytes, std::uint32_t load_ms) noexcept;
+// A device fetched a cover: how long the request waited for the lookup, how long
+// the transfer took, and whether all of it went out.
+void art_served(std::uint32_t bytes, std::uint32_t wait_ms, std::uint32_t send_ms, bool complete) noexcept;
+
 // A device connected and started pulling an audio stream.
 void stream_start(std::uint32_t sample_rate, std::uint32_t channels, std::uint32_t bits_per_sample) noexcept;
 // Once a second per active stream: what went to the device since the last report.
