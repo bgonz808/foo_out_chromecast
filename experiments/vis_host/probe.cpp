@@ -34,7 +34,13 @@
 
 #include <psapi.h>
 
+#include <codecapi.h>
 #include <d3d11.h>
+#include <d3d11_4.h>
+#include <mfapi.h>
+#include <mferror.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
 #include <gl/GL.h>
 #include <dxgi1_3.h>
 
@@ -58,6 +64,7 @@ void note(const char* format, ...) {
 
 std::string text_of(const GUID& guid) { return pfc::print_guid(guid).get_ptr(); }
 
+std::vector<short> g_pcm;  // the audio the copy is fed, if a file was given
 const double kPi = 3.14159265358979323846;
 const unsigned kRate = 44100;
 const auto g_started = std::chrono::steady_clock::now();
@@ -369,7 +376,217 @@ void** private_table(void* object, void**& original) {
   return table;
 }
 
+// ---- connected: the copy's finished frames into the hardware encoder ------------------
+// Each presented frame is copied, on the graphics card, into one of the encoder's
+// textures and written with the time of the music it shows; the audio for that
+// 1/60 s goes in beside it. The result is an MP4 in which picture and sound were
+// produced together, offline.
+struct Recorder {
+  IMFSinkWriter* writer = nullptr;
+  IMFVideoSampleAllocatorEx* pool = nullptr;
+  DWORD video = 0;
+  DWORD audio = 0;
+  unsigned frames = 0;
+  UINT width = 0;
+  UINT height = 0;
+  bool failed = false;
+};
+Recorder g_recorder;
+std::mutex g_recorder_mutex;  // a frame is never written while the file is being closed
+std::atomic<bool> g_recording_complete{false};
+std::wstring g_record_file;
+constexpr LONGLONG kTicks = 10'000'000;
+constexpr unsigned kFps = 60;
+
+bool check(HRESULT result, const char* step) {
+  if (FAILED(result)) {
+    note("RECORDER: %s failed (0x%08lX)", step, static_cast<unsigned long>(result));
+    g_recorder.failed = true;
+    return false;
+  }
+  return true;
+}
+
+IMFMediaType* picture_type(const GUID& format, UINT width, UINT height) {
+  IMFMediaType* type = nullptr;
+  MFCreateMediaType(&type);
+  type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+  type->SetGUID(MF_MT_SUBTYPE, format);
+  type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+  MFSetAttributeSize(type, MF_MT_FRAME_SIZE, width, height);
+  MFSetAttributeRatio(type, MF_MT_FRAME_RATE, kFps, 1);
+  MFSetAttributeRatio(type, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+  return type;
+}
+
+void start_recording(ID3D11Device* device, UINT width, UINT height) {
+  g_recorder.width = width & ~1U;
+  g_recorder.height = height & ~1U;
+  if (!check(MFStartup(MF_VERSION), "MFStartup")) {
+    return;
+  }
+  IMFDXGIDeviceManager* manager = nullptr;
+  UINT token = 0;
+  if (!check(MFCreateDXGIDeviceManager(&token, &manager), "device manager") ||
+      !check(manager->ResetDevice(device, token), "sharing the copy's graphics device with the encoder")) {
+    return;
+  }
+  IMFAttributes* settings = nullptr;
+  MFCreateAttributes(&settings, 4);
+  settings->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_FMPEG4);
+  settings->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
+  settings->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, 1);
+  settings->SetUnknown(MF_SINK_WRITER_D3D_MANAGER, manager);
+  if (!check(MFCreateSinkWriterFromURL(g_record_file.c_str(), nullptr, settings, &g_recorder.writer), "MP4 writer")) {
+    return;
+  }
+  IMFMediaType* encoded = picture_type(MFVideoFormat_H264, g_recorder.width, g_recorder.height);
+  encoded->SetUINT32(MF_MT_AVG_BITRATE, 6'000'000);
+  encoded->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
+  IMFMediaType* raw = picture_type(MFVideoFormat_ARGB32, g_recorder.width, g_recorder.height);
+  if (!check(g_recorder.writer->AddStream(encoded, &g_recorder.video), "H.264 stream") ||
+      !check(g_recorder.writer->SetInputMediaType(g_recorder.video, raw, nullptr), "video input")) {
+    return;
+  }
+  // Sound, so that the file can be judged by eye and ear. AAC here only because this
+  // is a test file; the plugin's own audio stays lossless.
+  IMFMediaType* compressed = nullptr;
+  MFCreateMediaType(&compressed);
+  compressed->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+  compressed->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC);
+  compressed->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+  compressed->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, kRate);
+  compressed->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2);
+  compressed->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24000);
+  IMFMediaType* pcm = nullptr;
+  MFCreateMediaType(&pcm);
+  pcm->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+  pcm->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+  pcm->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+  pcm->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, kRate);
+  pcm->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2);
+  pcm->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 4);
+  pcm->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, kRate * 4);
+  if (!check(g_recorder.writer->AddStream(compressed, &g_recorder.audio), "audio stream") ||
+      !check(g_recorder.writer->SetInputMediaType(g_recorder.audio, pcm, nullptr), "audio input") ||
+      !check(g_recorder.writer->BeginWriting(), "starting the encoder")) {
+    return;
+  }
+  if (!check(MFCreateVideoSampleAllocatorEx(__uuidof(IMFVideoSampleAllocatorEx),
+                                            reinterpret_cast<void**>(&g_recorder.pool)),
+             "texture pool") ||
+      !check(g_recorder.pool->SetDirectXManager(manager), "texture pool device")) {
+    return;
+  }
+  IMFAttributes* textures = nullptr;
+  MFCreateAttributes(&textures, 1);
+  textures->SetUINT32(MF_SA_D3D11_BINDFLAGS, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+  check(g_recorder.pool->InitializeSampleAllocatorEx(2, 16, textures, raw), "texture pool set-up");
+  note("RECORDER: encoding %ux%u at %u fps on the copy's own graphics device", g_recorder.width, g_recorder.height,
+       kFps);
+}
+
+void record_frame(IDXGISwapChain* chain) {
+  const std::lock_guard<std::mutex> lock(g_recorder_mutex);
+  // The video is exactly as long as the audio it was drawn from.
+  const unsigned wanted = g_pcm.empty() ? 600 : static_cast<unsigned>(g_pcm.size() / 2 / (kRate / kFps));
+  if (g_recorder.frames >= wanted) {
+    g_recording_complete = true;
+  }
+  if (g_recorder.failed || g_recording_complete) {
+    return;
+  }
+  ID3D11Texture2D* buffer = nullptr;
+  if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&buffer))) || buffer == nullptr) {
+    return;
+  }
+  ID3D11Device* device = nullptr;
+  buffer->GetDevice(&device);
+  ID3D11DeviceContext* context = nullptr;
+  device->GetImmediateContext(&context);
+  if (g_recorder.writer == nullptr) {
+    D3D11_TEXTURE2D_DESC description = {};
+    buffer->GetDesc(&description);
+    start_recording(device, description.Width, description.Height);
+  }
+  IMFSample* sample = nullptr;
+  if (!g_recorder.failed) {
+    HRESULT allocated = g_recorder.pool->AllocateSample(&sample);
+    for (int attempt = 0; allocated == MF_E_SAMPLEALLOCATOR_EMPTY && attempt < 200; ++attempt) {
+      Sleep(1);  // offline: wait for the encoder instead of dropping the frame
+      allocated = g_recorder.pool->AllocateSample(&sample);
+    }
+    check(allocated, "a texture for the frame");
+  }
+  if (!g_recorder.failed && sample != nullptr) {
+    IMFMediaBuffer* media = nullptr;
+    sample->GetBufferByIndex(0, &media);
+    IMFDXGIBuffer* surface = nullptr;
+    media->QueryInterface(__uuidof(IMFDXGIBuffer), reinterpret_cast<void**>(&surface));
+    ID3D11Texture2D* target = nullptr;
+    surface->GetResource(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&target));
+    UINT index = 0;
+    surface->GetSubresourceIndex(&index);
+    const D3D11_BOX box = {0, 0, 0, g_recorder.width, g_recorder.height, 1};
+    context->CopySubresourceRegion(target, index, 0, 0, 0, buffer, 0, &box);
+    DWORD length = 0;
+    media->GetMaxLength(&length);
+    media->SetCurrentLength(length);
+    const LONGLONG frame = g_recorder.frames;
+    sample->SetSampleTime(frame * kTicks / kFps);
+    sample->SetSampleDuration(kTicks / kFps);
+    check(g_recorder.writer->WriteSample(g_recorder.video, sample), "writing a frame");
+    target->Release();
+    surface->Release();
+    media->Release();
+    sample->Release();
+
+    // The sound of the same 1/60 s.
+    const size_t per_frame = kRate / kFps;
+    IMFMediaBuffer* sound = nullptr;
+    MFCreateMemoryBuffer(static_cast<DWORD>(per_frame * 4), &sound);
+    BYTE* bytes = nullptr;
+    sound->Lock(&bytes, nullptr, nullptr);
+    std::memset(bytes, 0, per_frame * 4);
+    const size_t first = static_cast<size_t>(frame) * per_frame * 2;
+    if (first < g_pcm.size()) {
+      std::memcpy(bytes, &g_pcm[first], (std::min)(per_frame * 2, g_pcm.size() - first) * sizeof(short));
+    }
+    sound->Unlock();
+    sound->SetCurrentLength(static_cast<DWORD>(per_frame * 4));
+    IMFSample* heard = nullptr;
+    MFCreateSample(&heard);
+    heard->AddBuffer(sound);
+    heard->SetSampleTime(frame * static_cast<LONGLONG>(per_frame) * kTicks / kRate);
+    heard->SetSampleDuration(static_cast<LONGLONG>(per_frame) * kTicks / kRate);
+    check(g_recorder.writer->WriteSample(g_recorder.audio, heard), "writing sound");
+    heard->Release();
+    sound->Release();
+    ++g_recorder.frames;
+  }
+  context->Release();
+  device->Release();
+  buffer->Release();
+}
+
+void finish_recording() {
+  const std::lock_guard<std::mutex> lock(g_recorder_mutex);
+  g_recording_complete = true;
+  if (g_recorder.writer != nullptr) {
+    check(g_recorder.writer->Finalize(), "finishing the file");
+    note("RECORDER: %u frames written (%.1f s of video)%s", g_recorder.frames,
+         static_cast<double>(g_recorder.frames) / kFps, g_recorder.failed ? ", WITH ERRORS" : "");
+  }
+}
+
 void read_back_buffer(IDXGISwapChain* chain) {
+  if (!g_record_file.empty()) {
+    const auto began = std::chrono::steady_clock::now();
+    record_frame(chain);
+    g_present_read_microseconds +=
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count();
+    return;
+  }
   const auto started = std::chrono::steady_clock::now();
   ID3D11Texture2D* buffer = nullptr;
   if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&buffer))) || buffer == nullptr) {
@@ -507,8 +724,15 @@ HRESULT WINAPI hooked_create_factory(UINT flags, REFIID interface_id, void** fac
 HRESULT WINAPI hooked_create_device(IDXGIAdapter* adapter, D3D_DRIVER_TYPE type, HMODULE software, UINT flags,
                                     const D3D_FEATURE_LEVEL* levels, UINT level_count, UINT version,
                                     ID3D11Device** device, D3D_FEATURE_LEVEL* level, ID3D11DeviceContext** context) {
-  const HRESULT result =
-      D3D11CreateDevice(adapter, type, software, flags, levels, level_count, version, device, level, context);
+  const HRESULT result = D3D11CreateDevice(adapter, type, software, flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, levels,
+                                           level_count, version, device, level, context);
+  if (SUCCEEDED(result) && device != nullptr && *device != nullptr) {
+    ID3D11Multithread* shared = nullptr;
+    if (SUCCEEDED((*device)->QueryInterface(__uuidof(ID3D11Multithread), reinterpret_cast<void**>(&shared)))) {
+      shared->SetMultithreadProtected(TRUE);  // the encoder's threads will use it too
+      shared->Release();
+    }
+  }
   note("D3D11CreateDevice(driver type %d, flags 0x%X) -> 0x%08lX on thread %lu", static_cast<int>(type), flags,
        static_cast<unsigned long>(result), GetCurrentThreadId());
   return result;
@@ -631,7 +855,7 @@ void step_frames(HWND element, int seconds) {
   const unsigned time_before = g_time_calls.load();
   const auto started = std::chrono::steady_clock::now();
   const auto deadline = started + std::chrono::seconds(seconds);
-  while (std::chrono::steady_clock::now() < deadline) {
+  while (std::chrono::steady_clock::now() < deadline && !g_recording_complete) {
     if (g_swaps.load() == 0 && g_presents.load() == 0) {
       g_virtual_time.store(static_cast<double>(steps) / 60.0);  // otherwise each finished frame moves it
     }
@@ -692,6 +916,7 @@ void step_frames(HWND element, int seconds) {
     ++steps;
   }
   const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+  finish_recording();
   note("STEP RESULT: %u frames in %.2f s = %.0f frames/s, i.e. %.2fx real time at 60 fps; picture read back: %s; "
        "%u of them differed from the one before",
        steps, wall, steps / wall, steps / wall / 60.0, read_back ? "yes" : "no", changed);
@@ -718,8 +943,57 @@ void step_frames(HWND element, int seconds) {
 
 
 std::atomic<unsigned> g_channels{2};
+// The audio the copy is fed: a 16-bit stereo 44.1 kHz WAV file (FOC_VIS_AUDIO), or
+// the synthetic tones below when there is none.
+void load_wav(const char* file) {
+  FILE* in = std::fopen(file, "rb");
+  if (in == nullptr) {
+    return;
+  }
+  std::fseek(in, 0, SEEK_END);
+  const long size = std::ftell(in);
+  std::fseek(in, 0, SEEK_SET);
+  std::vector<unsigned char> bytes(static_cast<size_t>(size));
+  std::fread(bytes.data(), 1, bytes.size(), in);
+  std::fclose(in);
+  for (size_t at = 12; at + 8 <= bytes.size();) {
+    const unsigned length = bytes[at + 4] | (bytes[at + 5] << 8) | (bytes[at + 6] << 16) | (bytes[at + 7] << 24);
+    if (std::memcmp(&bytes[at], "data", 4) == 0) {
+      const size_t count = (std::min)(static_cast<size_t>(length), bytes.size() - at - 8) / 2;
+      g_pcm.resize(count);
+      std::memcpy(g_pcm.data(), &bytes[at + 8], count * 2);
+      break;
+    }
+    at += 8 + length + (length & 1);
+  }
+  note("audio file: %.1f s of 16-bit stereo", static_cast<double>(g_pcm.size() / 2) / kRate);
+}
+
 void fill_audio(audio_chunk& chunk, double offset, double length) {
   const unsigned channels = g_channels.load();
+  if (!g_pcm.empty()) {
+    const auto samples = static_cast<size_t>((std::max)(1.0, length * kRate));
+    const auto first = static_cast<long long>(offset * kRate);
+    chunk.set_srate(kRate);
+    chunk.set_channels(channels);
+    chunk.set_data_size(samples * channels);
+    audio_sample* data = chunk.get_data();
+    const auto frames = static_cast<long long>(g_pcm.size() / 2);
+    for (size_t index = 0; index < samples; ++index) {
+      const long long frame = first + static_cast<long long>(index);
+      const bool inside = frame >= 0 && frame < frames;
+      const double left = inside ? g_pcm[static_cast<size_t>(frame) * 2] / 32768.0 : 0.0;
+      const double right = inside ? g_pcm[static_cast<size_t>(frame) * 2 + 1] / 32768.0 : 0.0;
+      if (channels == 1) {
+        data[index] = static_cast<audio_sample>((left + right) / 2);
+      } else {
+        data[index * 2] = static_cast<audio_sample>(left);
+        data[index * 2 + 1] = static_cast<audio_sample>(right);
+      }
+    }
+    chunk.set_sample_count(samples);
+    return;
+  }
   const auto samples = static_cast<size_t>((std::max)(1.0, length * kRate));
   chunk.set_srate(kRate);
   chunk.set_channels(channels);
@@ -1396,6 +1670,12 @@ class Probe : public initquit {
     }
     g_step_mode = std::getenv("FOC_VIS_STEP") != nullptr;
     g_gate_waits = std::getenv("FOC_VIS_GATE") != nullptr;
+    if (const char* audio = std::getenv("FOC_VIS_AUDIO"); audio != nullptr) {
+      load_wav(audio);
+    }
+    if (const char* record = std::getenv("FOC_VIS_RECORD"); record != nullptr) {
+      g_record_file = pfc::stringcvt::string_wide_from_utf8(record).get_ptr();
+    }
     note("clock speed %.2fx, step mode %s", g_speed, g_step_mode ? "on" : "off");
     const char* seconds = std::getenv("FOC_VIS_SECONDS");
     note("probe starting on foobar2000's main thread %lu", GetCurrentThreadId());
