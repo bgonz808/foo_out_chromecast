@@ -129,10 +129,8 @@ class Canvas {
   // One bar per bucket. Heights are logarithmic: the counts span from a handful of
   // long delays to thousands of short ones, and it is the handful that matters.
   void histogram(const DelayHistogram::Counts& counts) {
-    constexpr std::array<std::string_view, std::tuple_size_v<DelayHistogram::Counts>> kLabels{
-        "<1ms", "1", "2", "5", "10", "20", "50", "100", "200", "500", "1s", "2", "5+"};
     const int height = line_ * kChartLines;
-    const int slot = (right_ - left_) / static_cast<int>(counts.size());
+    const int slot = std::max((right_ - left_) / static_cast<int>(counts.size()), kBarGap + 1);
     const std::uint64_t highest = std::ranges::max(counts);
     const double scale = highest > 0 ? std::log1p(static_cast<double>(highest)) : 1.0;
     SetTextColor(dc_, theme_.dim);
@@ -146,14 +144,43 @@ class Canvas {
       fill(dc_, RECT{column, y_ + line_ + height - bar, column + slot - kBarGap, y_ + line_ + height},
            theme_.accent);
       if (count != 0) {
+        // Only where the number fits its bar: the bars are narrow, and overlapping
+        // numbers are worse than none.
         const std::wstring number = std::to_wstring(count);
-        TextOutW(dc_, column, y_ + line_ + height - bar - line_, number.c_str(),
-                 static_cast<int>(number.size()));
+        SIZE extent{};
+        GetTextExtentPoint32W(dc_, number.c_str(), static_cast<int>(number.size()), &extent);
+        if (extent.cx <= slot) {
+          TextOutW(dc_, column, y_ + line_ + height - bar - line_, number.c_str(),
+                   static_cast<int>(number.size()));
+        }
       }
-      const std::wstring label = wide(kLabels.at(index));
+      const std::wstring label = wide(axis_label(DelayHistogram::kLowerEdgesMs.at(index)));
       TextOutW(dc_, column, y_ + line_ + height + 2, label.c_str(), static_cast<int>(label.size()));
     }
     y_ += (line_ * 2) + height + (line_ / 2);
+  }
+
+  // The axis names every other bucket or so - the 1-2-5 steps - and each unit once.
+  [[nodiscard]] static std::string axis_label(std::uint32_t lower_edge_ms) {
+    constexpr std::uint32_t kSecond = 1000;
+    constexpr std::uint32_t kLast = 5000;
+    constexpr std::array<std::uint32_t, 12> kNamed{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000};
+    if (lower_edge_ms == 0) {
+      return "<1ms";
+    }
+    if (std::ranges::find(kNamed, lower_edge_ms) == kNamed.end()) {
+      return {};
+    }
+    if (lower_edge_ms < kSecond) {
+      return std::to_string(lower_edge_ms);
+    }
+    std::string label = std::to_string(lower_edge_ms / kSecond);
+    if (lower_edge_ms == kSecond) {
+      label += 's';
+    } else if (lower_edge_ms == kLast) {
+      label += '+';
+    }
+    return label;
   }
 
   // One column per second, newest at the right.
@@ -186,7 +213,7 @@ class Canvas {
   static constexpr int kRowGapDivisor = 4;
   static constexpr int kChartLines = 4;
   static constexpr int kTimelineLines = 2;
-  static constexpr int kBarGap = 3;
+  static constexpr int kBarGap = 2;
 
   HDC dc_;
   const Theme& theme_;  // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members): lives for one paint

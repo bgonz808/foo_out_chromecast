@@ -2,6 +2,11 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.21
+
+- Changed: the delay histogram has 23 buckets (a 1-2-3-5-7 series) instead of 13;
+  the axis still names the 1-2-5 steps.
+
 ## 0.0.20
 
 - Added: picking up after a restart. When foobar2000 closes while playing, the

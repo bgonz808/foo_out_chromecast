@@ -17,9 +17,11 @@ namespace foc {
 
 class DelayHistogram {
  public:
-  // Bucket lower edges in ms; the first bucket is "under 1 ms", the last "5000 and up".
-  static constexpr std::array<std::uint32_t, 13> kLowerEdgesMs{0,   1,   2,   5,    10,   20,  50,
-                                                               100, 200, 500, 1000, 2000, 5000};
+  // Bucket lower edges in ms: a 1-2-3-5-7 series (whole milliseconds, so nothing
+  // between 1 and 2). The first bucket is "under 1 ms", the last "5000 and up". The
+  // low ones matter on a wired path, the high ones on a poor wireless one.
+  static constexpr std::array<std::uint32_t, 23> kLowerEdgesMs{
+      0, 1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 70, 100, 150, 200, 300, 500, 700, 1000, 1500, 2000, 3000, 5000};
   using Counts = std::array<std::uint64_t, kLowerEdgesMs.size()>;
   // How many rotation periods the window spans at most.
   static constexpr std::size_t kGenerations = 3;
