@@ -353,6 +353,15 @@ PcmStream::ReadResult PcmStream::read(std::uint64_t reader_token, std::span<std:
   }
 }
 
+void PcmStream::set_lead_frames(std::size_t frames) {
+  const MutexLock lock(mutex_);
+  if (lead_frames_ == 0 || frames == 0 || frames == lead_frames_) {
+    return;
+  }
+  lead_frames_ = frames;
+  signal_state_change();  // a deeper lead may allow a send right now
+}
+
 void PcmStream::signal_state_change() {
   state_changed_.notify_all();
   state_event_.set();

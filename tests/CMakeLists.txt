@@ -1,5 +1,6 @@
 add_executable(foc_tests
   test_cast_message.cpp
+  test_delay_histogram.cpp
   test_discovery.cpp
   test_image_type.cpp
   test_json.cpp

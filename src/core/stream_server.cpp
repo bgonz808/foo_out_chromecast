@@ -500,6 +500,28 @@ class StreamTraceStats {
     }
   }
 
+  // Call often (every send, every idle tick). Measures how long delivery has been
+  // held up: the time since the device last acknowledged anything while data was
+  // outstanding. Unlike a round-trip time, which Windows smooths, this is the
+  // length of an outage as it happens. Costs no traffic.
+  void observe() noexcept {
+    constexpr std::uint32_t kMicrosPerMilli = 1000;
+    const auto now = std::chrono::steady_clock::now();
+    const std::optional<TcpSendInfo> info = query_tcp_send_info(socket_);
+    if (!info) {
+      return;
+    }
+    const std::uint64_t acknowledged =
+        info->bytes_out - std::min<std::uint64_t>(info->bytes_out, info->bytes_in_flight);
+    if (info->bytes_in_flight == 0 || acknowledged > acknowledged_) {
+      progress_ = now;
+    }
+    acknowledged_ = acknowledged;
+    const auto held_up = std::chrono::duration_cast<std::chrono::milliseconds>(now - progress_).count();
+    stream_.note_delivery_delay(
+        std::max(static_cast<std::uint32_t>(held_up), info->rtt_us / kMicrosPerMilli));
+  }
+
   // What changed since the last call.
   [[nodiscard]] trace::StreamHealth take_health() noexcept {
     constexpr std::uint32_t kMicrosPerMilli = 1000;
@@ -526,6 +548,8 @@ class StreamTraceStats {
   SOCKET socket_;
   PcmStream& stream_;
   std::optional<TcpSendInfo> last_;
+  std::uint64_t acknowledged_ = 0;
+  std::chrono::steady_clock::time_point progress_ = std::chrono::steady_clock::now();
   std::uint64_t total_bytes_ = 0;
   std::uint64_t bytes_ = 0;
   std::uint32_t sends_ = 0;
@@ -564,6 +588,7 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
       std::max<std::chrono::milliseconds>(kReadTick, stream.batch_duration() + kReadTickMargin);
   while (keep_going()) {
     const PcmStream::ReadResult result = stream.read(token, buffer, tick);
+    stats.observe();
     switch (result.status) {
       case PcmStream::ReadStatus::Data: {
         const auto send_started = std::chrono::steady_clock::now();
@@ -577,6 +602,8 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
         const auto send_time = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - send_started);
         stats.add(result.count);
+        stream.note_delivery_delay(static_cast<std::uint32_t>(send_time.count()));
+        stats.observe();
         if (send_time >= kSlowSend) {
           // Says which side held it up: the device not reading, or the network.
           const trace::StreamHealth health = stats.take_health();

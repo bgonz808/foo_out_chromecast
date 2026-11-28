@@ -119,6 +119,8 @@ void prefer_efficiency_for_this_thread() noexcept;
 // are totals since the connection was made.
 struct TcpSendInfo {
   std::uint32_t rtt_us = 0;               // smoothed round-trip time
+  std::uint64_t bytes_out = 0;            // handed to the network so far
+  std::uint32_t bytes_in_flight = 0;      // of those, not yet acknowledged by the peer
   std::uint64_t bytes_retransmitted = 0;  // packet loss on the way
   std::uint32_t timeouts = 0;             // retransmission timeouts: loss bad enough to stall
   std::uint64_t receiver_limited_ms = 0;  // held up because the peer was not reading

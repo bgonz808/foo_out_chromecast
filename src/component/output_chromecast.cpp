@@ -26,6 +26,7 @@
 #include <utility>
 
 #include "core/cast_session.h"
+#include "core/delay_histogram.h"
 #include "core/log.h"
 #include "core/pcm_stream.h"
 #include "core/stream_server.h"
@@ -95,6 +96,49 @@ std::string format_with(const metadb_handle_ptr& track, const std::string& patte
   return text == "?" ? std::string() : std::string(text.c_str());
 }
 
+// What has been learned about delivery to one device, kept for the life of the
+// process so that a new stream starts with the buffer depth the link has needed.
+class LinkProfile {
+ public:
+  [[nodiscard]] static std::shared_ptr<LinkProfile> for_device(const DeviceId& device) {
+    static Mutex mutex;
+    static std::map<DeviceId, std::shared_ptr<LinkProfile>> profiles FOC_GUARDED_BY(mutex);
+    const MutexLock lock(mutex);
+    std::shared_ptr<LinkProfile>& profile = profiles[device];
+    if (!profile) {
+      profile = std::make_shared<LinkProfile>();
+    }
+    return profile;
+  }
+
+  // Adds one observation and returns the longest delay in the rolling window
+  // (between half an hour and an hour).
+  std::uint32_t record(std::uint32_t delay_ms) FOC_EXCLUDES(mutex_) {
+    constexpr auto kRotation = 30min;
+    const MutexLock lock(mutex_);
+    const auto now = std::chrono::steady_clock::now();
+    if (now - rotated_ >= kRotation) {
+      delays_.rotate();
+      rotated_ = now;
+    }
+    delays_.record(delay_ms);
+    return delays_.worst_ms();
+  }
+  [[nodiscard]] std::uint32_t worst_ms() const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return delays_.worst_ms();
+  }
+  [[nodiscard]] std::string describe() const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return delays_.describe();
+  }
+
+ private:
+  mutable Mutex mutex_;
+  DelayHistogram delays_ FOC_GUARDED_BY(mutex_);
+  std::chrono::steady_clock::time_point rotated_ FOC_GUARDED_BY(mutex_) = std::chrono::steady_clock::now();
+};
+
 class OutputChromecast : public output_impl {
  public:
   OutputChromecast(const GUID& device, double buffer_length, bool /*dither*/, t_uint32 bit_depth)
@@ -121,6 +165,7 @@ class OutputChromecast : public output_impl {
     // Let foobar2000's volume UI reach the device through this session. Nothing is
     // sent now: the device keeps whatever volume it has, and reports it to us.
     volume_ = DeviceVolume::for_device(device_id_from_guid(device));
+    link_ = LinkProfile::for_device(device_id_from_guid(device));
     volume_->attach(DeviceVolume::Link{
         .set_level = [session = session_.get()](double level) { session->set_volume(level); },
         .set_muted = [session = session_.get()](bool muted) { session->set_muted(muted); }});
@@ -129,6 +174,7 @@ class OutputChromecast : public output_impl {
   ~OutputChromecast() {
     // First, so no volume request can reach the session while it is being torn down.
     volume_->detach();
+    log_link_summary();
     drop_streams();
   }
 
@@ -394,6 +440,54 @@ class OutputChromecast : public output_impl {
       return static_cast<std::uint32_t>((frames * kMillisecondsPerSecond) / format_.sample_rate);
     };
     trace::buffer_level(to_ms(written - std::min(written, read)), to_ms(read - std::min(read, played)));
+    adapt_lead(*current);
+  }
+
+  // On teardown: what delivery to this device looked like. Must not throw.
+  void log_link_summary() const noexcept {
+    try {
+      if (const std::string delays = link_->describe(); !delays.empty()) {
+        log(LogLevel::Info, "\"{}\" delivery delays, seconds observed in each range: {}", device_name_,
+            delays);
+      }
+    } catch (...) {  // NOLINT(bugprone-empty-catch): a summary line is not worth failing teardown for
+    }
+  }
+
+  // The lead that covers a delivery outage of `worst_ms` twice over, plus a second;
+  // never below the configured lead. Digital volume is applied to the samples, so
+  // there a deep lead would delay the volume slider: it is kept short.
+  [[nodiscard]] std::uint32_t lead_for(std::uint32_t worst_ms) const {
+    constexpr std::uint32_t kOutageFactor = 2;
+    constexpr std::uint32_t kMarginMs = 1000;
+    constexpr std::uint32_t kMaxLeadMs = 30000;
+    constexpr std::uint32_t kMaxDigitalVolumeLeadMs = 5000;
+    const std::uint32_t base = settings::lead_ms();
+    if (base == 0 || !settings::adaptive_lead()) {
+      return base;
+    }
+    const std::uint32_t ceiling = std::max(base, device_volume_ ? kMaxLeadMs : kMaxDigitalVolumeLeadMs);
+    return std::clamp((std::min(worst_ms, kMaxLeadMs) * kOutageFactor) + kMarginMs, base, ceiling);
+  }
+
+  // Once a second while playing: feed the link's record with the longest delivery
+  // delay just measured, and deepen the device's buffer if the record now calls for
+  // it. Raising is immediate and needs no new stream; lowering waits until the
+  // long delays have aged out of the record, and then moves in clear steps.
+  void adapt_lead(const Segment& current) {
+    constexpr std::uint32_t kLowerStepMs = 1000;
+    constexpr std::uint64_t kMillisecondsPerSecond = 1000;
+    const std::uint32_t worst = link_->record(current.stream->take_worst_delivery_delay());
+    const std::uint32_t target = lead_for(worst);
+    if (target == 0 || (target <= lead_ms_ && target + kLowerStepMs > lead_ms_)) {
+      return;
+    }
+    log(LogLevel::Info, "\"{}\": device buffer lead {} -> {} ms (longest delivery delay recently: {} ms)",
+        device_name_, lead_ms_, target, worst);
+    lead_ms_ = target;
+    in_use_.lead_ms = target;
+    current.stream->set_lead_frames(
+        static_cast<std::size_t>((std::uint64_t{target} * format_.sample_rate) / kMillisecondsPerSecond));
   }
 
   [[nodiscard]] std::uint64_t unplayed_frames(const Segment& segment, const MediaSnapshot& media) const {
@@ -431,8 +525,11 @@ class OutputChromecast : public output_impl {
     const auto now = std::chrono::steady_clock::now();
     if (settled) {
       if (stall_started_) {
-        log(LogLevel::Info, "\"{}\" is playing again after {} ms", device_name_,
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - *stall_started_).count());
+        const auto stalled =
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - *stall_started_).count();
+        log(LogLevel::Info, "\"{}\" is playing again after {} ms", device_name_, stalled);
+        // An audible gap counts as a delivery delay of that length, whatever caused it.
+        (void)link_->record(static_cast<std::uint32_t>(stalled));
         stall_started_.reset();
       }
       return;
@@ -474,15 +571,17 @@ class OutputChromecast : public output_impl {
   // Opens a new HTTP stream and prepares the request that tells the device about it.
   void start_segment(RequestKind kind) {
     constexpr std::uint64_t kMillisecondsPerSecond = 1000;
+    // Start with the depth this link has needed lately, not just the configured one.
+    lead_ms_ = lead_for(link_->worst_ms());
     const std::uint64_t lead_frames =
-        (std::uint64_t{settings::lead_ms()} * format_.sample_rate) / kMillisecondsPerSecond;
+        (std::uint64_t{lead_ms_} * format_.sample_rate) / kMillisecondsPerSecond;
     // What this stream really runs with, for the trace (see trace_levels).
     constexpr double kMillisecondsPerSecondReal = 1000.0;
     in_use_ = trace::StreamConfig{
         .sample_rate = format_.sample_rate,
         .bits_per_sample = format_.bits_per_sample,
         .buffer_ms = static_cast<std::uint32_t>(buffer_seconds_ * kMillisecondsPerSecondReal),
-        .lead_ms = settings::lead_ms(),
+        .lead_ms = lead_ms_,
         .send_interval_ms = send_interval_ms(),
         .position_check_s = position_check_seconds_,
         .attenuation_db = settings::stream_attenuation_db(),
@@ -600,6 +699,8 @@ class OutputChromecast : public output_impl {
   std::shared_ptr<StreamServer> server_;
   std::unique_ptr<CastSession> session_;
   std::shared_ptr<DeviceVolume> volume_;
+  std::shared_ptr<LinkProfile> link_;
+  std::uint32_t lead_ms_ = 0;  // the lead the current stream runs with
 
   PcmFormat format_;
   // Oldest first; the last one is the stream being written.

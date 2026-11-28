@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.16
+
+- Added: adaptive device buffer lead. Delivery outages are measured on the audio
+  connection (time the device's acknowledgements stood still), recorded in a
+  bounded rolling histogram per device, and the lead is kept at twice the longest
+  recent outage plus a second, between the configured lead and 30 s. It deepens on
+  a live stream; a new stream starts at the learned depth. The console reports
+  every change, and the histogram when playback stops.
+
 ## 0.0.15
 
 - Changed: the sender's and the session's periodic sleeps use timers with a

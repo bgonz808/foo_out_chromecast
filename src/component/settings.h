@@ -29,6 +29,8 @@ namespace foc::settings {
 // follows the track, with a short silence at each track change.
 // false: one continuous gapless stream; the screen stays on the first track.
 [[nodiscard]] bool stream_per_track();
+// Deepen the device's buffer automatically after delivery outages.
+[[nodiscard]] bool adaptive_lead();
 // Send the track's front cover to devices with a screen.
 [[nodiscard]] bool show_cover_art();
 

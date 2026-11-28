@@ -73,6 +73,8 @@ std::optional<TcpSendInfo> query_tcp_send_info(SOCKET socket) noexcept {
     return std::nullopt;
   }
   return TcpSendInfo{.rtt_us = info.RttUs,
+                     .bytes_out = info.BytesOut,
+                     .bytes_in_flight = info.BytesInFlight,
                      .bytes_retransmitted = info.BytesRetrans,
                      .timeouts = info.TimeoutEpisodes,
                      .receiver_limited_ms = info.SndLimTimeRwin,
