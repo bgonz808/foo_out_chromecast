@@ -33,6 +33,9 @@ struct StatusSnapshot {
   DelayHistogram::Counts delays{};   // seconds observed per bucket, rolling window
   // Worst delivery delay of each recent second, oldest first, in ms (saturating).
   std::vector<std::uint16_t> timeline;
+  // The two buffer levels of each recent second, oldest first, in ms (saturating).
+  std::vector<std::uint16_t> device_history;
+  std::vector<std::uint16_t> queued_history;
   // Lead changes and stalls, oldest first, each with its clock time.
   std::vector<std::string> events;
 };

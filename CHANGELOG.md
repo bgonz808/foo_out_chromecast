@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.22
+
+- Status page: under each buffer bar, a strip showing where that level has been
+  over the last ten minutes; min, median, p70, p90, p95, p99 and max of the last
+  ten minutes marked along the histogram's axis and listed under the timeline.
+
 ## 0.0.21
 
 - Changed: the delay histogram has 23 buckets (a 1-2-3-5-7 series) instead of 13;

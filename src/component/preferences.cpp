@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <format>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -114,7 +115,8 @@ class Canvas {
   }
 
   // A labelled level: a track `full` wide, filled up to `value`.
-  void level(std::string_view label, std::uint32_t value, std::uint32_t full) {
+  void level(std::string_view label, std::uint32_t value, std::uint32_t full,
+             const std::vector<std::uint16_t>& history) {
     text(std::format("{}: {} ms", label, value));
     const RECT track{left_, y_, right_, y_ + (line_ / 2)};
     fill(dc_, track, theme_.track);
@@ -123,12 +125,48 @@ class Canvas {
           (static_cast<std::int64_t>(track.right - track.left) * std::min(value, full)) / full);
       fill(dc_, RECT{track.left, track.top, track.left + width, track.bottom}, theme_.accent);
     }
-    y_ += line_;
+    y_ += (line_ / 2) + 1;
+    heat_strip(history, full);
+    y_ += line_ / 2;
+  }
+
+  // Under a level bar, on the same scale: where the level has been over the last
+  // ten minutes. The brighter a spot, the more of that time the level sat there.
+  void heat_strip(const std::vector<std::uint16_t>& history, std::uint32_t full) {
+    constexpr int kCellWidth = 4;
+    constexpr int kFullPercent = 100;
+    const int height = std::max(line_ / kStripDivisor, 2);
+    const int cells = std::max((right_ - left_) / kCellWidth, 1);
+    std::vector<std::uint32_t> hits(static_cast<std::size_t>(cells), 0);
+    if (full > 0) {
+      for (const std::uint16_t value : history) {
+        const auto cell = (static_cast<std::uint64_t>(std::min<std::uint32_t>(value, full)) *
+                           static_cast<std::uint64_t>(cells - 1)) /
+                          full;
+        ++hits.at(static_cast<std::size_t>(cell));
+      }
+    }
+    const std::uint32_t most = hits.empty() ? 0 : std::ranges::max(hits);
+    for (int cell = 0; cell < cells; ++cell) {
+      const std::uint32_t count = hits.at(static_cast<std::size_t>(cell));
+      const int share =
+          most == 0 ? 0 : static_cast<int>((static_cast<std::uint64_t>(count) * kFullPercent) / most);
+      const int column = left_ + (cell * kCellWidth);
+      fill(dc_, RECT{column, y_, std::min(column + kCellWidth, right_), y_ + height},
+           blend(theme_.accent, theme_.track, share));
+    }
+    y_ += height;
   }
 
   // One bar per bucket. Heights are logarithmic: the counts span from a handful of
   // long delays to thousands of short ones, and it is the handful that matters.
-  void histogram(const DelayHistogram::Counts& counts) {
+  // A named value to mark on the histogram's axis.
+  struct Marker {
+    std::string_view name;
+    std::uint32_t value_ms = 0;
+  };
+
+  void histogram(const DelayHistogram::Counts& counts, std::span<const Marker> markers) {
     const int height = line_ * kChartLines;
     const int slot = std::max((right_ - left_) / static_cast<int>(counts.size()), kBarGap + 1);
     const std::uint64_t highest = std::ranges::max(counts);
@@ -157,7 +195,41 @@ class Canvas {
       const std::wstring label = wide(axis_label(DelayHistogram::kLowerEdgesMs.at(index)));
       TextOutW(dc_, column, y_ + line_ + height + 2, label.c_str(), static_cast<int>(label.size()));
     }
-    y_ += (line_ * 2) + height + (line_ / 2);
+    y_ += (line_ * 2) + height + 2;
+    // Below the axis: a tick where each named value falls, and its name where there
+    // is room for it.
+    const int tick = std::max(line_ / kStripDivisor, 2);
+    int free_from = left_;
+    SetTextColor(dc_, theme_.text);
+    for (const Marker& marker : markers) {
+      const int column = left_ + axis_position(marker.value_ms, slot);
+      fill(dc_, RECT{column, y_, column + 1, y_ + tick}, theme_.text);
+      const std::wstring name = wide(marker.name);
+      SIZE extent{};
+      GetTextExtentPoint32W(dc_, name.c_str(), static_cast<int>(name.size()), &extent);
+      const int start =
+          std::clamp(column - static_cast<int>(extent.cx / 2), left_, right_ - static_cast<int>(extent.cx));
+      if (start >= free_from) {
+        TextOutW(dc_, start, y_ + tick, name.c_str(), static_cast<int>(name.size()));
+        free_from = start + static_cast<int>(extent.cx) + kBarGap;
+      }
+    }
+    y_ += tick + line_ + (line_ / 4);
+  }
+
+  // Where a delay falls along the histogram's axis, in pixels from its left edge:
+  // its bucket, and how far through that bucket it is.
+  [[nodiscard]] static int axis_position(std::uint32_t value_ms, int slot) {
+    const auto& edges = DelayHistogram::kLowerEdgesMs;
+    const auto above = std::ranges::upper_bound(edges, value_ms);
+    const auto bucket = static_cast<std::size_t>(above - edges.begin()) - 1;
+    const std::uint32_t low = edges.at(bucket);
+    // The last bucket has no upper edge; treat it as one more doubling.
+    const std::uint32_t high = bucket + 1 < edges.size() ? edges.at(bucket + 1) : low * 2;
+    const std::uint32_t within = std::min(value_ms, high) - low;
+    return (static_cast<int>(bucket) * slot) +
+           static_cast<int>((static_cast<std::uint64_t>(within) * static_cast<std::uint64_t>(slot)) /
+                            (high - low));
   }
 
   // The axis names every other bucket or so - the 1-2-5 steps - and each unit once.
@@ -214,6 +286,7 @@ class Canvas {
   static constexpr int kChartLines = 4;
   static constexpr int kTimelineLines = 2;
   static constexpr int kBarGap = 2;
+  static constexpr int kStripDivisor = 4;
 
   HDC dc_;
   const Theme& theme_;  // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members): lives for one paint
@@ -246,8 +319,10 @@ void draw(HDC dc, const RECT& client) {
                   ? std::format("Device buffer lead: {} ms", status.lead_ms)
                   : std::format("Device buffer lead: {} ms (configured {} ms, deepened for this link)",
                                 status.lead_ms, status.lead_configured_ms));
-  canvas.level("On the device, not yet played", status.device_ms, std::max(status.lead_ms, status.device_ms));
-  canvas.level("Waiting in the plugin", status.queued_ms, std::max(status.buffer_ms, status.queued_ms));
+  canvas.level("On the device, not yet played", status.device_ms, std::max(status.lead_ms, status.device_ms),
+               status.device_history);
+  canvas.level("Waiting in the plugin", status.queued_ms, std::max(status.buffer_ms, status.queued_ms),
+               status.queued_history);
   canvas.heading("Recent events");
   if (status.events.empty()) {
     canvas.text("none", true);
@@ -258,23 +333,36 @@ void draw(HDC dc, const RECT& client) {
   for (std::size_t index = first_event; index < status.events.size(); ++index) {
     canvas.text(status.events.at(index));
   }
-  canvas.heading("Delivery delays, seconds observed in each range (last 20 to 30 minutes)");
-  canvas.histogram(status.delays);
-  canvas.heading("Longest delay in each second, last 10 minutes");
-  canvas.timeline(status.timeline);
-  // Exact, from the per-second values kept for the timeline.
+  // Exact figures, from the per-second values kept for the timeline (ten minutes).
   std::vector<std::uint16_t> sorted = status.timeline;
   std::ranges::sort(sorted);
-  const auto percentile = [&sorted](std::size_t percent) -> unsigned {
+  const auto percentile = [&sorted](std::size_t percent) -> std::uint32_t {
     constexpr std::size_t kWhole = 100;
     return sorted.empty() ? 0U : sorted.at(std::min(sorted.size() - 1, (sorted.size() * percent) / kWhole));
   };
-  constexpr std::size_t kMedian = 50;
+  constexpr std::size_t kP50 = 50;
+  constexpr std::size_t kP70 = 70;
   constexpr std::size_t kP90 = 90;
+  constexpr std::size_t kP95 = 95;
   constexpr std::size_t kP99 = 99;
-  canvas.text(std::format("median {} ms    p90 {} ms    p99 {} ms    longest {} ms (window: {} ms)",
-                          percentile(kMedian), percentile(kP90), percentile(kP99),
-                          sorted.empty() ? 0U : sorted.back(), status.worst_delay_ms));
+  const std::array<Canvas::Marker, 7> markers{
+      {{.name = "min", .value_ms = sorted.empty() ? 0U : sorted.front()},
+       {.name = "med", .value_ms = percentile(kP50)},
+       {.name = "p70", .value_ms = percentile(kP70)},
+       {.name = "p90", .value_ms = percentile(kP90)},
+       {.name = "p95", .value_ms = percentile(kP95)},
+       {.name = "p99", .value_ms = percentile(kP99)},
+       {.name = "max", .value_ms = sorted.empty() ? 0U : sorted.back()}}};
+  canvas.heading("Delivery delays, seconds observed in each range (last 20 to 30 minutes)");
+  canvas.histogram(status.delays, sorted.empty() ? std::span<const Canvas::Marker>{}
+                                                 : std::span<const Canvas::Marker>(markers));
+  canvas.heading("Longest delay in each second, last 10 minutes");
+  canvas.timeline(status.timeline);
+  std::string summary;
+  for (const Canvas::Marker& marker : markers) {
+    summary += std::format("{}{} {}", summary.empty() ? "" : "   ", marker.name, marker.value_ms);
+  }
+  canvas.text(summary + " ms");
   SelectObject(dc, old_font);
 }
 
