@@ -319,7 +319,7 @@ int run(int argc, char** argv) {
   output->SetUINT32(MF_MT_AVG_BITRATE, kbps * 1000);
   if (hevc) {
     output->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8);
-    output->SetUINT32(MF_MT_MPEG2_LEVEL, eAVEncH265VLevel4_1);
+    output->SetUINT32(MF_MT_MPEG2_LEVEL, number("level", eAVEncH265VLevel4_1));
   } else {
     output->SetUINT32(MF_MT_MPEG2_PROFILE, has("profile") && g_options["profile"] == "main" ? eAVEncH264VProfile_Main
                                                                                              : eAVEncH264VProfile_High);
