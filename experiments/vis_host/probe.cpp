@@ -1247,6 +1247,12 @@ void step_frames(HWND element, int seconds) {
         }
       } while (g_presents.load() == presented && std::chrono::steady_clock::now() < give_up);
       g_us_host_wait += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - wait_started).count();
+      // FOC_VIS_REALTIME: one frame per 1/60 s of real time, as when casting, instead
+      // of as fast as possible. For measuring what the pipeline costs in normal use.
+      static const bool real_time = std::getenv("FOC_VIS_REALTIME") != nullptr;
+      if (real_time) {
+        std::this_thread::sleep_until(started + std::chrono::microseconds((static_cast<long long>(g_presents.load()) * 1'000'000) / 60));
+      }
       if (presented > 0 && g_presents.load() == presented) {
         if (g_host_gave_up.fetch_add(1) < 4) {
           note_stack_of(g_wait_object.last_thread.load(), "the copy's drawing thread, when the host gave up waiting");
