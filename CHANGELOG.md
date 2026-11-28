@@ -2,6 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.17
+
+- Added: Preferences > Playback > Output > Chromecast, a live view: device and
+  state, format and timings in use, the device buffer lead and how full the
+  buffers are, the rolling histogram of delivery delays, a ten-minute timeline of
+  the worst delay per second, and recent lead changes and stalls. Read-only; the
+  settings are still under Advanced. Repaints once a second while open.
+
 ## 0.0.16
 
 - Added: adaptive device buffer lead. Delivery outages are measured on the audio

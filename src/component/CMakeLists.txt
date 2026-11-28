@@ -13,8 +13,11 @@ add_library(foo_out_chromecast SHARED
   device_volume.cpp
   device_volume.h
   output_chromecast.cpp
+  preferences.cpp
   settings.cpp
   settings.h
+  status.cpp
+  status.h
   "${FOC_GENERATED_DIR}/version.rc")
 
 target_include_directories(foo_out_chromecast PRIVATE "${FOC_GENERATED_DIR}")

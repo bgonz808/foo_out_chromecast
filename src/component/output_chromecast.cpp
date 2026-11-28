@@ -36,6 +36,7 @@
 #include "device_directory.h"
 #include "device_volume.h"
 #include "settings.h"
+#include "status.h"
 
 namespace foc {
 namespace {
@@ -132,6 +133,10 @@ class LinkProfile {
     const MutexLock lock(mutex_);
     return delays_.describe();
   }
+  [[nodiscard]] DelayHistogram::Counts counts() const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return delays_.counts();
+  }
 
  private:
   mutable Mutex mutex_;
@@ -175,6 +180,7 @@ class OutputChromecast : public output_impl {
     // First, so no volume request can reach the session while it is being torn down.
     volume_->detach();
     log_link_summary();
+    StatusBoard::instance().set_inactive();
     drop_streams();
   }
 
@@ -439,8 +445,11 @@ class OutputChromecast : public output_impl {
     const auto to_ms = [this](std::uint64_t frames) {
       return static_cast<std::uint32_t>((frames * kMillisecondsPerSecond) / format_.sample_rate);
     };
-    trace::buffer_level(to_ms(written - std::min(written, read)), to_ms(read - std::min(read, played)));
-    adapt_lead(*current);
+    const std::uint32_t queued_ms = to_ms(written - std::min(written, read));
+    const std::uint32_t device_ms = to_ms(read - std::min(read, played));
+    trace::buffer_level(queued_ms, device_ms);
+    const std::uint32_t delay_ms = adapt_lead(*current);
+    publish_status("playing", queued_ms, device_ms, delay_ms);
   }
 
   // On teardown: what delivery to this device looked like. Must not throw.
@@ -474,20 +483,45 @@ class OutputChromecast : public output_impl {
   // delay just measured, and deepen the device's buffer if the record now calls for
   // it. Raising is immediate and needs no new stream; lowering waits until the
   // long delays have aged out of the record, and then moves in clear steps.
-  void adapt_lead(const Segment& current) {
+  // Returns the delay it recorded.
+  std::uint32_t adapt_lead(const Segment& current) {
     constexpr std::uint32_t kLowerStepMs = 1000;
     constexpr std::uint64_t kMillisecondsPerSecond = 1000;
-    const std::uint32_t worst = link_->record(current.stream->take_worst_delivery_delay());
+    const std::uint32_t delay = current.stream->take_worst_delivery_delay();
+    const std::uint32_t worst = link_->record(delay);
     const std::uint32_t target = lead_for(worst);
     if (target == 0 || (target <= lead_ms_ && target + kLowerStepMs > lead_ms_)) {
-      return;
+      return delay;
     }
+    StatusBoard::instance().add_event(std::format(
+        "device buffer lead {} -> {} ms (longest delivery delay recently: {} ms)", lead_ms_, target, worst));
     log(LogLevel::Info, "\"{}\": device buffer lead {} -> {} ms (longest delivery delay recently: {} ms)",
         device_name_, lead_ms_, target, worst);
     lead_ms_ = target;
     in_use_.lead_ms = target;
     current.stream->set_lead_frames(
         static_cast<std::size_t>((std::uint64_t{target} * format_.sample_rate) / kMillisecondsPerSecond));
+    return delay;
+  }
+
+  // The once-a-second report for the preferences page.
+  void publish_status(std::string_view state, std::uint32_t queued_ms, std::uint32_t device_ms,
+                      std::uint32_t delay_ms) const {
+    StatusSnapshot report;
+    report.device = device_name_;
+    report.state = std::string(state);
+    report.sample_rate = in_use_.sample_rate;
+    report.bits_per_sample = in_use_.bits_per_sample;
+    report.buffer_ms = in_use_.buffer_ms;
+    report.lead_configured_ms = settings::lead_ms();
+    report.lead_ms = lead_ms_;
+    report.send_interval_ms = in_use_.send_interval_ms;
+    report.queued_ms = queued_ms;
+    report.device_ms = device_ms;
+    report.last_delay_ms = delay_ms;
+    report.worst_delay_ms = link_->worst_ms();
+    report.delays = link_->counts();
+    StatusBoard::instance().publish(report);
   }
 
   [[nodiscard]] std::uint64_t unplayed_frames(const Segment& segment, const MediaSnapshot& media) const {
@@ -528,6 +562,7 @@ class OutputChromecast : public output_impl {
         const auto stalled =
             std::chrono::duration_cast<std::chrono::milliseconds>(now - *stall_started_).count();
         log(LogLevel::Info, "\"{}\" is playing again after {} ms", device_name_, stalled);
+        StatusBoard::instance().add_event(std::format("playing again after {} ms", stalled));
         // An audible gap counts as a delivery delay of that length, whatever caused it.
         (void)link_->record(static_cast<std::uint32_t>(stalled));
         stall_started_.reset();
@@ -549,6 +584,8 @@ class OutputChromecast : public output_impl {
         device_name_, media.position_seconds,
         ((read - played) * kMillisecondsPerSecond) / format_.sample_rate,
         ((written - std::min(written, read)) * kMillisecondsPerSecond) / format_.sample_rate);
+    StatusBoard::instance().add_event(
+        std::format("the device stopped to buffer at {:.1f} s", media.position_seconds));
   }
 
   // The configured send interval, limited so that it cannot starve the device or

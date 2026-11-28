@@ -1,0 +1,62 @@
+// A live picture of what the output is doing, for the preferences page. The output
+// publishes into it about once a second while playing; the page reads a copy when
+// it repaints. Nothing here is persisted, and nothing reads it unless the page is
+// open.
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "core/delay_histogram.h"
+#include "core/sync.h"
+
+namespace foc {
+
+struct StatusSnapshot {
+  bool active = false;  // an output exists and has reported
+  std::string device;
+  std::string state;  // what the device says it is doing
+  std::uint32_t sample_rate = 0;
+  std::uint32_t bits_per_sample = 0;
+  std::uint32_t buffer_ms = 0;           // foobar2000's buffer length, as given to the output
+  std::uint32_t lead_configured_ms = 0;  // the setting
+  std::uint32_t lead_ms = 0;             // in use (the adaptive lead may have deepened it)
+  std::uint32_t send_interval_ms = 0;
+  std::uint32_t queued_ms = 0;       // audio waiting in the plugin
+  std::uint32_t device_ms = 0;       // audio sent and not yet played, by the device's reported position
+  std::uint32_t last_delay_ms = 0;   // worst delivery delay in the last second
+  std::uint32_t worst_delay_ms = 0;  // worst in the rolling window
+  DelayHistogram::Counts delays{};   // seconds observed per bucket, rolling window
+  // Worst delivery delay of each recent second, oldest first, in ms (saturating).
+  std::vector<std::uint16_t> timeline;
+  // Lead changes and stalls, oldest first, each with its clock time.
+  std::vector<std::string> events;
+};
+
+class StatusBoard {
+ public:
+  [[nodiscard]] static StatusBoard& instance();
+
+  // The periodic report: everything except timeline and events, which the board
+  // keeps. `delay_ms` is appended to the timeline.
+  void publish(const StatusSnapshot& report) FOC_EXCLUDES(mutex_);
+  void add_event(std::string text) FOC_EXCLUDES(mutex_);
+  // Playback ended; the history stays visible.
+  void set_inactive() FOC_EXCLUDES(mutex_);
+
+  [[nodiscard]] StatusSnapshot snapshot() const FOC_EXCLUDES(mutex_);
+
+  static constexpr std::size_t kTimelineSeconds = 600;
+  static constexpr std::size_t kMaxEvents = 12;
+
+ private:
+  StatusBoard() = default;
+
+  mutable Mutex mutex_;
+  StatusSnapshot current_ FOC_GUARDED_BY(mutex_);
+};
+
+}  // namespace foc
