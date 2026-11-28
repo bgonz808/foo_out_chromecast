@@ -181,6 +181,18 @@ class OutputChromecast : public output_impl {
     volume_->detach();
     log_link_summary();
     StatusBoard::instance().set_inactive();
+    if (core_api::is_shutting_down() && !segments_.empty()) {
+      // foobar2000 is closing mid-playback. Let the device play out what it holds,
+      // so that a restart can pick up from there (see resume.cpp): no unload, no
+      // stop, and the receiver application stays.
+      session_->leave_running();
+      for (const Segment& segment : segments_) {
+        segment.stream->abort();
+        server_->withdraw(segment.path);
+      }
+      segments_.clear();
+      return;
+    }
     drop_streams();
   }
 

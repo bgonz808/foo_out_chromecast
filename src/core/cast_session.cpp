@@ -139,6 +139,7 @@ struct CastSession::Shared {
   bool paused FOC_GUARDED_BY(mutex) = false;
   std::optional<double> volume FOC_GUARDED_BY(mutex);
   std::optional<bool> muted FOC_GUARDED_BY(mutex);
+  bool leave_running FOC_GUARDED_BY(mutex) = false;
   bool stop FOC_GUARDED_BY(mutex) = false;
   // --- reported state, written by the worker
   SessionSnapshot snapshot FOC_GUARDED_BY(mutex);
@@ -1237,7 +1238,16 @@ class CastSession::Worker {
         tls_.state() != TlsClient::State::Established) {
       return;
     }
-    if (local_.phase == SessionPhase::Ready) {
+    bool leave_running = false;
+    {
+      const MutexLock lock(shared_->mutex);
+      leave_running = shared_->leave_running;
+    }
+    if (local_.phase == SessionPhase::Ready && leave_running) {
+      // Disconnect only: the device goes on playing what it holds.
+      log(LogLevel::Info, "{}: leaving the device playing", endpoint_.host);
+      send_simple(kNamespaceConnection, transport_id_, "CLOSE");
+    } else if (local_.phase == SessionPhase::Ready) {
       send_media_command("STOP");
       if (options_.stop_app_on_close && !app_session_id_.empty()) {
         send_json(kNamespaceReceiver, kPlatformReceiverId,
@@ -1373,6 +1383,11 @@ void CastSession::set_paused(bool paused) {
     shared_->paused = paused;
   }
   shared_->wake.set();
+}
+
+void CastSession::leave_running() {
+  const MutexLock lock(shared_->mutex);
+  shared_->leave_running = true;
 }
 
 void CastSession::set_muted(bool muted) {

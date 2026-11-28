@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.20
+
+- Added: picking up after a restart. When foobar2000 closes while playing, the
+  device is left playing what it holds. If foobar2000 is started again and resumes
+  the same track within ten minutes, playback is moved forward to where the device
+  got to, so nothing is repeated. (foobar2000's own resume-after-restart starts
+  playback; the plugin corrects the position.)
+- Status page: the axis shows each unit once.
+
 ## 0.0.19
 
 - Fixed: delivery delays counted the time a send waited for a device that was

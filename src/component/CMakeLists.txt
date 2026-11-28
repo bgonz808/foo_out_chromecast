@@ -14,6 +14,7 @@ add_library(foo_out_chromecast SHARED
   device_volume.h
   output_chromecast.cpp
   preferences.cpp
+  resume.cpp
   settings.cpp
   settings.h
   status.cpp

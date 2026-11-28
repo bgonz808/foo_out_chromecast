@@ -159,6 +159,9 @@ class CastSession {
   void set_volume(double level);
   // The device's own mute.
   void set_muted(bool muted);
+  // When the session closes, leave the device as it is: playing what it holds, the
+  // receiver application running. For shutting down with the intent to come back.
+  void leave_running();
 
   [[nodiscard]] SessionSnapshot snapshot() const;
 

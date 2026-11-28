@@ -130,7 +130,7 @@ class Canvas {
   // long delays to thousands of short ones, and it is the handful that matters.
   void histogram(const DelayHistogram::Counts& counts) {
     constexpr std::array<std::string_view, std::tuple_size_v<DelayHistogram::Counts>> kLabels{
-        "<1 ms", "1", "2", "5", "10", "20", "50", "100", "200", "500", "1 s", "2 s", "5 s+"};
+        "<1ms", "1", "2", "5", "10", "20", "50", "100", "200", "500", "1s", "2", "5+"};
     const int height = line_ * kChartLines;
     const int slot = (right_ - left_) / static_cast<int>(counts.size());
     const std::uint64_t highest = std::ranges::max(counts);
