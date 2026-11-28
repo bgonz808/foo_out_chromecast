@@ -698,7 +698,11 @@ void start_recording(ID3D11Device* device, UINT width, UINT height) {
   IMFAttributes* textures = nullptr;
   MFCreateAttributes(&textures, 1);
   textures->SetUINT32(MF_SA_D3D11_BINDFLAGS, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
-  check(g_recorder.pool->InitializeSampleAllocatorEx(2, 16, textures, raw), "texture pool set-up");
+  // FOC_VIS_POOL: the most textures the encoder may hold at once (each is one frame).
+  const unsigned pool_limit = number("FOC_VIS_POOL", 16);
+  note("RECORDER: texture pool limit %u", pool_limit);
+  check(g_recorder.pool->InitializeSampleAllocatorEx(pool_limit < 2 ? pool_limit : 2, pool_limit, textures, raw),
+        "texture pool set-up");
   note("RECORDER: encoding %ux%u at %u fps on the copy's own graphics device", g_recorder.width, g_recorder.height,
        kFps);
 }
