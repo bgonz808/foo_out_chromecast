@@ -1,6 +1,7 @@
 #include "encoder_catalog.h"
 
 #include "core/net.h"
+#include "media_foundation.h"
 
 #include <Windows.h>
 
@@ -22,31 +23,6 @@ namespace foc::video {
 namespace {
 
 using Microsoft::WRL::ComPtr;
-
-// COM and Media Foundation for the duration of one listing. A thread that already
-// uses COM in another mode keeps its own; only what was started here is stopped.
-class MediaFoundation {
- public:
-  MediaFoundation() : com_(CoInitializeEx(nullptr, COINIT_MULTITHREADED)), started_(MFStartup(MF_VERSION)) {}
-  ~MediaFoundation() {
-    if (started_ >= 0) {
-      MFShutdown();
-    }
-    if (com_ >= 0) {
-      CoUninitialize();
-    }
-  }
-  MediaFoundation(const MediaFoundation&) = delete;
-  MediaFoundation& operator=(const MediaFoundation&) = delete;
-  MediaFoundation(MediaFoundation&&) = delete;
-  MediaFoundation& operator=(MediaFoundation&&) = delete;
-
-  [[nodiscard]] bool ready() const noexcept { return started_ >= 0; }
-
- private:
-  HRESULT com_;
-  HRESULT started_;
-};
 
 // A string Windows allocated for us.
 std::string take_string(IMFActivate& from, const GUID& which) {

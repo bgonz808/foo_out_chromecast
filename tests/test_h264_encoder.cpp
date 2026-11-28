@@ -1,0 +1,112 @@
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <vector>
+
+#include "core/video/encoder_catalog.h"
+#include "core/video/frame_kind.h"
+#include "core/video/h264_encoder.h"
+#include "core/video/nv12.h"
+#include "testing.h"
+
+namespace {
+
+using foc::video::bgra_to_nv12;
+using foc::video::EncodedFrame;
+using foc::video::H264Encoder;
+using foc::video::nv12_bytes;
+
+std::uint32_t colour(std::uint32_t red, std::uint32_t green, std::uint32_t blue) {
+  return (red << 16U) | (green << 8U) | blue;
+}
+
+// Known colours come out as the television standard's numbers: white and black at the
+// ends of the limited range with no colour, primaries where the standard puts them.
+FOC_TEST(nv12_follows_the_hd_standard) {
+  const auto convert = [](std::uint32_t pixel) {
+    const std::vector<std::uint32_t> picture(4, pixel);  // 2x2 of one colour
+    std::vector<std::byte> out(nv12_bytes(2, 2));
+    bgra_to_nv12(picture, 2, 2, out);
+    return out;
+  };
+  const auto is = [](const std::vector<std::byte>& got, int brightness, int blue_side, int red_side) {
+    return got.size() == 6 && std::to_integer<int>(got.at(0)) == brightness &&
+           std::to_integer<int>(got.at(3)) == brightness && std::to_integer<int>(got.at(4)) == blue_side &&
+           std::to_integer<int>(got.at(5)) == red_side;
+  };
+  FOC_CHECK(is(convert(colour(255, 255, 255)), 235, 128, 128));
+  FOC_CHECK(is(convert(colour(0, 0, 0)), 16, 128, 128));
+  FOC_CHECK(is(convert(colour(255, 0, 0)), 63, 102, 240));
+  FOC_CHECK(is(convert(colour(0, 255, 0)), 173, 42, 26));
+  FOC_CHECK(is(convert(colour(0, 0, 255)), 32, 240, 118));
+
+  // A 2x2 block shares one colour: that of its pixels' average. Brightness stays per pixel.
+  const std::vector<std::uint32_t> mixed{colour(255, 255, 255), colour(0, 0, 0), colour(0, 0, 0),
+                                         colour(255, 255, 255)};
+  std::vector<std::byte> out(nv12_bytes(2, 2));
+  bgra_to_nv12(mixed, 2, 2, out);
+  FOC_CHECK(std::to_integer<int>(out.at(0)) == 235 && std::to_integer<int>(out.at(1)) == 16);
+  FOC_CHECK(std::to_integer<int>(out.at(4)) == 128 && std::to_integer<int>(out.at(5)) == 128);
+
+  // Sizes that do not fit are left alone.
+  std::vector<std::byte> small(3, std::byte{7});
+  bgra_to_nv12(mixed, 2, 2, small);
+  FOC_CHECK(small.at(0) == std::byte{7});
+}
+
+// Pictures go in and the same number of frames comes out, in order, the first a
+// keyframe that our own reader recognises, and a later one a keyframe on request.
+// Uses whatever encoder this PC has; without any, there is nothing to check.
+FOC_TEST(h264_encoder_turns_pictures_into_frames) {
+  constexpr std::uint32_t kWidth = 320;
+  constexpr std::uint32_t kHeight = 240;
+  constexpr std::uint32_t kPictures = 45;
+  constexpr std::uint32_t kForcedKey = 30;
+  H264Encoder encoder;
+  H264Encoder::Setup setup;
+  setup.width = kWidth;
+  setup.height = kHeight;
+  setup.frames_per_second = 30;
+  setup.settings.kbps = 800;
+  setup.settings.effort = 50;
+  setup.settings.keyframe_seconds = 10;
+  if (!encoder.start(setup)) {
+    std::cout << "    (no H.264 encoder here: " << encoder.problem() << ")\n";
+    return;
+  }
+  std::cout << "    encoder: " << encoder.name() << (encoder.hardware() ? " (hardware)" : " (software)")
+            << '\n';
+
+  std::vector<std::uint32_t> picture(static_cast<std::size_t>(kWidth) * kHeight);
+  std::vector<std::byte> nv12(nv12_bytes(kWidth, kHeight));
+  std::vector<EncodedFrame> frames;
+  for (std::uint32_t number = 0; number < kPictures; ++number) {
+    // A bar that moves across a gradient: something for the encoder to predict.
+    for (std::uint32_t row = 0; row < kHeight; ++row) {
+      for (std::uint32_t column = 0; column < kWidth; ++column) {
+        const bool bar = (column + (kWidth - (number * 4))) % kWidth < 24;
+        picture.at((static_cast<std::size_t>(row) * kWidth) + column) =
+            bar ? colour(255, 220, 40) : colour(column % 256, row % 256, 90);
+      }
+    }
+    bgra_to_nv12(picture, kWidth, kHeight, nv12);
+    FOC_CHECK(encoder.encode(nv12, number == kForcedKey, frames));
+  }
+  encoder.finish(frames);
+
+  FOC_CHECK(frames.size() == kPictures);
+  bool in_order = true;
+  for (std::size_t index = 0; index < frames.size(); ++index) {
+    in_order = in_order && frames.at(index).number == index && !frames.at(index).bytes.empty();
+  }
+  FOC_CHECK(in_order);
+  if (frames.size() == kPictures) {
+    FOC_CHECK(frames.front().key);
+    FOC_CHECK(foc::video::classify_frame(foc::video::Codec::H264, frames.front().bytes) ==
+              foc::video::FrameKind::Key);
+    FOC_CHECK(frames.at(kForcedKey).key);
+    FOC_CHECK(!frames.at(kForcedKey - 1).key);
+  }
+}
+
+}  // namespace

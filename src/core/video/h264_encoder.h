@@ -1,0 +1,71 @@
+// An H.264 encoder from Windows' own codec stack (Media Foundation), driven directly:
+// pictures in, encoded frames out, one call at a time.
+//
+// It is driven directly, not through Windows' file writer, for two reasons: the
+// encoder's settings must be made before its output format is (some are ignored
+// otherwise), and the frames are wanted as they are, for our own packaging.
+//
+// A hardware encoder is used when one starts; otherwise Microsoft's software one.
+// Pictures are given from main memory as NV12 (see nv12.h).
+//
+// All calls must come from one thread: the one that called start().
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "core/attributes.h"
+#include "encoder_catalog.h"
+
+namespace foc::video {
+
+struct EncodedFrame {
+  std::vector<std::byte> bytes;  // one frame, its units separated by start codes
+  std::uint64_t number = 0;      // which picture this is, counting from 0
+  bool key = false;              // a decoder can start here
+  std::uint32_t quantiser = 0;   // how hard it was squeezed (0 if the encoder does not say)
+};
+
+class H264Encoder {
+ public:
+  struct Setup {
+    std::uint32_t width = 0;  // both even
+    std::uint32_t height = 0;
+    std::uint32_t frames_per_second = 0;
+    EncoderSettings settings;    // ConstantBitrate with kbps; effort; keyframe_seconds; low_latency
+    bool allow_hardware = true;  // false: the software encoder only
+  };
+
+  H264Encoder();
+  ~H264Encoder();
+  H264Encoder(const H264Encoder&) = delete;
+  H264Encoder& operator=(const H264Encoder&) = delete;
+  H264Encoder(H264Encoder&&) = delete;
+  H264Encoder& operator=(H264Encoder&&) = delete;
+
+  // Finds and configures an encoder. False if none could be started: problem() says why.
+  [[nodiscard]] bool start(const Setup& setup);
+  [[nodiscard]] const std::string& problem() const noexcept FOC_LIFETIMEBOUND;
+  // The encoder in use, as Windows names it, and whether it is a hardware one.
+  [[nodiscard]] const std::string& name() const noexcept FOC_LIFETIMEBOUND;
+  [[nodiscard]] bool hardware() const noexcept;
+
+  // Gives the encoder the next picture (NV12, nv12_bytes() long). `key` asks for this
+  // one to be a keyframe. Frames that are ready are appended to `out`: possibly none,
+  // possibly several, each for an earlier picture or this one. False if the encoder
+  // failed; it must then be started again.
+  [[nodiscard]] bool encode(std::span<const std::byte> nv12, bool key, std::vector<EncodedFrame>& out);
+
+  // Has the encoder finish the pictures it still holds; they are appended to `out`.
+  void finish(std::vector<EncodedFrame>& out);
+
+ private:
+  class Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace foc::video

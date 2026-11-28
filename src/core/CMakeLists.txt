@@ -38,8 +38,13 @@ add_library(foc_core STATIC
   video/frame_kind.h
   video/audio_window.cpp
   video/audio_window.h
+  video/h264_encoder.cpp
+  video/h264_encoder.h
   video/import_redirect.cpp
   video/import_redirect.h
+  video/media_foundation.h
+  video/nv12.cpp
+  video/nv12.h
   video/video_stats.h)
 
 # The per-sample loops: sample conversion and FLAC encoding. Optimised for speed,
