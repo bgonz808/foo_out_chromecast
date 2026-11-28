@@ -75,8 +75,11 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          # Through the environment, never pasted into the script: a tag name is
+          # chosen by whoever pushes it.
+          TAG: ${{ github.ref_name }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:TAG
           $flags = @('--verify-tag', '--title', $tag, '--notes', "See CHANGELOG.md. Digests are in SHA256SUMS.txt.")
           if ($tag -match '-') { $flags += '--prerelease' }
           gh release create $tag (Get-ChildItem dist -File | ForEach-Object FullName) @flags
