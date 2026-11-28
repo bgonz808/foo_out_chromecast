@@ -167,7 +167,8 @@ void convert_float_to_pcm(std::span<const double> samples, unsigned bits_per_sam
   convert_samples(samples, bits_per_sample, out, gain);
 }
 
-PcmStream::PcmStream(const PcmFormat& format, const Options& options)
+PcmStream::PcmStream(const PcmFormat& format, const Options& options,
+                     std::shared_ptr<video::VideoFrames> video)
     : format_(format),
       capacity_bytes_(std::max<std::size_t>(options.capacity_frames, 1) * format.bytes_per_frame()),
       lead_frames_(options.lead_frames),
@@ -180,6 +181,7 @@ PcmStream::PcmStream(const PcmFormat& format, const Options& options)
                                              static_cast<std::size_t>(kOneSecond.count()))),
       extensible_header_(options.extensible_header),
       flac_(options.flac),
+      video_(std::move(video)),
       ring_(capacity_bytes_) {}
 
 std::vector<std::byte> PcmStream::header() const {

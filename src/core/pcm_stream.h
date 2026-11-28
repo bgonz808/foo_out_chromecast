@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -26,6 +27,10 @@
 #include "attributes.h"
 #include "net.h"
 #include "sync.h"
+
+namespace foc::video {
+class VideoFrames;
+}  // namespace foc::video
 
 namespace foc {
 
@@ -91,13 +96,27 @@ class PcmStream {
     std::size_t count = 0;
   };
 
-  PcmStream(const PcmFormat& format, const Options& options);
+  // `video`, if given, is a picture to go with the sound: the stream is then sent as
+  // a video stream (fragmented MP4) carrying those frames beside the sound as
+  // lossless FLAC, whatever the options say about FLAC. The sound itself, and
+  // everything about its pacing, is the same either way.
+  PcmStream(const PcmFormat& format, const Options& options,
+            std::shared_ptr<video::VideoFrames> video = nullptr);
 
   [[nodiscard]] const PcmFormat& format() const noexcept FOC_LIFETIMEBOUND { return format_; }
   // FLAC when the stream was created so, else WAV. The audio is the same either
   // way; FLAC is encoded as the stream is sent.
   [[nodiscard]] bool flac() const noexcept { return flac_; }
-  [[nodiscard]] std::string_view content_type() const noexcept { return flac_ ? "audio/flac" : "audio/wav"; }
+  [[nodiscard]] std::string_view content_type() const noexcept {
+    if (video_ != nullptr) {
+      return "video/mp4";
+    }
+    return flac_ ? "audio/flac" : "audio/wav";
+  }
+  // The picture that goes with the sound, if any.
+  [[nodiscard]] const std::shared_ptr<video::VideoFrames>& video() const noexcept FOC_LIFETIMEBOUND {
+    return video_;
+  }
   // What goes out before any audio.
   [[nodiscard]] std::vector<std::byte> header() const;
 
@@ -210,6 +229,7 @@ class PcmStream {
   const std::size_t batch_frames_;  // frames per paced send
   const bool extensible_header_;
   const bool flac_;
+  const std::shared_ptr<video::VideoFrames> video_;
   std::atomic<std::uint32_t> max_late_wake_ms_{0};
   std::atomic<std::uint32_t> waits_for_audio_{0};
   static constexpr std::uint32_t kNoDeliverySample = 0xFFFFFFFF;

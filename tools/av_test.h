@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace foc::tools {
 
@@ -23,6 +24,13 @@ struct AvTestSpec {
   std::uint32_t seconds = kAvTestSeconds;
   std::uint32_t kbps = kAvTestKbps;
 };
+
+// The pattern itself, for whoever makes the stream piece by piece: picture `number`
+// into `picture` (width x height pixels), and the sound's value (-1..1) at a frame
+// of 44.1 kHz audio.
+inline constexpr std::uint32_t kAvTestSampleRate = 44100;
+void draw_av_test(std::vector<std::uint32_t>& picture, const AvTestSpec& spec, std::uint32_t number);
+[[nodiscard]] double av_test_sample(std::uint64_t frame) noexcept;
 
 // Writes the stream to `path`. Returns an empty string, or what went wrong.
 [[nodiscard]] std::string write_av_test(std::string_view path, const AvTestSpec& spec);

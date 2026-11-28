@@ -49,6 +49,9 @@
 #include "core/stream_server.h"
 #include "core/trace.h"
 #include "core/video/encode/encoder_catalog.h"
+#include "core/video/encode/h264_encoder.h"
+#include "core/video/encode/nv12.h"
+#include "core/video/stream/video_frames.h"
 #include "test_video.h"
 
 // The Windows networking headers pulled in by core/net.h must come first.
@@ -932,6 +935,174 @@ int video_test(const foc::CastEndpoint& endpoint, std::span<const std::string_vi
   return 1;
 }
 
+// The sync pattern (see av_test.h) made and sent as it goes, the way the plugin will
+// cast: sound written into a live stream, pictures encoded as the sound's head
+// advances, the server pairing the two as it sends. Says what the device did.
+class AvLive {
+ public:
+  explicit AvLive(const foc::tools::AvTestSpec& spec)
+      : spec_(spec),
+        frames_(std::make_shared<foc::video::VideoFrames>(
+            spec.width, spec.height, spec.frames_per_second,
+            static_cast<std::size_t>(spec.frames_per_second) * kKeptSeconds)),
+        picture_(static_cast<std::size_t>(spec.width) * spec.height),
+        nv12_(foc::video::nv12_bytes(spec.width, spec.height)) {}
+
+  [[nodiscard]] bool start() {
+    foc::video::H264Encoder::Setup setup;
+    setup.width = spec_.width;
+    setup.height = spec_.height;
+    setup.frames_per_second = spec_.frames_per_second;
+    setup.settings.kbps = spec_.kbps;
+    setup.settings.effort = kMiddleEffort;
+    setup.settings.keyframe_seconds = 2;
+    if (!encoder_.start(setup)) {
+      std::cout << "error: " << encoder_.problem() << '\n';
+      return false;
+    }
+    std::cout << "encoder: " << encoder_.name() << (encoder_.hardware() ? " (hardware)" : " (software)")
+              << '\n';
+    return true;
+  }
+
+  [[nodiscard]] const std::shared_ptr<foc::video::VideoFrames>& frames() const noexcept FOC_LIFETIMEBOUND {
+    return frames_;
+  }
+
+  // Writes what sound the stream has room for, then encodes pictures up to the
+  // sound's head. False if the encoder failed.
+  [[nodiscard]] bool produce(foc::PcmStream& stream) {
+    constexpr std::size_t kBlockFrames = 4410;
+    constexpr int kMostPicturesAtOnce = 6;  // so that the caller gets to look at the device in between
+    const std::uint64_t total = static_cast<std::uint64_t>(spec_.seconds) * foc::tools::kAvTestSampleRate;
+    while (sound_frames_ < total && stream.writable_frames() >= kBlockFrames) {
+      block_.clear();
+      for (std::size_t frame = 0; frame < kBlockFrames; ++frame) {
+        const auto sample = static_cast<float>(foc::tools::av_test_sample(sound_frames_ + frame));
+        block_.insert(block_.end(), 2, sample);
+      }
+      sound_frames_ += stream.write(block_);
+      if (sound_frames_ >= total) {
+        stream.finish();
+      }
+    }
+    const std::uint64_t head = (sound_frames_ * spec_.frames_per_second) / foc::tools::kAvTestSampleRate;
+    for (int made = 0; pictures_ < head && made < kMostPicturesAtOnce; ++made) {
+      foc::tools::draw_av_test(picture_, spec_, static_cast<std::uint32_t>(pictures_));
+      foc::video::bgra_to_nv12(picture_, spec_.width, spec_.height, nv12_);
+      encoded_.clear();
+      if (!encoder_.encode(nv12_, false, encoded_)) {
+        std::cout << "error: " << encoder_.problem() << '\n';
+        return false;
+      }
+      ++pictures_;
+      for (foc::video::EncodedFrame& frame : encoded_) {
+        frames_->push(std::move(frame));
+      }
+    }
+    return true;
+  }
+
+  [[nodiscard]] std::uint64_t pictures() const noexcept { return pictures_; }
+
+ private:
+  static constexpr std::size_t kKeptSeconds = 8;
+  static constexpr std::uint32_t kMiddleEffort = 50;
+
+  foc::tools::AvTestSpec spec_;
+  std::shared_ptr<foc::video::VideoFrames> frames_;
+  foc::video::H264Encoder encoder_;
+  std::vector<std::uint32_t> picture_;
+  std::vector<std::byte> nv12_;
+  std::vector<foc::video::EncodedFrame> encoded_;
+  std::vector<float> block_;
+  std::uint64_t sound_frames_ = 0;
+  std::uint64_t pictures_ = 0;
+};
+
+int av_live(const foc::CastEndpoint& endpoint, std::span<const std::string_view> arguments) {
+  constexpr std::size_t kSeconds = 3;
+  constexpr std::size_t kWidth = 4;
+  constexpr std::size_t kHeight = 5;
+  constexpr std::size_t kRate = 6;
+  constexpr std::size_t kKbps = 7;
+  constexpr std::uint32_t kDefaultSeconds = 30;
+  constexpr std::size_t kLeadSeconds = 10;
+  constexpr auto kProduceEvery = 2ms;
+  constexpr std::chrono::seconds kGrace{30};
+  foc::tools::AvTestSpec spec;
+  const auto number = [&arguments](std::size_t index, std::uint32_t fallback) {
+    return arguments.size() > index ? parse_or(arguments[index], fallback) : fallback;
+  };
+  spec.seconds = number(kSeconds, kDefaultSeconds);
+  spec.width = number(kWidth, spec.width);
+  spec.height = number(kHeight, spec.height);
+  spec.frames_per_second = number(kRate, spec.frames_per_second);
+  spec.kbps = number(kKbps, spec.kbps);
+  AvLive live(spec);
+  foc::StreamServer server(0);
+  if (!server.ok() || !live.start()) {
+    std::cout << "error: cannot start (" << server.error() << ")\n";
+    return 1;
+  }
+  const foc::PcmFormat format{
+      .sample_rate = foc::tools::kAvTestSampleRate, .channels = 2, .bits_per_sample = 16};
+  const auto stream = std::make_shared<foc::PcmStream>(
+      format,
+      foc::PcmStream::Options{.capacity_frames = format.sample_rate,
+                              .lead_frames = std::size_t{format.sample_rate} * kLeadSeconds,
+                              .send_interval = foc::kDefaultSendInterval,
+                              .extensible_header = false,
+                              .flac = true},
+      live.frames());
+  const std::string path = server.publish(stream);
+  foc::CastSession session(endpoint);
+  if (!wait_ready(session)) {
+    return 1;
+  }
+  foc::LoadRequest request;
+  request.load_id = 1;
+  request.http_port = server.port();
+  request.path = path;
+  request.content_type = std::string(stream->content_type());
+  request.title = "cast_probe live picture and sound";
+  session.load(std::move(request));
+
+  foc::PlayerState last_state = foc::PlayerState::Unknown;
+  int stalls = 0;
+  bool played = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(spec.seconds) + kGrace;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (!live.produce(*stream)) {
+      return 1;
+    }
+    const foc::SessionSnapshot snapshot = session.snapshot();
+    if (snapshot.phase == foc::SessionPhase::Failed || snapshot.media.load_failed ||
+        snapshot.media.idle_reason == foc::IdleReason::Error) {
+      std::cout << "RESULT: the device gave up" << (played ? " after it had started" : "") << ": "
+                << snapshot.error << '\n';
+      return 1;
+    }
+    if (snapshot.media.player_state != last_state) {
+      last_state = snapshot.media.player_state;
+      std::cout << "player: " << player_state_name(last_state) << " at "
+                << snapshot.media.position_at(std::chrono::steady_clock::now()) << " s; sound sent "
+                << stream->frames_read() / format.sample_rate << " s, pictures made " << live.pictures()
+                << '\n';
+      stalls += (last_state == foc::PlayerState::Buffering && played) ? 1 : 0;
+      played = played || last_state == foc::PlayerState::Playing;
+    }
+    if (snapshot.media.idle_reason == foc::IdleReason::Finished) {
+      std::cout << "RESULT: played to the end, " << stalls << " stops to buffer after starting; "
+                << live.frames()->dropped() << " pictures dropped unsent\n";
+      return 0;
+    }
+    std::this_thread::sleep_for(kProduceEvery);
+  }
+  std::cout << "RESULT: did not finish in time (last state " << player_state_name(last_state) << ")\n";
+  return 1;
+}
+
 void print_choice(std::span<const foc::video::EncoderInfo> encoders, bool device_plays_hevc) {
   const foc::video::EncoderInfo* chosen = foc::video::choose_encoder(encoders, device_plays_hevc);
   std::cout << (device_plays_hevc ? "for a device that plays HEVC: "
@@ -976,11 +1147,24 @@ int usage() {
                "  cast_probe volume <host> [port]\n"
                "  cast_probe video <host> <port> [width height fps profile b-frames seconds kbps hw]\n"
                "  cast_probe video <host> <port> <file.mp4> [seconds]\n"
+               "  cast_probe avlive <host> <port> [seconds width height fps kbps]\n"
                "  cast_probe avfile <out.mp4> [seconds width height fps kbps]\n"
                "  cast_probe videofile <out.mp4> [width height fps profile b-frames seconds kbps hw]\n"
                "  cast_probe encoders\n"
                "  cast_probe bench\n";
   return 2;
+}
+
+// The commands that send a picture to a device. Empty for any other command.
+std::optional<int> run_picture_command(std::string_view command, const foc::CastEndpoint& endpoint,
+                                       std::span<const std::string_view> arguments) {
+  if (command == "video") {
+    return video_test(endpoint, arguments);
+  }
+  if (command == "avlive") {
+    return av_live(endpoint, arguments);
+  }
+  return std::nullopt;
 }
 
 // The commands that need no device address. Empty for any other command.
@@ -1030,8 +1214,8 @@ int run(std::span<const std::string_view> arguments) {
   if (command == "soak") {
     return soak(endpoint, arguments);
   }
-  if (command == "video") {
-    return video_test(endpoint, arguments);
+  if (const std::optional<int> result = run_picture_command(command, endpoint, arguments)) {
+    return *result;
   }
   if (command == "format") {
     return format_test(endpoint, arguments);

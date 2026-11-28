@@ -1,6 +1,8 @@
 #include "stream_server.h"
 
 #include "flac/encoder.h"
+#include "video/package/av_muxer.h"
+#include "video/stream/video_frames.h"
 
 #include <algorithm>
 #include <array>
@@ -201,7 +203,12 @@ std::string StreamServer::publish(std::shared_ptr<PcmStream> stream) {
   if (!token) {
     return {};
   }
-  std::string path = "/stream/" + *token + (stream->flac() ? ".flac" : ".wav");
+  std::string path = "/stream/" + *token;
+  if (stream->video() != nullptr) {
+    path += ".mp4";
+  } else {
+    path += stream->flac() ? ".flac" : ".wav";
+  }
   const MutexLock lock(mutex_);
   streams_.insert_or_assign(path, std::move(stream));
   return path;
@@ -571,44 +578,97 @@ class StreamTraceStats {
 
 namespace {
 
-// Turns the PCM taken from a stream into FLAC on its way to the device. A block is
-// 4096 frames (93 ms of CD audio); what does not yet fill one waits for the next
-// call, so up to that much lags behind - nothing next to the seconds the device
-// holds.
-class FlacOutput {
+// How long a stream with a picture waits for the picture's first keyframe before it
+// gives up, and how long a fragment waits for its frames before going out without.
+constexpr std::chrono::milliseconds kVideoStartPatience{5000};
+constexpr std::chrono::milliseconds kVideoPatience{400};
+
+// Turns the PCM taken from a stream into what is sent, on its way to the device:
+// FLAC, or - when the stream has a picture - a video stream carrying the picture and
+// the sound as FLAC. A FLAC block is 4096 frames (93 ms of CD audio); what does not
+// yet fill one waits for the next call, so up to that much lags behind - nothing
+// next to the seconds the device holds.
+class StreamEncoder {
  public:
-  explicit FlacOutput(const PcmFormat& format)
-      : encoder_(FlacEncoder::Format{.sample_rate = format.sample_rate,
-                                     .channels = format.channels,
-                                     .bits_per_sample = format.bits_per_sample}) {}
+  explicit StreamEncoder(const PcmFormat& format)
+      : flac_(std::in_place, FlacEncoder::Format{.sample_rate = format.sample_rate,
+                                                 .channels = format.channels,
+                                                 .bits_per_sample = format.bits_per_sample}) {}
+  ~StreamEncoder() {
+    try {
+      if (muxer_) {
+        log(LogLevel::Info,
+            "stream server: video stream ended after {} fragments; {} pictures sent, {} left out",
+            muxer_->fragments(), muxer_->video_frames_written(), muxer_->video_frames_skipped());
+      }
+    } catch (const std::exception&) {
+      muxer_.reset();  // the line could not be written: nothing depends on it
+    }
+  }
+  StreamEncoder(const StreamEncoder&) = delete;
+  StreamEncoder& operator=(const StreamEncoder&) = delete;
+  StreamEncoder(StreamEncoder&&) = delete;
+  StreamEncoder& operator=(StreamEncoder&&) = delete;
+  // With a picture. `first_frame` is where in the audio this connection starts.
+  StreamEncoder(const PcmFormat& format, video::VideoFrames& video, std::uint64_t first_frame)
+      : muxer_(std::in_place, format, video, first_frame) {}
+
+  // What a video stream starts with; empty if its picture has not started in time.
+  [[nodiscard]] std::vector<std::byte> video_header() {
+    return muxer_ ? muxer_->header(kVideoStartPatience) : std::vector<std::byte>();
+  }
 
   // Little-endian PCM in (two pieces, the second possibly empty), whole encoded
-  // frames out (possibly none).
+  // frames - or whole fragments - out (possibly none).
   [[nodiscard]] std::span<const std::byte> encode(std::span<const std::byte> first,
                                                   std::span<const std::byte> second) FOC_LIFETIMEBOUND {
     encoded_.clear();
-    encoder_.write_pcm(first, encoded_);
-    encoder_.write_pcm(second, encoded_);
+    if (muxer_) {
+      muxer_->add(first, kVideoPatience, encoded_);
+      muxer_->add(second, kVideoPatience, encoded_);
+    } else if (flac_) {
+      flac_->write_pcm(first, encoded_);
+      flac_->write_pcm(second, encoded_);
+    }
     return encoded_;
   }
 
   // The final, shorter block.
   [[nodiscard]] std::span<const std::byte> finish() FOC_LIFETIMEBOUND {
     encoded_.clear();
-    encoder_.finish(encoded_);
+    if (muxer_) {
+      muxer_->finish(encoded_);
+    } else if (flac_) {
+      flac_->finish(encoded_);
+    }
     return encoded_;
   }
 
  private:
-  FlacEncoder encoder_;
+  std::optional<FlacEncoder> flac_;
+  std::optional<video::AvMuxer> muxer_;
   std::vector<std::byte> encoded_;
 };
 
-// The encoder's last, partial block, if the stream is FLAC.
+// Chooses what the stream needs done to its PCM before it is sent (nothing for WAV)
+// and returns what the stream starts with. Empty if it cannot start: its picture
+// has not begun in time.
+std::vector<std::byte> begin_stream(const PcmStream& stream, std::optional<StreamEncoder>& encoder) {
+  if (stream.video() != nullptr) {
+    encoder.emplace(stream.format(), *stream.video(), stream.frames_read());
+    return encoder->video_header();
+  }
+  if (stream.flac()) {
+    encoder.emplace(stream.format());
+  }
+  return stream.header();
+}
+
+// The encoder's last, partial block, if the stream is encoded.
 template <typename KeepGoing>
-void send_flac_tail(SOCKET client, std::optional<FlacOutput>& flac, const KeepGoing& keep_going) {
-  if (flac) {
-    (void)send_all(client, flac->finish(), keep_going);
+void send_encoder_tail(SOCKET client, std::optional<StreamEncoder>& encoder, const KeepGoing& keep_going) {
+  if (encoder) {
+    (void)send_all(client, encoder->finish(), keep_going);
   }
 }
 
@@ -620,18 +680,16 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
   const auto keep_going = [this, &stream, token] {
     return !stop_requested_.load() && stream.reader_active(token);
   };
-  if (!send_all(client, stream.header(), keep_going)) {
-    return;
+  std::optional<StreamEncoder> encoder;
+  const std::vector<std::byte> header = begin_stream(stream, encoder);
+  if (header.empty() || !send_all(client, header, keep_going)) {
+    return;  // (an empty header: the stream's picture never started)
   }
   const PcmFormat& format = stream.format();
   trace::stream_start(format.sample_rate, format.channels, format.bits_per_sample);
   log(LogLevel::Debug, "stream server: audio marked as media traffic: {}",
       mark_as_media_traffic(client) ? "yes" : "no");
   StreamTraceStats stats(client, stream);
-  std::optional<FlacOutput> flac;
-  if (stream.flac()) {
-    flac.emplace(format);
-  }
   // One whole paced batch per send, so the send interval decides how often the
   // thread wakes (16 KB is only 93 ms of CD audio, 14 ms of 24/192). The audio is
   // sent, or encoded, straight from the stream's buffer.
@@ -664,10 +722,10 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
         const auto send_started = std::chrono::steady_clock::now();
         std::size_t sent_bytes = view.bytes();
         bool delivered = false;
-        if (flac) {
+        if (encoder) {
           // Encoding copies the audio out of the stream's buffer, so the stream can
           // have that space back before the (possibly slow) send.
-          const std::span<const std::byte> encoded = flac->encode(view.first, view.second);
+          const std::span<const std::byte> encoded = encoder->encode(view.first, view.second);
           stream.consume(token, view.bytes());
           sent_bytes = encoded.size();
           delivered = send_all(client, encoded, keep_going);
@@ -716,7 +774,7 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
         break;
       case PcmStream::ReadStatus::End:
         // Orderly end of stream: the device plays out what it has buffered.
-        send_flac_tail(client, flac, keep_going);
+        send_encoder_tail(client, encoder, keep_going);
         shutdown(client, SD_SEND);
         return;
       case PcmStream::ReadStatus::Aborted:

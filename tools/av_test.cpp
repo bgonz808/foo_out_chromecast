@@ -21,13 +21,33 @@
 namespace foc::tools {
 namespace {
 
-constexpr std::uint32_t kRate = 44100;
+constexpr std::uint32_t kRate = kAvTestSampleRate;
 constexpr std::uint32_t kWhite = 0xFFFFFF;
 constexpr std::uint32_t kBar = 0xFFDC28;
 
+// 16-bit stereo, from av_test_sample().
+std::vector<std::byte> sound(std::uint32_t seconds) {
+  constexpr double kFullScale = 32767.0;
+  constexpr unsigned kHighByte = 8;
+  constexpr std::uint32_t kByteMask = 0xFF;
+  std::vector<std::byte> pcm;
+  pcm.reserve(static_cast<std::size_t>(seconds) * kRate * 4);
+  for (std::uint64_t frame = 0; frame < static_cast<std::uint64_t>(seconds) * kRate; ++frame) {
+    const auto sample = static_cast<std::uint32_t>(
+        static_cast<std::int32_t>(std::lround(av_test_sample(frame) * kFullScale)));
+    for (int channel = 0; channel < 2; ++channel) {
+      pcm.push_back(static_cast<std::byte>(sample & kByteMask));
+      pcm.push_back(static_cast<std::byte>((sample >> kHighByte) & kByteMask));
+    }
+  }
+  return pcm;
+}
+
+}  // namespace
+
 // Picture `number`: a gradient, a bar that crosses once a second, and a white flash
 // on the first two frames of each second.
-void draw(std::vector<std::uint32_t>& picture, const AvTestSpec& spec, std::uint32_t number) {
+void draw_av_test(std::vector<std::uint32_t>& picture, const AvTestSpec& spec, std::uint32_t number) {
   constexpr std::uint32_t kBarWidth = 40;
   constexpr std::uint32_t kFlashFrames = 2;
   constexpr std::uint32_t kByte = 256;
@@ -53,35 +73,19 @@ void draw(std::vector<std::uint32_t>& picture, const AvTestSpec& spec, std::uint
   }
 }
 
-// 16-bit stereo: a 1 kHz beep for the first tenth of each second, a quiet 220 Hz
-// tone the rest of the time (so that a break in the sound can be heard too).
-std::vector<std::byte> sound(std::uint32_t seconds) {
+// A 1 kHz beep for the first tenth of each second, a quiet 220 Hz tone the rest of
+// the time (so that a break in the sound can be heard too).
+double av_test_sample(std::uint64_t frame) noexcept {
   constexpr double kBeepHz = 1000.0;
   constexpr double kToneHz = 220.0;
   constexpr double kBeepLevel = 0.5;
   constexpr double kToneLevel = 0.05;
-  constexpr double kFullScale = 32767.0;
   constexpr std::uint32_t kBeepFrames = kRate / 10;
-  constexpr unsigned kHighByte = 8;
-  constexpr std::uint32_t kByteMask = 0xFF;
-  std::vector<std::byte> pcm;
-  pcm.reserve(static_cast<std::size_t>(seconds) * kRate * 4);
-  for (std::uint64_t frame = 0; frame < static_cast<std::uint64_t>(seconds) * kRate; ++frame) {
-    const double time = static_cast<double>(frame) / kRate;
-    const bool beep = frame % kRate < kBeepFrames;
-    const double value = (beep ? kBeepLevel : kToneLevel) *
-                         std::sin(2.0 * std::numbers::pi * (beep ? kBeepHz : kToneHz) * time);
-    const auto sample =
-        static_cast<std::uint32_t>(static_cast<std::int32_t>(std::lround(value * kFullScale)));
-    for (int channel = 0; channel < 2; ++channel) {
-      pcm.push_back(static_cast<std::byte>(sample & kByteMask));
-      pcm.push_back(static_cast<std::byte>((sample >> kHighByte) & kByteMask));
-    }
-  }
-  return pcm;
+  const double time = static_cast<double>(frame) / kRate;
+  const bool beep = frame % kRate < kBeepFrames;
+  constexpr double kTurn = 2.0 * std::numbers::pi;
+  return (beep ? kBeepLevel : kToneLevel) * std::sin(kTurn * (beep ? kBeepHz : kToneHz) * time);
 }
-
-}  // namespace
 
 std::string write_av_test(std::string_view path, const AvTestSpec& spec) {
   constexpr std::size_t kPcmChunkBytes = 16384;
@@ -107,7 +111,7 @@ std::string write_av_test(std::string_view path, const AvTestSpec& spec) {
   std::size_t video_bytes = 0;
   const auto started = std::chrono::steady_clock::now();
   for (std::uint32_t number = 0; number < pictures; ++number) {
-    draw(picture, spec, number);
+    draw_av_test(picture, spec, number);
     video::bgra_to_nv12(picture, spec.width, spec.height, nv12);
     if (!encoder.encode(nv12, false, encoded)) {
       return encoder.problem();
