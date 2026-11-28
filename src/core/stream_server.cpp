@@ -600,20 +600,30 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
     stats.observe();
     switch (result.status) {
       case PcmStream::ReadStatus::Data: {
+        const std::optional<TcpSendInfo> before = query_tcp_send_info(client);
         const auto send_started = std::chrono::steady_clock::now();
         if (!send_all(client, std::span<const std::byte>(buffer).first(result.count), keep_going)) {
           log(LogLevel::Debug, "stream server: device closed the stream connection");
           return;
         }
-        // A send normally returns at once. One that takes this long means the device
-        // (or the network to it) stopped taking data: worth a line in the console,
-        // because it is the usual start of an audible dropout.
         const auto send_time = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - send_started);
+        // How much of that wait was the network's doing. A send also waits when the
+        // device simply has all the audio it can hold and is not reading: that is
+        // flow control working, not a delivery problem, and Windows accounts for it
+        // separately.
+        const std::optional<TcpSendInfo> after = query_tcp_send_info(client);
+        const std::uint64_t device_full_ms =
+            before && after ? after->receiver_limited_ms - before->receiver_limited_ms : 0;
+        const auto network_ms = static_cast<std::uint32_t>(
+            static_cast<std::uint64_t>(send_time.count()) -
+            std::min<std::uint64_t>(static_cast<std::uint64_t>(send_time.count()), device_full_ms));
         stats.add(result.count);
-        stream.note_delivery_delay(static_cast<std::uint32_t>(send_time.count()));
+        stream.note_delivery_delay(network_ms);
         stats.observe();
-        if (send_time >= kSlowSend) {
+        // A send that the network held up this long is the usual start of an audible
+        // dropout: worth a line in the console.
+        if (network_ms >= kSlowSend.count()) {
           // Says which side held it up: the device not reading, or the network.
           const trace::StreamHealth health = stats.take_health();
           trace::stream_health(health);

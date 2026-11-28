@@ -27,6 +27,7 @@ struct StatusSnapshot {
   std::uint32_t send_interval_ms = 0;
   std::uint32_t queued_ms = 0;       // audio waiting in the plugin
   std::uint32_t device_ms = 0;       // audio sent and not yet played, by the device's reported position
+  bool delay_observed = false;       // whether the last second measured anything
   std::uint32_t last_delay_ms = 0;   // worst delivery delay in the last second
   std::uint32_t worst_delay_ms = 0;  // worst in the rolling window
   DelayHistogram::Counts delays{};   // seconds observed per bucket, rolling window

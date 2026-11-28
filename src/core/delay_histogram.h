@@ -2,9 +2,9 @@
 // about once a second. Two uses: the worst delay in a rolling window sizes the
 // device's buffer, and the bucket counts show what the link is like.
 //
-// "Rolling" without storing samples: two generations of counters. rotate() drops
-// the older one, so worst() and counts() always cover between one and two rotation
-// periods.
+// "Rolling" without storing samples: a few generations of counters. rotate() starts
+// a new one and drops the oldest, so worst() and counts() cover between two and
+// three rotation periods and stay recent.
 #pragma once
 
 #include <algorithm>
@@ -21,29 +21,38 @@ class DelayHistogram {
   static constexpr std::array<std::uint32_t, 13> kLowerEdgesMs{0,   1,   2,   5,    10,   20,  50,
                                                                100, 200, 500, 1000, 2000, 5000};
   using Counts = std::array<std::uint64_t, kLowerEdgesMs.size()>;
+  // How many rotation periods the window spans at most.
+  static constexpr std::size_t kGenerations = 3;
 
   void record(std::uint32_t delay_ms) noexcept {
     const auto above = std::ranges::upper_bound(kLowerEdgesMs, delay_ms);
     const auto bucket = static_cast<std::size_t>(above - kLowerEdgesMs.begin()) - 1;
-    ++current_.counts.at(bucket);
-    current_.worst_ms = std::max(current_.worst_ms, delay_ms);
+    Generation& current = generations_.front();
+    ++current.counts.at(bucket);
+    current.worst_ms = std::max(current.worst_ms, delay_ms);
   }
 
-  // Starts a new generation; what was recorded two rotations ago is forgotten.
+  // Starts a new generation; the oldest one is forgotten.
   void rotate() noexcept {
-    previous_ = current_;
-    current_ = Generation{};
+    std::ranges::rotate(generations_, generations_.end() - 1);
+    generations_.front() = Generation{};
   }
 
   // The longest delay recorded in the window.
   [[nodiscard]] std::uint32_t worst_ms() const noexcept {
-    return std::max(current_.worst_ms, previous_.worst_ms);
+    std::uint32_t worst = 0;
+    for (const Generation& generation : generations_) {
+      worst = std::max(worst, generation.worst_ms);
+    }
+    return worst;
   }
 
   [[nodiscard]] Counts counts() const noexcept {
     Counts total{};
-    for (std::size_t index = 0; index < total.size(); ++index) {
-      total.at(index) = current_.counts.at(index) + previous_.counts.at(index);
+    for (const Generation& generation : generations_) {
+      for (std::size_t index = 0; index < total.size(); ++index) {
+        total.at(index) += generation.counts.at(index);
+      }
     }
     return total;
   }
@@ -82,8 +91,8 @@ class DelayHistogram {
     Counts counts{};
     std::uint32_t worst_ms = 0;
   };
-  Generation current_;
-  Generation previous_;
+  // Newest first.
+  std::array<Generation, kGenerations> generations_{};
 };
 
 }  // namespace foc

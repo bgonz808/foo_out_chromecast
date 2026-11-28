@@ -29,8 +29,10 @@ void StatusBoard::publish(const StatusSnapshot& report) {
   std::vector<std::string> events = std::move(current_.events);
   current_ = report;
   current_.active = true;
-  timeline.push_back(static_cast<std::uint16_t>(
-      std::min<std::uint32_t>(report.last_delay_ms, std::numeric_limits<std::uint16_t>::max())));
+  if (report.delay_observed) {
+    timeline.push_back(static_cast<std::uint16_t>(
+        std::min<std::uint32_t>(report.last_delay_ms, std::numeric_limits<std::uint16_t>::max())));
+  }
   if (timeline.size() > kTimelineSeconds) {
     timeline.erase(timeline.begin(),
                    timeline.begin() + static_cast<std::ptrdiff_t>(timeline.size() - kTimelineSeconds));

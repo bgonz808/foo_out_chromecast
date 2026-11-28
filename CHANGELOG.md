@@ -2,6 +2,18 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.19
+
+- Fixed: delivery delays counted the time a send waited for a device that was
+  simply full (it holds about 50 s of CD audio and then reads only as it plays),
+  which showed as regular 5 s "delays" with a deep lead. Only the part of a wait
+  that the network caused is counted now.
+- Fixed: a second in which nothing was measured was recorded as a delay of zero.
+- Changed: the delay record is three ten-minute generations (the last 20 to 30
+  minutes) instead of two half-hour ones, so it stays recent.
+- Status page: long lines are clipped with an ellipsis; shorter event text; the
+  histogram's axis names its unit.
+
 ## 0.0.18
 
 - Added: surviving a network outage. Losing the control connection after the

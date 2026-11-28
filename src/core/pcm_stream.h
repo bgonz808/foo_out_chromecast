@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -132,12 +133,16 @@ class PcmStream {
   // the longest time delivery to the device was held up since last asked.
   void note_delivery_delay(std::uint32_t delay_ms) noexcept {
     std::uint32_t seen = worst_delivery_delay_ms_.load(std::memory_order_relaxed);
-    while (delay_ms > seen &&
+    while ((seen == kNoDeliverySample || delay_ms > seen) &&
            !worst_delivery_delay_ms_.compare_exchange_weak(seen, delay_ms, std::memory_order_relaxed)) {
     }
   }
-  [[nodiscard]] std::uint32_t take_worst_delivery_delay() noexcept {
-    return worst_delivery_delay_ms_.exchange(0);
+  // Empty when nothing was observed since last asked - which is not the same as a
+  // delay of zero: a sender that spent the whole time waiting for a full device to
+  // take more has measured nothing.
+  [[nodiscard]] std::optional<std::uint32_t> take_worst_delivery_delay() noexcept {
+    const std::uint32_t worst = worst_delivery_delay_ms_.exchange(kNoDeliverySample);
+    return worst == kNoDeliverySample ? std::nullopt : std::optional<std::uint32_t>(worst);
   }
 
   // For diagnostics, reset by reading: the longest a paced sleep overran (a busy or
@@ -185,7 +190,8 @@ class PcmStream {
   const bool extensible_header_;
   std::atomic<std::uint32_t> max_late_wake_ms_{0};
   std::atomic<std::uint32_t> waits_for_audio_{0};
-  std::atomic<std::uint32_t> worst_delivery_delay_ms_{0};
+  static constexpr std::uint32_t kNoDeliverySample = 0xFFFFFFFF;
+  std::atomic<std::uint32_t> worst_delivery_delay_ms_{kNoDeliverySample};
 
   mutable Mutex mutex_;
   // Signalled when audio is written. A reader waits here only when it has nothing

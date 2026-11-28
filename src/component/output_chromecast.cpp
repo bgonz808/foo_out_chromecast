@@ -113,9 +113,9 @@ class LinkProfile {
   }
 
   // Adds one observation and returns the longest delay in the rolling window
-  // (between half an hour and an hour).
+  // (the last 20 to 30 minutes).
   std::uint32_t record(std::uint32_t delay_ms) FOC_EXCLUDES(mutex_) {
-    constexpr auto kRotation = 30min;
+    constexpr auto kRotation = 10min;
     const MutexLock lock(mutex_);
     const auto now = std::chrono::steady_clock::now();
     if (now - rotated_ >= kRotation) {
@@ -448,8 +448,7 @@ class OutputChromecast : public output_impl {
     const std::uint32_t queued_ms = to_ms(written - std::min(written, read));
     const std::uint32_t device_ms = to_ms(read - std::min(read, played));
     trace::buffer_level(queued_ms, device_ms);
-    const std::uint32_t delay_ms = adapt_lead(*current);
-    publish_status("playing", queued_ms, device_ms, delay_ms);
+    publish_status("playing", queued_ms, device_ms, adapt_lead(*current));
   }
 
   // On teardown: what delivery to this device looked like. Must not throw.
@@ -484,17 +483,20 @@ class OutputChromecast : public output_impl {
   // it. Raising is immediate and needs no new stream; lowering waits until the
   // long delays have aged out of the record, and then moves in clear steps.
   // Returns the delay it recorded.
-  std::uint32_t adapt_lead(const Segment& current) {
+  std::optional<std::uint32_t> adapt_lead(const Segment& current) {
     constexpr std::uint32_t kLowerStepMs = 1000;
     constexpr std::uint64_t kMillisecondsPerSecond = 1000;
-    const std::uint32_t delay = current.stream->take_worst_delivery_delay();
-    const std::uint32_t worst = link_->record(delay);
+    constexpr double kMillisecondsPerSecondReal = 1000.0;
+    const std::optional<std::uint32_t> delay = current.stream->take_worst_delivery_delay();
+    // A second in which nothing was measured adds nothing to the record.
+    const std::uint32_t worst = delay ? link_->record(*delay) : link_->worst_ms();
     const std::uint32_t target = lead_for(worst);
     if (target == 0 || (target <= lead_ms_ && target + kLowerStepMs > lead_ms_)) {
       return delay;
     }
-    StatusBoard::instance().add_event(std::format(
-        "device buffer lead {} -> {} ms (longest delivery delay recently: {} ms)", lead_ms_, target, worst));
+    StatusBoard::instance().add_event(std::format("buffer lead {:.1f} s -> {:.1f} s (worst delay {} ms)",
+                                                  lead_ms_ / kMillisecondsPerSecondReal,
+                                                  target / kMillisecondsPerSecondReal, worst));
     log(LogLevel::Info, "\"{}\": device buffer lead {} -> {} ms (longest delivery delay recently: {} ms)",
         device_name_, lead_ms_, target, worst);
     lead_ms_ = target;
@@ -506,7 +508,7 @@ class OutputChromecast : public output_impl {
 
   // The once-a-second report for the preferences page.
   void publish_status(std::string_view state, std::uint32_t queued_ms, std::uint32_t device_ms,
-                      std::uint32_t delay_ms) const {
+                      std::optional<std::uint32_t> delay_ms) const {
     StatusSnapshot report;
     report.device = device_name_;
     report.state = std::string(state);
@@ -518,7 +520,8 @@ class OutputChromecast : public output_impl {
     report.send_interval_ms = in_use_.send_interval_ms;
     report.queued_ms = queued_ms;
     report.device_ms = device_ms;
-    report.last_delay_ms = delay_ms;
+    report.delay_observed = delay_ms.has_value();
+    report.last_delay_ms = delay_ms.value_or(0);
     report.worst_delay_ms = link_->worst_ms();
     report.delays = link_->counts();
     StatusBoard::instance().publish(report);
@@ -585,7 +588,7 @@ class OutputChromecast : public output_impl {
         ((read - played) * kMillisecondsPerSecond) / format_.sample_rate,
         ((written - std::min(written, read)) * kMillisecondsPerSecond) / format_.sample_rate);
     StatusBoard::instance().add_event(
-        std::format("the device stopped to buffer at {:.1f} s", media.position_seconds));
+        std::format("device stopped to buffer at {:.1f} s", media.position_seconds));
   }
 
   // The configured send interval, limited so that it cannot starve the device or

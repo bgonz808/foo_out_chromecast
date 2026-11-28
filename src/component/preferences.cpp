@@ -101,7 +101,10 @@ class Canvas {
   void text(std::string_view content, bool dim = false) {
     const std::wstring wide_text = wide(content);
     SetTextColor(dc_, dim ? theme_.dim : theme_.text);
-    TextOutW(dc_, left_, y_, wide_text.c_str(), static_cast<int>(wide_text.size()));
+    // Clipped to the page width, with an ellipsis, rather than running off the edge.
+    RECT row{left_, y_, right_, y_ + line_};
+    DrawTextW(dc_, wide_text.c_str(), static_cast<int>(wide_text.size()), &row,
+              DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     y_ += line_ + (line_ / kRowGapDivisor);
   }
 
@@ -127,7 +130,7 @@ class Canvas {
   // long delays to thousands of short ones, and it is the handful that matters.
   void histogram(const DelayHistogram::Counts& counts) {
     constexpr std::array<std::string_view, std::tuple_size_v<DelayHistogram::Counts>> kLabels{
-        "<1", "1", "2", "5", "10", "20", "50", "100", "200", "500", "1s", "2s", "5s+"};
+        "<1 ms", "1", "2", "5", "10", "20", "50", "100", "200", "500", "1 s", "2 s", "5 s+"};
     const int height = line_ * kChartLines;
     const int slot = (right_ - left_) / static_cast<int>(counts.size());
     const std::uint64_t highest = std::ranges::max(counts);
@@ -228,7 +231,7 @@ void draw(HDC dc, const RECT& client) {
   for (std::size_t index = first_event; index < status.events.size(); ++index) {
     canvas.text(status.events.at(index));
   }
-  canvas.heading("Delivery delays, seconds observed in each range (last 30 to 60 minutes)");
+  canvas.heading("Delivery delays, seconds observed in each range (last 20 to 30 minutes)");
   canvas.histogram(status.delays);
   canvas.heading("Longest delay in each second, last 10 minutes");
   canvas.timeline(status.timeline);

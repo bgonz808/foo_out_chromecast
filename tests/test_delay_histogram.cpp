@@ -33,16 +33,19 @@ FOC_TEST(delay_histogram_puts_delays_in_the_right_buckets) {
             "<1ms: 1, 1ms: 1, 2ms: 1, 5ms: 1, 500ms: 1, 1000ms: 1, 2000ms: 1, 5000+ms: 2");
 }
 
-FOC_TEST(delay_histogram_forgets_after_two_rotations) {
+FOC_TEST(delay_histogram_forgets_the_oldest_generation) {
   DelayHistogram histogram;
   histogram.record(3600);
   histogram.rotate();
   histogram.record(40);
-  FOC_CHECK(histogram.worst_ms() == 3600);  // still inside the window
-  FOC_CHECK(histogram.samples() == 2);
+  histogram.rotate();
+  histogram.record(7);
+  FOC_CHECK(histogram.worst_ms() == 3600);  // three generations: still inside the window
+  FOC_CHECK(histogram.samples() == 3);
   histogram.rotate();
   FOC_CHECK(histogram.worst_ms() == 40);  // the long one has aged out
-  FOC_CHECK(histogram.samples() == 1);
+  FOC_CHECK(histogram.samples() == 2);
+  histogram.rotate();
   histogram.rotate();
   FOC_CHECK(histogram.worst_ms() == 0);
   FOC_CHECK(histogram.describe().empty());
