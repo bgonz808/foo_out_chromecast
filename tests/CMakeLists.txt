@@ -3,6 +3,7 @@ add_executable(foc_tests
   test_delay_histogram.cpp
   test_discovery.cpp
   test_encoder_catalog.cpp
+  test_fmp4.cpp
   test_frame_kind.cpp
   test_image_type.cpp
   test_json.cpp

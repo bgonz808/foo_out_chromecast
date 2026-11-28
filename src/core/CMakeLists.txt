@@ -31,6 +31,8 @@ add_library(foc_core STATIC
   trace.h
   video/encoder_catalog.cpp
   video/encoder_catalog.h
+  video/fmp4.cpp
+  video/fmp4.h
   video/frame_kind.cpp
   video/frame_kind.h
   video/video_stats.h)

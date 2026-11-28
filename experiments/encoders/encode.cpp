@@ -21,6 +21,7 @@
 
 #include <psapi.h>
 
+#include "core/video/fmp4.h"
 #include "core/video/frame_kind.h"
 
 #include <array>
@@ -79,11 +80,68 @@ Audit g_audit;
 // The plugin's own frame-type reader, run on every frame the encoder produces.
 std::array<unsigned, 5> g_kinds{};
 bool g_hevc_stream = false;
+// mp4=<file>: the same frames, packaged by the plugin's own writer (H.264 only).
+struct Packager {
+  FILE* file = nullptr;
+  foc::video::VideoTrack track;
+  std::vector<std::byte> data;                      // the frames of the fragment being built
+  std::vector<foc::video::FragmentSample> samples;  // and their index
+  std::uint32_t sequence = 0;
+  std::uint64_t frames = 0;         // packaged so far
+  std::uint64_t fragment_start = 0;  // number of the first frame in `data`
+  unsigned per_fragment = 60;
+  bool started = false;
+};
+Packager g_packager;
+
+void flush_fragment() {
+  constexpr std::uint32_t kUnitsPerFrame = 1000;
+  if (g_packager.samples.empty() || !g_packager.started) {
+    return;
+  }
+  std::vector<std::byte> out;
+  foc::video::fmp4_fragment(out, ++g_packager.sequence, g_packager.fragment_start * kUnitsPerFrame, g_packager.samples,
+                            g_packager.data);
+  std::fwrite(out.data(), 1, out.size(), g_packager.file);
+  g_packager.fragment_start = g_packager.frames;
+  g_packager.samples.clear();
+  g_packager.data.clear();
+}
+
+void package_frame(const BYTE* bytes, DWORD length, foc::video::FrameKind kind) {
+  constexpr std::uint32_t kUnitsPerFrame = 1000;
+  if (g_packager.file == nullptr) {
+    return;
+  }
+  const bool key = kind == foc::video::FrameKind::Key;
+  // A fragment ends when it is full, and always before a keyframe, so that every
+  // keyframe starts one.
+  if (key || g_packager.samples.size() >= g_packager.per_fragment) {
+    flush_fragment();
+  }
+  const std::size_t added = foc::video::h264_frame_for_mp4(
+      std::span<const std::byte>(reinterpret_cast<const std::byte*>(bytes), length), g_packager.data,
+      &g_packager.track.parameters);
+  if (!g_packager.started) {
+    if (!key || !g_packager.track.parameters.complete()) {
+      g_packager.data.clear();  // nothing can be played before the first keyframe
+      return;
+    }
+    const std::vector<std::byte> init = foc::video::fmp4_initialisation(g_packager.track);
+    std::fwrite(init.data(), 1, init.size(), g_packager.file);
+    g_packager.started = true;
+  }
+  g_packager.samples.push_back(
+      foc::video::FragmentSample{.bytes = static_cast<std::uint32_t>(added), .duration = kUnitsPerFrame, .key = key});
+  ++g_packager.frames;
+}
+
 void tally_kind(const BYTE* bytes, DWORD length) {
   const foc::video::FrameKind kind = foc::video::classify_frame(
       g_hevc_stream ? foc::video::Codec::Hevc : foc::video::Codec::H264,
       std::span<const std::byte>(reinterpret_cast<const std::byte*>(bytes), length));
   ++g_kinds[static_cast<size_t>(kind)];
+  package_frame(bytes, length, kind);
 }
 
 void audit(IMFSample* sample, DWORD bytes, unsigned fps) {
@@ -229,6 +287,13 @@ int run(int argc, char** argv) {
   }
   const bool hevc = has("codec") && g_options["codec"] == "hevc";
   g_hevc_stream = hevc;
+  if (has("mp4") && !hevc) {
+    g_packager.file = std::fopen(g_options["mp4"].c_str(), "wb");
+    g_packager.track.width = width;
+    g_packager.track.height = height;
+    g_packager.track.timescale = fps * 1000;
+    g_packager.per_fragment = number("fragment", fps);
+  }
   const std::string vendor = has("vendor") ? g_options["vendor"] : "8086";
   const bool software = number("sw", 0) != 0;
   IMFTransform* encoder = find_encoder(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264,
@@ -573,6 +638,12 @@ int run(int argc, char** argv) {
   const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
   std::fclose(in);
   std::fclose(out);
+  if (g_packager.file != nullptr) {
+    flush_fragment();
+    std::fclose(g_packager.file);
+    std::printf("PACKAGED %llu frames in %u fragments\n", static_cast<unsigned long long>(g_packager.frames),
+                g_packager.sequence);
+  }
   std::printf("AUDIT (from the encoder's own sample attributes): picture type on %u of %u frames: %u IDR, %u I, %u P, %u B; "
               "keyframe flag on %u\n",
               g_audit.typed, produced, g_audit.idr, g_audit.i, g_audit.p, g_audit.b, g_audit.clean_points);
