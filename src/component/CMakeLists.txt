@@ -13,6 +13,7 @@ add_library(foo_out_chromecast SHARED
   device_volume.cpp
   device_volume.h
   output_chromecast.cpp
+  charts.h
   preferences.cpp
   resume.cpp
   settings.cpp

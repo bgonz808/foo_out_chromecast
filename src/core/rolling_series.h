@@ -44,6 +44,33 @@ class RollingSeries {
     return values_.at(static_cast<std::size_t>((pushed_ - 1 - ago) % Length));
   }
 
+  // The smallest value kept. Empty value if none.
+  [[nodiscard]] Value smallest() const noexcept {
+    if (size() == 0) {
+      return Value{};
+    }
+    Value result = values_.front();
+    for (std::size_t index = 1; index < size(); ++index) {
+      result = std::min(result, values_.at(index));
+    }
+    return result;
+  }
+
+  // The value below which `percent` in a hundred of those kept fall: 50 for the
+  // median. Exact (the values are sorted for it), so meant for whoever shows the
+  // figures, not for the thread that adds them. Empty value if none.
+  [[nodiscard]] Value percentile(std::size_t percent) const noexcept {
+    constexpr std::size_t kWhole = 100;
+    const std::size_t count = size();
+    if (count == 0) {
+      return Value{};
+    }
+    std::array<Value, Length> sorted = values_;
+    const auto end = sorted.begin() + static_cast<std::ptrdiff_t>(count);
+    std::sort(sorted.begin(), end);
+    return sorted.at(std::min(count - 1, (count * percent) / kWhole));
+  }
+
   // The largest value kept: the top of a chart's scale. Empty value if none.
   [[nodiscard]] Value largest() const noexcept {
     Value result{};

@@ -11,9 +11,14 @@
 #include <vector>
 
 #include "core/delay_histogram.h"
+#include "core/rolling_series.h"
 #include "core/sync.h"
 
 namespace foc {
+
+// Ten minutes of one value a second, in ms (saturating at 65535).
+inline constexpr std::size_t kStatusSeconds = 600;
+using StatusHistory = RollingSeries<std::uint16_t, kStatusSeconds>;
 
 struct StatusSnapshot {
   bool active = false;  // an output exists and has reported
@@ -32,11 +37,11 @@ struct StatusSnapshot {
   std::uint32_t last_delay_ms = 0;   // worst delivery delay in the last second
   std::uint32_t worst_delay_ms = 0;  // worst in the rolling window
   DelayHistogram::Counts delays{};   // seconds observed per bucket, rolling window
-  // Worst delivery delay of each recent second, oldest first, in ms (saturating).
-  std::vector<std::uint16_t> timeline;
-  // The two buffer levels of each recent second, oldest first, in ms (saturating).
-  std::vector<std::uint16_t> device_history;
-  std::vector<std::uint16_t> queued_history;
+  // Worst delivery delay of each recent second.
+  StatusHistory timeline;
+  // The two buffer levels of each recent second.
+  StatusHistory device_history;
+  StatusHistory queued_history;
   // Lead changes and stalls, oldest first, each with its clock time.
   std::vector<std::string> events;
 };
@@ -54,7 +59,7 @@ class StatusBoard {
 
   [[nodiscard]] StatusSnapshot snapshot() const FOC_EXCLUDES(mutex_);
 
-  static constexpr std::size_t kTimelineSeconds = 600;
+  static constexpr std::size_t kTimelineSeconds = kStatusSeconds;
   static constexpr std::size_t kMaxEvents = 12;
 
  private:

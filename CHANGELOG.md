@@ -2,6 +2,26 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.37
+
+- Added: "Chromecast preview" (View > Visualizations, or a panel in a layout). It
+  draws the picture that visualiser casting will send - cover, text from
+  title-formatting scripts, elapsed and total time, progress - live from what is
+  playing, with any output device. Right-click chooses a visualiser to stand in it
+  (set up through its own right-click menu; the settings are kept) and a resolution
+  to simulate; the waveform minibar is used as the progress bar when installed. A
+  built-in spectrum and a plain bar are the fallback. Not yet connected to casting.
+- Changed: a stream with a video content type is described to the device as generic
+  media, not as a music track, so that the device shows its picture. Audio streams
+  are described as before.
+- Internal: the status page's ten-minute histories are kept in the shared
+  rolling-series primitive, and its drawing has moved to `charts.h` for the coming
+  video pages to share. The page should look and read exactly as before.
+- Added (not yet used by the component): fragmented-MP4 packaging for H.264 with a
+  lossless FLAC track, and statistics over time (bitrates, frame types, keyframe
+  gaps). An H.264 + FLAC file made this way played with picture and sound on a
+  Chromecast Ultra.
+
 ## 0.0.36
 
 - Internal: the delivery-delay histogram is rebuilt on a shared rolling-counts

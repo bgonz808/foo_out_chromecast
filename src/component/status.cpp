@@ -30,33 +30,25 @@ std::uint16_t saturate(std::uint32_t value) {
       std::min<std::uint32_t>(value, std::numeric_limits<std::uint16_t>::max()));
 }
 
-// Appends to a per-second history, keeping only the most recent values.
-void append(std::vector<std::uint16_t>& history, std::uint32_t value) {
-  history.push_back(saturate(value));
-  if (history.size() > StatusBoard::kTimelineSeconds) {
-    history.erase(history.begin(), history.begin() + static_cast<std::ptrdiff_t>(
-                                                         history.size() - StatusBoard::kTimelineSeconds));
-  }
-}
-
 }  // namespace
 
 void StatusBoard::publish(const StatusSnapshot& report) {
   const MutexLock lock(mutex_);
-  std::vector<std::uint16_t> timeline = std::move(current_.timeline);
-  std::vector<std::uint16_t> device_history = std::move(current_.device_history);
-  std::vector<std::uint16_t> queued_history = std::move(current_.queued_history);
+  // The report carries the latest figures; the histories and events are the board's.
+  StatusHistory timeline = current_.timeline;
+  StatusHistory device_history = current_.device_history;
+  StatusHistory queued_history = current_.queued_history;
   std::vector<std::string> events = std::move(current_.events);
   current_ = report;
   current_.active = true;
   if (report.delay_observed) {
-    append(timeline, report.last_delay_ms);
+    timeline.push(saturate(report.last_delay_ms));
   }
-  append(device_history, report.device_ms);
-  append(queued_history, report.queued_ms);
-  current_.timeline = std::move(timeline);
-  current_.device_history = std::move(device_history);
-  current_.queued_history = std::move(queued_history);
+  device_history.push(saturate(report.device_ms));
+  queued_history.push(saturate(report.queued_ms));
+  current_.timeline = timeline;
+  current_.device_history = device_history;
+  current_.queued_history = queued_history;
   current_.events = std::move(events);
 }
 

@@ -62,4 +62,25 @@ FOC_TEST(rolling_grid_cells_do_not_wrap) {
   FOC_CHECK(grid.open().at(0) == UINT32_MAX);
 }
 
+// Exact figures over the values kept: the smallest, and the value at a percentage of
+// the way through them in order.
+FOC_TEST(rolling_series_gives_exact_percentiles) {
+  RollingSeries<std::uint16_t, 8> series;
+  FOC_CHECK(series.smallest() == 0 && series.percentile(50) == 0);
+  series.push(40);
+  series.push(10);
+  series.push(30);
+  series.push(20);
+  FOC_CHECK(series.smallest() == 10 && series.largest() == 40);
+  FOC_CHECK(series.percentile(0) == 10);
+  FOC_CHECK(series.percentile(50) == 30);  // the third of four in order
+  FOC_CHECK(series.percentile(99) == 40);
+  FOC_CHECK(series.percentile(100) == 40);  // never past the last
+  // Values that have been forgotten no longer count.
+  for (int index = 0; index < 8; ++index) {
+    series.push(100);
+  }
+  FOC_CHECK(series.smallest() == 100 && series.percentile(50) == 100);
+}
+
 }  // namespace
