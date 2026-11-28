@@ -212,7 +212,6 @@ class PcmStream {
   std::vector<std::byte> ring_ FOC_GUARDED_BY(mutex_);
   std::size_t head_ FOC_GUARDED_BY(mutex_) = 0;  // read position
   std::size_t size_ FOC_GUARDED_BY(mutex_) = 0;  // bytes buffered
-  std::vector<std::byte> scratch_ FOC_GUARDED_BY(mutex_);
   std::uint64_t frames_written_ FOC_GUARDED_BY(mutex_) = 0;
   std::uint64_t frames_read_ FOC_GUARDED_BY(mutex_) = 0;
   std::uint64_t reader_token_ FOC_GUARDED_BY(mutex_) = 0;

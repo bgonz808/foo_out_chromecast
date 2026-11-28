@@ -1406,6 +1406,11 @@ void CastSession::set_volume(double level) {
   shared_->wake.set();
 }
 
+MediaSnapshot CastSession::media() const {
+  const MutexLock lock(shared_->mutex);
+  return shared_->snapshot.media;
+}
+
 SessionSnapshot CastSession::snapshot() const {
   const MutexLock lock(shared_->mutex);
   return shared_->snapshot;

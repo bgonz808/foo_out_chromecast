@@ -87,6 +87,32 @@ void convert_samples(std::span<const Sample> samples, unsigned bits_per_sample, 
   }
 }
 
+// Into memory the caller provides: exactly samples.size() * bits_per_sample / 8 bytes.
+template <std::floating_point Sample>
+void convert_float_to_pcm_into(std::span<const Sample> samples, unsigned bits_per_sample,
+                               std::span<std::byte> out, double gain) {
+  const unsigned bytes_per_sample = bits_per_sample / kBitsPerByte;
+  const double full_scale = std::ldexp(1.0, static_cast<int>(bits_per_sample) - 1);
+  const double scale = full_scale * gain;
+  if (out.size() < samples.size() * bytes_per_sample) {
+    return;  // never, by the callers' arithmetic; nothing is written past the end
+  }
+  switch (bytes_per_sample) {
+    case 2:
+      convert_block<2>(samples, out.data(), scale, full_scale);
+      break;
+    case 3:
+      convert_block<3>(samples, out.data(), scale, full_scale);
+      break;
+    case 4:
+      convert_block<4>(samples, out.data(), scale, full_scale);
+      break;
+    default:
+      convert_block<1>(samples, out.data(), scale, full_scale);
+      break;
+  }
+}
+
 }  // namespace
 
 std::vector<std::byte> make_wav_header(const PcmFormat& format, bool extensible) {
@@ -194,18 +220,19 @@ std::size_t PcmStream::write_samples(std::span<const Sample> interleaved, double
     return 0;
   }
 
-  scratch_.clear();
-  convert_float_to_pcm(interleaved.first(frames * format_.channels), format_.bits_per_sample, scratch_, gain);
-
-  // Copy into the ring, wrapping at the end.
-  const std::span<const std::byte> source(scratch_);
+  // Converted straight into the ring: up to its end, then on from its start.
+  const std::size_t sample_bytes = format_.bits_per_sample / kBitsPerByte;
+  const std::size_t total_bytes = frames * frame_bytes;
   const std::span<std::byte> ring(ring_);
   const std::size_t tail = (head_ + size_) % capacity_bytes_;
-  const std::size_t first = std::min(source.size(), capacity_bytes_ - tail);
-  std::ranges::copy(source.first(first), ring.subspan(tail).begin());
-  std::ranges::copy(source.subspan(first), ring.begin());
+  const std::size_t first_bytes = std::min(total_bytes, capacity_bytes_ - tail);
+  const std::span<const Sample> source = interleaved.first(frames * format_.channels);
+  const std::span<const Sample> before_wrap = source.first(first_bytes / sample_bytes);
+  convert_float_to_pcm_into(before_wrap, format_.bits_per_sample, ring.subspan(tail, first_bytes), gain);
+  convert_float_to_pcm_into(source.subspan(before_wrap.size()), format_.bits_per_sample,
+                            ring.first(total_bytes - first_bytes), gain);
 
-  size_ += source.size();
+  size_ += total_bytes;
   frames_written_ += frames;
   data_available_.notify_all();
   return frames;

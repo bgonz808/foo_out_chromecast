@@ -11,7 +11,9 @@
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <numbers>
+#include <utility>
 
 namespace foc {
 namespace {
@@ -499,12 +501,12 @@ FixedChoice choose_fixed(std::span<const std::int32_t> samples, unsigned bits_pe
   return choice;
 }
 
-// The subframe for the fixed predictor of the given order, in full.
-Subframe fixed_subframe(std::span<const std::int32_t> samples, unsigned order, unsigned bits_per_sample,
-                        unsigned parameter_bits) {
+// The subframe for the fixed predictor of the given order, in full, into `subframe`
+// (whose memory is reused).
+void fixed_subframe(std::span<const std::int32_t> samples, unsigned order, unsigned bits_per_sample,
+                    unsigned parameter_bits, Subframe& subframe) {
   const std::size_t count = samples.size();
   const std::int32_t* const data = samples.data();
-  Subframe subframe;
   subframe.kind = Kind::Fixed;
   subframe.order = order;
   subframe.residual.resize(count - order);
@@ -541,7 +543,6 @@ Subframe fixed_subframe(std::span<const std::int32_t> samples, unsigned order, u
   subframe.rice = plan_rice(subframe.residual, count, order, parameter_bits);
   subframe.bits = kSubframeHeaderBits + (std::uint64_t{order} * bits_per_sample) + kResidualHeaderBits +
                   subframe.rice.bits;
-  return subframe;
 }
 
 // Bits per coefficient, following the reference encoder's defaults for this block size.
@@ -563,9 +564,9 @@ struct Predictors {
 // Autocorrelation of the windowed block, then Levinson-Durbin. Nothing usable comes
 // back for a silent block.
 Predictors fit_predictors(std::span<const std::int32_t> samples, std::span<const double> window,
-                          const Kernels& kernels) {
+                          const Kernels& kernels, std::vector<double>& windowed) {
   const std::size_t count = samples.size();
-  std::vector<double> windowed(count);
+  windowed.resize(count);
   std::ranges::transform(samples, window, windowed.begin(), [](std::int32_t sample, double weight) {
     return static_cast<double>(sample) * weight;
   });
@@ -684,27 +685,28 @@ bool residual_wide(const std::int32_t* data, std::size_t count, Subframe& subfra
 
 // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
 
-// Linear prediction fitted to this block. Unusable (never chosen) if the block gives
-// nothing to work with or the result cannot be coded.
-Subframe lpc_subframe(std::span<const std::int32_t> samples, std::span<const double> window,
-                      const Kernels& kernels, unsigned bits_per_sample, unsigned parameter_bits) {
+// Linear prediction fitted to this block, into `subframe` (whose memory is reused).
+// Left unusable - never chosen - if the block gives nothing to work with or the
+// result cannot be coded.
+void lpc_subframe(std::span<const std::int32_t> samples, std::span<const double> window,
+                  const Kernels& kernels, unsigned bits_per_sample, unsigned parameter_bits,
+                  std::vector<double>& windowed, Subframe& subframe) {
   constexpr std::uint64_t kLpcHeaderBits = 9;  // precision and shift
-  Subframe subframe;
   subframe.kind = Kind::Lpc;
   subframe.bits = std::numeric_limits<std::uint64_t>::max();
   const std::size_t count = samples.size();
   if (count != window.size() || count <= std::size_t{kMaxLpcOrder} * 2) {
-    return subframe;
+    return;
   }
-  const Predictors predictors = fit_predictors(samples, window, kernels);
+  const Predictors predictors = fit_predictors(samples, window, kernels, windowed);
   if (predictors.orders == 0) {
-    return subframe;
+    return;
   }
   const unsigned precision = coefficient_precision(bits_per_sample);
   const unsigned order = choose_order(predictors, count, bits_per_sample, precision);
   subframe.order = order;
   if (!quantise(std::span(predictors.coefficients.at(order - 1)).first(order), precision, subframe)) {
-    return subframe;
+    return;
   }
   subframe.residual.resize(count - order);
   // Samples of up to 17 bits and coefficients of 12 keep the whole sum of eight
@@ -716,17 +718,22 @@ Subframe lpc_subframe(std::span<const std::int32_t> samples, std::span<const dou
     kernels.residual(samples.data(), count, subframe.coefficients.data(), order,
                      static_cast<unsigned>(subframe.shift), subframe.residual.data());
   } else if (!residual_wide(samples.data(), count, subframe)) {
-    return subframe;
+    return;
   }
   subframe.rice = plan_rice(subframe.residual, count, order, parameter_bits);
   subframe.bits = kSubframeHeaderBits + (std::uint64_t{order} * bits_per_sample) + kLpcHeaderBits +
                   (std::uint64_t{order} * precision) + kResidualHeaderBits + subframe.rice.bits;
-  return subframe;
 }
 
-// The cheapest way to code one channel of one block.
-Subframe best_subframe(std::span<const std::int32_t> samples, std::span<const double> window,
-                       unsigned bits_per_sample, const Kernels& kernels) {
+// Memory the search below works in, reused from block to block.
+struct Scratch {
+  std::vector<double> windowed;
+  Subframe candidate;
+};
+
+// The cheapest way to code one channel of one block, into `best`.
+void best_subframe(std::span<const std::int32_t> samples, std::span<const double> window,
+                   unsigned bits_per_sample, const Kernels& kernels, Scratch& scratch, Subframe& best) {
   constexpr unsigned kSixteen = 16;
   constexpr unsigned kRiceParameterBits = 4;
   constexpr unsigned kRice2ParameterBits = 5;
@@ -734,17 +741,16 @@ Subframe best_subframe(std::span<const std::int32_t> samples, std::span<const do
 
   if (std::ranges::all_of(samples,
                           [first = samples.front()](std::int32_t sample) { return sample == first; })) {
-    Subframe constant;
-    constant.kind = Kind::Constant;
-    constant.bits = kSubframeHeaderBits + bits_per_sample;
-    return constant;
+    best.kind = Kind::Constant;
+    best.bits = kSubframeHeaderBits + bits_per_sample;
+    return;
   }
-  Subframe best;
   best.kind = Kind::Verbatim;
   best.bits = kSubframeHeaderBits + (std::uint64_t{bits_per_sample} * samples.size());
-  if (Subframe lpc = lpc_subframe(samples, window, kernels, bits_per_sample, parameter_bits);
-      lpc.bits < best.bits) {
-    best = std::move(lpc);
+  lpc_subframe(samples, window, kernels, bits_per_sample, parameter_bits, scratch.windowed,
+               scratch.candidate);
+  if (scratch.candidate.bits < best.bits) {
+    std::swap(best, scratch.candidate);
   }
   // The fixed predictors rarely beat a fitted one. Their error sums are cheap and say
   // roughly what they would cost; the full work is done only when that is within
@@ -752,12 +758,11 @@ Subframe best_subframe(std::span<const std::int32_t> samples, std::span<const do
   constexpr std::uint64_t kMarginDivisor = 16;  // about 6%
   const FixedChoice choice = choose_fixed(samples, bits_per_sample, kernels);
   if (choice.estimated_bits < best.bits + (best.bits / kMarginDivisor)) {
-    if (Subframe fixed = fixed_subframe(samples, choice.order, bits_per_sample, parameter_bits);
-        fixed.bits < best.bits) {
-      best = std::move(fixed);
+    fixed_subframe(samples, choice.order, bits_per_sample, parameter_bits, scratch.candidate);
+    if (scratch.candidate.bits < best.bits) {
+      std::swap(best, scratch.candidate);
     }
   }
-  return best;
 }
 
 void write_residual(BitWriter& bits, const Subframe& subframe, std::size_t block_size,
@@ -869,6 +874,18 @@ void write_frame_number(BitWriter& bits, std::uint32_t number) {
 
 }  // namespace
 
+// Up to four candidate channels per block: left, right, mid and side.
+constexpr std::size_t kMaxCandidates = 4;
+
+struct FlacEncoder::Workspace {
+  std::vector<std::int32_t> mid;
+  std::vector<std::int32_t> side;
+  std::array<Subframe, kMaxCandidates> subframes;
+  Scratch scratch;
+};
+
+FlacEncoder::~FlacEncoder() = default;
+
 void FlacEncoder::set_instruction_set(InstructionSet set) noexcept {
   g_requested.store(set, std::memory_order_relaxed);
 }
@@ -878,7 +895,10 @@ const char* FlacEncoder::instruction_set_name() noexcept {
 }
 
 FlacEncoder::FlacEncoder(const Format& format)
-    : format_(format), pending_(format.channels), window_(kBlockSize) {
+    : format_(format),
+      pending_(format.channels),
+      window_(kBlockSize),
+      workspace_(std::make_unique<Workspace>()) {
   // A Tukey window with half its length tapered: the reference encoder's default.
   constexpr double kTaperedShare = 0.5;
   std::ranges::fill(window_, 1.0);
@@ -1014,25 +1034,23 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   struct Channel {
     std::span<const std::int32_t> samples;
     unsigned bits_per_sample = 0;
-    Subframe subframe;
   };
-  std::vector<std::int32_t> mid;
-  std::vector<std::int32_t> side;
-  std::vector<Channel> channels;
-  channels.reserve(pending_.size() + 2);
+  Workspace& work = *workspace_;
+  std::array<Channel, kMaxCandidates> channels{};
+  std::size_t candidates = 0;
   for (const std::vector<std::int32_t>& samples : pending_) {
-    channels.push_back(
-        {.samples = std::span(samples).first(frames), .bits_per_sample = bits_per_sample, .subframe = {}});
+    channels.at(candidates++) = {.samples = std::span(samples).first(frames),
+                                 .bits_per_sample = bits_per_sample};
   }
   unsigned assignment = format_.channels - 1U;  // independent channels
   if (format_.channels == 2) {
-    mid.resize(frames);
-    side.resize(frames);
+    work.mid.resize(frames);
+    work.side.resize(frames);
     // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): all four hold `frames` values
     const std::int32_t* const left = pending_.at(0).data();
     const std::int32_t* const right = pending_.at(1).data();
-    std::int32_t* const mid_out = mid.data();
-    std::int32_t* const side_out = side.data();
+    std::int32_t* const mid_out = work.mid.data();
+    std::int32_t* const side_out = work.side.data();
     for (std::size_t index = 0; index < frames; ++index) {
       // Samples of at most 24 bits: the sum and the difference fit 32 bits.
       mid_out[index] =
@@ -1040,15 +1058,15 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
       side_out[index] = left[index] - right[index];
     }
     // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    channels.push_back(
-        {.samples = std::span<const std::int32_t>(mid), .bits_per_sample = bits_per_sample, .subframe = {}});
-    channels.push_back({.samples = std::span<const std::int32_t>(side),
-                        .bits_per_sample = bits_per_sample + 1,
-                        .subframe = {}});
+    channels.at(candidates++) = {.samples = std::span<const std::int32_t>(work.mid),
+                                 .bits_per_sample = bits_per_sample};
+    channels.at(candidates++) = {.samples = std::span<const std::int32_t>(work.side),
+                                 .bits_per_sample = bits_per_sample + 1};
   }
   const Kernels& arithmetic = kernels();
-  for (Channel& channel : channels) {
-    channel.subframe = best_subframe(channel.samples, window, channel.bits_per_sample, arithmetic);
+  for (std::size_t index = 0; index < candidates; ++index) {
+    best_subframe(channels.at(index).samples, window, channels.at(index).bits_per_sample, arithmetic,
+                  work.scratch, work.subframes.at(index));
   }
   std::array<std::size_t, 2> chosen{0, 1};
   if (format_.channels == 2) {
@@ -1067,7 +1085,7 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
     std::uint64_t smallest = std::numeric_limits<std::uint64_t>::max();
     for (const Option& option : options) {
       const std::uint64_t total =
-          channels.at(option.channels.at(0)).subframe.bits + channels.at(option.channels.at(1)).subframe.bits;
+          work.subframes.at(option.channels.at(0)).bits + work.subframes.at(option.channels.at(1)).bits;
       if (total < smallest) {
         smallest = total;
         assignment = option.assignment;
@@ -1076,10 +1094,16 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
     }
   }
 
-  std::vector<std::byte> frame;
-  // Rarely larger than the raw audio; one allocation instead of many.
-  frame.reserve((frames * format_.channels * (bits_per_sample / kBitsPerByte)) + kFrameSlack);
-  BitWriter bits(frame);
+  // The frame is written straight into `out`; its checksums cover what it added.
+  const std::size_t start = out.size();
+  // Room for the frame, growing the buffer geometrically: an exact reserve() per
+  // block would reallocate - and copy everything written so far - every time.
+  const std::size_t needed =
+      start + (frames * format_.channels * (bits_per_sample / kBitsPerByte)) + kFrameSlack;
+  if (out.capacity() < needed) {
+    out.reserve(std::max(needed, out.capacity() * 2));
+  }
+  BitWriter bits(out);
   bits.put(kSync, kSyncBits);
   bits.put(0, 1);  // reserved
   bits.put(0, 1);  // fixed block size: frames are numbered
@@ -1099,18 +1123,18 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
     bits.put(frames - 1, kSixteen);
   }
   bits.flush_bytes();  // the header is byte-aligned here
-  bits.put(crc8(frame), kBitsPerByte);
+  bits.put(crc8(std::span<const std::byte>(out).subspan(start)), kBitsPerByte);
 
   const std::size_t count = format_.channels == 2 ? 2 : format_.channels;
   for (std::size_t index = 0; index < count; ++index) {
-    const Channel& channel = channels.at(format_.channels == 2 ? chosen.at(index) : index);
-    write_subframe(bits, channel.subframe, channel.samples, channel.bits_per_sample);
+    const std::size_t which = format_.channels == 2 ? chosen.at(index) : index;
+    write_subframe(bits, work.subframes.at(which), channels.at(which).samples,
+                   channels.at(which).bits_per_sample);
   }
   bits.align();
-  bits.put(crc16(frame), kSixteen);
+  bits.put(crc16(std::span<const std::byte>(out).subspan(start)), kSixteen);
   bits.flush_bytes();
 
-  out.insert(out.end(), frame.begin(), frame.end());
   ++frame_number_;
   for (std::vector<std::int32_t>& samples : pending_) {
     samples.erase(samples.begin(), samples.begin() + static_cast<std::ptrdiff_t>(frames));

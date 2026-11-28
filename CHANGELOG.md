@@ -2,6 +2,13 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.32
+
+- Less copying and allocating on the audio path: the FLAC encoder keeps its
+  working memory between blocks and writes each frame straight into the outgoing
+  buffer; samples from foobar2000 are converted directly into the ring buffer; the
+  latency query copies only the playback state.
+
 ## 0.0.31
 
 - Faster FLAC: the encoder takes the stream's PCM bytes directly (the per-sample

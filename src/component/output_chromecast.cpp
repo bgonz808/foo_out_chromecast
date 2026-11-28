@@ -322,7 +322,7 @@ class OutputChromecast : public output_impl {
     if (segments_.empty()) {
       return {.soft = 0, .hard = 0};
     }
-    const MediaSnapshot media = session_->snapshot().media;
+    const MediaSnapshot media = session_->media();
     const Segment* current = find_segment(media.load_id);
     std::uint64_t queued = 0;
     bool reached_current = current == nullptr;  // none playing yet: everything is queued

@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -26,6 +27,11 @@ class FlacEncoder {
   static constexpr std::size_t kBlockSize = 4096;
 
   explicit FlacEncoder(const Format& format);
+  ~FlacEncoder();
+  FlacEncoder(const FlacEncoder&) = delete;
+  FlacEncoder& operator=(const FlacEncoder&) = delete;
+  FlacEncoder(FlacEncoder&&) = delete;
+  FlacEncoder& operator=(FlacEncoder&&) = delete;
 
   // The arithmetic loops exist in several builds - for any x86 processor, for
   // SSE4.1 and for AVX2 - and the best one this processor supports is used. Tests
@@ -53,9 +59,14 @@ class FlacEncoder {
  private:
   void encode_block(std::size_t frames, std::vector<std::byte>& out);
 
+  // Working memory for a block, kept from one block to the next: a block is encoded
+  // ten times a second, and asking for the memory again each time showed in traces.
+  struct Workspace;
+
   Format format_;
   std::vector<std::vector<std::int32_t>> pending_;  // one vector of samples per channel
   std::vector<double> window_;                      // analysis window for a full block
+  std::unique_ptr<Workspace> workspace_;
   std::uint32_t frame_number_ = 0;
 };
 

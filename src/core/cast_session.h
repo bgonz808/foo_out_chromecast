@@ -164,6 +164,8 @@ class CastSession {
   void leave_running();
 
   [[nodiscard]] SessionSnapshot snapshot() const;
+  // Just the playback part: what the latency query needs, and it is asked often.
+  [[nodiscard]] MediaSnapshot media() const;
 
  private:
   class Worker;
