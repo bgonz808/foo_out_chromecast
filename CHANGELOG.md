@@ -2,6 +2,23 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.38
+
+- Added (experimental, off unless turned on): the visualiser's picture is cast with
+  the sound. Right-click the Chromecast preview and tick "Send the visualiser's
+  picture to the Chromecast"; it applies from the next stream (play, seek). The
+  visualiser chosen there is run as a private second copy, its pictures are encoded
+  as H.264 (1080p, 60 frames a second) and sent in one stream with the sound as
+  lossless FLAC. Limits of this first version: the picture is the visualiser alone
+  (no cover, text or progress yet); it is drawn in real time, so it repeats while
+  the device's buffer is first filled; stereo or mono only; it costs a good deal of
+  processor time and memory; a crash inside the visualiser is a crash of foobar2000.
+  If the picture cannot be made, the sound goes on without it and that device gets
+  no picture until the switch is turned on again.
+- Added: the preview can draw the visualiser "as the cast will" (right-click), through
+  the same private copy, composed into the picture.
+- Unchanged: with the switch off, streams are made and sent exactly as before.
+
 ## 0.0.37
 
 - Added: "Chromecast preview" (View > Visualizations, or a panel in a layout). It

@@ -37,6 +37,8 @@
 #include "device_volume.h"
 #include "settings.h"
 #include "status.h"
+#include "video/video_pipeline.h"
+#include "video/video_settings.h"
 
 namespace foc {
 namespace {
@@ -157,6 +159,7 @@ class OutputChromecast : public output_impl {
       throw exception_output_device_not_found();
     }
     device_name_ = info->name;
+    device_key_ = pfc::print_guid(device).c_str();
     server_ = acquire_stream_server();
     position_check_seconds_ = settings::position_check_seconds();
     session_ = std::make_unique<CastSession>(
@@ -236,6 +239,9 @@ class OutputChromecast : public output_impl {
       boundary_pending_ = true;
     }
     track_ = track;
+    if (picture_ && changed) {
+      picture_->set_track(track);
+    }
     title_ = format_with(track, settings::title_format());
     artist_ = format_with(track, settings::artist_format());
     album_ = format_with(track, settings::album_format());
@@ -260,6 +266,7 @@ class OutputChromecast : public output_impl {
       throw pfc::exception(("Chromecast \"" + device_name_ + "\": " + snapshot.error).c_str());
     }
     release_start_hold(false);
+    watch_picture();
     const MediaSnapshot& media = snapshot.media;
     retire_played_segments(media.load_id);
     const Segment* current = find_segment(media.load_id);
@@ -313,6 +320,9 @@ class OutputChromecast : public output_impl {
     }
     const std::span<const audio_sample> samples(chunk.get_data(), chunk.get_used_size());
     segments_.back().stream->write(samples, gain_);
+    if (picture_) {
+      picture_->sound(samples);
+    }
   }
 
   t_size get_latency_samples() override { return get_latency_samples_v2().soft; }
@@ -654,11 +664,13 @@ class OutputChromecast : public output_impl {
     flac_in_use_ = settings::stream_flac();
     Segment segment;
     segment.stream = std::make_shared<PcmStream>(
-        format_, PcmStream::Options{.capacity_frames = capacity_frames(),
-                                    .lead_frames = static_cast<std::size_t>(lead_frames),
-                                    .send_interval = std::chrono::milliseconds(send_interval_ms()),
-                                    .extensible_header = false,
-                                    .flac = settings::stream_flac()});
+        format_,
+        PcmStream::Options{.capacity_frames = capacity_frames(),
+                           .lead_frames = static_cast<std::size_t>(lead_frames),
+                           .send_interval = std::chrono::milliseconds(send_interval_ms()),
+                           .extensible_header = false,
+                           .flac = settings::stream_flac()},
+        begin_picture());
     segment.stream->set_paused(paused_);
     segment.path = server_->publish(segment.stream);
     if (segment.path.empty()) {
@@ -765,7 +777,51 @@ class OutputChromecast : public output_impl {
   }
 
   // Ends every stream immediately (seek, manual track change, format change, stop).
+  // The picture for a stream that is about to start: the queue its frames will
+  // arrive in, or nothing if no picture is to be sent - it is switched off, no
+  // visualiser is chosen, it failed on this device, or the sound has more than two
+  // channels (the sound in a video stream is FLAC, which here carries two).
+  [[nodiscard]] std::shared_ptr<video::VideoFrames> begin_picture() {
+    constexpr std::uint16_t kMostChannels = 2;
+    const GUID visualiser = fb2k::configStore::get()->getConfigGUID(video_settings::kVisualiserKey);
+    if (!video_settings::send_picture() || visualiser == pfc::guid_null || format_.channels > kMostChannels ||
+        video_settings::picture_failed_on(device_key_)) {
+      picture_.reset();
+      return nullptr;
+    }
+    if (picture_ == nullptr || picture_visualiser_ != visualiser) {
+      picture_ = std::make_unique<VideoPipeline>(
+          VideoPipeline::Setup{.visualiser = visualiser,
+                               .width = video_settings::kWidth,
+                               .height = video_settings::kHeight,
+                               .frames_per_second = video_settings::kFramesPerSecond,
+                               .kbps = video_settings::kKbps});
+      picture_visualiser_ = visualiser;
+      picture_->set_track(track_);
+    }
+    return picture_->begin_stream(format_.sample_rate, format_.channels);
+  }
+
+  // A picture that cannot be made must not cost the sound: the stream goes on
+  // without it, and this device gets no picture until the switch is turned on again.
+  void watch_picture() {
+    if (picture_ == nullptr || !picture_->failed() || picture_failure_told_) {
+      return;
+    }
+    picture_failure_told_ = true;
+    video_settings::note_picture_failed_on(device_key_);
+    StatusBoard::instance().add_event("Picture stopped (" + picture_->problem() +
+                                      "); sound continues without it");
+    log(LogLevel::Info,
+        "the picture for \"{}\" stopped: {}. Sound continues; no picture is sent to this device until it is "
+        "turned on again.",
+        device_name_, picture_->problem());
+  }
+
   void drop_streams() {
+    if (picture_) {
+      picture_->end_streams();
+    }
     boundary_pending_ = false;
     load_announced_.reset();
     start_hold_.reset();  // the next fresh stream starts its own
@@ -796,6 +852,11 @@ class OutputChromecast : public output_impl {
   // foobar2000's volume as last set, in dB.
   double volume_decibels_ = 0.0;
   std::string device_name_;
+  std::string device_key_;  // the device's identifier as text, for per-device settings
+  // The picture sent with the sound, when there is one.
+  std::unique_ptr<VideoPipeline> picture_;
+  GUID picture_visualiser_{};
+  bool picture_failure_told_ = false;
 
   std::shared_ptr<StreamServer> server_;
   std::unique_ptr<CastSession> session_;

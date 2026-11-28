@@ -71,7 +71,7 @@ void AvMuxer::add(std::span<const std::byte> pcm, std::chrono::milliseconds pati
   }
 }
 
-void AvMuxer::finish(std::vector<std::byte>& out) {
+void AvMuxer::finish(std::chrono::milliseconds patience, std::vector<std::byte>& out) {
   if (frames_in_block_ > 0) {
     const std::size_t before = sound_.size();
     flac_.finish(sound_);
@@ -82,7 +82,7 @@ void AvMuxer::finish(std::vector<std::byte>& out) {
     frames_in_block_ = 0;
   }
   if (!blocks_.empty()) {
-    write_fragment(std::chrono::milliseconds(0), out);
+    write_fragment(patience, out);
   }
 }
 

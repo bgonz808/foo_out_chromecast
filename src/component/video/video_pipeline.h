@@ -1,0 +1,69 @@
+// The picture for a cast, made as the sound is written: a visualiser (run as a
+// private copy, see vis_host.h) is shown the sound, and its pictures are encoded
+// into frames that follow the sound's head.
+//
+// The output hands over each stream's sound as it writes it; this turns that into
+// one queue of encoded frames per stream, which the stream carries to the device
+// (see PcmStream and AvMuxer). Frame n of a stream belongs at n / rate seconds of
+// that stream's sound.
+//
+// Everything slow happens on the pipeline's own thread. The calls the output makes
+// only hand data over and return.
+//
+// As it stands (first version):
+//  - the visualiser runs in real time at the sound's head. While the device's buffer
+//    is first filled - faster than real time - the frames repeat the latest picture;
+//  - the picture is the visualiser alone, full size: no cover, text or progress yet;
+//  - each picture passes through main memory and is converted on the processor.
+#pragma once
+
+#include <SDK/foobar2000.h>
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+
+#include "core/video/stream/video_frames.h"
+
+namespace foc {
+
+class VideoPipeline {
+ public:
+  struct Setup {
+    GUID visualiser{};
+    std::uint32_t width = 0;  // both even
+    std::uint32_t height = 0;
+    std::uint32_t frames_per_second = 0;
+    std::uint32_t kbps = 0;
+  };
+
+  // Starts the pipeline's thread, which starts the visualiser and the encoder.
+  explicit VideoPipeline(const Setup& setup);
+  ~VideoPipeline();
+  VideoPipeline(const VideoPipeline&) = delete;
+  VideoPipeline& operator=(const VideoPipeline&) = delete;
+  VideoPipeline(VideoPipeline&&) = delete;
+  VideoPipeline& operator=(VideoPipeline&&) = delete;
+
+  // A new stream of sound begins. Returns the queue its frames will arrive in.
+  [[nodiscard]] std::shared_ptr<video::VideoFrames> begin_stream(std::uint32_t sample_rate,
+                                                                 std::uint32_t channels);
+  // Sound just written to that stream: samples of all channels in turn.
+  void sound(std::span<const audio_sample> interleaved);
+  // No stream is being written any more (stop, seek): frames in the making are dropped.
+  void end_streams();
+  // What the visualiser should believe is playing.
+  void set_track(const metadb_handle_ptr& track);
+
+  // True once the picture cannot be made (no visualiser, no encoder): the sound
+  // should go on without it. problem() says why, in a sentence.
+  [[nodiscard]] bool failed() const;
+  [[nodiscard]] std::string problem() const;
+
+ private:
+  class Worker;
+  std::shared_ptr<Worker> worker_;
+};
+
+}  // namespace foc

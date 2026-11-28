@@ -139,7 +139,7 @@ std::string write_av_test(std::string_view path, const AvTestSpec& spec) {
     muxer.add(std::span<const std::byte>(pcm).subspan(at, std::min(kPcmChunkBytes, pcm.size() - at)),
               std::chrono::milliseconds(0), out);
   }
-  muxer.finish(out);
+  muxer.finish(std::chrono::milliseconds(0), out);
   std::ofstream file(std::string(path), std::ios::binary);
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the stream's bytes as chars
   file.write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size()));

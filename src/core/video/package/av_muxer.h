@@ -42,8 +42,8 @@ class AvMuxer {
   // fragment may wait for its video.
   void add(std::span<const std::byte> pcm, std::chrono::milliseconds patience, std::vector<std::byte>& out);
 
-  // The sound still held, as a last fragment.
-  void finish(std::vector<std::byte>& out);
+  // The sound still held, as a last fragment, which may wait `patience` for its video.
+  void finish(std::chrono::milliseconds patience, std::vector<std::byte>& out);
 
   // For figures: fragments written, video frames written, and video frames that had
   // to be left out (they arrived after a hole and before the next keyframe).

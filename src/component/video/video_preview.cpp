@@ -49,6 +49,7 @@
 
 #include "core/attributes.h"
 #include "layout_colours.h"
+#include "video_settings.h"
 #include "vis_host.h"
 
 namespace foc {
@@ -203,15 +204,11 @@ void decode_cover(const album_art_data_ptr& file, CoverPixels& out) {
 constexpr D2D1_RECT_F kVisualiserArea{.left = 60.0F, .top = 60.0F, .right = 1860.0F, .bottom = 700.0F};
 constexpr D2D1_RECT_F kBarArea{.left = 340.0F, .top = 1026.0F, .right = 1860.0F, .bottom = 1068.0F};
 
-// Settings: the visualiser chosen (none: the built-in spectrum), and each hosted
-// element's own settings under its identifier.
-constexpr const char* kVisualiserKey = "foo_out_chromecast.video.visualiser";
-constexpr const char* kElementSettingsPrefix = "foo_out_chromecast.video.element.";
-// Whether the preview draws the visualiser the way the cast will: through a private copy.
-constexpr const char* kAsCastKey = "foo_out_chromecast.video.preview_as_cast";
+using video_settings::kAsCastKey;
+using video_settings::kVisualiserKey;
 
 std::string settings_key(const GUID& element) {
-  return std::string(kElementSettingsPrefix) + pfc::print_guid(element).c_str();
+  return video_settings::element_settings_key(element);
 }
 
 struct ElementChoice {
@@ -1003,6 +1000,7 @@ Preview* preview_of(HWND window) {
 }
 
 void show_menu(HWND window, Preview& preview, POINT at) {
+  constexpr std::size_t kSendPicture = 98;
   constexpr std::size_t kAsCast = 99;
   constexpr std::size_t kFirstVisualiser = 100;  // menu numbers from here choose a visualiser
   HMENU menu = CreatePopupMenu();
@@ -1023,6 +1021,8 @@ void show_menu(HWND window, Preview& preview, POINT at) {
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING | (preview.as_cast() ? MF_CHECKED : MF_UNCHECKED), kAsCast,
               L"Draw the visualiser as the cast will (private copy)");
+  AppendMenuW(menu, MF_STRING | (video_settings::send_picture() ? MF_CHECKED : MF_UNCHECKED), kSendPicture,
+              L"Send the visualiser's picture to the Chromecast (experimental; from the next stream)");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   const std::vector<ElementChoice> visualisers = list_visualisers();
   AppendMenuW(menu, MF_STRING | (preview.chosen() == pfc::guid_null ? MF_CHECKED : MF_UNCHECKED),
@@ -1038,6 +1038,8 @@ void show_menu(HWND window, Preview& preview, POINT at) {
     preview.choose(visualisers.at(chosen - kFirstVisualiser - 1).id);
   } else if (chosen == kFirstVisualiser) {
     preview.choose(pfc::guid_null);
+  } else if (chosen == kSendPicture) {
+    video_settings::set_send_picture(!video_settings::send_picture());
   } else if (chosen == kAsCast) {
     preview.set_as_cast(!preview.as_cast());
   } else if (chosen > 0 && chosen <= kSizes.size()) {

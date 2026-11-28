@@ -21,7 +21,10 @@ add_library(foo_out_chromecast SHARED
   settings.h
   status.cpp
   status.h
+  video/video_pipeline.cpp
+  video/video_pipeline.h
   video/video_preview.cpp
+  video/video_settings.h
   video/vis_host.cpp
   video/vis_host.h
   "${FOC_GENERATED_DIR}/version.rc")

@@ -26,13 +26,13 @@
 #include "core/sync.h"
 #include "core/video/host/audio_window.h"
 #include "layout_colours.h"
+#include "video_settings.h"
 
 namespace foc {
 namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr const char* kElementSettingsPrefix = "foo_out_chromecast.video.element.";
 constexpr const wchar_t* kHostWindowClass = L"foo_out_chromecast.vis_host";
 constexpr DWORD kLoopWaitMs = 10;
 constexpr std::chrono::milliseconds kPictureEvery{33};
@@ -1000,7 +1000,7 @@ void VisualiserHost::start(const GUID& which, int width, int height) {
   }
   // The settings last kept for this element (by the preview, through its own menu).
   std::vector<std::byte> settings;
-  const std::string key = std::string(kElementSettingsPrefix) + pfc::print_guid(which).c_str();
+  const std::string key = video_settings::element_settings_key(which);
   const fb2k::memBlockRef stored = fb2k::configStore::get()->getConfigBlob(key.c_str());
   if (stored.is_valid() && stored->size() > 0) {
     const std::span<const std::byte> bytes(static_cast<const std::byte*>(stored->data()), stored->size());

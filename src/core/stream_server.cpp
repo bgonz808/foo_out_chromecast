@@ -582,6 +582,9 @@ namespace {
 // gives up, and how long a fragment waits for its frames before going out without.
 constexpr std::chrono::milliseconds kVideoStartPatience{5000};
 constexpr std::chrono::milliseconds kVideoPatience{400};
+// At the end of a stream the picture gets longer to catch up: nothing follows that
+// could carry frames that come late.
+constexpr std::chrono::milliseconds kVideoEndPatience{3000};
 
 // Turns the PCM taken from a stream into what is sent, on its way to the device:
 // FLAC, or - when the stream has a picture - a video stream carrying the picture and
@@ -637,7 +640,7 @@ class StreamEncoder {
   [[nodiscard]] std::span<const std::byte> finish() FOC_LIFETIMEBOUND {
     encoded_.clear();
     if (muxer_) {
-      muxer_->finish(encoded_);
+      muxer_->finish(kVideoEndPatience, encoded_);
     } else if (flac_) {
       flac_->finish(encoded_);
     }

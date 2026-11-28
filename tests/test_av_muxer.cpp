@@ -101,7 +101,7 @@ FOC_TEST(av_muxer_pairs_sound_with_its_frames) {
   out.clear();
   muxer.add(silence(kBlock / 2), milliseconds(0), out);
   FOC_CHECK(out.empty());
-  muxer.finish(out);
+  muxer.finish(std::chrono::milliseconds(0), out);
   FOC_CHECK(muxer.fragments() == 2 && count_of(out, "moof") == 1);
   FOC_CHECK(muxer.video_frames_written() == 65);
 }
