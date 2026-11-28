@@ -8,6 +8,8 @@ add_library(foc_core STATIC
   cast_session.h
   discovery.cpp
   discovery.h
+  flac/encoder.cpp
+  flac/encoder.h
   image_type.cpp
   image_type.h
   json.cpp

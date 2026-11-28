@@ -1,0 +1,50 @@
+// A small FLAC encoder for one job: turning the live PCM stream into FLAC as it is
+// produced. Lossless, about level 4 to 5 of the reference encoder in effort and
+// result: per-block linear prediction up to order 8, all four stereo
+// decorrelations tried, partitioned Rice coding.
+//
+// Deliberately narrow: 1 or 2 channels, 16 or 24 bits, one block size, no seeking,
+// no metadata beyond the mandatory stream header, unknown total length. Whatever it
+// writes is ordinary FLAC and is checked against the reference decoder.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace foc {
+
+class FlacEncoder {
+ public:
+  struct Format {
+    std::uint32_t sample_rate = 0;
+    std::uint16_t channels = 0;         // 1 or 2
+    std::uint16_t bits_per_sample = 0;  // 16 or 24
+  };
+
+  static constexpr std::size_t kBlockSize = 4096;
+
+  explicit FlacEncoder(const Format& format);
+
+  // "fLaC" and the stream description. Goes out once, before any audio.
+  [[nodiscard]] std::vector<std::byte> stream_header() const;
+
+  // Takes interleaved samples (whole frames; each sample sign-extended to 32 bits)
+  // and appends every complete block, encoded, to `out`. A partial block is kept
+  // for the next call.
+  void write(std::span<const std::int32_t> interleaved, std::vector<std::byte>& out);
+
+  // Encodes whatever is left as a final, shorter block.
+  void finish(std::vector<std::byte>& out);
+
+ private:
+  void encode_block(std::size_t frames, std::vector<std::byte>& out);
+
+  Format format_;
+  std::vector<std::vector<std::int32_t>> pending_;  // one vector of samples per channel
+  std::vector<double> window_;                      // analysis window for a full block
+  std::uint32_t frame_number_ = 0;
+};
+
+}  // namespace foc

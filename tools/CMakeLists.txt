@@ -13,3 +13,12 @@ add_executable(foc_zip foc_zip.cpp)
 foc_first_party(foc_zip)
 foc_harden(foc_zip)
 foc_reproducible_pdb(foc_zip)
+
+# foc_flac: encodes a WAV file with the project's FLAC encoder, so that the result
+# can be checked against the reference decoder.
+add_executable(foc_flac foc_flac.cpp)
+target_link_libraries(foc_flac PRIVATE foc_core)
+target_compile_definitions(foc_flac PRIVATE WIN32_LEAN_AND_MEAN)
+foc_first_party(foc_flac)
+foc_harden(foc_flac)
+foc_reproducible_pdb(foc_flac)
