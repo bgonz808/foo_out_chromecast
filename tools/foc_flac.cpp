@@ -113,22 +113,16 @@ int run(std::span<const std::string_view> arguments) {
     throw std::runtime_error("only 16- or 24-bit, mono or stereo");
   }
 
-  const std::size_t width = bits / kBitsPerByte;
-  std::vector<std::int32_t> samples;
-  samples.reserve(wave.data.size() / width);
-  for (std::size_t position = 0; position + width <= wave.data.size(); position += width) {
-    // Two's complement of `bits` bits: the upper half of the range is negative.
-    const std::uint32_t raw = little_endian(wave.data.subspan(position, width));
-    const std::uint32_t sign_bit = std::uint32_t{1} << (bits - 1);
-    const std::int64_t value =
-        raw >= sign_bit ? std::int64_t{raw} - (std::int64_t{sign_bit} * 2) : std::int64_t{raw};
-    samples.push_back(static_cast<std::int32_t>(value));
-  }
+  // Whole frames only, as bytes: the encoder takes them as they are.
+  const std::size_t frame_bytes = std::size_t{bits / kBitsPerByte} * wave.format.channels;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the file's chars as bytes
+  const std::span<const std::byte> samples(reinterpret_cast<const std::byte*>(wave.data.data()),
+                                           (wave.data.size() / frame_bytes) * frame_bytes);
 
   const auto encode = [&wave, &samples] {
     foc::FlacEncoder encoder(wave.format);
     std::vector<std::byte> stream = encoder.stream_header();
-    encoder.write(samples, stream);
+    encoder.write_pcm(samples, stream);
     encoder.finish(stream);
     return stream;
   };
@@ -145,8 +139,8 @@ int run(std::span<const std::string_view> arguments) {
           std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
       best = run == 0 ? elapsed : std::min(best, elapsed);
     }
-    const double seconds = static_cast<double>(samples.size()) /
-                           (static_cast<double>(wave.format.channels) * wave.format.sample_rate);
+    const double seconds =
+        static_cast<double>(samples.size()) / (static_cast<double>(frame_bytes) * wave.format.sample_rate);
     const std::string line = std::format(
         "{:.1f} s of audio in {:.3f} s: {:.0f}x real time, {:.3f}% of a core live; {:.2f}% of PCM\n", seconds,
         best, seconds / best, kPercent * best / seconds,

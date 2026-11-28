@@ -43,6 +43,10 @@ class FlacEncoder {
   // for the next call.
   void write(std::span<const std::int32_t> interleaved, std::vector<std::byte>& out);
 
+  // The same, straight from little-endian PCM bytes of the stream's own sample
+  // width (whole frames): no intermediate copy of the samples.
+  void write_pcm(std::span<const std::byte> pcm, std::vector<std::byte>& out);
+
   // Encodes whatever is left as a final, shorter block.
   void finish(std::vector<std::byte>& out);
 

@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.31
+
+- Faster FLAC: the encoder takes the stream's PCM bytes directly (the per-sample
+  copy in between was the larger part of the cost measured on a device), and the
+  frame checksum takes two bytes per step.
+
 ## 0.0.30
 
 - Smaller: release builds are optimised for size except the two files with

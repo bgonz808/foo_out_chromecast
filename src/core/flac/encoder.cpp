@@ -126,15 +126,31 @@ std::uint8_t crc8(std::span<const std::byte> data) {
 }
 
 // CRC-16, polynomial x^16 + x^15 + x^2 + 1, over the whole frame. Every byte the
-// encoder produces passes through here, so it is done a byte at a time by table.
+// encoder produces passes through here, so it takes two bytes per step: a CRC is
+// linear, so the effect of the first byte carried through the second can be looked
+// up in a second table.
 std::uint16_t crc16(std::span<const std::byte> data) {
   constexpr unsigned kPolynomial = 0x8005;
   constexpr unsigned kMask = 0xFFFF;
   static constexpr std::array<std::uint16_t, 256> kTable = make_crc_table<16>(kPolynomial);
+  static constexpr std::array<std::uint16_t, 256> kTableAhead = [] {
+    std::array<std::uint16_t, 256> ahead{};
+    for (std::size_t value = 0; value < ahead.size(); ++value) {
+      const unsigned once = kTable.at(value);
+      ahead.at(value) =
+          static_cast<std::uint16_t>(((once << kBitsPerByte) & kMask) ^ kTable.at(once >> kBitsPerByte));
+    }
+    return ahead;
+  }();
   unsigned crc = 0;
-  for (const std::byte byte : data) {
+  std::size_t index = 0;
+  for (; index + 1 < data.size(); index += 2) {
+    crc = kTableAhead.at(((crc >> kBitsPerByte) ^ std::to_integer<unsigned>(data[index])) & kByteValueMask) ^
+          kTable.at((crc ^ std::to_integer<unsigned>(data[index + 1])) & kByteValueMask);
+  }
+  if (index < data.size()) {
     crc = ((crc << kBitsPerByte) & kMask) ^
-          kTable.at(((crc >> kBitsPerByte) ^ std::to_integer<unsigned>(byte)) & kByteValueMask);
+          kTable.at(((crc >> kBitsPerByte) ^ std::to_integer<unsigned>(data[index])) & kByteValueMask);
   }
   return static_cast<std::uint16_t>(crc);
 }
@@ -922,6 +938,50 @@ void FlacEncoder::write(std::span<const std::int32_t> interleaved, std::vector<s
       encode_block(kBlockSize, out);
     }
   }
+}
+
+void FlacEncoder::write_pcm(std::span<const std::byte> pcm, std::vector<std::byte>& out) {
+  constexpr unsigned kSixteen = 16;
+  constexpr std::uint32_t kSignBit24 = 0x800000;
+  constexpr std::int32_t kRange24 = 0x1000000;
+  const std::size_t width = format_.bits_per_sample / kBitsPerByte;
+  const std::size_t channels = format_.channels;
+  const std::size_t frame_bytes = width * channels;
+  const std::byte* source = pcm.data();
+  std::size_t frames = pcm.size() / frame_bytes;
+  // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): `frames` whole frames lie at `source`
+  while (frames > 0) {
+    const std::size_t held = pending_.front().size();
+    const std::size_t take = std::min(frames, kBlockSize - held);
+    for (std::size_t channel = 0; channel < channels; ++channel) {
+      std::vector<std::int32_t>& samples = pending_.at(channel);
+      samples.resize(held + take);
+      std::int32_t* const to = samples.data() + held;
+      const std::byte* from = source + (channel * width);
+      if (format_.bits_per_sample == kSixteen) {
+        for (std::size_t index = 0; index < take; ++index, from += frame_bytes) {
+          const unsigned raw =
+              std::to_integer<unsigned>(from[0]) | (std::to_integer<unsigned>(from[1]) << kBitsPerByte);
+          to[index] = static_cast<std::int16_t>(static_cast<std::uint16_t>(raw));
+        }
+      } else {
+        for (std::size_t index = 0; index < take; ++index, from += frame_bytes) {
+          const std::uint32_t raw = std::to_integer<std::uint32_t>(from[0]) |
+                                    (std::to_integer<std::uint32_t>(from[1]) << kBitsPerByte) |
+                                    (std::to_integer<std::uint32_t>(from[2]) << (2 * kBitsPerByte));
+          // Two's complement of 24 bits: the upper half of the range is negative.
+          to[index] =
+              raw >= kSignBit24 ? static_cast<std::int32_t>(raw) - kRange24 : static_cast<std::int32_t>(raw);
+        }
+      }
+    }
+    source += take * frame_bytes;
+    frames -= take;
+    if (held + take == kBlockSize) {
+      encode_block(kBlockSize, out);
+    }
+  }
+  // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
 }
 
 void FlacEncoder::finish(std::vector<std::byte>& out) {

@@ -569,27 +569,14 @@ namespace {
 class FlacOutput {
  public:
   explicit FlacOutput(const PcmFormat& format)
-      : bytes_per_sample_(format.bits_per_sample / kBitsInByte),
-        encoder_(FlacEncoder::Format{.sample_rate = format.sample_rate,
+      : encoder_(FlacEncoder::Format{.sample_rate = format.sample_rate,
                                      .channels = format.channels,
                                      .bits_per_sample = format.bits_per_sample}) {}
 
   // Little-endian PCM in, whole encoded frames out (possibly none).
   [[nodiscard]] std::span<const std::byte> encode(std::span<const std::byte> pcm) FOC_LIFETIMEBOUND {
-    samples_.clear();
     encoded_.clear();
-    const std::uint32_t sign_bit = std::uint32_t{1} << ((bytes_per_sample_ * kBitsInByte) - 1);
-    for (std::size_t position = 0; position + bytes_per_sample_ <= pcm.size();
-         position += bytes_per_sample_) {
-      std::uint32_t raw = 0;
-      for (std::size_t byte = bytes_per_sample_; byte-- > 0;) {
-        raw = (raw << kBitsInByte) | std::to_integer<std::uint32_t>(pcm[position + byte]);
-      }
-      // Two's complement of that width: the upper half of the range is negative.
-      samples_.push_back(static_cast<std::int32_t>(
-          raw >= sign_bit ? std::int64_t{raw} - (std::int64_t{sign_bit} * 2) : std::int64_t{raw}));
-    }
-    encoder_.write(samples_, encoded_);
+    encoder_.write_pcm(pcm, encoded_);
     return encoded_;
   }
 
@@ -601,10 +588,7 @@ class FlacOutput {
   }
 
  private:
-  static constexpr unsigned kBitsInByte = 8;
-  std::size_t bytes_per_sample_;
   FlacEncoder encoder_;
-  std::vector<std::int32_t> samples_;
   std::vector<std::byte> encoded_;
 };
 
