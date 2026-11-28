@@ -82,7 +82,11 @@ std::atomic<unsigned long> g_stream_thread{0};
 double g_speed = 1.0;
 // Step mode: time stands still except when the host moves it on by one frame.
 std::atomic<bool> g_step_mode{false};
-std::atomic<double> g_virtual_time{0.0};
+std::atomic<double> g_virtual_time{0.0};  // music time: what the copy is told is playing
+// Pacing time: what its high-resolution and wall clocks show. It only decides WHEN the
+// copy draws, so it may run ahead freely; the music time alone decides WHAT it draws.
+std::atomic<double> g_pace_time{0.0};
+std::atomic<unsigned> g_pace_nudges{0};
 double clock_now() {
   if (g_step_mode) {
     return g_virtual_time.load();
@@ -91,6 +95,49 @@ double clock_now() {
 }
 
 void run_queued_callbacks();
+
+// The call stack of another thread, as module+offset, written to the log.
+void note_stack_of(DWORD thread_id, const char* why) {
+  const HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, thread_id);
+  if (thread == nullptr) {
+    note("STACK (%s): cannot open thread %lu", why, thread_id);
+    return;
+  }
+  SuspendThread(thread);
+  CONTEXT context = {};
+  context.ContextFlags = CONTEXT_FULL;
+  std::string text;
+  if (GetThreadContext(thread, &context) != 0) {
+    for (int depth = 0; depth < 24 && context.Rip != 0; ++depth) {
+      HMODULE module = nullptr;
+      char name[MAX_PATH] = "?";
+      if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                             reinterpret_cast<LPCSTR>(context.Rip), &module) != 0 &&
+          module != nullptr) {
+        GetModuleFileNameA(module, name, MAX_PATH);
+      }
+      const char* base = std::strrchr(name, '\\');
+      char line[400];
+      std::snprintf(line, sizeof(line), "\n      %s+0x%llX", base != nullptr ? base + 1 : name,
+                    static_cast<unsigned long long>(context.Rip - reinterpret_cast<DWORD64>(module)));
+      text += line;
+      DWORD64 image = 0;
+      UNWIND_HISTORY_TABLE history = {};
+      PRUNTIME_FUNCTION function = RtlLookupFunctionEntry(context.Rip, &image, &history);
+      if (function == nullptr) {
+        context.Rip = *reinterpret_cast<DWORD64*>(context.Rsp);  // a leaf: the return address is on top
+        context.Rsp += 8;
+      } else {
+        void* handler = nullptr;
+        DWORD64 frame = 0;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, context.Rip, function, &context, &handler, &frame, nullptr);
+      }
+    }
+  }
+  ResumeThread(thread);
+  CloseHandle(thread);
+  note("STACK (%s), thread %lu:%s", why, thread_id, text.c_str());
+}
 std::atomic<unsigned> g_callbacks_run{0};
 
 // ---- the copy's timers, taken over ------------------------------------------------
@@ -192,6 +239,7 @@ BOOL WINAPI hooked_swap(HDC context) {
                                   std::chrono::steady_clock::now() - started)
                                   .count();
   g_virtual_time.store(static_cast<double>(number) / 60.0);
+  g_pace_time.store(static_cast<double>(number) / 60.0);
   return TRUE;
 }
 
@@ -205,7 +253,7 @@ void WINAPI hooked_wall_clock(LPFILETIME value) {
     ULARGE_INTEGER ticks;
     ticks.LowPart = base.dwLowDateTime;
     ticks.HighPart = base.dwHighDateTime;
-    ticks.QuadPart += static_cast<ULONGLONG>(g_virtual_time.load() * 10'000'000.0);
+    ticks.QuadPart += static_cast<ULONGLONG>(g_pace_time.load() * 10'000'000.0);
     value->dwLowDateTime = ticks.LowPart;
     value->dwHighDateTime = ticks.HighPart;
   }
@@ -225,7 +273,7 @@ long long virtual_counter() {
     QueryPerformanceCounter(&value);
     return value.QuadPart;
   }();
-  return base + static_cast<long long>(g_virtual_time.load() * static_cast<double>(frequency));
+  return base + static_cast<long long>(g_pace_time.load() * static_cast<double>(frequency));
 }
 
 BOOL WINAPI hooked_counter(LARGE_INTEGER* value) {
@@ -290,6 +338,30 @@ WaitTally g_wait_object;
 WaitTally g_wait_condition;
 WaitTally g_wait_library;
 std::atomic<unsigned> g_presents_withheld{0};
+std::atomic<unsigned> g_present_ok{0};
+std::atomic<unsigned> g_present_occluded{0};
+std::atomic<unsigned> g_present_other{0};
+std::atomic<unsigned> g_present_tests{0};
+std::atomic<long long> g_record_wait_microseconds{0};
+const bool g_hide_occlusion = std::getenv("FOC_VIS_SHOWOCCLUSION") == nullptr;
+// Windows answers a Present with "occluded" when the window is covered or hidden, and
+// a considerate visualiser then slows itself to a crawl. Ours is hidden on purpose.
+HRESULT seen_by_copy(HRESULT real, UINT flags) {
+  constexpr UINT kTestOnly = 0x1;  // DXGI_PRESENT_TEST
+  if ((flags & kTestOnly) != 0) {
+    ++g_present_tests;
+  }
+  if (real == DXGI_STATUS_OCCLUDED) {
+    ++g_present_occluded;
+    return g_hide_occlusion ? S_OK : real;
+  }
+  if (real == S_OK) {
+    ++g_present_ok;
+  } else {
+    ++g_present_other;
+  }
+  return real;
+}
 const bool g_withhold = std::getenv("FOC_VIS_WITHHOLD") != nullptr;
 const bool g_say_visible = std::getenv("FOC_VIS_SAYVISIBLE") != nullptr;
 const bool g_say_uncloaked = std::getenv("FOC_VIS_SAYUNCLOAKED") != nullptr;
@@ -407,6 +479,13 @@ struct Recorder {
   bool failed = false;
 };
 Recorder g_recorder;
+std::atomic<long long> g_us_pool{0};   // waiting for the encoder to hand a texture back
+std::atomic<long long> g_us_copy{0};   // copying the frame on the graphics card
+std::atomic<long long> g_us_write{0};  // handing video and sound to the writer
+std::atomic<unsigned> g_pool_waits{0};
+std::atomic<long long> g_us_host_wait{0};  // the host waiting for the copy to present
+std::atomic<unsigned> g_host_gave_up{0};
+std::atomic<unsigned> g_messages_while_waiting{0};
 std::mutex g_recorder_mutex;  // a frame is never written while the file is being closed
 std::atomic<bool> g_recording_complete{false};
 std::wstring g_record_file;
@@ -646,11 +725,14 @@ void record_frame(IDXGISwapChain* chain) {
   }
   IMFSample* sample = nullptr;
   if (!g_recorder.failed) {
+    const auto pool_started = std::chrono::steady_clock::now();
     HRESULT allocated = g_recorder.pool->AllocateSample(&sample);
-    for (int attempt = 0; allocated == MF_E_SAMPLEALLOCATOR_EMPTY && attempt < 200; ++attempt) {
+    for (int attempt = 0; allocated == MF_E_SAMPLEALLOCATOR_EMPTY && attempt < 2000; ++attempt) {
+      ++g_pool_waits;
       Sleep(1);  // offline: wait for the encoder instead of dropping the frame
       allocated = g_recorder.pool->AllocateSample(&sample);
     }
+    g_us_pool += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - pool_started).count();
     check(allocated, "a texture for the frame");
   }
   if (!g_recorder.failed && sample != nullptr) {
@@ -663,7 +745,10 @@ void record_frame(IDXGISwapChain* chain) {
     UINT index = 0;
     surface->GetSubresourceIndex(&index);
     const D3D11_BOX box = {0, 0, 0, g_recorder.width, g_recorder.height, 1};
+    const auto copy_started = std::chrono::steady_clock::now();
     context->CopySubresourceRegion(target, index, 0, 0, 0, buffer, 0, &box);
+    g_us_copy += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - copy_started).count();
+    const auto write_started = std::chrono::steady_clock::now();
     if (g_recorder.frames == 900 && !g_present_save.empty()) {
       D3D11_TEXTURE2D_DESC wanted = {};
       buffer->GetDesc(&wanted);
@@ -721,6 +806,7 @@ void record_frame(IDXGISwapChain* chain) {
     check(g_recorder.writer->WriteSample(g_recorder.audio, heard), "writing sound");
     heard->Release();
     sound->Release();
+    g_us_write += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - write_started).count();
     ++g_recorder.frames;
   }
   context->Release();
@@ -827,7 +913,8 @@ HRESULT STDMETHODCALLTYPE hooked_present(IDXGISwapChain* chain, UINT interval, U
     ++g_presents_withheld;
     return S_OK;
   }
-  return reinterpret_cast<PresentFunction>(g_chain_original[8])(chain, g_step_mode ? 0 : interval, flags);
+  return seen_by_copy(reinterpret_cast<PresentFunction>(g_chain_original[8])(chain, g_step_mode ? 0 : interval, flags),
+                      flags);
 }
 
 HRESULT STDMETHODCALLTYPE hooked_present1(IDXGISwapChain1* chain, UINT interval, UINT flags,
@@ -839,7 +926,9 @@ HRESULT STDMETHODCALLTYPE hooked_present1(IDXGISwapChain1* chain, UINT interval,
     ++g_presents_withheld;
     return S_OK;
   }
-  return reinterpret_cast<Present1Function>(g_chain_original[22])(chain, g_step_mode ? 0 : interval, flags, parameters);
+  return seen_by_copy(
+      reinterpret_cast<Present1Function>(g_chain_original[22])(chain, g_step_mode ? 0 : interval, flags, parameters),
+      flags);
 }
 
 void watch_chain(IDXGISwapChain1* chain, const char* how) {
@@ -1042,6 +1131,7 @@ void step_frames(HWND element, int seconds) {
   while (std::chrono::steady_clock::now() < deadline && !g_recording_complete) {
     if (g_swaps.load() == 0 && g_presents.load() == 0) {
       g_virtual_time.store(static_cast<double>(steps) / 60.0);  // otherwise each finished frame moves it
+      g_pace_time.store(static_cast<double>(steps) / 60.0);
     }
     std::vector<TimerRecord> timers;
     {
@@ -1070,13 +1160,40 @@ void step_frames(HWND element, int seconds) {
       // clock therefore advances exactly one frame per picture.
       const unsigned presented = g_presents.load();
       if (presented > 0) {
-        g_virtual_time.store((static_cast<double>(presented) + 1.0) / 60.0 + 0.0005);
+        g_virtual_time.store((static_cast<double>(presented) + 1.0) / 60.0);
       }
-      const auto give_up = std::chrono::steady_clock::now() + std::chrono::milliseconds(presented > 0 ? 100 : 5);
+      g_pace_time.store(g_pace_time.load() + 1.0 / 60.0);
+      const auto wait_started = std::chrono::steady_clock::now();
+      const auto give_up = wait_started + std::chrono::milliseconds(presented > 0 ? 100 : 5);
+      auto last_nudge = wait_started;
       do {
         SetEvent(g_step_event);
+        // The copy's drawing thread may need its window to answer a message before
+        // it can draw; that answer comes from this thread. Waiting without
+        // processing messages makes the two wait on each other.
+        run_queued_callbacks();
+        MSG waiting;
+        while (PeekMessageW(&waiting, nullptr, 0, 0, PM_REMOVE) != 0) {
+          TranslateMessage(&waiting);
+          DispatchMessageW(&waiting);
+          ++g_messages_while_waiting;
+        }
         Sleep(0);
+        // Not drawn yet: by its own schedule it is not time. Let its clock run on a
+        // little until it is. (Its schedule follows the display's refresh interval
+        // as it measured it, which is not exactly 1/60 s.)
+        if (g_presents.load() == presented && std::chrono::steady_clock::now() - last_nudge > std::chrono::milliseconds(1)) {
+          last_nudge = std::chrono::steady_clock::now();
+          g_pace_time.store(g_pace_time.load() + 0.0005);
+          ++g_pace_nudges;
+        }
       } while (g_presents.load() == presented && std::chrono::steady_clock::now() < give_up);
+      g_us_host_wait += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - wait_started).count();
+      if (presented > 0 && g_presents.load() == presented) {
+        if (g_host_gave_up.fetch_add(1) < 4) {
+          note_stack_of(g_wait_object.last_thread.load(), "the copy's drawing thread, when the host gave up waiting");
+        }
+      }
     }
     run_queued_callbacks();
     MSG message;
@@ -1117,6 +1234,13 @@ void step_frames(HWND element, int seconds) {
          static_cast<double>(g_swap_read_microseconds.load()) / 1000.0 / g_swaps.load());
   }
   note("  asked whether its window is hidden: %u times", g_cloak_questions.load());
+  note("  TIME: pool wait %.0f ms (%u waits), card copy %.0f ms, writer %.0f ms, host waiting for presents %.0f ms (gave up %u times, %u messages handled meanwhile, pacing clock nudged %u times and now %.2f s ahead of the music), wall %.0f ms",
+       g_us_pool.load() / 1000.0, g_pool_waits.load(), g_us_copy.load() / 1000.0, g_us_write.load() / 1000.0,
+       g_us_host_wait.load() / 1000.0, g_host_gave_up.load(), g_messages_while_waiting.load(), g_pace_nudges.load(),
+       g_pace_time.load() - g_virtual_time.load(), wall * 1000.0);
+  note("  Windows answered its presents: %u ok, %u OCCLUDED (%s the copy), %u other; %u were test-only presents",
+       g_present_ok.load(), g_present_occluded.load(), g_hide_occlusion ? "hidden from" : "shown to",
+       g_present_other.load(), g_present_tests.load());
   note("  clock reads: %u high-resolution, %u wall; %u main-thread call-backs run by us", g_counter_reads.load(),
        g_wall_reads.load(), g_callbacks_run.load());
   note("  per frame: %.2f time requests; in total %u invalidations, %u buffer swaps, %u timers held",
