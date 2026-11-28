@@ -27,6 +27,14 @@ class FlacEncoder {
 
   explicit FlacEncoder(const Format& format);
 
+  // The arithmetic loops exist in several builds - for any x86 processor, for
+  // SSE4.1 and for AVX2 - and the best one this processor supports is used. Tests
+  // pin one to check that they all produce valid streams. Process-wide.
+  enum class InstructionSet : std::uint8_t { Best, Baseline, Sse41, Avx2 };
+  static void set_instruction_set(InstructionSet set) noexcept;
+  // The set in use: "baseline", "sse4.1" or "avx2".
+  [[nodiscard]] static const char* instruction_set_name() noexcept;
+
   // "fLaC" and the stream description. Goes out once, before any audio.
   [[nodiscard]] std::vector<std::byte> stream_header() const;
 

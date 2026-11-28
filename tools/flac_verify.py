@@ -22,6 +22,8 @@ music_glob = sys.argv[4] if len(sys.argv) > 4 else os.path.expandvars(r"%USERPRO
 flac = os.path.expandvars(
     r"%LOCALAPPDATA%\Microsoft\WinGet\Packages\Xiph.FLAC_Microsoft.Winget.Source_8wekyb3d8bbwe"
     r"\flac-1.5.0-win\Win64\flac.exe")
+# Optional: pin the encoder's instruction set (baseline, sse41 or avx2).
+extra = [os.environ["FOC_FLAC_ISA"]] if os.environ.get("FOC_FLAC_ISA") else []
 os.makedirs(work, exist_ok=True)
 
 
@@ -84,7 +86,7 @@ def check(path):
     ours = path[:-4] + ".ours.flac"
     back = path[:-4] + ".back.wav"
     started = time.perf_counter()
-    run = subprocess.run([encoder, path, ours], capture_output=True, text=True)
+    run = subprocess.run([encoder, path, ours] + extra, capture_output=True, text=True)
     elapsed = time.perf_counter() - started
     if run.returncode != 0:
         return False, "encoder failed: " + run.stderr.strip()[:120], 0, 0, 0, elapsed

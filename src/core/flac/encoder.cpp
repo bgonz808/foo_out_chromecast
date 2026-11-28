@@ -1,9 +1,14 @@
 #include "encoder.h"
 
+#include <WinSock2.h>
+
+#include <Windows.h>
+
 #include "../attributes.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -26,75 +31,311 @@ class BitWriter {
 
   // The low `count` bits of `value` (count <= 32).
   void put(std::uint64_t value, unsigned count) {
-    constexpr unsigned kMaxCount = 32;
     if (count == 0) {
       return;
     }
-    if (count < kMaxCount + kMaxCount) {
-      value &= (std::uint64_t{1} << count) - 1;
-    }
-    accumulator_ = (accumulator_ << count) | value;
+    accumulator_ = (accumulator_ << count) | (value & ((std::uint64_t{1} << count) - 1));
     held_ += count;
+    if (held_ >= kWordBits) {
+      // Four bytes at once: far fewer trips through the vector than a byte at a time.
+      held_ -= kWordBits;
+      const auto word = static_cast<std::uint32_t>(accumulator_ >> held_);
+      const std::array<std::byte, 4> bytes{
+          static_cast<std::byte>(word >> 24U), static_cast<std::byte>((word >> 16U) & kByteMask),
+          static_cast<std::byte>((word >> 8U) & kByteMask), static_cast<std::byte>(word & kByteMask)};
+      out_.insert(out_.end(), bytes.begin(), bytes.end());
+    }
+  }
+
+  void put_signed(std::int64_t value, unsigned count) { put(static_cast<std::uint64_t>(value), count); }
+
+  // One Rice-coded value: `quotient` zero bits, a one, then the low `parameter` bits
+  // of `value`. Short codes - nearly all of them - go out in a single step.
+  void put_rice(std::uint32_t value, unsigned parameter) {
+    const std::uint32_t quotient = value >> parameter;
+    if (quotient + 1 + parameter <= kWordBits) {
+      put((std::uint64_t{1} << parameter) | (value & ((std::uint32_t{1} << parameter) - 1)),
+          quotient + 1 + parameter);
+      return;
+    }
+    constexpr std::uint32_t kChunk = 24;
+    std::uint32_t zeros = quotient;
+    while (zeros >= kChunk) {
+      put(0, kChunk);
+      zeros -= kChunk;
+    }
+    put(1, zeros + 1);
+    put(value, parameter);
+  }
+
+  // Zero bits up to the next byte boundary, and everything written out.
+  void align() {
+    const unsigned partial = held_ % kBitsPerByte;
+    if (partial != 0) {
+      accumulator_ <<= kBitsPerByte - partial;
+      held_ += kBitsPerByte - partial;
+    }
+    flush_bytes();
+  }
+
+  // Whole bytes held back so far, written out. The writer must be byte-aligned.
+  void flush_bytes() {
     while (held_ >= kBitsPerByte) {
       held_ -= kBitsPerByte;
       out_.push_back(static_cast<std::byte>((accumulator_ >> held_) & kByteMask));
     }
   }
 
-  void put_signed(std::int64_t value, unsigned count) { put(static_cast<std::uint64_t>(value), count); }
-
-  // `zeros` zero bits and then a one.
-  void put_unary(std::uint32_t zeros) {
-    constexpr std::uint32_t kChunk = 24;
-    while (zeros >= kChunk) {
-      put(0, kChunk);
-      zeros -= kChunk;
-    }
-    put(1, zeros + 1);
-  }
-
-  void align() {
-    if (held_ != 0) {
-      put(0, kBitsPerByte - held_);
-    }
-  }
-
  private:
   static constexpr std::uint64_t kByteMask = 0xFF;
+  static constexpr unsigned kWordBits = 32;
   std::vector<std::byte>&
       out_;  // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members): a short-lived writer
   std::uint64_t accumulator_ = 0;
-  unsigned held_ = 0;  // bits in the accumulator not yet written out (< 8 between calls)
+  unsigned held_ = 0;  // bits in the accumulator not yet written out (< 32 between calls)
 };
+
+// One table entry per byte value for a CRC of `Bits` bits with the given polynomial,
+// most significant bit first.
+template <unsigned Bits>
+constexpr std::array<std::uint16_t, 256> make_crc_table(unsigned polynomial) {
+  const unsigned top = 1U << (Bits - 1);
+  const unsigned mask = (1U << Bits) - 1;
+  std::array<std::uint16_t, 256> table{};
+  for (unsigned value = 0; value < table.size(); ++value) {
+    unsigned crc = value << (Bits - kBitsPerByte);
+    for (unsigned bit = 0; bit < kBitsPerByte; ++bit) {
+      crc = (crc & top) != 0 ? ((crc << 1U) ^ polynomial) & mask : (crc << 1U) & mask;
+    }
+    table.at(value) = static_cast<std::uint16_t>(crc);
+  }
+  return table;
+}
+
+constexpr unsigned kByteValueMask = 0xFF;
 
 // CRC-8, polynomial x^8 + x^2 + x + 1, over the frame header.
 std::uint8_t crc8(std::span<const std::byte> data) {
   constexpr unsigned kPolynomial = 0x07;
-  constexpr unsigned kTopBit = 0x80;
-  constexpr unsigned kMask = 0xFF;
+  static constexpr std::array<std::uint16_t, 256> kTable = make_crc_table<8>(kPolynomial);
   unsigned crc = 0;
   for (const std::byte byte : data) {
-    crc ^= std::to_integer<unsigned>(byte);
-    for (unsigned bit = 0; bit < kBitsPerByte; ++bit) {
-      crc = (crc & kTopBit) != 0 ? ((crc << 1U) ^ kPolynomial) & kMask : (crc << 1U) & kMask;
-    }
+    crc = kTable.at((crc ^ std::to_integer<unsigned>(byte)) & kByteValueMask);
   }
   return static_cast<std::uint8_t>(crc);
 }
 
-// CRC-16, polynomial x^16 + x^15 + x^2 + 1, over the whole frame.
+// CRC-16, polynomial x^16 + x^15 + x^2 + 1, over the whole frame. Every byte the
+// encoder produces passes through here, so it is done a byte at a time by table.
 std::uint16_t crc16(std::span<const std::byte> data) {
   constexpr unsigned kPolynomial = 0x8005;
-  constexpr unsigned kTopBit = 0x8000;
   constexpr unsigned kMask = 0xFFFF;
+  static constexpr std::array<std::uint16_t, 256> kTable = make_crc_table<16>(kPolynomial);
   unsigned crc = 0;
   for (const std::byte byte : data) {
-    crc ^= std::to_integer<unsigned>(byte) << kBitsPerByte;
-    for (unsigned bit = 0; bit < kBitsPerByte; ++bit) {
-      crc = (crc & kTopBit) != 0 ? ((crc << 1U) ^ kPolynomial) & kMask : (crc << 1U) & kMask;
-    }
+    crc = ((crc << kBitsPerByte) & kMask) ^
+          kTable.at(((crc >> kBitsPerByte) ^ std::to_integer<unsigned>(byte)) & kByteValueMask);
   }
   return static_cast<std::uint16_t>(crc);
+}
+
+// ---------------------------------------------------------------- arithmetic kernels
+//
+// Three loops do nearly all the arithmetic: the sums of products behind the
+// predictor fit, the prediction error itself, and the fixed predictors' error sums.
+// Each is written once, in plain C++, and compiled several times: for any x86
+// processor, for SSE4.1 (which adds the 32-bit multiply the second loop needs) and
+// for AVX2 (twice the width). Which copy runs is chosen once, from what the
+// processor reports. All copies do the same integer arithmetic; only the sums of
+// products may differ in their last bits, which can change which predictor is
+// tried - never what the stream decodes to.
+
+// NOLINTBEGIN(cppcoreguidelines-macro-usage): attributes cannot be spelled any other way
+#if defined(__clang__) && (defined(__x86_64__) || defined(__i386__))
+#define FOC_FLAC_HAVE_VARIANTS 1
+#define FOC_FLAC_KERNEL __attribute__((always_inline)) inline
+#define FOC_FLAC_FOR(features) __attribute__((target(features)))
+#else
+#define FOC_FLAC_HAVE_VARIANTS 0
+#define FOC_FLAC_KERNEL inline
+#define FOC_FLAC_FOR(features)
+#endif
+// NOLINTEND(cppcoreguidelines-macro-usage)
+
+constexpr unsigned kLags = kMaxLpcOrder + 1;
+
+// NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic,cppcoreguidelines-pro-bounds-constant-array-index):
+// the callers pass whole blocks, and a checked subscript would cost a branch per sample
+
+// out[lag] = sum over the block of data[i] * data[i - lag]. The compiler may add the
+// terms in any order, which is what lets it use vector instructions.
+FOC_FLAC_KERNEL void autocorrelate_kernel(const double* data, std::size_t count, double* out) {
+#ifdef __clang__
+#pragma clang fp reassociate(on)
+#endif
+  for (std::size_t lag = 0; lag < kLags; ++lag) {
+    double sum = 0.0;
+    for (std::size_t index = lag; index < count; ++index) {
+      sum += data[index] * data[index - lag];
+    }
+    out[lag] = sum;
+  }
+}
+
+// The prediction error for a predictor of exactly `Order` taps, in 32-bit arithmetic.
+// A fixed tap count lets the compiler unroll the sum and vectorise across samples.
+template <unsigned Order>
+FOC_FLAC_KERNEL void residual_taps(const std::int32_t* data, std::size_t count,
+                                   const std::int32_t* coefficients, unsigned shift, std::int32_t* out) {
+  std::array<std::int32_t, Order> taps{};
+  std::copy(coefficients, coefficients + Order, taps.begin());
+  for (std::size_t index = Order; index < count; ++index) {
+    std::int32_t prediction = 0;
+    for (unsigned tap = 0; tap < Order; ++tap) {
+      prediction += taps[tap] * data[index - 1 - tap];
+    }
+    out[index - Order] =
+        data[index] - (prediction >> shift);  // NOLINT(bugprone-signed-bitwise): arithmetic shift
+  }
+}
+
+FOC_FLAC_KERNEL void residual_kernel(const std::int32_t* data, std::size_t count,
+                                     const std::int32_t* coefficients, unsigned order, unsigned shift,
+                                     std::int32_t* out) {
+  switch (order) {  // NOLINT(readability-magic-numbers): one case per tap count
+    case 1:
+      residual_taps<1>(data, count, coefficients, shift, out);
+      break;
+    case 2:
+      residual_taps<2>(data, count, coefficients, shift, out);
+      break;
+    case 3:
+      residual_taps<3>(data, count, coefficients, shift, out);
+      break;
+    case 4:
+      residual_taps<4>(data, count, coefficients, shift, out);
+      break;
+    case 5:
+      residual_taps<5>(data, count, coefficients, shift, out);
+      break;
+    case 6:
+      residual_taps<6>(data, count, coefficients, shift, out);
+      break;
+    case 7:
+      residual_taps<7>(data, count, coefficients, shift, out);
+      break;
+    default:
+      residual_taps<8>(data, count, coefficients, shift, out);
+      break;
+  }
+}
+
+// totals[k] = sum of |k-th difference| over the block, skipping the first four samples.
+FOC_FLAC_KERNEL void fixed_totals_kernel(const std::int32_t* data, std::size_t count, std::uint64_t* totals) {
+  std::uint64_t total0 = 0;
+  std::uint64_t total1 = 0;
+  std::uint64_t total2 = 0;
+  std::uint64_t total3 = 0;
+  std::uint64_t total4 = 0;
+  for (std::size_t index = kMaxFixedOrder; index < count; ++index) {
+    const std::int32_t order0 = data[index];
+    const std::int32_t order1 = order0 - data[index - 1];
+    const std::int32_t order2 = order1 - (data[index - 1] - data[index - 2]);
+    const std::int32_t order3 = order2 - (data[index - 1] - (2 * data[index - 2]) + data[index - 3]);
+    const std::int32_t order4 =
+        order3 - (data[index - 1] - (3 * data[index - 2]) + (3 * data[index - 3]) - data[index - 4]);
+    total0 += static_cast<std::uint32_t>(order0 < 0 ? -order0 : order0);
+    total1 += static_cast<std::uint32_t>(order1 < 0 ? -order1 : order1);
+    total2 += static_cast<std::uint32_t>(order2 < 0 ? -order2 : order2);
+    total3 += static_cast<std::uint32_t>(order3 < 0 ? -order3 : order3);
+    total4 += static_cast<std::uint32_t>(order4 < 0 ? -order4 : order4);
+  }
+  totals[0] = total0;
+  totals[1] = total1;
+  totals[2] = total2;
+  totals[3] = total3;
+  totals[4] = total4;
+}
+
+// NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic,cppcoreguidelines-pro-bounds-constant-array-index)
+
+struct Kernels {
+  void (*autocorrelate)(const double*, std::size_t, double*);
+  void (*residual)(const std::int32_t*, std::size_t, const std::int32_t*, unsigned, unsigned, std::int32_t*);
+  void (*fixed_totals)(const std::int32_t*, std::size_t, std::uint64_t*);
+  const char* name;
+};
+
+void autocorrelate_baseline(const double* data, std::size_t count, double* out) {
+  autocorrelate_kernel(data, count, out);
+}
+void residual_baseline(const std::int32_t* data, std::size_t count, const std::int32_t* coefficients,
+                       unsigned order, unsigned shift, std::int32_t* out) {
+  residual_kernel(data, count, coefficients, order, shift, out);
+}
+void fixed_totals_baseline(const std::int32_t* data, std::size_t count, std::uint64_t* totals) {
+  fixed_totals_kernel(data, count, totals);
+}
+constexpr Kernels kBaseline{.autocorrelate = autocorrelate_baseline,
+                            .residual = residual_baseline,
+                            .fixed_totals = fixed_totals_baseline,
+                            .name = "baseline"};
+
+#if FOC_FLAC_HAVE_VARIANTS
+FOC_FLAC_FOR("sse4.1") void autocorrelate_sse41(const double* data, std::size_t count, double* out) {
+  autocorrelate_kernel(data, count, out);
+}
+FOC_FLAC_FOR("sse4.1")
+void residual_sse41(const std::int32_t* data, std::size_t count, const std::int32_t* coefficients,
+                    unsigned order, unsigned shift, std::int32_t* out) {
+  residual_kernel(data, count, coefficients, order, shift, out);
+}
+FOC_FLAC_FOR("sse4.1")
+void fixed_totals_sse41(const std::int32_t* data, std::size_t count, std::uint64_t* totals) {
+  fixed_totals_kernel(data, count, totals);
+}
+constexpr Kernels kSse41{.autocorrelate = autocorrelate_sse41,
+                         .residual = residual_sse41,
+                         .fixed_totals = fixed_totals_sse41,
+                         .name = "sse4.1"};
+
+FOC_FLAC_FOR("avx2") void autocorrelate_avx2(const double* data, std::size_t count, double* out) {
+  autocorrelate_kernel(data, count, out);
+}
+FOC_FLAC_FOR("avx2")
+void residual_avx2(const std::int32_t* data, std::size_t count, const std::int32_t* coefficients,
+                   unsigned order, unsigned shift, std::int32_t* out) {
+  residual_kernel(data, count, coefficients, order, shift, out);
+}
+FOC_FLAC_FOR("avx2")
+void fixed_totals_avx2(const std::int32_t* data, std::size_t count, std::uint64_t* totals) {
+  fixed_totals_kernel(data, count, totals);
+}
+constexpr Kernels kAvx2{.autocorrelate = autocorrelate_avx2,
+                        .residual = residual_avx2,
+                        .fixed_totals = fixed_totals_avx2,
+                        .name = "avx2"};
+#endif
+
+// What was asked for through FlacEncoder::set_instruction_set (for tests), or else the
+// best set this processor has.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): a process-wide test switch
+std::atomic<FlacEncoder::InstructionSet> g_requested{FlacEncoder::InstructionSet::Best};
+
+const Kernels& kernels() {
+#if FOC_FLAC_HAVE_VARIANTS
+  const FlacEncoder::InstructionSet requested = g_requested.load(std::memory_order_relaxed);
+  const bool has_avx2 = IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) != FALSE;
+  const bool has_sse41 = IsProcessorFeaturePresent(PF_SSE4_1_INSTRUCTIONS_AVAILABLE) != FALSE;
+  if (has_avx2 &&
+      (requested == FlacEncoder::InstructionSet::Best || requested == FlacEncoder::InstructionSet::Avx2)) {
+    return kAvx2;
+  }
+  if (has_sse41 && requested != FlacEncoder::InstructionSet::Baseline) {
+    return kSse41;
+  }
+#endif
+  return kBaseline;
 }
 
 // ---------------------------------------------------------------- residual coding
@@ -145,34 +386,51 @@ std::pair<unsigned, std::uint64_t> best_parameter(std::uint64_t sum, std::uint64
   return {parameter, bits};
 }
 
-// `residual` holds block_size - predictor_order values.
+// `residual` holds block_size - predictor_order values. One pass over them, at the
+// finest partitioning; coarser ones are sums of pairs.
 RicePlan plan_rice(std::span<const std::int32_t> residual, std::size_t block_size, unsigned predictor_order,
                    unsigned parameter_bits) {
   const unsigned max_parameter = (1U << parameter_bits) - 2;  // the all-ones value is an escape code
+  unsigned finest = 0;
+  while (finest < kMaxPartitionOrder && block_size % (std::size_t{2} << finest) == 0 &&
+         (block_size >> (finest + 1)) > predictor_order) {
+    ++finest;
+  }
+  std::array<std::uint64_t, kMaxPartitions> sums{};
+  {
+    const std::size_t per_partition = block_size >> finest;
+    const std::int32_t* value = residual.data();
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): the counts add up to residual.size()
+    for (std::size_t partition = 0; partition < (std::size_t{1} << finest); ++partition) {
+      const std::size_t count = partition == 0 ? per_partition - predictor_order : per_partition;
+      std::uint64_t sum = 0;
+      for (std::size_t index = 0; index < count; ++index) {
+        sum += fold(value[index]);
+      }
+      value += count;
+      sums.at(partition) = sum;
+    }
+    // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+  }
+
   RicePlan best;
   best.bits = std::numeric_limits<std::uint64_t>::max();
-  for (unsigned order = 0; order <= kMaxPartitionOrder; ++order) {
+  for (unsigned order = finest + 1; order-- > 0;) {
     const std::size_t partitions = std::size_t{1} << order;
-    if (block_size % partitions != 0 || (block_size >> order) <= predictor_order) {
-      break;
-    }
     const std::size_t per_partition = block_size >> order;
     RicePlan plan;
     plan.partition_order = order;
-    std::size_t position = 0;
     for (std::size_t partition = 0; partition < partitions; ++partition) {
       const std::size_t count = partition == 0 ? per_partition - predictor_order : per_partition;
-      std::uint64_t sum = 0;
-      for (const std::int32_t value : residual.subspan(position, count)) {
-        sum += fold(value);
-      }
-      position += count;
-      const auto [parameter, bits] = best_parameter(sum, count, max_parameter);
+      const auto [parameter, bits] = best_parameter(sums.at(partition), count, max_parameter);
       plan.parameters.at(partition) = static_cast<std::uint8_t>(parameter);
       plan.bits += bits + parameter_bits;
     }
     if (plan.bits < best.bits) {
       best = plan;
+    }
+    for (std::size_t partition = 0; partition < partitions / 2; ++partition) {
+      sums.at(partition) = sums.at(partition * 2) + sums.at((partition * 2) + 1);
     }
   }
   return best;
@@ -196,52 +454,76 @@ struct Subframe {
 constexpr std::uint64_t kSubframeHeaderBits = 8;
 constexpr std::uint64_t kResidualHeaderBits = 6;  // coding method and partition order
 
-// The classic fixed predictors of order 0..4; picks the one with the smallest
-// residual, as the reference encoder does.
-Subframe fixed_subframe(std::span<const std::int32_t> samples, unsigned bits_per_sample,
-                        unsigned parameter_bits) {
+// The classic fixed predictors of order 0..4: which one leaves the smallest error, and
+// roughly how many bits that error would take. Every difference of samples of up to
+// 25 bits fits 32 bits (16 * 2^24 = 2^28), so plain 32-bit arithmetic is exact.
+struct FixedChoice {
+  unsigned order = 0;
+  std::uint64_t estimated_bits = 0;
+};
+
+FixedChoice choose_fixed(std::span<const std::int32_t> samples, unsigned bits_per_sample,
+                         const Kernels& kernels) {
   const std::size_t count = samples.size();
   std::array<std::uint64_t, kMaxFixedOrder + 1> totals{};
-  std::array<std::int64_t, kMaxFixedOrder + 1> last{};  // last[k]: previous difference of order k
-  for (std::size_t index = 0; index < count; ++index) {
-    std::int64_t difference = samples[index];
-    for (unsigned order = 0; order <= kMaxFixedOrder; ++order) {
-      if (index >= order) {
-        totals.at(order) += static_cast<std::uint64_t>(difference < 0 ? -difference : difference);
-      }
-      const std::int64_t next = difference - last.at(order);
-      last.at(order) = difference;
-      difference = next;
-    }
-  }
-  unsigned best = 0;
+  kernels.fixed_totals(samples.data(), count, totals.data());
+  FixedChoice choice;
   for (unsigned order = 1; order <= kMaxFixedOrder && order < count; ++order) {
-    if (totals.at(order) < totals.at(best)) {
-      best = order;
+    if (totals.at(order) < totals.at(choice.order)) {
+      choice.order = order;
     }
   }
+  // A Rice code spends about log2(mean magnitude) + 2 bits per value.
+  const std::size_t values = count - choice.order;
+  const double mean =
+      values == 0 ? 0.0 : static_cast<double>(totals.at(choice.order)) / static_cast<double>(values);
+  const double per_value = mean > 1.0 ? std::log2(mean) + 2.0 : 2.0;
+  choice.estimated_bits = kSubframeHeaderBits + (std::uint64_t{choice.order} * bits_per_sample) +
+                          static_cast<std::uint64_t>(per_value * static_cast<double>(values));
+  return choice;
+}
 
+// The subframe for the fixed predictor of the given order, in full.
+Subframe fixed_subframe(std::span<const std::int32_t> samples, unsigned order, unsigned bits_per_sample,
+                        unsigned parameter_bits) {
+  const std::size_t count = samples.size();
+  const std::int32_t* const data = samples.data();
   Subframe subframe;
   subframe.kind = Kind::Fixed;
-  subframe.order = best;
-  subframe.residual.reserve(count - best);
-  for (std::size_t index = best; index < count; ++index) {
-    // Binomial weights of the order-`best` difference.
-    constexpr std::array<std::array<std::int64_t, kMaxFixedOrder>, kMaxFixedOrder + 1> kWeights{
-        {{0, 0, 0, 0}, {1, 0, 0, 0}, {2, -1, 0, 0}, {3, -3, 1, 0}, {4, -6, 4, -1}}};
-    std::int64_t prediction = 0;
-    for (unsigned tap = 0; tap < best; ++tap) {
-      prediction += kWeights.at(best).at(tap) * samples[index - 1 - tap];
-    }
-    const std::int64_t residual = samples[index] - prediction;
-    if (!fits_residual(residual)) {
-      subframe.bits = std::numeric_limits<std::uint64_t>::max();  // cannot be coded; never chosen
-      return subframe;
-    }
-    subframe.residual.push_back(static_cast<std::int32_t>(residual));
+  subframe.order = order;
+  subframe.residual.resize(count - order);
+  std::int32_t* const out = subframe.residual.data();
+  // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): indices stay inside `samples`
+  switch (order) {
+    case 0:
+      std::copy(data, data + count, out);
+      break;
+    case 1:
+      for (std::size_t index = 1; index < count; ++index) {
+        out[index - 1] = data[index] - data[index - 1];
+      }
+      break;
+    case 2:
+      for (std::size_t index = 2; index < count; ++index) {
+        out[index - 2] = data[index] - (2 * data[index - 1]) + data[index - 2];
+      }
+      break;
+    case 3:
+      for (std::size_t index = 3; index < count; ++index) {
+        out[index - 3] = data[index] - (3 * data[index - 1]) + (3 * data[index - 2]) - data[index - 3];
+      }
+      break;
+    default:
+      for (std::size_t index = 4; index < count; ++index) {
+        // NOLINTNEXTLINE(readability-magic-numbers): binomial weights
+        out[index - 4] = data[index] - (4 * data[index - 1]) + (6 * data[index - 2]) - (4 * data[index - 3]) +
+                         data[index - 4];
+      }
+      break;
   }
-  subframe.rice = plan_rice(subframe.residual, count, best, parameter_bits);
-  subframe.bits = kSubframeHeaderBits + (std::uint64_t{best} * bits_per_sample) + kResidualHeaderBits +
+  // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+  subframe.rice = plan_rice(subframe.residual, count, order, parameter_bits);
+  subframe.bits = kSubframeHeaderBits + (std::uint64_t{order} * bits_per_sample) + kResidualHeaderBits +
                   subframe.rice.bits;
   return subframe;
 }
@@ -264,20 +546,15 @@ struct Predictors {
 
 // Autocorrelation of the windowed block, then Levinson-Durbin. Nothing usable comes
 // back for a silent block.
-Predictors fit_predictors(std::span<const std::int32_t> samples, std::span<const double> window) {
+Predictors fit_predictors(std::span<const std::int32_t> samples, std::span<const double> window,
+                          const Kernels& kernels) {
   const std::size_t count = samples.size();
   std::vector<double> windowed(count);
-  for (std::size_t index = 0; index < count; ++index) {
-    windowed[index] = static_cast<double>(samples[index]) * window[index];
-  }
-  std::array<double, kMaxLpcOrder + 1> autocorrelation{};
-  for (unsigned lag = 0; lag <= kMaxLpcOrder; ++lag) {
-    double sum = 0.0;
-    for (std::size_t index = lag; index < count; ++index) {
-      sum += windowed[index] * windowed[index - lag];
-    }
-    autocorrelation.at(lag) = sum;
-  }
+  std::ranges::transform(samples, window, windowed.begin(), [](std::int32_t sample, double weight) {
+    return static_cast<double>(sample) * weight;
+  });
+  std::array<double, kLags> autocorrelation{};
+  kernels.autocorrelate(windowed.data(), count, autocorrelation.data());
   Predictors result;
   if (autocorrelation.at(0) <= 0.0) {
     return result;
@@ -368,10 +645,33 @@ bool quantise(std::span<const double> predictor, unsigned precision, Subframe& s
   return true;
 }
 
+// NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): indices stay inside the block
+
+// The same in 64-bit arithmetic. False if a residual does not fit 32 bits.
+bool residual_wide(const std::int32_t* data, std::size_t count, Subframe& subframe) {
+  const unsigned order = subframe.order;
+  const auto shift = static_cast<unsigned>(subframe.shift);
+  std::int32_t* const out = subframe.residual.data();
+  for (std::size_t index = order; index < count; ++index) {
+    std::int64_t prediction = 0;
+    for (unsigned tap = 0; tap < order; ++tap) {
+      prediction += std::int64_t{subframe.coefficients.at(tap)} * data[index - 1 - tap];
+    }
+    const std::int64_t residual = data[index] - shift_down(prediction, shift);
+    if (!fits_residual(residual)) {
+      return false;
+    }
+    out[index - order] = static_cast<std::int32_t>(residual);
+  }
+  return true;
+}
+
+// NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+
 // Linear prediction fitted to this block. Unusable (never chosen) if the block gives
 // nothing to work with or the result cannot be coded.
 Subframe lpc_subframe(std::span<const std::int32_t> samples, std::span<const double> window,
-                      unsigned bits_per_sample, unsigned parameter_bits) {
+                      const Kernels& kernels, unsigned bits_per_sample, unsigned parameter_bits) {
   constexpr std::uint64_t kLpcHeaderBits = 9;  // precision and shift
   Subframe subframe;
   subframe.kind = Kind::Lpc;
@@ -380,7 +680,7 @@ Subframe lpc_subframe(std::span<const std::int32_t> samples, std::span<const dou
   if (count != window.size() || count <= std::size_t{kMaxLpcOrder} * 2) {
     return subframe;
   }
-  const Predictors predictors = fit_predictors(samples, window);
+  const Predictors predictors = fit_predictors(samples, window, kernels);
   if (predictors.orders == 0) {
     return subframe;
   }
@@ -390,18 +690,17 @@ Subframe lpc_subframe(std::span<const std::int32_t> samples, std::span<const dou
   if (!quantise(std::span(predictors.coefficients.at(order - 1)).first(order), precision, subframe)) {
     return subframe;
   }
-  subframe.residual.reserve(count - order);
-  for (std::size_t index = order; index < count; ++index) {
-    std::int64_t prediction = 0;
-    for (unsigned tap = 0; tap < order; ++tap) {
-      prediction += std::int64_t{subframe.coefficients.at(tap)} * samples[index - 1 - tap];
-    }
-    const std::int64_t residual =
-        samples[index] - shift_down(prediction, static_cast<unsigned>(subframe.shift));
-    if (!fits_residual(residual)) {
-      return subframe;
-    }
-    subframe.residual.push_back(static_cast<std::int32_t>(residual));
+  subframe.residual.resize(count - order);
+  // Samples of up to 17 bits and coefficients of 12 keep the whole sum of eight
+  // products inside 32 bits (2^16 * 2^11 * 8 = 2^30): the fast path. Anything wider
+  // is summed in 64 bits and checked.
+  constexpr unsigned kNarrowSampleBits = 17;
+  constexpr unsigned kNarrowPrecision = 12;
+  if (bits_per_sample <= kNarrowSampleBits && precision <= kNarrowPrecision) {
+    kernels.residual(samples.data(), count, subframe.coefficients.data(), order,
+                     static_cast<unsigned>(subframe.shift), subframe.residual.data());
+  } else if (!residual_wide(samples.data(), count, subframe)) {
+    return subframe;
   }
   subframe.rice = plan_rice(subframe.residual, count, order, parameter_bits);
   subframe.bits = kSubframeHeaderBits + (std::uint64_t{order} * bits_per_sample) + kLpcHeaderBits +
@@ -411,7 +710,7 @@ Subframe lpc_subframe(std::span<const std::int32_t> samples, std::span<const dou
 
 // The cheapest way to code one channel of one block.
 Subframe best_subframe(std::span<const std::int32_t> samples, std::span<const double> window,
-                       unsigned bits_per_sample) {
+                       unsigned bits_per_sample, const Kernels& kernels) {
   constexpr unsigned kSixteen = 16;
   constexpr unsigned kRiceParameterBits = 4;
   constexpr unsigned kRice2ParameterBits = 5;
@@ -427,11 +726,20 @@ Subframe best_subframe(std::span<const std::int32_t> samples, std::span<const do
   Subframe best;
   best.kind = Kind::Verbatim;
   best.bits = kSubframeHeaderBits + (std::uint64_t{bits_per_sample} * samples.size());
-  if (Subframe fixed = fixed_subframe(samples, bits_per_sample, parameter_bits); fixed.bits < best.bits) {
-    best = std::move(fixed);
-  }
-  if (Subframe lpc = lpc_subframe(samples, window, bits_per_sample, parameter_bits); lpc.bits < best.bits) {
+  if (Subframe lpc = lpc_subframe(samples, window, kernels, bits_per_sample, parameter_bits);
+      lpc.bits < best.bits) {
     best = std::move(lpc);
+  }
+  // The fixed predictors rarely beat a fitted one. Their error sums are cheap and say
+  // roughly what they would cost; the full work is done only when that is within
+  // reach of the best so far.
+  constexpr std::uint64_t kMarginDivisor = 16;  // about 6%
+  const FixedChoice choice = choose_fixed(samples, bits_per_sample, kernels);
+  if (choice.estimated_bits < best.bits + (best.bits / kMarginDivisor)) {
+    if (Subframe fixed = fixed_subframe(samples, choice.order, bits_per_sample, parameter_bits);
+        fixed.bits < best.bits) {
+      best = std::move(fixed);
+    }
   }
   return best;
 }
@@ -451,9 +759,7 @@ void write_residual(BitWriter& bits, const Subframe& subframe, std::size_t block
     bits.put(parameter, parameter_bits);
     const std::size_t count = partition == 0 ? per_partition - subframe.order : per_partition;
     for (const std::int32_t value : std::span(subframe.residual).subspan(position, count)) {
-      const std::uint32_t folded = fold(value);
-      bits.put_unary(folded >> parameter);
-      bits.put(folded, parameter);
+      bits.put_rice(fold(value), parameter);
     }
     position += count;
   }
@@ -547,6 +853,14 @@ void write_frame_number(BitWriter& bits, std::uint32_t number) {
 
 }  // namespace
 
+void FlacEncoder::set_instruction_set(InstructionSet set) noexcept {
+  g_requested.store(set, std::memory_order_relaxed);
+}
+
+const char* FlacEncoder::instruction_set_name() noexcept {
+  return kernels().name;
+}
+
 FlacEncoder::FlacEncoder(const Format& format)
     : format_(format), pending_(format.channels), window_(kBlockSize) {
   // A Tukey window with half its length tapered: the reference encoder's default.
@@ -592,6 +906,7 @@ std::vector<std::byte> FlacEncoder::stream_header() const {
   for (unsigned word = 0; word < kMd5Words; ++word) {
     bits.put(0, kWordBits);  // MD5 of the audio: not computed
   }
+  bits.flush_bytes();
   return out;
 }
 
@@ -628,6 +943,7 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   constexpr unsigned kLeftSide = 8;
   constexpr unsigned kSideRight = 9;
   constexpr unsigned kMidSide = 10;
+  constexpr std::size_t kFrameSlack = 64;
 
   const unsigned bits_per_sample = format_.bits_per_sample;
   const std::span<const double> window =
@@ -652,20 +968,27 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   if (format_.channels == 2) {
     mid.resize(frames);
     side.resize(frames);
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): all four hold `frames` values
+    const std::int32_t* const left = pending_.at(0).data();
+    const std::int32_t* const right = pending_.at(1).data();
+    std::int32_t* const mid_out = mid.data();
+    std::int32_t* const side_out = side.data();
     for (std::size_t index = 0; index < frames; ++index) {
-      const std::int64_t left = pending_.at(0).at(index);
-      const std::int64_t right = pending_.at(1).at(index);
-      mid.at(index) = static_cast<std::int32_t>(shift_down(left + right, 1));
-      side.at(index) = static_cast<std::int32_t>(left - right);
+      // Samples of at most 24 bits: the sum and the difference fit 32 bits.
+      mid_out[index] =
+          (left[index] + right[index]) >> 1;  // NOLINT(bugprone-signed-bitwise): arithmetic shift
+      side_out[index] = left[index] - right[index];
     }
+    // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     channels.push_back(
         {.samples = std::span<const std::int32_t>(mid), .bits_per_sample = bits_per_sample, .subframe = {}});
     channels.push_back({.samples = std::span<const std::int32_t>(side),
                         .bits_per_sample = bits_per_sample + 1,
                         .subframe = {}});
   }
+  const Kernels& arithmetic = kernels();
   for (Channel& channel : channels) {
-    channel.subframe = best_subframe(channel.samples, window, channel.bits_per_sample);
+    channel.subframe = best_subframe(channel.samples, window, channel.bits_per_sample, arithmetic);
   }
   std::array<std::size_t, 2> chosen{0, 1};
   if (format_.channels == 2) {
@@ -694,6 +1017,8 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   }
 
   std::vector<std::byte> frame;
+  // Rarely larger than the raw audio; one allocation instead of many.
+  frame.reserve((frames * format_.channels * (bits_per_sample / kBitsPerByte)) + kFrameSlack);
   BitWriter bits(frame);
   bits.put(kSync, kSyncBits);
   bits.put(0, 1);  // reserved
@@ -713,6 +1038,7 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   } else if (block_code == kBlockSize16Bit) {
     bits.put(frames - 1, kSixteen);
   }
+  bits.flush_bytes();  // the header is byte-aligned here
   bits.put(crc8(frame), kBitsPerByte);
 
   const std::size_t count = format_.channels == 2 ? 2 : format_.channels;
@@ -722,6 +1048,7 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   }
   bits.align();
   bits.put(crc16(frame), kSixteen);
+  bits.flush_bytes();
 
   out.insert(out.end(), frame.begin(), frame.end());
   ++frame_number_;

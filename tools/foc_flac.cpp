@@ -1,23 +1,27 @@
 // foc_flac - encodes a PCM WAV file with the project's FLAC encoder.
 //
 //   foc_flac <input.wav> <output.flac>
+//   foc_flac bench <input.wav>              times the encoder alone
 //
 // For verification, not for use: the output is decoded with the reference decoder
 // and compared with the input, sample for sample. Reads 16- and 24-bit PCM, mono
 // or stereo.
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "core/flac/encoder.h"
@@ -83,11 +87,25 @@ Wave parse_wave(std::span<const char> file) {
 int run(std::span<const std::string_view> arguments) {
   constexpr unsigned kSixteen = 16;
   constexpr unsigned kTwentyFour = 24;
+  // An optional last argument pins the instruction set, to test each build of the
+  // arithmetic loops.
+  if (!arguments.empty()) {
+    using Set = foc::FlacEncoder::InstructionSet;
+    constexpr std::array<std::pair<std::string_view, Set>, 3> kSets{
+        {{"baseline", Set::Baseline}, {"sse41", Set::Sse41}, {"avx2", Set::Avx2}}};
+    const auto pinned = std::ranges::find(kSets, arguments.back(), &std::pair<std::string_view, Set>::first);
+    if (pinned != kSets.end()) {
+      foc::FlacEncoder::set_instruction_set(pinned->second);
+      arguments = arguments.first(arguments.size() - 1);
+    }
+  }
+  const bool benchmark = arguments.size() == 2 && arguments[0] == "bench";
   if (arguments.size() != 2) {
-    (void)std::fputs("usage: foc_flac <input.wav> <output.flac>\n", stderr);
+    (void)std::fputs("usage: foc_flac <input.wav> <output.flac>\n       foc_flac bench <input.wav>\n",
+                     stderr);
     return 2;
   }
-  std::ifstream in(std::filesystem::path(arguments[0]), std::ios::binary);
+  std::ifstream in(std::filesystem::path(arguments[benchmark ? 1 : 0]), std::ios::binary);
   const std::vector<char> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   const Wave wave = parse_wave(file);
   const unsigned bits = wave.format.bits_per_sample;
@@ -107,10 +125,36 @@ int run(std::span<const std::string_view> arguments) {
     samples.push_back(static_cast<std::int32_t>(value));
   }
 
-  foc::FlacEncoder encoder(wave.format);
-  std::vector<std::byte> encoded = encoder.stream_header();
-  encoder.write(samples, encoded);
-  encoder.finish(encoded);
+  const auto encode = [&wave, &samples] {
+    foc::FlacEncoder encoder(wave.format);
+    std::vector<std::byte> stream = encoder.stream_header();
+    encoder.write(samples, stream);
+    encoder.finish(stream);
+    return stream;
+  };
+  if (benchmark) {
+    // The encoder alone: no file reading or writing inside the timed part.
+    constexpr int kRuns = 3;
+    constexpr double kPercent = 100.0;
+    double best = 0.0;
+    std::size_t size = 0;
+    for (int run = 0; run < kRuns; ++run) {
+      const auto started = std::chrono::steady_clock::now();
+      size = encode().size();
+      const double elapsed =
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+      best = run == 0 ? elapsed : std::min(best, elapsed);
+    }
+    const double seconds = static_cast<double>(samples.size()) /
+                           (static_cast<double>(wave.format.channels) * wave.format.sample_rate);
+    const std::string line = std::format(
+        "{:.1f} s of audio in {:.3f} s: {:.0f}x real time, {:.3f}% of a core live; {:.2f}% of PCM\n", seconds,
+        best, seconds / best, kPercent * best / seconds,
+        kPercent * static_cast<double>(size) / static_cast<double>(wave.data.size()));
+    (void)std::fputs(line.c_str(), stdout);
+    return 0;
+  }
+  const std::vector<std::byte> encoded = encode();
 
   std::ofstream out(std::filesystem::path(arguments[1]), std::ios::binary);
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): bytes to the stream's char type
