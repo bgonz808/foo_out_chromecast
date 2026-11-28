@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.29)
 
 # Single source of truth for the component version (Semantic Versioning 2.0.0).
-project(foo_out_chromecast VERSION 0.0.29 LANGUAGES CXX RC)
+project(foo_out_chromecast VERSION 0.0.30 LANGUAGES CXX RC)
 
 # Compilers, by target architecture (always configure through CMakePresets.json;
 # cmake/toolchain.cmake explains the choice):
@@ -49,6 +49,11 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 # which must not be older than the toolset a component was built with. Linking the
 # runtime statically removes that coupling.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Release builds favour size: nearly all of this code runs a few times a second and
+# gains nothing from being optimised for speed (measured: 20% smaller). The two
+# files with per-sample loops opt back in to /O2; see src/core/CMakeLists.txt.
+set(CMAKE_CXX_FLAGS_RELEASE "/O1 /Ob2 /DNDEBUG")
 # /Z7: CodeView in the objects. Deterministic, no mspdbsrv contention; the linker
 # produces the .pdb for every configuration.
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "Embedded")

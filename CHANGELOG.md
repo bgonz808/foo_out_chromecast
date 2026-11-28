@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.30
+
+- Smaller: release builds are optimised for size except the two files with
+  per-sample loops, and the component archive is compressed (with the project's
+  own deflate, so it stays reproducible).
+
 ## 0.0.29
 
 - Added: "Send FLAC instead of WAV" (off by default). The stream is encoded with
