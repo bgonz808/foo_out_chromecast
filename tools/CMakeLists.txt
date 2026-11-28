@@ -23,3 +23,13 @@ target_compile_definitions(foc_flac PRIVATE WIN32_LEAN_AND_MEAN)
 foc_first_party(foc_flac)
 foc_harden(foc_flac)
 foc_reproducible_pdb(foc_flac)
+
+# foc_capture: captures a window (Windows.Graphics.Capture) and encodes it to H.264
+# (Media Foundation), to measure what casting a visualisation would cost.
+add_executable(foc_capture foc_capture.cpp)
+target_include_directories(foc_capture SYSTEM PRIVATE "${FOC_WINSDK_DIR}/Include/${FOC_WINSDK_VERSION}/cppwinrt")
+target_link_libraries(foc_capture PRIVATE d3d11 dxgi mfplat mfreadwrite mfuuid ole32 windowsapp)
+target_compile_definitions(foc_capture PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+foc_first_party(foc_capture)
+foc_harden(foc_capture)
+foc_reproducible_pdb(foc_capture)
