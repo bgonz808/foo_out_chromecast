@@ -734,10 +734,15 @@ class CastSession::Worker {
   [[nodiscard]] json::Value build_media(const LoadRequest& request) const {
     const std::string base = "http://" + local_address_.url_host() + ":" + std::to_string(request.http_port);
 
-    // MusicTrackMediaMetadata: what a device with a screen shows while playing.
+    // What a device with a screen shows while playing. For sound it is told "a music
+    // track" and shows its music screen (title, artist, art). For video it must be
+    // told otherwise: given a music track it keeps that screen up and plays only the
+    // sound (seen on a Chromecast Ultra, 2026-11-28).
+    constexpr int kMetadataTypeGeneric = 0;
     constexpr int kMetadataTypeMusicTrack = 3;
     json::ObjectBuilder metadata;
-    metadata.add("metadataType", kMetadataTypeMusicTrack);
+    metadata.add("metadataType",
+                 request.content_type.starts_with("video/") ? kMetadataTypeGeneric : kMetadataTypeMusicTrack);
     if (!request.title.empty()) {
       metadata.add("title", request.title);
     }
