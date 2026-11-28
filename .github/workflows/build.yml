@@ -47,6 +47,11 @@ jobs:
           & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -all -products * -property installationVersion
           Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" | Select-Object -ExpandProperty Name
 
+      # Not in the repository: downloaded from foobar2000.org and checked against a
+      # pinned SHA-256.
+      - name: Fetch the foobar2000 SDK
+        run: cmake -P cmake/FetchFb2kSdk.cmake
+
       # Debug build under clang-tidy with warnings as errors, then the unit tests.
       - name: Static analysis build (x64)
         run: |
