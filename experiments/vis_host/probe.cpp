@@ -441,16 +441,22 @@ using Present1Function = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UIN
 void** g_chain_original = nullptr;
 
 HRESULT STDMETHODCALLTYPE hooked_present(IDXGISwapChain* chain, UINT interval, UINT flags) {
-  ++g_presents;
+  const unsigned number = ++g_presents;
   read_back_buffer(chain);
+  if (g_step_mode) {
+    g_virtual_time.store(static_cast<double>(number) / 60.0);  // each finished frame is one frame of music
+  }
   // In step mode the display's refresh must not pace the copy.
   return reinterpret_cast<PresentFunction>(g_chain_original[8])(chain, g_step_mode ? 0 : interval, flags);
 }
 
 HRESULT STDMETHODCALLTYPE hooked_present1(IDXGISwapChain1* chain, UINT interval, UINT flags,
                                           const DXGI_PRESENT_PARAMETERS* parameters) {
-  ++g_presents;
+  const unsigned number = ++g_presents;
   read_back_buffer(chain);
+  if (g_step_mode) {
+    g_virtual_time.store(static_cast<double>(number) / 60.0);
+  }
   return reinterpret_cast<Present1Function>(g_chain_original[22])(chain, g_step_mode ? 0 : interval, flags, parameters);
 }
 
@@ -630,7 +636,7 @@ void step_frames(HWND element, int seconds) {
   const auto started = std::chrono::steady_clock::now();
   const auto deadline = started + std::chrono::seconds(seconds);
   while (std::chrono::steady_clock::now() < deadline) {
-    if (g_swaps.load() == 0) {
+    if (g_swaps.load() == 0 && g_presents.load() == 0) {
       g_virtual_time.store(static_cast<double>(steps) / 60.0);  // otherwise each finished frame moves it
     }
     std::vector<TimerRecord> timers;
@@ -690,8 +696,8 @@ void step_frames(HWND element, int seconds) {
   note("  read-back by %s: %.2f ms per frame of %dx%d", g_read_by_copy ? "BitBlt" : "PrintWindow",
        steps > 0 ? read_seconds * 1000.0 / steps : 0.0, width, height);
   if (g_presents.load() > 0) {
-    note("  at the copy's own Present: %u presents, %u distinct pictures, %.2f ms per read", g_presents.load(),
-         g_present_distinct.load(),
+    note("  at the copy's own Present: %u frames = %.0f frames/s (%.2fx real time), %u distinct, %.2f ms per read",
+         g_presents.load(), g_presents.load() / wall, g_presents.load() / wall / 60.0, g_present_distinct.load(),
          static_cast<double>(g_present_read_microseconds.load()) / 1000.0 / g_presents.load());
   }
   if (g_swaps.load() > 0) {
