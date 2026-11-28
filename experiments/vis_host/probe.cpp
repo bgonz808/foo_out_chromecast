@@ -34,6 +34,8 @@
 
 #include <psapi.h>
 
+#include <dwmapi.h>
+
 #include <codecapi.h>
 #include <d3d11.h>
 #include <d3d11_4.h>
@@ -285,6 +287,11 @@ struct WaitTally {
 WaitTally g_wait_object;
 WaitTally g_wait_condition;
 WaitTally g_wait_library;
+std::atomic<unsigned> g_presents_withheld{0};
+const bool g_withhold = std::getenv("FOC_VIS_WITHHOLD") != nullptr;
+const bool g_say_visible = std::getenv("FOC_VIS_SAYVISIBLE") != nullptr;
+const bool g_say_uncloaked = std::getenv("FOC_VIS_SAYUNCLOAKED") != nullptr;
+const bool g_tune = std::getenv("FOC_VIS_NOTUNE") == nullptr;
 std::atomic<bool> g_gate_waits{false};
 
 void tally(WaitTally& into, DWORD timeout) {
@@ -305,6 +312,12 @@ DWORD WINAPI hooked_wait_object(HANDLE handle, DWORD timeout) {
     ++g_gated_waits;
     const HANDLE both[2] = {handle, g_step_event};
     const DWORD woke = WaitForMultipleObjects(2, both, FALSE, 2000);
+    // Once we withhold the copy's presents, what it waits on here ("the swap chain is
+    // ready for another frame") would never come true: the host's release stands in
+    // for it.
+    if (woke == WAIT_OBJECT_0 + 1 && g_presents_withheld.load() > 0) {
+      return WAIT_OBJECT_0;
+    }
     return woke == WAIT_OBJECT_0 ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
   }
   return WaitForSingleObject(handle, timeout);
@@ -440,12 +453,37 @@ void start_recording(ID3D11Device* device, UINT width, UINT height) {
   if (!check(MFCreateSinkWriterFromURL(g_record_file.c_str(), nullptr, settings, &g_recorder.writer), "MP4 writer")) {
     return;
   }
-  IMFMediaType* encoded = picture_type(MFVideoFormat_H264, g_recorder.width, g_recorder.height);
-  encoded->SetUINT32(MF_MT_AVG_BITRATE, 6'000'000);
-  encoded->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
+  // Encoder choices for comparison runs: FOC_VIS_CODEC (h264 | hevc), FOC_VIS_KBPS,
+  // FOC_VIS_BFRAMES, FOC_VIS_QVS (quality against speed, 0 fastest .. 100 best).
+  const auto number = [](const char* name, unsigned fallback) {
+    const char* text = std::getenv(name);
+    return text != nullptr ? static_cast<unsigned>(std::atoi(text)) : fallback;
+  };
+  const char* codec = std::getenv("FOC_VIS_CODEC");
+  const bool hevc = codec != nullptr && std::strcmp(codec, "hevc") == 0;
+  const unsigned kbps = number("FOC_VIS_KBPS", 6000);
+  IMFMediaType* encoded = picture_type(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264, g_recorder.width, g_recorder.height);
+  encoded->SetUINT32(MF_MT_AVG_BITRATE, kbps * 1000);
+  if (hevc) {
+    encoded->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8);
+  } else {
+    encoded->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
+  }
   IMFMediaType* raw = picture_type(MFVideoFormat_ARGB32, g_recorder.width, g_recorder.height);
-  if (!check(g_recorder.writer->AddStream(encoded, &g_recorder.video), "H.264 stream") ||
-      !check(g_recorder.writer->SetInputMediaType(g_recorder.video, raw, nullptr), "video input")) {
+  IMFAttributes* tuning = nullptr;
+  MFCreateAttributes(&tuning, 4);
+  tuning->SetUINT32(CODECAPI_AVEncMPVGOPSize, kFps * 2);
+  if (std::getenv("FOC_VIS_BFRAMES") != nullptr) {
+    tuning->SetUINT32(CODECAPI_AVEncMPVDefaultBPictureCount, number("FOC_VIS_BFRAMES", 0));
+  }
+  if (std::getenv("FOC_VIS_QVS") != nullptr) {
+    tuning->SetUINT32(CODECAPI_AVEncCommonQualityVsSpeed, number("FOC_VIS_QVS", 50));
+  }
+  note("RECORDER: %s at %u kbit/s, B-frames %s, quality-vs-speed %s", hevc ? "HEVC" : "H.264", kbps,
+       std::getenv("FOC_VIS_BFRAMES") != nullptr ? std::getenv("FOC_VIS_BFRAMES") : "default",
+       std::getenv("FOC_VIS_QVS") != nullptr ? std::getenv("FOC_VIS_QVS") : "default");
+  if (!check(g_recorder.writer->AddStream(encoded, &g_recorder.video), "video stream") ||
+      !check(g_recorder.writer->SetInputMediaType(g_recorder.video, raw, g_tune ? tuning : nullptr), "video input")) {
     return;
   }
   // Sound, so that the file can be judged by eye and ear. AAC here only because this
@@ -661,7 +699,13 @@ HRESULT STDMETHODCALLTYPE hooked_present(IDXGISwapChain* chain, UINT interval, U
   const unsigned number = ++g_presents;
   read_back_buffer(chain);
   (void)number;
-  // In step mode the display's refresh must not pace the copy.
+  if (g_step_mode && g_withhold) {
+    // The frame has been taken; nothing needs to reach a screen. Not presenting
+    // also keeps Windows from telling the copy "your window is hidden", which makes
+    // a well-behaved visualiser throttle itself.
+    ++g_presents_withheld;
+    return S_OK;
+  }
   return reinterpret_cast<PresentFunction>(g_chain_original[8])(chain, g_step_mode ? 0 : interval, flags);
 }
 
@@ -670,6 +714,10 @@ HRESULT STDMETHODCALLTYPE hooked_present1(IDXGISwapChain1* chain, UINT interval,
   const unsigned number = ++g_presents;
   read_back_buffer(chain);
   (void)number;
+  if (g_step_mode && g_withhold) {
+    ++g_presents_withheld;
+    return S_OK;
+  }
   return reinterpret_cast<Present1Function>(g_chain_original[22])(chain, g_step_mode ? 0 : interval, flags, parameters);
 }
 
@@ -737,6 +785,21 @@ HRESULT WINAPI hooked_create_device(IDXGIAdapter* adapter, D3D_DRIVER_TYPE type,
        static_cast<unsigned long>(result), GetCurrentThreadId());
   return result;
 }
+
+// "Is my window hidden?" - a visualiser that throttles itself when it is not on show
+// is told that it is. (The window really is hidden from the user: it is cloaked.)
+std::atomic<unsigned> g_cloak_questions{0};
+HRESULT WINAPI hooked_window_attribute(HWND window, DWORD attribute, PVOID value, DWORD size) {
+  const HRESULT result = DwmGetWindowAttribute(window, attribute, value, size);
+  if (g_say_uncloaked && attribute == DWMWA_CLOAKED && value != nullptr && size >= sizeof(DWORD)) {
+    ++g_cloak_questions;
+    *static_cast<DWORD*>(value) = 0;
+  }
+  return result;
+}
+
+BOOL WINAPI hooked_is_visible(HWND window) { return g_say_visible ? TRUE : IsWindowVisible(window); }
+BOOL WINAPI hooked_is_iconic(HWND window) { return g_say_visible ? FALSE : IsIconic(window); }
 
 struct Redirect {
   const char* library;
@@ -932,6 +995,7 @@ void step_frames(HWND element, int seconds) {
          g_swaps.load(), g_swaps.load() / wall, g_swaps.load() / wall / 60.0, g_swap_distinct.load(),
          static_cast<double>(g_swap_read_microseconds.load()) / 1000.0 / g_swaps.load());
   }
+  note("  asked whether its window is hidden: %u times", g_cloak_questions.load());
   note("  clock reads: %u high-resolution, %u wall; %u main-thread call-backs run by us", g_counter_reads.load(),
        g_wall_reads.load(), g_callbacks_run.load());
   note("  per frame: %.2f time requests; in total %u invalidations, %u buffer swaps, %u timers held",
@@ -1457,6 +1521,9 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
                             {"KERNEL32.dll", "WaitForSingleObject", reinterpret_cast<void*>(&hooked_wait_object)},
                             {"USER32.dll", "CreateWindowExW", reinterpret_cast<void*>(&hooked_create_window)},
                             {"dxgi.dll", "CreateDXGIFactory2", reinterpret_cast<void*>(&hooked_create_factory)},
+                            {"dwmapi.dll", "DwmGetWindowAttribute", reinterpret_cast<void*>(&hooked_window_attribute)},
+                            {"USER32.dll", "IsWindowVisible", reinterpret_cast<void*>(&hooked_is_visible)},
+                            {"USER32.dll", "IsIconic", reinterpret_cast<void*>(&hooked_is_iconic)},
                             {"d3d11.dll", "D3D11CreateDevice", reinterpret_cast<void*>(&hooked_create_device)},
                             {"USER32.dll", "RegisterClassExW", reinterpret_cast<void*>(&hooked_register_class)},
                             {"USER32.dll", "RegisterClassW", reinterpret_cast<void*>(&hooked_register_class_old)},
@@ -1559,9 +1626,27 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
   window_class.hInstance = GetModuleHandleW(nullptr);
   window_class.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
   RegisterClassW(&window_class);
-  const HWND window =
-      CreateWindowExW(0, window_class.lpszClassName, L"foc-vis-host", WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
-                      120, 120, 976, 579, nullptr, nullptr, window_class.hInstance, nullptr);
+  int wide = 976;
+  int high = 579;
+  DWORD style = WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN;
+  DWORD extended = 0;
+  if (const char* size = std::getenv("FOC_VIS_SIZE"); size != nullptr && std::sscanf(size, "%dx%d", &wide, &high) == 2) {
+    style = WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN;  // no frame: the client area is exactly this size
+    extended = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+  }
+  const HWND window = CreateWindowExW(extended, window_class.lpszClassName, L"foc-vis-host", style, 40, 40, wide, high,
+                                      nullptr, nullptr, window_class.hInstance, nullptr);
+  if (std::getenv("FOC_VIS_TRANSPARENT") != nullptr) {
+    // Fully transparent: still composed by Windows, never seen.
+    SetWindowLongPtrW(window, GWL_EXSTYLE, GetWindowLongPtrW(window, GWL_EXSTYLE) | WS_EX_LAYERED | WS_EX_TRANSPARENT);
+    SetLayeredWindowAttributes(window, 0, 0, LWA_ALPHA);
+    note("host window made fully transparent");
+  }
+  if (std::getenv("FOC_VIS_CLOAK") != nullptr) {
+    BOOL cloak = TRUE;
+    const HRESULT cloaked = DwmSetWindowAttribute(window, DWMWA_CLOAK, &cloak, sizeof(cloak));
+    note("host window cloaked (not shown to the user): 0x%08lX", static_cast<unsigned long>(cloaked));
+  }
   note("host window %p created", static_cast<void*>(window));
 
   Receiver receiver;
