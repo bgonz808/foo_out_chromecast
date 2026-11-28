@@ -89,6 +89,32 @@ void stream_stats(std::uint64_t bytes, std::uint32_t sends) noexcept {
                     TraceLoggingUInt32(sends, "Sends"));
 }
 
+void stream_config(const StreamConfig& config) noexcept {
+  TraceLoggingWrite(
+      g_provider, "StreamConfig", TraceLoggingUInt32(config.sample_rate, "SampleRate"),
+      TraceLoggingUInt32(config.bits_per_sample, "Bits"), TraceLoggingUInt32(config.buffer_ms, "BufferMs"),
+      TraceLoggingUInt32(config.lead_ms, "LeadMs"),
+      TraceLoggingUInt32(config.send_interval_ms, "SendIntervalMs"),
+      TraceLoggingUInt32(config.position_check_s, "PositionCheckS"),
+      TraceLoggingUInt32(config.attenuation_db, "AttenuationDb"),
+      TraceLoggingBool(config.device_volume, "DeviceVolume"), TraceLoggingBool(config.per_track, "PerTrack"));
+}
+
+void buffer_level(std::uint32_t queued_ms, std::uint32_t device_ms) noexcept {
+  TraceLoggingWrite(g_provider, "BufferLevel", TraceLoggingUInt32(queued_ms, "QueuedMs"),
+                    TraceLoggingUInt32(device_ms, "DeviceMs"));
+}
+
+void stream_health(const StreamHealth& health) noexcept {
+  TraceLoggingWrite(g_provider, "StreamHealth", TraceLoggingUInt32(health.rtt_ms, "RttMs"),
+                    TraceLoggingUInt32(health.retransmitted_bytes, "RetransmittedBytes"),
+                    TraceLoggingUInt32(health.timeouts, "Timeouts"),
+                    TraceLoggingUInt32(health.receiver_limited_ms, "ReceiverLimitedMs"),
+                    TraceLoggingUInt32(health.network_limited_ms, "NetworkLimitedMs"),
+                    TraceLoggingUInt32(health.max_late_wake_ms, "MaxLateWakeMs"),
+                    TraceLoggingUInt32(health.waits_for_audio, "WaitsForAudio"));
+}
+
 void stream_end(std::uint64_t total_bytes) noexcept {
   TraceLoggingWrite(g_provider, "StreamEnd", TraceLoggingUInt64(total_bytes, "TotalBytes"));
 }

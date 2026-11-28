@@ -42,6 +42,35 @@ void load_deferred(std::string_view device) noexcept;
 void stream_start(std::uint32_t sample_rate, std::uint32_t channels, std::uint32_t bits_per_sample) noexcept;
 // Once a second per active stream: what went to the device since the last report.
 void stream_stats(std::uint64_t bytes, std::uint32_t sends) noexcept;
+// Every few seconds while playing: the values the current stream is really using,
+// which can differ from the settings until playback is restarted.
+struct StreamConfig {
+  std::uint32_t sample_rate = 0;
+  std::uint32_t bits_per_sample = 0;
+  std::uint32_t buffer_ms = 0;         // foobar2000's buffer length, as given to the output
+  std::uint32_t lead_ms = 0;           // device buffer lead
+  std::uint32_t send_interval_ms = 0;  // after limiting
+  std::uint32_t position_check_s = 0;
+  std::uint32_t attenuation_db = 0;
+  bool device_volume = false;
+  bool per_track = false;
+};
+void stream_config(const StreamConfig& config) noexcept;
+// About once a second while playing: audio waiting in the plugin, and audio sent
+// to the device but not yet played (by the device's reported position).
+void buffer_level(std::uint32_t queued_ms, std::uint32_t device_ms) noexcept;
+// Once a second per active stream: what held the connection up since the last
+// report, and how the sender itself fared.
+struct StreamHealth {
+  std::uint32_t rtt_ms = 0;
+  std::uint32_t retransmitted_bytes = 0;
+  std::uint32_t timeouts = 0;
+  std::uint32_t receiver_limited_ms = 0;  // the device was not reading
+  std::uint32_t network_limited_ms = 0;   // congestion or loss
+  std::uint32_t max_late_wake_ms = 0;     // our sender woke this much later than asked
+  std::uint32_t waits_for_audio = 0;      // times foobar2000 had nothing for us
+};
+void stream_health(const StreamHealth& health) noexcept;
 // The stream connection ended after `total_bytes` of audio.
 void stream_end(std::uint64_t total_bytes) noexcept;
 

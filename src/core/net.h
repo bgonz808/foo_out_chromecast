@@ -5,6 +5,7 @@
 #include <WS2tcpip.h>
 #include <WinSock2.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -87,6 +88,48 @@ class Event {
  private:
   HANDLE handle_ = nullptr;
 };
+
+// A one-shot timer whose expiry Windows may delay by up to a stated tolerance, so it
+// can be served in the same wakeup as other timers due around that time. An
+// ordinary wait timeout has no such slack and costs a wakeup of its own.
+class CoalescingTimer {
+ public:
+  CoalescingTimer();
+  ~CoalescingTimer();
+  CoalescingTimer(const CoalescingTimer&) = delete;
+  CoalescingTimer& operator=(const CoalescingTimer&) = delete;
+  CoalescingTimer(CoalescingTimer&&) = delete;
+  CoalescingTimer& operator=(CoalescingTimer&&) = delete;
+
+  [[nodiscard]] bool valid() const noexcept { return handle_ != nullptr; }
+  [[nodiscard]] HANDLE get() const noexcept { return handle_; }
+  // Signals once, between `delay` and `delay + tolerance` from now. Re-arming
+  // replaces any earlier setting. False if the timer could not be set.
+  [[nodiscard]] bool arm(std::chrono::milliseconds delay, std::chrono::milliseconds tolerance) const noexcept;
+
+ private:
+  HANDLE handle_ = nullptr;
+};
+
+// Marks the calling thread as background work: the scheduler may run it on
+// efficiency cores at a lower clock. For threads with no latency to protect.
+void prefer_efficiency_for_this_thread() noexcept;
+
+// What Windows knows about the sending side of one TCP connection. The counters
+// are totals since the connection was made.
+struct TcpSendInfo {
+  std::uint32_t rtt_us = 0;               // smoothed round-trip time
+  std::uint64_t bytes_retransmitted = 0;  // packet loss on the way
+  std::uint32_t timeouts = 0;             // retransmission timeouts: loss bad enough to stall
+  std::uint64_t receiver_limited_ms = 0;  // held up because the peer was not reading
+  std::uint64_t network_limited_ms = 0;   // held up by congestion control (loss, a slow path)
+};
+// Empty if the system cannot report it.
+[[nodiscard]] std::optional<TcpSendInfo> query_tcp_send_info(SOCKET socket) noexcept;
+
+// Asks Windows to treat what this connected socket sends as audio/video: priority
+// over bulk traffic on Wi-Fi (WMM) and a matching DSCP mark. Best effort.
+bool mark_as_media_traffic(SOCKET socket) noexcept;
 
 // A resolved IPv4/IPv6 endpoint.
 class SocketAddress {

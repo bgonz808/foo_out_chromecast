@@ -28,7 +28,7 @@ add_library(foc_core STATIC
   trace.h)
 
 target_include_directories(foc_core PUBLIC "${CMAKE_SOURCE_DIR}/src")
-target_link_libraries(foc_core PUBLIC ws2_32 dnsapi secur32 bcrypt advapi32)
+target_link_libraries(foc_core PUBLIC ws2_32 dnsapi secur32 bcrypt advapi32 qwave)
 # Trim <Windows.h>; PRIVATE because the component needs the full header for the SDK.
 target_compile_definitions(foc_core PRIVATE WIN32_LEAN_AND_MEAN)
 foc_first_party(foc_core)

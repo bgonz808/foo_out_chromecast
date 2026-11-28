@@ -58,6 +58,11 @@ constexpr auto kSupersedeWait = 750ms;
 // sleeps when no deadline is nearer.
 constexpr DWORD kLoopTickMs = 250;
 constexpr auto kMaxIdleWait = 5000ms;
+// Only the slow housekeeping waits (heartbeat, position check) get timer slack;
+// anything a seek or stop is waiting on stays exact.
+constexpr auto kMinTolerantWait = 1000ms;
+constexpr auto kIdleBackstop = 250ms;
+constexpr auto kMaxIdleTolerance = 500ms;
 constexpr DWORD kCloseTickMs = 25;
 constexpr std::size_t kReceiveChunk = std::size_t{16} * 1024;
 // Volume steps smaller than this are not worth a message.
@@ -177,6 +182,7 @@ class CastSession::Worker {
   // Thread entry point. Nothing may escape a thread function, so every failure -
   // including an allocation failure while reporting one - ends here.
   void run() {
+    prefer_efficiency_for_this_thread();  // control messages and timeouts only
     try {
       if (connect()) {
         event_loop();
@@ -328,7 +334,11 @@ class CastSession::Worker {
   // ------------------------------------------------------------------ event loop
 
   void event_loop() {
-    const std::array<HANDLE, 2> handles{socket_event_.get(), shared_->wake.get()};
+    // The timer stands in for a wait timeout: unlike a timeout it carries a
+    // tolerance, so Windows can merge this thread's periodic wakeups with others.
+    const bool tolerant = idle_timer_.valid();
+    const std::array<HANDLE, 3> handles{socket_event_.get(), shared_->wake.get(), idle_timer_.get()};
+    const DWORD handle_count = tolerant ? 3 : 2;
     while (!stop_requested()) {
       if (!service_timers()) {
         return;
@@ -338,8 +348,15 @@ class CastSession::Worker {
       if (!flush_output()) {
         return;
       }
-      const DWORD signalled =
-          WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, idle_wait());
+      const std::chrono::milliseconds wait{idle_wait()};
+      // Long waits are housekeeping with no precise deadline: a tenth is free slack.
+      const std::chrono::milliseconds tolerance =
+          wait < kMinTolerantWait ? 0ms : std::min(wait / 10, kMaxIdleTolerance);
+      auto timeout = static_cast<DWORD>(wait.count());
+      if (tolerant && idle_timer_.arm(wait, tolerance)) {
+        timeout = static_cast<DWORD>((wait + tolerance + kIdleBackstop).count());  // backstop only
+      }
+      const DWORD signalled = WaitForMultipleObjects(handle_count, handles.data(), FALSE, timeout);
       if (signalled == WAIT_OBJECT_0 && !on_socket_event()) {
         return;
       }
@@ -534,11 +551,17 @@ class CastSession::Worker {
     if (now - last_receive_ > kLivenessTimeout) {
       return fail(SessionFailure::Error, "the device stopped responding");
     }
-    if (now - last_ping_ >= kPingInterval) {
+    const bool ping_due = now - last_ping_ >= kPingInterval;
+    if (ping_due) {
       last_ping_ = now;
       send_simple(kNamespaceHeartbeat, kPlatformReceiverId, "PING");
     }
-    if (media_session_id_ && now - last_status_poll_ >= status_poll_interval(now)) {
+    // A position check that would fall due before the next heartbeat rides along
+    // with this one, so the two share a wakeup.
+    const Clock::duration poll_interval = status_poll_interval(now);
+    const bool poll_due = now - last_status_poll_ >= poll_interval;
+    const bool poll_with_ping = ping_due && now - last_status_poll_ >= poll_interval - kPingInterval;
+    if (media_session_id_ && (poll_due || poll_with_ping)) {
       last_status_poll_ = now;
       send_json(kNamespaceMedia, transport_id_,
                 json::ObjectBuilder()
@@ -1168,6 +1191,7 @@ class CastSession::Worker {
   Clock::time_point last_ping_;
   Clock::time_point last_status_poll_;
   Clock::time_point settling_until_;
+  CoalescingTimer idle_timer_;
   Clock::time_point load_sent_;
 
   // Declared last: the thread must start after, and stop before, everything above.

@@ -1,11 +1,13 @@
 #include "pcm_stream.h"
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <cmath>
 #include <concepts>
 #include <iterator>
 #include <string_view>
+#include <thread>
 
 namespace foc {
 namespace {
@@ -85,13 +87,20 @@ void convert_samples(std::span<const Sample> samples, unsigned bits_per_sample, 
 
 }  // namespace
 
-std::vector<std::byte> make_wav_header(const PcmFormat& format) {
+std::vector<std::byte> make_wav_header(const PcmFormat& format, bool extensible) {
   // A live stream has no known length. The maximal sizes tell the receiver to keep
   // reading until the connection closes.
   constexpr std::uint32_t kUnknownSize = 0xFFFFFFFF;
   constexpr std::uint32_t kFmtChunkSize = 16;
+  constexpr std::uint32_t kFmtChunkSizeExtensible = 40;
   constexpr std::uint32_t kFormatTagPcm = 1;
-  constexpr std::size_t kHeaderSize = 44;
+  constexpr std::uint32_t kFormatTagExtensible = 0xFFFE;
+  constexpr std::uint32_t kExtensionSize = 22;
+  constexpr std::uint32_t kFrontLeftRight = 0x3;
+  constexpr std::size_t kHeaderSize = 68;
+  // KSDATAFORMAT_SUBTYPE_PCM, as stored in the file.
+  constexpr std::array<std::uint8_t, 16> kSubFormatPcm{0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00,
+                                                       0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71};
 
   const auto block_align = static_cast<std::uint32_t>(format.bytes_per_frame());
   std::vector<std::byte> out;
@@ -100,13 +109,20 @@ std::vector<std::byte> make_wav_header(const PcmFormat& format) {
   put_le(out, kUnknownSize, 4);
   put_tag(out, "WAVE");
   put_tag(out, "fmt ");
-  put_le(out, kFmtChunkSize, 4);
-  put_le(out, kFormatTagPcm, 2);
+  put_le(out, extensible ? kFmtChunkSizeExtensible : kFmtChunkSize, 4);
+  put_le(out, extensible ? kFormatTagExtensible : kFormatTagPcm, 2);
   put_le(out, format.channels, 2);
   put_le(out, format.sample_rate, 4);
   put_le(out, format.sample_rate * block_align, 4);
   put_le(out, block_align, 2);
   put_le(out, format.bits_per_sample, 2);
+  if (extensible) {
+    put_le(out, kExtensionSize, 2);
+    put_le(out, format.bits_per_sample, 2);  // valid bits
+    put_le(out, format.channels == 2 ? kFrontLeftRight : 0, 4);
+    std::ranges::transform(kSubFormatPcm, std::back_inserter(out),
+                           [](std::uint8_t byte) { return std::byte{byte}; });
+  }
   put_tag(out, "data");
   put_le(out, kUnknownSize, 4);
   return out;
@@ -133,6 +149,7 @@ PcmStream::PcmStream(const PcmFormat& format, const Options& options)
                                           static_cast<std::size_t>(std::max<std::chrono::milliseconds::rep>(
                                               options.send_interval.count(), 1))) /
                                              static_cast<std::size_t>(kOneSecond.count()))),
+      extensible_header_(options.extensible_header),
       ring_(capacity_bytes_) {}
 
 std::size_t PcmStream::writable_frames() const {
@@ -185,7 +202,7 @@ void PcmStream::finish() {
   const MutexLock lock(mutex_);
   finished_ = true;
   data_available_.notify_all();
-  state_changed_.notify_all();
+  signal_state_change();
 }
 
 void PcmStream::abort() {
@@ -193,7 +210,7 @@ void PcmStream::abort() {
   aborted_ = true;
   size_ = 0;
   data_available_.notify_all();
-  state_changed_.notify_all();
+  signal_state_change();
 }
 
 void PcmStream::set_paused(bool paused) {
@@ -211,7 +228,7 @@ void PcmStream::set_paused(bool paused) {
     clock_running_ = true;
   }
   data_available_.notify_all();
-  state_changed_.notify_all();
+  signal_state_change();
 }
 
 bool PcmStream::set_pacing(bool enabled) {
@@ -221,7 +238,7 @@ bool PcmStream::set_pacing(bool enabled) {
   }
   pacing_suspended_ = !enabled;
   // A reader sleeping until its next batch must re-evaluate now.
-  state_changed_.notify_all();
+  signal_state_change();
   return true;
 }
 
@@ -249,7 +266,7 @@ std::uint64_t PcmStream::attach_reader() {
   }
   // Wake a superseded reader, wherever it is waiting.
   data_available_.notify_all();
-  state_changed_.notify_all();
+  signal_state_change();
   return reader_token_;
 }
 
@@ -277,53 +294,97 @@ PcmStream::ReadResult PcmStream::read(std::uint64_t reader_token, std::span<std:
                                       std::chrono::milliseconds timeout) {
   const std::size_t frame_bytes = format_.bytes_per_frame();
   const Clock::time_point deadline = Clock::now() + timeout;
-  MutexLock lock(mutex_);
   while (true) {
-    if (aborted_) {
-      return {.status = ReadStatus::Aborted, .count = 0};
-    }
-    if (reader_token != reader_token_) {
-      return {.status = ReadStatus::Superseded, .count = 0};
-    }
+    std::chrono::milliseconds pace{0};
+    {
+      MutexLock lock(mutex_);
+      if (aborted_) {
+        return {.status = ReadStatus::Aborted, .count = 0};
+      }
+      if (reader_token != reader_token_) {
+        return {.status = ReadStatus::Superseded, .count = 0};
+      }
 
-    const Clock::time_point now = Clock::now();
-    const std::size_t buffered_frames = buffered_bytes() / frame_bytes;
-    const std::size_t allowance = paced_allowance_frames(now);
-    const std::size_t room = out.size() / frame_bytes;
-    const std::size_t frames = std::min({buffered_frames, allowance, room});
-    // When pacing (not data) is the limit, hold back until a whole batch may go:
-    // many small sends cost far more than a few larger ones. When data is the limit
-    // (start of a stream, its tail) send what there is without delay.
-    const std::size_t batch = std::min(batch_frames_, room);
-    const bool pacing_limited = allowance < buffered_frames;
-    if (frames > 0 && (!pacing_limited || frames >= batch)) {
-      const std::size_t bytes = frames * frame_bytes;
-      const std::span<const std::byte> ring(ring_);
-      const std::size_t first = std::min(bytes, capacity_bytes_ - head_);
-      std::ranges::copy(ring.subspan(head_, first), out.begin());
-      std::ranges::copy(ring.first(bytes - first), out.subspan(first).begin());
-      head_ = (head_ + bytes) % capacity_bytes_;
-      size_ -= bytes;
-      frames_read_ += frames;
-      return {.status = ReadStatus::Data, .count = bytes};
-    }
+      const Clock::time_point now = Clock::now();
+      const std::size_t buffered_frames = buffered_bytes() / frame_bytes;
+      const std::size_t allowance = paced_allowance_frames(now);
+      const std::size_t room = out.size() / frame_bytes;
+      const std::size_t frames = std::min({buffered_frames, allowance, room});
+      // When pacing (not data) is the limit, hold back until a whole batch may go:
+      // many small sends cost far more than a few larger ones. When data is the limit
+      // (start of a stream, its tail) send what there is without delay.
+      const std::size_t batch = std::min(batch_frames_, room);
+      const bool pacing_limited = allowance < buffered_frames;
+      if (frames > 0 && (!pacing_limited || frames >= batch)) {
+        const std::size_t bytes = frames * frame_bytes;
+        const std::span<const std::byte> ring(ring_);
+        const std::size_t first = std::min(bytes, capacity_bytes_ - head_);
+        std::ranges::copy(ring.subspan(head_, first), out.begin());
+        std::ranges::copy(ring.first(bytes - first), out.subspan(first).begin());
+        head_ = (head_ + bytes) % capacity_bytes_;
+        size_ -= bytes;
+        frames_read_ += frames;
+        return {.status = ReadStatus::Data, .count = bytes};
+      }
 
-    if (buffered_frames == 0 && finished_) {
-      return {.status = ReadStatus::End, .count = 0};
+      if (buffered_frames == 0 && finished_) {
+        return {.status = ReadStatus::End, .count = 0};
+      }
+      if (now >= deadline) {
+        return {.status = ReadStatus::Timeout, .count = 0};
+      }
+      if (pacing_limited) {
+        // Sleep until the allowance has grown to a batch. Nothing signals that, and
+        // the producer's writes must not cut the sleep short, so it is a timed sleep
+        // (taken below, without the lock). While paused the allowance does not grow;
+        // the deadline bounds the wait.
+        const auto missing = static_cast<std::chrono::milliseconds::rep>(batch - std::min(batch, frames));
+        const std::chrono::milliseconds needed{((missing * kOneSecond.count()) / format_.sample_rate) + 1};
+        const auto until_deadline = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+        pace = std::max(std::min(needed, until_deadline), std::chrono::milliseconds{1});
+      } else {
+        waits_for_audio_.fetch_add(1, std::memory_order_relaxed);
+        (void)data_available_.wait_until(lock, deadline);
+      }
     }
-    if (now >= deadline) {
-      return {.status = ReadStatus::Timeout, .count = 0};
+    if (pace.count() > 0) {
+      sleep_paced(pace);
     }
-    if (pacing_limited) {
-      // Sleep exactly until the allowance has grown to a batch. Nothing signals
-      // that, and the producer's writes must not cut the sleep short, hence the
-      // separate condition variable. While paused the allowance does not grow; the
-      // deadline bounds the wait.
-      const auto missing = static_cast<std::chrono::milliseconds::rep>(batch - std::min(batch, frames));
-      const std::chrono::milliseconds needed{((missing * kOneSecond.count()) / format_.sample_rate) + 1};
-      (void)state_changed_.wait_until(lock, std::min(deadline, now + needed));
-    } else {
-      (void)data_available_.wait_until(lock, deadline);
+  }
+}
+
+void PcmStream::signal_state_change() {
+  state_changed_.notify_all();
+  state_event_.set();
+}
+
+void PcmStream::sleep_paced(std::chrono::milliseconds duration) {
+  // Late is harmless: the allowance follows the clock, so nothing accumulates, and
+  // the device holds seconds of audio. Letting Windows choose the moment within a
+  // fifth of the sleep lets it merge this wakeup with others.
+  constexpr std::chrono::milliseconds::rep kToleranceDivisor = 5;
+  constexpr std::chrono::milliseconds kMaxTolerance{100};
+  constexpr std::chrono::milliseconds kBackstop{250};
+  const std::chrono::milliseconds tolerance = std::min(duration / kToleranceDivisor, kMaxTolerance);
+  const Clock::time_point began = Clock::now();
+  bool woken_early = false;
+  if (state_event_.valid() && pace_timer_.arm(duration, tolerance)) {
+    const std::array<HANDLE, 2> handles{state_event_.get(), pace_timer_.get()};
+    woken_early = WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE,
+                                         static_cast<DWORD>((duration + tolerance + kBackstop).count())) ==
+                  WAIT_OBJECT_0;
+  } else {
+    std::this_thread::sleep_for(duration);
+  }
+  if (!woken_early) {
+    // Beyond what was asked plus the slack we allowed: the machine was busy.
+    const auto late =
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began) - duration - tolerance;
+    const auto late_ms =
+        static_cast<std::uint32_t>(std::max<std::chrono::milliseconds::rep>(late.count(), 0));
+    std::uint32_t seen = max_late_wake_ms_.load(std::memory_order_relaxed);
+    while (late_ms > seen &&
+           !max_late_wake_ms_.compare_exchange_weak(seen, late_ms, std::memory_order_relaxed)) {
     }
   }
 }

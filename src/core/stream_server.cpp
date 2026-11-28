@@ -23,6 +23,8 @@ constexpr int kPollTickMs = 200;
 constexpr auto kRequestTimeout = 5s;
 constexpr auto kReadTick = 200ms;
 constexpr auto kReadTickMargin = 50ms;
+constexpr auto kSlowSend = 500ms;
+constexpr std::size_t kMaxSocketSendBuffer = std::size_t{4} * 1024 * 1024;
 // Longest a request for a reserved resource is held open waiting for its content.
 // Cover art from a network-backed source can take seconds; the device shows its
 // placeholder meanwhile.
@@ -347,6 +349,8 @@ void StreamServer::accept_loop() {
       const auto done = std::make_shared<std::atomic<bool>>(false);
       connections_.push_back(
           Connection{.thread = std::thread([this, done, socket = std::move(client)]() mutable {
+                       // Moving bytes to a device that buffers seconds of audio.
+                       prefer_efficiency_for_this_thread();
                        serve(std::move(socket));
                        done->store(true);
                      }),
@@ -470,9 +474,12 @@ namespace {
 
 // Accumulates what was sent and reports it as an ETW event once a second; a final
 // event goes out when the stream connection ends, however it ends.
+// Per-second reporting for one stream connection: volume sent, what Windows says
+// held the connection up, and how the sender fared.
 class StreamTraceStats {
  public:
-  StreamTraceStats() = default;
+  StreamTraceStats(SOCKET socket, PcmStream& stream FOC_LIFETIMEBOUND)
+      : socket_(socket), stream_(stream), last_(query_tcp_send_info(socket)) {}
   ~StreamTraceStats() { trace::stream_end(total_bytes_); }
   StreamTraceStats(const StreamTraceStats&) = delete;
   StreamTraceStats& operator=(const StreamTraceStats&) = delete;
@@ -489,10 +496,36 @@ class StreamTraceStats {
       bytes_ = 0;
       sends_ = 0;
       reported_ = now;
+      trace::stream_health(take_health());
     }
   }
 
+  // What changed since the last call.
+  [[nodiscard]] trace::StreamHealth take_health() noexcept {
+    constexpr std::uint32_t kMicrosPerMilli = 1000;
+    trace::StreamHealth health;
+    const PcmStream::SenderHealth sender = stream_.take_sender_health();
+    health.max_late_wake_ms = sender.max_late_wake_ms;
+    health.waits_for_audio = sender.waits_for_audio;
+    const std::optional<TcpSendInfo> current = query_tcp_send_info(socket_);
+    if (current && last_) {
+      health.rtt_ms = current->rtt_us / kMicrosPerMilli;
+      health.retransmitted_bytes =
+          static_cast<std::uint32_t>(current->bytes_retransmitted - last_->bytes_retransmitted);
+      health.timeouts = current->timeouts - last_->timeouts;
+      health.receiver_limited_ms =
+          static_cast<std::uint32_t>(current->receiver_limited_ms - last_->receiver_limited_ms);
+      health.network_limited_ms =
+          static_cast<std::uint32_t>(current->network_limited_ms - last_->network_limited_ms);
+    }
+    last_ = current;
+    return health;
+  }
+
  private:
+  SOCKET socket_;
+  PcmStream& stream_;
+  std::optional<TcpSendInfo> last_;
   std::uint64_t total_bytes_ = 0;
   std::uint64_t bytes_ = 0;
   std::uint32_t sends_ = 0;
@@ -512,10 +545,18 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
   }
   const PcmFormat& format = stream.format();
   trace::stream_start(format.sample_rate, format.channels, format.bits_per_sample);
-  StreamTraceStats stats;
+  log(LogLevel::Debug, "stream server: audio marked as media traffic: {}",
+      mark_as_media_traffic(client) ? "yes" : "no");
+  StreamTraceStats stats(client, stream);
   // Room for one whole paced batch, so the send interval - not this buffer - decides
   // how often the thread wakes (16 KB is only 93 ms of CD audio, 14 ms of 24/192).
   std::vector<std::byte> buffer(std::max(kSendChunkBytes, stream.batch_bytes()));
+  // Let Windows take one whole batch in a single send: with its default send buffer
+  // a large batch blocks partway and costs the thread several wakeups.
+  const int send_buffer = static_cast<int>(std::min<std::size_t>(buffer.size(), kMaxSocketSendBuffer));
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the Winsock option interface
+  (void)setsockopt(client, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&send_buffer),
+                   sizeof(send_buffer));
   // The read gives up now and then so this loop can notice a stopped server or a
   // vanished device. That must take longer than one paced batch, or every send
   // costs a second, useless wakeup.
@@ -524,13 +565,30 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
   while (keep_going()) {
     const PcmStream::ReadResult result = stream.read(token, buffer, tick);
     switch (result.status) {
-      case PcmStream::ReadStatus::Data:
+      case PcmStream::ReadStatus::Data: {
+        const auto send_started = std::chrono::steady_clock::now();
         if (!send_all(client, std::span<const std::byte>(buffer).first(result.count), keep_going)) {
           log(LogLevel::Debug, "stream server: device closed the stream connection");
           return;
         }
+        // A send normally returns at once. One that takes this long means the device
+        // (or the network to it) stopped taking data: worth a line in the console,
+        // because it is the usual start of an audible dropout.
+        const auto send_time = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - send_started);
         stats.add(result.count);
+        if (send_time >= kSlowSend) {
+          // Says which side held it up: the device not reading, or the network.
+          const trace::StreamHealth health = stats.take_health();
+          trace::stream_health(health);
+          log(LogLevel::Info,
+              "stream server: the device took {} ms to accept {} bytes of audio (device not reading: {} ms, "
+              "network congestion: {} ms, retransmitted: {} bytes, timeouts: {}, round trip: {} ms)",
+              send_time.count(), result.count, health.receiver_limited_ms, health.network_limited_ms,
+              health.retransmitted_bytes, health.timeouts, health.rtt_ms);
+        }
         break;
+      }
       case PcmStream::ReadStatus::Timeout:
         if (peer_gone(client)) {
           log(LogLevel::Debug, "stream server: device closed the stream connection");

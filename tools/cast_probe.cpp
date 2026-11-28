@@ -7,7 +7,8 @@
 //   cast_probe art <host> [port] [delay]     withholds the artwork: does audio wait for it?
 //   cast_probe fields <host> [port] [secs]   every metadata field labelled with its own name
 //   cast_probe volume <host> [port]          requests low volume levels; prints what the device reports
-//   cast_probe meta <host> [port] [seconds]  same tone; a third of the way in, ask the device to
+//   cast_probe format <host> <port> <bits> [rate] [x]  plays the tone in that format (x: extensible WAV
+//   header) cast_probe meta <host> [port] [seconds]  same tone; a third of the way in, ask the device to
 //                                            change the on-screen title in place
 //
 // `connect` and `tone` change what the device is doing (a TV may switch input or
@@ -44,6 +45,7 @@ using namespace std::chrono_literals;
 constexpr std::uint16_t kDefaultPort = 8009;
 constexpr int kDefaultDiscoverSeconds = 5;
 constexpr int kDefaultToneSeconds = 5;
+constexpr foc::PcmFormat kCdFormat{.sample_rate = 44100, .channels = 2, .bits_per_sample = 16};
 constexpr int kDefaultMetaSeconds = 25;
 constexpr int kDefaultQueueSeconds = 8;
 constexpr int kDefaultArtDelay = 4;
@@ -162,8 +164,8 @@ std::uint64_t feed_tone(foc::PcmStream& stream, std::uint64_t generated, std::ui
   return generated;
 }
 
-int tone(const foc::CastEndpoint& endpoint, int seconds, bool update_metadata) {
-  constexpr foc::PcmFormat kFormat{.sample_rate = 44100, .channels = 2, .bits_per_sample = 16};
+int tone(const foc::CastEndpoint& endpoint, int seconds, bool update_metadata, const foc::PcmFormat& format,
+         bool extensible_header = false) {
   foc::StreamServer server(0);
   if (!server.ok()) {
     std::cout << "error: " << server.error() << '\n';
@@ -171,8 +173,10 @@ int tone(const foc::CastEndpoint& endpoint, int seconds, bool update_metadata) {
   }
   constexpr std::size_t kLeadSeconds = 3;
   const auto stream = std::make_shared<foc::PcmStream>(
-      kFormat, foc::PcmStream::Options{.capacity_frames = kFormat.sample_rate,
-                                       .lead_frames = std::size_t{kFormat.sample_rate} * kLeadSeconds});
+      format, foc::PcmStream::Options{.capacity_frames = format.sample_rate,
+                                      .lead_frames = std::size_t{format.sample_rate} * kLeadSeconds,
+                                      .send_interval = foc::kDefaultSendInterval,
+                                      .extensible_header = extensible_header});
   const std::string path = server.publish(stream);
 
   foc::CastSession session(endpoint);
@@ -192,7 +196,7 @@ int tone(const foc::CastEndpoint& endpoint, int seconds, bool update_metadata) {
   session.load(std::move(request));
 
   const std::uint64_t total_frames =
-      static_cast<std::uint64_t>(kFormat.sample_rate) * static_cast<std::uint64_t>(seconds);
+      static_cast<std::uint64_t>(format.sample_rate) * static_cast<std::uint64_t>(seconds);
   std::uint64_t generated = 0;
   foc::PlayerState last_state = foc::PlayerState::Unknown;
   // A third of the way in, so even a short run shows a clear before and after.
@@ -553,6 +557,29 @@ int bench() {
   return 0;
 }
 
+// cast_probe format <host> <port> <bits> [rate]: does the device play this format?
+int format_test(const foc::CastEndpoint& endpoint, std::span<const std::string_view> arguments) {
+  constexpr std::uint16_t kDefaultBits = 24;
+  constexpr std::size_t kBitsArgument = 3;
+  constexpr std::size_t kRateArgument = 4;
+  const foc::PcmFormat format{.sample_rate = arguments.size() > kRateArgument
+                                                 ? parse_or(arguments[kRateArgument], kCdFormat.sample_rate)
+                                                 : kCdFormat.sample_rate,
+                              .channels = 2,
+                              .bits_per_sample = arguments.size() > kBitsArgument
+                                                     ? parse_or(arguments[kBitsArgument], kDefaultBits)
+                                                     : kDefaultBits};
+  std::cout << "format: " << format.sample_rate << " Hz, " << format.bits_per_sample << "-bit" << '\n';
+  constexpr std::size_t kHeaderArgument = 5;
+  const bool extensible = arguments.size() > kHeaderArgument && arguments[kHeaderArgument] == "x";
+  std::cout << "header: " << (extensible ? "extensible" : "plain") << '\n';
+  constexpr std::size_t kSecondsArgument = 6;
+  const int seconds = arguments.size() > kSecondsArgument
+                          ? parse_or(arguments[kSecondsArgument], kDefaultToneSeconds)
+                          : kDefaultToneSeconds;
+  return tone(endpoint, seconds, false, format, extensible);
+}
+
 int usage() {
   std::cout << "usage:\n"
                "  cast_probe discover [seconds]\n"
@@ -567,6 +594,19 @@ int usage() {
   return 2;
 }
 
+// The commands that need no device address. Empty for any other command.
+std::optional<int> run_without_device(std::span<const std::string_view> arguments) {
+  const std::string_view command = arguments.front();
+  if (command == "bench") {
+    return bench();
+  }
+  if (command == "discover") {
+    return discover(arguments.size() > 1 ? parse_or(arguments[1], kDefaultDiscoverSeconds)
+                                         : kDefaultDiscoverSeconds);
+  }
+  return std::nullopt;
+}
+
 int run(std::span<const std::string_view> arguments) {
   foc::trace::start();
   foc::set_log_level(foc::LogLevel::Debug);
@@ -577,12 +617,8 @@ int run(std::span<const std::string_view> arguments) {
     return usage();
   }
   const std::string_view command = arguments.front();
-  if (command == "bench") {
-    return bench();
-  }
-  if (command == "discover") {
-    return discover(arguments.size() > 1 ? parse_or(arguments[1], kDefaultDiscoverSeconds)
-                                         : kDefaultDiscoverSeconds);
+  if (const std::optional<int> result = run_without_device(arguments); result) {
+    return *result;
   }
   if (arguments.size() < 2) {
     return usage();
@@ -593,11 +629,14 @@ int run(std::span<const std::string_view> arguments) {
   if (command == "connect") {
     return connect(endpoint);
   }
+  if (command == "format") {
+    return format_test(endpoint, arguments);
+  }
   if (command == "tone" || command == "meta") {
     const bool update_metadata = command == "meta";
     const int fallback = update_metadata ? kDefaultMetaSeconds : kDefaultToneSeconds;
-    return tone(endpoint, arguments.size() > 3 ? parse_or(arguments[3], fallback) : fallback,
-                update_metadata);
+    return tone(endpoint, arguments.size() > 3 ? parse_or(arguments[3], fallback) : fallback, update_metadata,
+                kCdFormat);
   }
   if (command == "volume") {
     return volume_test(endpoint);

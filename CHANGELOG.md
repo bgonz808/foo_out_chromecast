@@ -2,6 +2,29 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.15
+
+- Changed: the sender's and the session's periodic sleeps use timers with a
+  tolerance (a fifth of the send interval, up to 100 ms; a tenth of the session's
+  housekeeping waits of a second or more, up to 500 ms), so Windows can merge their wakeups with other timers.
+- Changed: the send interval is limited to a quarter of the device buffer lead and
+  half of foobar2000's buffer length; the console says so when the limit applies.
+- Added: the console reports when the device stops mid-stream to buffer (with how
+  much audio it held), when it resumes, and any send the device took over half a
+  second to accept.
+- Added: the audio connection is marked as audio/video traffic (priority on Wi-Fi).
+- Added: a StreamHealth trace event every second, and in the slow-send console line:
+  time the connection was held up by the device not reading and by the network,
+  bytes retransmitted, timeouts, round-trip time, how late the sender woke and how
+  often foobar2000 had no audio ready.
+- Added: a StreamConfig trace event every ten seconds: the values the running
+  stream really uses, which differ from the settings until playback restarts.
+- Added: a BufferLevel trace event, once a second while playing: audio waiting in
+  the plugin and audio the device holds.
+- Changed: the stream socket's send buffer holds one whole send.
+- Changed: a position check due before the next heartbeat is sent with it.
+- Changed: the plugin's own threads are marked as efficiency-preferring work.
+
 ## 0.0.14
 
 - Faster: the float-to-PCM conversion is branch-free and vectorises; measured 4.8 to

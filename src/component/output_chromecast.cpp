@@ -109,11 +109,12 @@ class OutputChromecast : public output_impl {
     }
     device_name_ = info->name;
     server_ = acquire_stream_server();
+    position_check_seconds_ = settings::position_check_seconds();
     session_ = std::make_unique<CastSession>(
         CastEndpoint{.host = info->host, .port = info->port},
         CastSession::Options{.stop_app_on_close = settings::stop_app_on_close(),
                              .app_id = settings::receiver_app_id(),
-                             .steady_status_poll_seconds = settings::position_check_seconds()});
+                             .steady_status_poll_seconds = position_check_seconds_});
     refresh_settings();
     log(LogLevel::Info, "connecting to \"{}\" at {}:{}", device_name_, info->host, info->port);
 
@@ -270,6 +271,7 @@ class OutputChromecast : public output_impl {
       }
       // Streams before the playing one have been played out completely.
     }
+    trace_levels(current, media);
     const auto total = static_cast<std::size_t>(queued);
     const bool progressing = current != nullptr && media.player_state == PlayerState::Playing;
     return {.soft = total, .hard = progressing ? total : 0};
@@ -332,6 +334,13 @@ class OutputChromecast : public output_impl {
         per_track_ ? "one stream per track" : "continuous gapless stream", settings::lead_ms(),
         settings::send_interval_ms(), device_volume_ ? "device" : "digital",
         settings::stream_attenuation_db(), debug ? "on" : "off");
+    if (send_interval_ms() < settings::send_interval_ms()) {
+      log(LogLevel::Info,
+          "send interval limited to {} ms (at most a quarter of the device buffer lead and half of "
+          "foobar2000's "
+          "buffer length)",
+          send_interval_ms());
+    }
   }
 
   // Works out the gain applied to the samples in write(): the fixed attenuation
@@ -362,6 +371,31 @@ class OutputChromecast : public output_impl {
   }
 
   // Frames of the stream the device is on that it has not played yet.
+  // For the trace, about once a second while playing: how much audio is waiting in
+  // our buffer and how much the device holds. Answers "how close to running dry?"
+  // with a measurement.
+  void trace_levels(const Segment* current, const MediaSnapshot& media) {
+    constexpr auto kLevelTraceInterval = 1s;
+    constexpr std::uint64_t kMillisecondsPerSecond = 1000;
+    const auto now = std::chrono::steady_clock::now();
+    if (current == nullptr || media.player_state != PlayerState::Playing ||
+        now - last_level_trace_ < kLevelTraceInterval) {
+      return;
+    }
+    last_level_trace_ = now;
+    constexpr unsigned kConfigEvery = 10;
+    if (level_traces_++ % kConfigEvery == 0) {
+      trace::stream_config(in_use_);
+    }
+    const std::uint64_t written = current->stream->frames_written();
+    const std::uint64_t read = current->stream->frames_read();
+    const std::uint64_t played = written - unplayed_frames(*current, media);
+    const auto to_ms = [this](std::uint64_t frames) {
+      return static_cast<std::uint32_t>((frames * kMillisecondsPerSecond) / format_.sample_rate);
+    };
+    trace::buffer_level(to_ms(written - std::min(written, read)), to_ms(read - std::min(read, played)));
+  }
+
   [[nodiscard]] std::uint64_t unplayed_frames(const Segment& segment, const MediaSnapshot& media) const {
     const std::uint64_t written = segment.stream->frames_written();
     if (!media.acknowledged) {
@@ -381,12 +415,60 @@ class OutputChromecast : public output_impl {
   // paused). Whenever the device is trying to play but is not - starting up, or
   // re-buffering after a stumble - it gets everything that is ready: measured on a
   // real device, a stumble under real-time pacing lasted 10 s, without it 0 s.
-  void adapt_pacing(PcmStream& stream, const MediaSnapshot& media) const {
+  void adapt_pacing(PcmStream& stream, const MediaSnapshot& media) {
     const bool settled =
         paused_ || media.player_state == PlayerState::Playing || media.player_state == PlayerState::Paused;
     if (stream.set_pacing(settled)) {
       trace::pacing(settled);
+      report_stall(stream, media, settled);
     }
+  }
+
+  // Says in the console when the device stops mid-stream to buffer, with how much
+  // audio it had by our count, and when it resumes. A dropout should explain itself.
+  void report_stall(const PcmStream& stream, const MediaSnapshot& media, bool settled) {
+    constexpr std::uint64_t kMillisecondsPerSecond = 1000;
+    const auto now = std::chrono::steady_clock::now();
+    if (settled) {
+      if (stall_started_) {
+        log(LogLevel::Info, "\"{}\" is playing again after {} ms", device_name_,
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - *stall_started_).count());
+        stall_started_.reset();
+      }
+      return;
+    }
+    if (media.player_state != PlayerState::Buffering || !stream.has_had_reader() ||
+        media.position_seconds <= 1.0) {
+      return;  // starting up, not a stall
+    }
+    stall_started_ = now;
+    const std::uint64_t written = stream.frames_written();
+    const std::uint64_t read = stream.frames_read();
+    const auto played = std::min(
+        static_cast<std::uint64_t>(std::max(0.0, media.position_seconds) * format_.sample_rate), read);
+    log(LogLevel::Info,
+        "\"{}\" stopped to buffer at {:.1f} s: by our count it held {} ms of audio, with {} ms more waiting "
+        "here",
+        device_name_, media.position_seconds,
+        ((read - played) * kMillisecondsPerSecond) / format_.sample_rate,
+        ((written - std::min(written, read)) * kMillisecondsPerSecond) / format_.sample_rate);
+  }
+
+  // The configured send interval, limited so that it cannot starve the device or
+  // outgrow our own buffer: at most a quarter of the lead (each send lets the
+  // device's buffer sag by one interval) and half of the buffer that has to
+  // collect a whole send.
+  [[nodiscard]] std::uint32_t send_interval_ms() const {
+    constexpr double kMillisecondsPerSecond = 1000.0;
+    constexpr std::uint32_t kLeadShare = 4;
+    constexpr std::uint32_t kFloorMs = 10;
+    const auto buffer_ms = static_cast<std::uint32_t>(buffer_seconds_ * kMillisecondsPerSecond);
+    const std::uint32_t lead_ms = settings::lead_ms();
+    std::uint32_t limit = buffer_ms / 2;
+    if (lead_ms != 0) {
+      limit = std::min(limit, lead_ms / kLeadShare);
+    }
+    return std::min(settings::send_interval_ms(), std::max(limit, kFloorMs));
   }
 
   // Opens a new HTTP stream and prepares the request that tells the device about it.
@@ -394,12 +476,23 @@ class OutputChromecast : public output_impl {
     constexpr std::uint64_t kMillisecondsPerSecond = 1000;
     const std::uint64_t lead_frames =
         (std::uint64_t{settings::lead_ms()} * format_.sample_rate) / kMillisecondsPerSecond;
+    // What this stream really runs with, for the trace (see trace_levels).
+    constexpr double kMillisecondsPerSecondReal = 1000.0;
+    in_use_ = trace::StreamConfig{
+        .sample_rate = format_.sample_rate,
+        .bits_per_sample = format_.bits_per_sample,
+        .buffer_ms = static_cast<std::uint32_t>(buffer_seconds_ * kMillisecondsPerSecondReal),
+        .lead_ms = settings::lead_ms(),
+        .send_interval_ms = send_interval_ms(),
+        .position_check_s = position_check_seconds_,
+        .attenuation_db = settings::stream_attenuation_db(),
+        .device_volume = device_volume_,
+        .per_track = per_track_};
     Segment segment;
     segment.stream = std::make_shared<PcmStream>(
-        format_,
-        PcmStream::Options{.capacity_frames = capacity_frames(),
-                           .lead_frames = static_cast<std::size_t>(lead_frames),
-                           .send_interval = std::chrono::milliseconds(settings::send_interval_ms())});
+        format_, PcmStream::Options{.capacity_frames = capacity_frames(),
+                                    .lead_frames = static_cast<std::size_t>(lead_frames),
+                                    .send_interval = std::chrono::milliseconds(send_interval_ms())});
     segment.stream->set_paused(paused_);
     segment.path = server_->publish(segment.stream);
     if (segment.path.empty()) {
@@ -488,6 +581,11 @@ class OutputChromecast : public output_impl {
   }
 
   const double buffer_seconds_;
+  std::chrono::steady_clock::time_point last_level_trace_;
+  std::optional<std::chrono::steady_clock::time_point> stall_started_;
+  trace::StreamConfig in_use_;
+  unsigned level_traces_ = 0;
+  std::uint32_t position_check_seconds_ = 0;
   const unsigned bits_per_sample_;
   // Re-read by refresh_settings() whenever a fresh stream starts.
   bool device_volume_ = false;

@@ -14,6 +14,7 @@
 //              sole reader and the older one is told to stop.
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -22,6 +23,7 @@
 #include <vector>
 
 #include "attributes.h"
+#include "net.h"
 #include "sync.h"
 
 namespace foc {
@@ -41,7 +43,9 @@ struct PcmFormat {
 };
 
 // RIFF/WAVE header announcing a stream of unknown (maximal) length.
-[[nodiscard]] std::vector<std::byte> make_wav_header(const PcmFormat& format);
+// `extensible` writes the WAVE_FORMAT_EXTENSIBLE form, which the format's own rules
+// require above 16 bits; the plain form is what most players accept anyway.
+[[nodiscard]] std::vector<std::byte> make_wav_header(const PcmFormat& format, bool extensible = false);
 
 // Converts interleaved floating-point samples (nominal range [-1, 1]) to
 // little-endian signed PCM, appending to `out`. Out-of-range input is clipped; NaN
@@ -70,6 +74,7 @@ class PcmStream {
     // Playing time released per send while pacing. Longer means fewer wakeups and
     // sends; it must stay well below the lead.
     std::chrono::milliseconds send_interval = kDefaultSendInterval;
+    bool extensible_header = false;
   };
 
   enum class ReadStatus : std::uint8_t {
@@ -88,7 +93,7 @@ class PcmStream {
 
   [[nodiscard]] const PcmFormat& format() const noexcept FOC_LIFETIMEBOUND { return format_; }
   [[nodiscard]] static constexpr std::string_view content_type() noexcept { return "audio/wav"; }
-  [[nodiscard]] std::vector<std::byte> header() const { return make_wav_header(format_); }
+  [[nodiscard]] std::vector<std::byte> header() const { return make_wav_header(format_, extensible_header_); }
 
   // ---- producer side (never blocks)
 
@@ -118,6 +123,17 @@ class PcmStream {
   [[nodiscard]] std::chrono::milliseconds batch_duration() const noexcept {
     return std::chrono::milliseconds((batch_frames_ * std::size_t{1000}) / format_.sample_rate);
   }
+  // For diagnostics, reset by reading: the longest a paced sleep overran (a busy or
+  // throttled machine), and how often the reader found no audio to send (a slow
+  // source or decoder upstream).
+  struct SenderHealth {
+    std::uint32_t max_late_wake_ms = 0;
+    std::uint32_t waits_for_audio = 0;
+  };
+  [[nodiscard]] SenderHealth take_sender_health() noexcept {
+    return {.max_late_wake_ms = max_late_wake_ms_.exchange(0),
+            .waits_for_audio = waits_for_audio_.exchange(0)};
+  }
   // Size of one paced send, in bytes.
   [[nodiscard]] std::size_t batch_bytes() const noexcept { return batch_frames_ * format_.bytes_per_frame(); }
 
@@ -139,20 +155,30 @@ class PcmStream {
   std::size_t write_samples(std::span<const Sample> interleaved, double gain) FOC_EXCLUDES(mutex_);
   [[nodiscard]] std::size_t paced_allowance_frames(Clock::time_point now) const FOC_REQUIRES(mutex_);
   [[nodiscard]] std::size_t buffered_bytes() const FOC_REQUIRES(mutex_) { return size_; }
+  // Wakes a reader waiting on either state_changed_ or state_event_.
+  void signal_state_change();
+  // Sleeps for `duration` (a little longer is fine) or until the state changes.
+  void sleep_paced(std::chrono::milliseconds duration);
 
   const PcmFormat format_;
   const std::size_t capacity_bytes_;
   const std::size_t lead_frames_;
   // Frames released per send while pacing; 1 when pacing is off.
   const std::size_t batch_frames_;  // frames per paced send
+  const bool extensible_header_;
+  std::atomic<std::uint32_t> max_late_wake_ms_{0};
+  std::atomic<std::uint32_t> waits_for_audio_{0};
 
   mutable Mutex mutex_;
   // Signalled when audio is written. A reader waits here only when it has nothing
   // to send.
   CondVar data_available_;
-  // Signalled on finish/abort/pause/takeover only. A reader held back by pacing waits
-  // here, so that the producer's steady stream of writes does not wake it each time.
+  // Signalled on finish/abort/pause/takeover only, never by the producer's steady
+  // stream of writes. A reader held back by pacing sleeps on pace_timer_ and is
+  // woken early through state_event_.
   CondVar state_changed_;
+  Event state_event_{Event::Reset::Auto};
+  CoalescingTimer pace_timer_;
   std::vector<std::byte> ring_ FOC_GUARDED_BY(mutex_);
   std::size_t head_ FOC_GUARDED_BY(mutex_) = 0;  // read position
   std::size_t size_ FOC_GUARDED_BY(mutex_) = 0;  // bytes buffered

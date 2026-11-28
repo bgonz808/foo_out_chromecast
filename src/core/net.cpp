@@ -1,5 +1,8 @@
 #include "net.h"
 
+#include <mstcpip.h>
+#include <qos2.h>
+
 #include <Windows.h>
 
 #include <bcrypt.h>
@@ -29,6 +32,66 @@ void Socket::reset(SOCKET handle) noexcept {
     closesocket(handle_);
   }
   handle_ = handle;
+}
+
+CoalescingTimer::CoalescingTimer() : handle_(CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS)) {}
+
+CoalescingTimer::~CoalescingTimer() {
+  if (handle_ != nullptr) {
+    CloseHandle(handle_);
+  }
+}
+
+bool CoalescingTimer::arm(std::chrono::milliseconds delay,
+                          std::chrono::milliseconds tolerance) const noexcept {
+  if (handle_ == nullptr) {
+    return false;
+  }
+  constexpr LONGLONG kTicksPerMillisecond = 10000;  // the API counts 100 ns units
+  LARGE_INTEGER due{};
+  due.QuadPart = -(std::max<LONGLONG>(delay.count(), 1) * kTicksPerMillisecond);  // negative: relative
+  const auto slack = static_cast<ULONG>(std::clamp<LONGLONG>(tolerance.count(), 0, MAXLONG));
+  return SetWaitableTimerEx(handle_, &due, 0, nullptr, nullptr, nullptr, slack) != FALSE;
+}
+
+void prefer_efficiency_for_this_thread() noexcept {
+  THREAD_POWER_THROTTLING_STATE state{};
+  state.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+  state.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+  state.StateMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+  // Best effort: older systems reject it, and nothing depends on it.
+  (void)SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &state, sizeof(state));
+}
+
+std::optional<TcpSendInfo> query_tcp_send_info(SOCKET socket) noexcept {
+  // Version 1 adds how long sending was limited by the receiver and by congestion.
+  DWORD version = 1;
+  TCP_INFO_v1 info{};
+  DWORD returned = 0;
+  if (WSAIoctl(socket, SIO_TCP_INFO, &version, sizeof(version), &info, sizeof(info), &returned, nullptr,
+               nullptr) != 0) {
+    return std::nullopt;
+  }
+  return TcpSendInfo{.rtt_us = info.RttUs,
+                     .bytes_retransmitted = info.BytesRetrans,
+                     .timeouts = info.TimeoutEpisodes,
+                     .receiver_limited_ms = info.SndLimTimeRwin,
+                     .network_limited_ms = info.SndLimTimeCwnd};
+}
+
+bool mark_as_media_traffic(SOCKET socket) noexcept {
+  // One QoS handle for the process, opened on first use and kept.
+  static HANDLE qos = [] {
+    QOS_VERSION version{.MajorVersion = 1, .MinorVersion = 0};
+    HANDLE handle = nullptr;
+    return QOSCreateHandle(&version, &handle) != FALSE ? handle : nullptr;
+  }();
+  if (qos == nullptr) {
+    return false;
+  }
+  QOS_FLOWID flow = 0;
+  return QOSAddSocketToFlow(qos, socket, nullptr, QOSTrafficTypeAudioVideo, QOS_NON_ADAPTIVE_FLOW, &flow) !=
+         FALSE;
 }
 
 Event::Event(Reset mode)
