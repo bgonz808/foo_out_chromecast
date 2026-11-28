@@ -37,6 +37,7 @@
 #include <dwmapi.h>
 
 #include <codecapi.h>
+#include <d2d1.h>
 #include <d3d11.h>
 #include <d3d11_4.h>
 #include <mfapi.h>
@@ -401,6 +402,12 @@ DWORD WINAPI hooked_wait_object(HANDLE handle, DWORD timeout) {
 BOOL WINAPI hooked_sleep_condition(PCONDITION_VARIABLE condition, PSRWLOCK lock, DWORD timeout, ULONG flags) {
   tally(g_wait_condition, timeout);
   return SleepConditionVariableSRW(condition, lock, timeout, flags);
+}
+
+WaitTally g_wait_many;
+DWORD WINAPI hooked_wait_many(DWORD count, const HANDLE* handles, BOOL all, DWORD timeout) {
+  tally(g_wait_many, timeout);
+  return WaitForMultipleObjects(count, handles, all, timeout);
 }
 
 void note_waits(const char* name, const WaitTally& from) {
@@ -1076,6 +1083,49 @@ HRESULT WINAPI hooked_window_attribute(HWND window, DWORD attribute, PVOID value
 BOOL WINAPI hooked_is_visible(HWND window) { return g_say_visible ? TRUE : IsWindowVisible(window); }
 BOOL WINAPI hooked_is_iconic(HWND window) { return g_say_visible ? FALSE : IsIconic(window); }
 
+// ---- the copy's Direct2D window targets ---------------------------------------------
+// A visualiser drawing with Direct2D into its window presents each frame in step
+// with the display's refresh, so it can never draw faster than the display (and has
+// no headroom at all on a 60 Hz one). The copy's Direct2D factory is given a private
+// table (as for the swap chain above) whose "create a window target" asks for
+// immediate presentation instead. Only the copy's factory object is changed.
+void** g_d2d_table = nullptr;
+void** g_d2d_original = nullptr;
+std::atomic<unsigned> g_d2d_targets{0};
+using CreateWindowTarget = HRESULT(STDMETHODCALLTYPE*)(ID2D1Factory*, const D2D1_RENDER_TARGET_PROPERTIES*,
+                                                       const D2D1_HWND_RENDER_TARGET_PROPERTIES*,
+                                                       ID2D1HwndRenderTarget**);
+
+HRESULT STDMETHODCALLTYPE hooked_window_target(ID2D1Factory* factory, const D2D1_RENDER_TARGET_PROPERTIES* properties,
+                                               const D2D1_HWND_RENDER_TARGET_PROPERTIES* window,
+                                               ID2D1HwndRenderTarget** target) {
+  constexpr size_t kCreateHwndRenderTarget = 14;
+  D2D1_HWND_RENDER_TARGET_PROPERTIES changed = {};
+  if (window != nullptr) {
+    changed = *window;
+    if (std::getenv("FOC_VIS_D2D_VSYNC") == nullptr) {
+      changed.presentOptions = static_cast<D2D1_PRESENT_OPTIONS>(changed.presentOptions | D2D1_PRESENT_OPTIONS_IMMEDIATELY);
+    }
+    note("Direct2D window target %ux%u, present options 0x%X -> 0x%X on thread %lu", changed.pixelSize.width,
+         changed.pixelSize.height, static_cast<unsigned>(window->presentOptions),
+         static_cast<unsigned>(changed.presentOptions), GetCurrentThreadId());
+  }
+  ++g_d2d_targets;
+  return reinterpret_cast<CreateWindowTarget>(g_d2d_original[kCreateHwndRenderTarget])(
+      factory, properties, window != nullptr ? &changed : nullptr, target);
+}
+
+HRESULT WINAPI hooked_d2d_factory(D2D1_FACTORY_TYPE type, REFIID interface_id, const D2D1_FACTORY_OPTIONS* options,
+                                  void** factory) {
+  const HRESULT result = D2D1CreateFactory(type, interface_id, options, factory);
+  note("D2D1CreateFactory -> 0x%08lX on thread %lu", static_cast<unsigned long>(result), GetCurrentThreadId());
+  if (SUCCEEDED(result) && factory != nullptr && *factory != nullptr && g_d2d_table == nullptr) {
+    g_d2d_table = private_table(*factory, g_d2d_original);
+    g_d2d_table[14] = reinterpret_cast<void*>(&hooked_window_target);
+  }
+  return result;
+}
+
 struct Redirect {
   const char* library;
   const char* function;
@@ -1101,6 +1151,17 @@ void redirect_imports(HMODULE module, const std::vector<Redirect>& redirects) {
     auto* slots = reinterpret_cast<IMAGE_THUNK_DATA*>(base + imported->FirstThunk);
     for (; names->u1.AddressOfData != 0; ++names, ++slots) {
       if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) {
+        // Imported by number: a redirect names it "#<number>".
+        const std::string numbered = "#" + std::to_string(IMAGE_ORDINAL(names->u1.Ordinal));
+        for (const Redirect& redirect : redirects) {
+          if (_stricmp(library, redirect.library) == 0 && numbered == redirect.function) {
+            DWORD previous = 0;
+            VirtualProtect(&slots->u1.Function, sizeof(void*), PAGE_READWRITE, &previous);
+            slots->u1.Function = reinterpret_cast<ULONG_PTR>(redirect.replacement);
+            VirtualProtect(&slots->u1.Function, sizeof(void*), previous, &previous);
+            note("redirected the copy's %s!%s", library, redirect.function);
+          }
+        }
         continue;
       }
       const auto* by_name = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData);
@@ -1111,6 +1172,40 @@ void redirect_imports(HMODULE module, const std::vector<Redirect>& redirects) {
           slots->u1.Function = reinterpret_cast<ULONG_PTR>(redirect.replacement);
           VirtualProtect(&slots->u1.Function, sizeof(void*), previous, &previous);
           note("redirected the copy's %s!%s", library, redirect.function);
+        }
+      }
+    }
+  }
+}
+
+// The same for imports the copy loads on first use ("delay-loaded"), which sit in a
+// table of their own. Writing our address into the slot means the first call comes
+// straight to us and the loader's own late binding never runs for it.
+void redirect_delayed_imports(HMODULE module, const std::vector<Redirect>& redirects) {
+  auto* base = reinterpret_cast<unsigned char*>(module);
+  const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+  const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+  const IMAGE_DATA_DIRECTORY& directory = headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
+  if (directory.VirtualAddress == 0) {
+    return;
+  }
+  for (auto* delayed = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR*>(base + directory.VirtualAddress);
+       delayed->DllNameRVA != 0; ++delayed) {
+    const char* library = reinterpret_cast<const char*>(base + delayed->DllNameRVA);
+    const auto* names = reinterpret_cast<const IMAGE_THUNK_DATA*>(base + delayed->ImportNameTableRVA);
+    auto* slots = reinterpret_cast<IMAGE_THUNK_DATA*>(base + delayed->ImportAddressTableRVA);
+    for (; names->u1.AddressOfData != 0; ++names, ++slots) {
+      const std::string wanted =
+          IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)
+              ? "#" + std::to_string(IMAGE_ORDINAL(names->u1.Ordinal))
+              : std::string(reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData)->Name);
+      for (const Redirect& redirect : redirects) {
+        if (_stricmp(library, redirect.library) == 0 && wanted == redirect.function) {
+          DWORD previous = 0;
+          VirtualProtect(&slots->u1.Function, sizeof(void*), PAGE_READWRITE, &previous);
+          slots->u1.Function = reinterpret_cast<ULONG_PTR>(redirect.replacement);
+          VirtualProtect(&slots->u1.Function, sizeof(void*), previous, &previous);
+          note("redirected the copy's %s!%s (loaded on first use)", library, redirect.function);
         }
       }
     }
@@ -1223,21 +1318,24 @@ void step_frames(HWND element, int seconds) {
       // time has passed. Move the clock to the next frame's time, let the thread take
       // its turn, and wait for that frame to be presented before moving on. The
       // clock therefore advances exactly one frame per picture.
-      const unsigned presented = g_presents.load();
-      if (presented > 0) {
+      // "A frame is finished" is the copy presenting one, when it presents; otherwise
+      // it is its drawing thread coming back to its pacing wait.
+      const bool presents = g_presents.load() > 0;
+      const auto progress = [presents] { return presents ? g_presents.load() : g_gated_waits.load(); };
+      const unsigned presented = progress();
+      const bool driven = presented > 0;
+      if (presents) {
         g_virtual_time.store((static_cast<double>(presented) + 1.0) / 60.0);
       }
       // A fixed step a little longer than a frame, so that by the copy's own schedule
       // it is always time: the same every run (the nudging below is only a fallback).
       g_pace_time.store(g_pace_time.load() + 0.0170);
       const auto wait_started = std::chrono::steady_clock::now();
-      const auto give_up = wait_started + std::chrono::milliseconds(presented > 0 ? 100 : 5);
+      const auto give_up = wait_started + std::chrono::milliseconds(driven ? 100 : 5);
       auto last_nudge = wait_started;
+      auto last_release = wait_started;
+      SetEvent(g_step_event);  // one release: one frame
       do {
-        SetEvent(g_step_event);
-        // The copy's drawing thread may need its window to answer a message before
-        // it can draw; that answer comes from this thread. Waiting without
-        // processing messages makes the two wait on each other.
         run_queued_callbacks();
         MSG waiting;
         while (PeekMessageW(&waiting, nullptr, 0, 0, PM_REMOVE) != 0) {
@@ -1246,15 +1344,19 @@ void step_frames(HWND element, int seconds) {
           ++g_messages_while_waiting;
         }
         Sleep(0);
-        // Not drawn yet: by its own schedule it is not time. Let its clock run on a
-        // little until it is. (Its schedule follows the display's refresh interval
-        // as it measured it, which is not exactly 1/60 s.)
-        if (g_presents.load() == presented && std::chrono::steady_clock::now() - last_nudge > std::chrono::milliseconds(1)) {
-          last_nudge = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
+        if (progress() == presented && now - last_nudge > std::chrono::milliseconds(1)) {
+          last_nudge = now;
           g_pace_time.store(g_pace_time.load() + 0.0005);
           ++g_pace_nudges;
         }
-      } while (g_presents.load() == presented && std::chrono::steady_clock::now() < give_up);
+        // A copy that presents may pass through its wait several times before it
+        // draws; release it again if nothing has come of the first.
+        if (presents && progress() == presented && now - last_release > std::chrono::milliseconds(2)) {
+          last_release = now;
+          SetEvent(g_step_event);
+        }
+      } while (progress() == presented && std::chrono::steady_clock::now() < give_up);
       g_us_host_wait += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - wait_started).count();
       // FOC_VIS_REALTIME: one frame per 1/60 s of real time, as when casting, instead
       // of as fast as possible. For measuring what the pipeline costs in normal use.
@@ -1262,7 +1364,7 @@ void step_frames(HWND element, int seconds) {
       if (real_time) {
         std::this_thread::sleep_until(started + std::chrono::microseconds((static_cast<long long>(g_presents.load()) * 1'000'000) / 60));
       }
-      if (presented > 0 && g_presents.load() == presented) {
+      if (driven && progress() == presented) {
         if (g_host_gave_up.fetch_add(1) < 4) {
           note_stack_of(g_wait_object.last_thread.load(), "the copy's drawing thread, when the host gave up waiting");
         }
@@ -1829,7 +1931,7 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
   }
   note("copy loaded at %p (the original, if loaded, is at %p)", static_cast<void*>(module),
        static_cast<void*>(GetModuleHandleW(dll.substr(dll.find_last_of(L"\\/") + 1).c_str())));
-  redirect_imports(module, {{"USER32.dll", "SetTimer", reinterpret_cast<void*>(&hooked_set_timer)},
+  const std::vector<Redirect> redirects = {{"USER32.dll", "SetTimer", reinterpret_cast<void*>(&hooked_set_timer)},
                             {"USER32.dll", "KillTimer", reinterpret_cast<void*>(&hooked_kill_timer)},
                             {"USER32.dll", "InvalidateRect", reinterpret_cast<void*>(&hooked_invalidate)},
                             {"GDI32.dll", "SwapBuffers", reinterpret_cast<void*>(&hooked_swap)},
@@ -1837,8 +1939,11 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
                             {"KERNEL32.dll", "QueryPerformanceCounter", reinterpret_cast<void*>(&hooked_counter)},
                             {"KERNEL32.dll", "CreateTimerQueueTimer", reinterpret_cast<void*>(&hooked_queue_timer)},
                             {"KERNEL32.dll", "WaitForSingleObject", reinterpret_cast<void*>(&hooked_wait_object)},
+                            {"KERNEL32.dll", "WaitForMultipleObjects", reinterpret_cast<void*>(&hooked_wait_many)},
                             {"USER32.dll", "CreateWindowExW", reinterpret_cast<void*>(&hooked_create_window)},
                             {"dxgi.dll", "CreateDXGIFactory2", reinterpret_cast<void*>(&hooked_create_factory)},
+                            {"d2d1.dll", "#1", reinterpret_cast<void*>(&hooked_d2d_factory)},
+                            {"d2d1.dll", "D2D1CreateFactory", reinterpret_cast<void*>(&hooked_d2d_factory)},
                             {"dwmapi.dll", "DwmGetWindowAttribute", reinterpret_cast<void*>(&hooked_window_attribute)},
                             {"USER32.dll", "IsWindowVisible", reinterpret_cast<void*>(&hooked_is_visible)},
                             {"USER32.dll", "IsIconic", reinterpret_cast<void*>(&hooked_is_iconic)},
@@ -1847,7 +1952,9 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
                             {"USER32.dll", "RegisterClassW", reinterpret_cast<void*>(&hooked_register_class_old)},
                             {"MSVCP140.dll", "_Query_perf_counter", reinterpret_cast<void*>(&hooked_library_counter)},
                             {"KERNEL32.dll", "SleepConditionVariableSRW",
-                             reinterpret_cast<void*>(&hooked_sleep_condition)}});
+                             reinterpret_cast<void*>(&hooked_sleep_condition)}};
+  redirect_imports(module, redirects);
+  redirect_delayed_imports(module, redirects);
   const auto get_interface = reinterpret_cast<GetInterface>(GetProcAddress(module, "foobar2000_get_interface"));
   if (get_interface == nullptr) {
     note("the copy has no foobar2000_get_interface export");
@@ -2033,6 +2140,8 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
     note_waits("WaitForSingleObject", g_wait_object);
     note("  gated waits: %u", g_gated_waits.load());
     note_waits("SleepConditionVariableSRW", g_wait_condition);
+    note_waits("WaitForMultipleObjects", g_wait_many);
+    note("  time requests in total %u, on thread %lu", g_time_calls.load(), g_stream_thread.load());
     instance.release();
     DestroyWindow(window);
     note("done");
