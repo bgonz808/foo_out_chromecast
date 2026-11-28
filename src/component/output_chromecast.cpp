@@ -482,8 +482,17 @@ class OutputChromecast : public output_impl {
     constexpr std::uint32_t kMarginMs = 1000;
     constexpr std::uint32_t kMaxLeadMs = 60000;
     constexpr std::uint32_t kMaxDigitalVolumeLeadMs = 5000;
-    const std::uint32_t base = settings::lead_ms();
-    if (base == 0 || !settings::adaptive_lead()) {
+    constexpr std::uint32_t kDigitalVolumeLeadMs = 3000;
+    std::uint32_t base = settings::lead_ms();
+    if (base == 0) {
+      return 0;
+    }
+    if (!device_volume_) {
+      // The volume slider acts on the samples here, so everything already sent is
+      // heard at the old volume: keep that short, whatever the setting says.
+      base = std::min(base, kDigitalVolumeLeadMs);
+    }
+    if (!settings::adaptive_lead()) {
       return base;
     }
     const std::uint32_t ceiling = std::max(base, device_volume_ ? kMaxLeadMs : kMaxDigitalVolumeLeadMs);

@@ -2,6 +2,16 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.28
+
+- Changed defaults, following what proved stable on a device: "Device buffer lead"
+  20000 ms (was 3000) and "Send interval" 250 ms (was 50). Values already set are
+  kept.
+- Changed: while the volume slider attenuates the stream, the lead is limited to
+  3000 ms (5000 after stalls) whatever the setting, so the slider stays responsive.
+- Added (not yet used for playback): a FLAC encoder in src/core/flac, verified
+  against the reference decoder, with run-time selected SSE4.1 and AVX2 kernels.
+
 ## 0.0.27
 
 - Status page: the level history strips use square-root brightness, between the

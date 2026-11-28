@@ -41,12 +41,14 @@ constexpr GUID kStopAppGuid = {0x274faa45, 0x253d, 0x4fb4, {0x92, 0xfd, 0x44, 0x
 constexpr GUID kDebugGuid = {0xdd043e9b, 0xc61d, 0x450d, {0x8a, 0x1b, 0x17, 0xd2, 0x1b, 0xf8, 0xce, 0xcf}};
 
 constexpr std::uint64_t kMaxPort = std::numeric_limits<std::uint16_t>::max();
-constexpr std::uint64_t kDefaultLeadMs = 3000;
+// Deep by default: it is what carries playback through network drops and restarts.
+constexpr std::uint64_t kDefaultLeadMs = 20000;
 constexpr std::uint64_t kMaxLeadMs = 60000;
 constexpr std::uint64_t kMaxSampleRate = 192000;
 constexpr std::uint64_t kMaxVolumePercent = 100;
 constexpr std::uint64_t kMaxAttenuationDb = 60;
-constexpr std::uint64_t kDefaultSendIntervalMs = 50;
+// Measured on a device: a fifth of the wakeups of 50 ms, with no drawback found.
+constexpr std::uint64_t kDefaultSendIntervalMs = 250;
 constexpr std::uint64_t kMinSendIntervalMs = 10;
 constexpr std::uint64_t kMaxSendIntervalMs = 1000;
 constexpr std::uint64_t kDefaultPositionCheckSeconds = 30;
