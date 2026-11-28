@@ -1290,6 +1290,8 @@ class CastSession::Worker {
   std::optional<LoadRequest> deferred_load_;
   // When to stop the current media, unless a load arrives first.
   std::optional<Clock::time_point> stop_at_;
+  // When the connection was lost, while reconnecting.
+  std::optional<Clock::time_point> lost_at_;
   // Streams to append to the device's queue once it has a media session, and those
   // already appended that it has not started playing yet.
   struct Upcoming {
@@ -1300,13 +1302,11 @@ class CastSession::Worker {
   std::vector<Upcoming> upcoming_;
   std::optional<std::int64_t> load_request_id_;
   bool awaiting_ack_ = false;
-  // Reconnection: whether the session has ever been up, when the connection was
-  // lost, and where rejoining has got to.
+  bool abandon_on_ack_ = false;
+  // Reconnection: whether the session has ever been up, and where rejoining has got to.
   bool ever_ready_ = false;
   bool rejoining_ = false;
   bool adopt_on_status_ = false;
-  std::optional<Clock::time_point> lost_at_;
-  bool abandon_on_ack_ = false;
   std::optional<bool> applied_paused_;
   std::optional<double> applied_volume_;
   std::optional<bool> applied_muted_;
