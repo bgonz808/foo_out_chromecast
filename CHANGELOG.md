@@ -2,6 +2,11 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.27
+
+- Status page: the level history strips use square-root brightness, between the
+  linear scale (brief visits invisible) and the logarithmic one (everything alike).
+
 ## 0.0.26
 
 - Status page: the level history strips use a logarithmic brightness with a floor,

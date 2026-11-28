@@ -147,17 +147,18 @@ class Canvas {
       }
     }
     const std::uint32_t most = hits.empty() ? 0 : std::ranges::max(hits);
-    // Brightness follows the logarithm of the time spent, from a floor: a level
-    // visited for a second in ten minutes is exactly what one is looking for, and
-    // on a linear scale it would be invisible next to where the level usually sits.
-    constexpr int kFloorPercent = 35;
-    const double scale = most > 0 ? std::log1p(static_cast<double>(most)) : 1.0;
+    // Brightness follows the square root of the time spent, from a low floor. A
+    // level visited for a second in ten minutes is exactly what one is looking for:
+    // linear brightness hides it next to where the level usually sits, while a
+    // logarithm shows it but makes everything look alike. The square root keeps it
+    // visible and still tells rare from usual.
+    constexpr int kFloorPercent = 18;
     for (int cell = 0; cell < cells; ++cell) {
       const std::uint32_t count = hits.at(static_cast<std::size_t>(cell));
-      const int share =
-          count == 0 ? 0
-                     : kFloorPercent + static_cast<int>((std::log1p(static_cast<double>(count)) / scale) *
-                                                        (kFullPercent - kFloorPercent));
+      const int share = count == 0 ? 0
+                                   : kFloorPercent + static_cast<int>(std::sqrt(static_cast<double>(count) /
+                                                                                static_cast<double>(most)) *
+                                                                      (kFullPercent - kFloorPercent));
       const int column = left_ + (cell * kCellWidth);
       fill(dc_, RECT{column, y_, std::min(column + kCellWidth, right_), y_ + height},
            blend(theme_.accent, theme_.track, share));
