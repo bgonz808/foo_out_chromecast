@@ -89,6 +89,11 @@ void art_served(std::uint32_t bytes, std::uint32_t wait_ms, std::uint32_t send_m
                     TraceLoggingBool(complete, "Complete"));
 }
 
+void start_released(std::uint32_t held_ms, std::uint32_t sent_ms) noexcept {
+  TraceLoggingWrite(g_provider, "StartReleased", TraceLoggingUInt32(held_ms, "HeldMs"),
+                    TraceLoggingUInt32(sent_ms, "SentMs"));
+}
+
 void stream_start(std::uint32_t sample_rate, std::uint32_t channels, std::uint32_t bits_per_sample) noexcept {
   TraceLoggingWrite(g_provider, "StreamStart", TraceLoggingUInt32(sample_rate, "SampleRate"),
                     TraceLoggingUInt32(channels, "Channels"),

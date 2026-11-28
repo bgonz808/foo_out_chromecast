@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.35
+
+- Changed: a fresh stream is loaded paused and started once two seconds of it
+  have been sent (or after five seconds), so the device does not start on the
+  first bytes and then stop to buffer. Trace event `StartReleased`.
+
 ## 0.0.34
 
 - Added: trace events for cover art (`ArtLoaded`: size and lookup time;

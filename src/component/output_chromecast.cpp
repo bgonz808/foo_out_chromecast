@@ -205,7 +205,7 @@ class OutputChromecast : public output_impl {
 
   void pause(bool state) override {
     paused_ = state;
-    session_->set_paused(state);
+    session_->set_paused(state || start_hold_.has_value());
     for (const Segment& segment : segments_) {
       segment.stream->set_paused(state);
     }
@@ -259,6 +259,7 @@ class OutputChromecast : public output_impl {
       }
       throw pfc::exception(("Chromecast \"" + device_name_ + "\": " + snapshot.error).c_str());
     }
+    release_start_hold(false);
     const MediaSnapshot& media = snapshot.media;
     retire_played_segments(media.load_id);
     const Segment* current = find_segment(media.load_id);
@@ -350,6 +351,7 @@ class OutputChromecast : public output_impl {
     if (!segments_.empty()) {
       // End of the stream: the device plays out its buffer, then reports FINISHED.
       segments_.back().stream->finish();
+      release_start_hold(true);  // nothing more is coming to wait for
     }
   }
 
@@ -683,8 +685,41 @@ class OutputChromecast : public output_impl {
     if (kind == RequestKind::Enqueue) {
       session_->enqueue(std::move(request));
     } else {
+      // Loaded paused, and started by release_start_hold() once it has something
+      // to play: see there.
+      start_hold_ = std::chrono::steady_clock::now();
+      session_->set_paused(true);
       session_->load(std::move(request));
     }
+  }
+
+  // A device told to play at once starts on the first few bytes, runs dry and stops
+  // to buffer again - measured on a real device, one to two seconds of silence
+  // right after the start, in five of seven starts from a slow source. So a fresh
+  // stream is loaded paused and told to play once this much of it has been sent
+  // (the device buffers a paused stream all the same). A fast source gets there in
+  // milliseconds; a slow one starts a little later, but once. The time limit keeps a
+  // source that cannot deliver even that from holding the start for long.
+  void release_start_hold(bool now) {
+    constexpr std::uint64_t kMillisecondsPerSecond = 1000;
+    constexpr std::uint64_t kStartAudioMs = 2000;
+    constexpr std::chrono::seconds kLongestHold{5};
+    if (!start_hold_) {
+      return;
+    }
+    const auto held = std::chrono::steady_clock::now() - *start_hold_;
+    const std::uint64_t sent_ms =
+        segments_.empty()
+            ? 0
+            : (segments_.front().stream->frames_read() * kMillisecondsPerSecond) / format_.sample_rate;
+    if (!now && sent_ms < kStartAudioMs && held < kLongestHold) {
+      return;
+    }
+    start_hold_.reset();
+    session_->set_paused(paused_);
+    trace::start_released(
+        static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(held).count()),
+        static_cast<std::uint32_t>(sent_ms));
   }
 
   // Forgets streams the device has finished: once it reports playing a later one,
@@ -733,6 +768,7 @@ class OutputChromecast : public output_impl {
   void drop_streams() {
     boundary_pending_ = false;
     load_announced_.reset();
+    start_hold_.reset();  // the next fresh stream starts its own
     if (segments_.empty()) {
       return;
     }
@@ -775,6 +811,8 @@ class OutputChromecast : public output_impl {
   bool boundary_pending_ = false;
 
   bool paused_ = false;
+  // Set while a fresh stream is held paused on the device (see release_start_hold).
+  std::optional<std::chrono::steady_clock::time_point> start_hold_;
   // Digital volume (stays 1.0 when the device's own volume is being controlled).
   double gain_ = 1.0;
 

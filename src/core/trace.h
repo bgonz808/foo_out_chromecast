@@ -45,6 +45,10 @@ void art_loaded(std::uint32_t bytes, std::uint32_t load_ms) noexcept;
 // the transfer took, and whether all of it went out.
 void art_served(std::uint32_t bytes, std::uint32_t wait_ms, std::uint32_t send_ms, bool complete) noexcept;
 
+// The device was told to start playing a stream it had been loading paused: how
+// long it was held, and how much audio had been sent to it by then.
+void start_released(std::uint32_t held_ms, std::uint32_t sent_ms) noexcept;
+
 // A device connected and started pulling an audio stream.
 void stream_start(std::uint32_t sample_rate, std::uint32_t channels, std::uint32_t bits_per_sample) noexcept;
 // Once a second per active stream: what went to the device since the last report.
