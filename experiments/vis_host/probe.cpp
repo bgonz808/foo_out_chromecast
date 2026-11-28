@@ -213,7 +213,8 @@ BOOL WINAPI hooked_swap(HDC context) {
   RECT area = {};
   GetClientRect(WindowFromDC(context), &area);
   static std::vector<unsigned> pixels;
-  pixels.resize(static_cast<size_t>(area.right) * static_cast<size_t>(area.bottom));
+  static const bool count_only = std::getenv("FOC_VIS_NOFRAME") != nullptr;
+  pixels.resize(count_only ? 0 : static_cast<size_t>(area.right) * static_cast<size_t>(area.bottom));
   if (!pixels.empty()) {
     constexpr GLenum kBgra = 0x80E1;
     glReadPixels(0, 0, area.right, area.bottom, kBgra, GL_UNSIGNED_BYTE, pixels.data());
@@ -881,6 +882,10 @@ void dump_frame(IDXGISwapChain* chain) {
 }
 
 void read_back_buffer(IDXGISwapChain* chain) {
+  static const bool count_only = std::getenv("FOC_VIS_NOFRAME") != nullptr;
+  if (count_only) {
+    return;
+  }
   if (g_dump != nullptr) {
     dump_frame(chain);
     return;
