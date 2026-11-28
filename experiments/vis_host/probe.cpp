@@ -443,9 +443,7 @@ void** g_chain_original = nullptr;
 HRESULT STDMETHODCALLTYPE hooked_present(IDXGISwapChain* chain, UINT interval, UINT flags) {
   const unsigned number = ++g_presents;
   read_back_buffer(chain);
-  if (g_step_mode) {
-    g_virtual_time.store(static_cast<double>(number) / 60.0);  // each finished frame is one frame of music
-  }
+  (void)number;
   // In step mode the display's refresh must not pace the copy.
   return reinterpret_cast<PresentFunction>(g_chain_original[8])(chain, g_step_mode ? 0 : interval, flags);
 }
@@ -454,9 +452,7 @@ HRESULT STDMETHODCALLTYPE hooked_present1(IDXGISwapChain1* chain, UINT interval,
                                           const DXGI_PRESENT_PARAMETERS* parameters) {
   const unsigned number = ++g_presents;
   read_back_buffer(chain);
-  if (g_step_mode) {
-    g_virtual_time.store(static_cast<double>(number) / 60.0);
-  }
+  (void)number;
   return reinterpret_cast<Present1Function>(g_chain_original[22])(chain, g_step_mode ? 0 : interval, flags, parameters);
 }
 
@@ -660,13 +656,19 @@ void step_frames(HWND element, int seconds) {
       timer.callback(timer.parameter, TRUE);
     }
     if (g_gate_waits) {
-      // A drawing thread of the copy's own: let it take one turn, and wait until it
-      // is back at its pacing wait (or has asked for the time, for a slow one).
-      const unsigned waits_before = g_gated_waits.load();
-      SetEvent(g_step_event);
-      for (int spin = 0; spin < 2000 && g_gated_waits.load() == waits_before; ++spin) {
-        Sleep(0);
+      // A drawing thread of the copy's own, which draws when its clock says a frame's
+      // time has passed. Move the clock to the next frame's time, let the thread take
+      // its turn, and wait for that frame to be presented before moving on. The
+      // clock therefore advances exactly one frame per picture.
+      const unsigned presented = g_presents.load();
+      if (presented > 0) {
+        g_virtual_time.store((static_cast<double>(presented) + 1.0) / 60.0 + 0.0005);
       }
+      const auto give_up = std::chrono::steady_clock::now() + std::chrono::milliseconds(presented > 0 ? 100 : 5);
+      do {
+        SetEvent(g_step_event);
+        Sleep(0);
+      } while (g_presents.load() == presented && std::chrono::steady_clock::now() < give_up);
     }
     run_queued_callbacks();
     MSG message;
