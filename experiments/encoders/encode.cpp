@@ -41,18 +41,19 @@ bool ok(HRESULT result, const char* step) {
   return true;
 }
 
-IMFTransform* find_encoder(const GUID& subtype, const std::wstring& vendor) {
+IMFTransform* find_encoder(const GUID& subtype, const std::wstring& vendor, bool software) {
   const MFT_REGISTER_TYPE_INFO output = {MFMediaType_Video, subtype};
   IMFActivate** found = nullptr;
   UINT32 count = 0;
-  MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, nullptr, &output, &found,
-            &count);
+  MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
+            (software ? MFT_ENUM_FLAG_SYNCMFT : MFT_ENUM_FLAG_HARDWARE) | MFT_ENUM_FLAG_SORTANDFILTER, nullptr, &output,
+            &found, &count);
   IMFTransform* chosen = nullptr;
   for (UINT32 index = 0; index < count; ++index) {
     wchar_t* id = nullptr;
     UINT32 length = 0;
     found[index]->GetAllocatedString(MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, &id, &length);
-    const bool match = id != nullptr && std::wstring(id).find(vendor) != std::wstring::npos;
+    const bool match = software || (id != nullptr && std::wstring(id).find(vendor) != std::wstring::npos);
     CoTaskMemFree(id);
     if (chosen == nullptr && match &&
         SUCCEEDED(found[index]->ActivateObject(__uuidof(IMFTransform), reinterpret_cast<void**>(&chosen)))) {
@@ -96,15 +97,18 @@ int run(int argc, char** argv) {
   }
   const bool hevc = has("codec") && g_options["codec"] == "hevc";
   const std::string vendor = has("vendor") ? g_options["vendor"] : "8086";
-  IMFTransform* encoder =
-      find_encoder(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264, std::wstring(vendor.begin(), vendor.end()));
+  const bool software = number("sw", 0) != 0;
+  IMFTransform* encoder = find_encoder(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264,
+                                       std::wstring(vendor.begin(), vendor.end()), software);
   if (encoder == nullptr) {
     std::printf("FAILED: no hardware encoder from vendor %s\n", vendor.c_str());
     return 1;
   }
   IMFAttributes* attributes = nullptr;
   encoder->GetAttributes(&attributes);
-  attributes->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, 1);
+  if (!software) {
+    attributes->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, 1);
+  }
 
   // ---- properties first, before any type is set
   ICodecAPI* api = nullptr;
@@ -189,7 +193,8 @@ int run(int argc, char** argv) {
   report(CODECAPI_AVLowLatencyMode, "low-latency mode");
 
   IMFMediaEventGenerator* events = nullptr;
-  if (!ok(encoder->QueryInterface(__uuidof(IMFMediaEventGenerator), reinterpret_cast<void**>(&events)), "event source")) {
+  if (!software &&
+      !ok(encoder->QueryInterface(__uuidof(IMFMediaEventGenerator), reinterpret_cast<void**>(&events)), "event source")) {
     return 1;
   }
   encoder->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
@@ -210,7 +215,84 @@ int run(int argc, char** argv) {
   size_t written = 0;
   bool draining = false;
   const auto started = std::chrono::steady_clock::now();
-  for (bool finished = false; !finished;) {
+  // A software encoder is driven by plain calls: give it frames until it will take
+  // no more, take what it has produced, repeat; then drain.
+  const auto take_output = [&]() -> bool {
+    MFT_OUTPUT_STREAM_INFO info = {};
+    encoder->GetOutputStreamInfo(0, &info);
+    MFT_OUTPUT_DATA_BUFFER data = {};
+    if ((info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) == 0) {
+      IMFMediaBuffer* room = nullptr;
+      MFCreateMemoryBuffer(info.cbSize != 0 ? info.cbSize : width * height * 2, &room);
+      MFCreateSample(&data.pSample);
+      data.pSample->AddBuffer(room);
+      room->Release();
+    }
+    DWORD status = 0;
+    const HRESULT result = encoder->ProcessOutput(0, 1, &data, &status);
+    bool got = false;
+    if (SUCCEEDED(result) && data.pSample != nullptr) {
+      IMFMediaBuffer* whole = nullptr;
+      if (SUCCEEDED(data.pSample->ConvertToContiguousBuffer(&whole))) {
+        BYTE* bytes = nullptr;
+        DWORD length = 0;
+        whole->Lock(&bytes, nullptr, &length);
+        written += std::fwrite(bytes, 1, length, out);
+        whole->Unlock();
+        whole->Release();
+      }
+      ++produced;
+      got = true;
+    } else if (result == MF_E_TRANSFORM_STREAM_CHANGE) {
+      IMFMediaType* changed = nullptr;
+      if (SUCCEEDED(encoder->GetOutputAvailableType(0, 0, &changed))) {
+        encoder->SetOutputType(0, changed, 0);
+        changed->Release();
+      }
+      got = true;
+    }
+    if (data.pSample != nullptr) {
+      data.pSample->Release();
+    }
+    if (data.pEvents != nullptr) {
+      data.pEvents->Release();
+    }
+    return got;
+  };
+  if (software) {
+    while (std::fread(frame.data(), 1, frame_bytes, in) == frame_bytes) {
+      IMFMediaBuffer* buffer = nullptr;
+      MFCreateMemoryBuffer(static_cast<DWORD>(frame_bytes), &buffer);
+      BYTE* bytes = nullptr;
+      buffer->Lock(&bytes, nullptr, nullptr);
+      std::memcpy(bytes, frame.data(), frame_bytes);
+      buffer->Unlock();
+      buffer->SetCurrentLength(static_cast<DWORD>(frame_bytes));
+      IMFSample* sample = nullptr;
+      MFCreateSample(&sample);
+      sample->AddBuffer(buffer);
+      sample->SetSampleTime(static_cast<LONGLONG>(fed) * ticks / fps);
+      sample->SetSampleDuration(ticks / fps);
+      HRESULT given = encoder->ProcessInput(0, sample, 0);
+      while (given == MF_E_NOTACCEPTING) {
+        if (!take_output()) {
+          break;
+        }
+        given = encoder->ProcessInput(0, sample, 0);
+      }
+      ok(given, "giving the software encoder a frame");
+      sample->Release();
+      buffer->Release();
+      ++fed;
+      while (take_output()) {
+      }
+    }
+    encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+    encoder->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+    while (take_output()) {
+    }
+  }
+  for (bool finished = software; !finished;) {
     IMFMediaEvent* event = nullptr;
     if (!ok(events->GetEvent(0, &event), "waiting for the encoder")) {
       break;
