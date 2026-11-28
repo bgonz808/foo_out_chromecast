@@ -25,6 +25,7 @@ constexpr GUID kCoverArtGuid = {0xee63b895, 0xf602, 0x49ef, {0x92, 0xc9, 0xf0, 0
 constexpr GUID kAppIdGuid = {0x3c545941, 0x4c75, 0x416b, {0x91, 0x39, 0x5c, 0x4d, 0x21, 0x7f, 0x27, 0x7a}};
 constexpr GUID kAdaptiveLeadGuid = {
     0x04f2f695, 0x0351, 0x4bc7, {0xb8, 0xff, 0xee, 0x70, 0x81, 0x49, 0x8c, 0x94}};
+constexpr GUID kResumeGuid = {0x87eedb46, 0x35be, 0x40c7, {0x8b, 0x9a, 0x0b, 0xf0, 0x15, 0xa0, 0xb2, 0x16}};
 constexpr GUID kPerTrackGuid = {0x23972972, 0x03cc, 0x42e6, {0xb5, 0x9b, 0xaf, 0x5f, 0x5d, 0x68, 0x2a, 0x78}};
 constexpr GUID kSendIntervalGuid = {
     0x62121c48, 0x1eb6, 0x45c8, {0x99, 0xfe, 0xb6, 0x99, 0xbc, 0x66, 0xa4, 0x3e}};
@@ -67,6 +68,7 @@ constexpr double kPriorityArtist = 7;
 constexpr double kPriorityAlbum = 8;
 constexpr double kPriorityCoverArt = 9;
 constexpr double kPriorityPerTrack = 10;
+constexpr double kPriorityResume = 5.5;
 constexpr double kPriorityAdaptiveLead = 2.2;
 constexpr double kPriorityAppId = 11;
 constexpr double kPriorityDebug = 12;
@@ -119,6 +121,9 @@ advconfig_checkbox_factory g_cover_art("Show cover art", "foo_out_chromecast.cov
 advconfig_checkbox_factory g_adaptive_lead("Deepen the device buffer when the network stalls (up to 60 s)",
                                            "foo_out_chromecast.adaptive_lead", kAdaptiveLeadGuid, kBranchGuid,
                                            kPriorityAdaptiveLead, true);
+advconfig_checkbox_factory g_resume("Keep the device playing when foobar2000 closes, and resume on restart",
+                                    "foo_out_chromecast.resume_on_restart", kResumeGuid, kBranchGuid,
+                                    kPriorityResume, true);
 advconfig_checkbox_factory g_per_track("Update screen on track change (~0.5s silence between tracks)",
                                        "foo_out_chromecast.per_track", kPerTrackGuid, kBranchGuid,
                                        kPriorityPerTrack, false);
@@ -173,6 +178,10 @@ std::string album_format() {
 
 bool adaptive_lead() {
   return g_adaptive_lead.get();
+}
+
+bool resume_on_restart() {
+  return g_resume.get();
 }
 
 bool stream_per_track() {

@@ -4,7 +4,7 @@ A foobar2000 output component that plays to Google Cast devices on the local
 network: Chromecast, Chromecast Audio, Nest speakers and displays, Cast-enabled TVs
 and speakers, and speaker groups.
 
-Version 0.0.23 ([Semantic Versioning](https://semver.org)). Compiled C++ only; no
+Version 0.0.24 ([Semantic Versioning](https://semver.org)). Compiled C++ only; no
 script runtime in the component.
 
 ## Status
@@ -21,7 +21,7 @@ script runtime in the component.
 
 ## Install
 
-Open `dist/foo_out_chromecast-0.0.23.fb2k-component` with foobar2000 (or drag it onto
+Open `dist/foo_out_chromecast-0.0.24.fb2k-component` with foobar2000 (or drag it onto
 *Preferences > Components*) and restart. Requires foobar2000 2.0 or newer on
 Windows 10 or newer.
 
@@ -51,6 +51,7 @@ foobar2000 on Public networks. The component reports this itself after ten secon
 | HTTP port | 0 | Port the device fetches audio from; 0 picks one. Fix it if you write firewall rules by hand. |
 | Device buffer lead (ms) | 3000 | How far ahead of real time the device may buffer while it is playing. Larger rides out Wi-Fi hiccups; smaller reacts faster. 0 removes the limit. The limit is lifted automatically whenever the device is buffering. |
 | Deepen the device buffer when the network stalls | on | The plugin measures how long delivery to the device is ever held up (from the audio connection itself; no extra traffic) and keeps the lead at twice the longest hold-up of the last 20 to 30 minutes, plus a second: never below "Device buffer lead", at most 60 s (5 s while the volume slider attenuates the stream, which a deep buffer would delay). Deepening needs no new stream. |
+| Keep the device playing when foobar2000 closes, and resume on restart | on | Closing foobar2000 mid-playback leaves the device playing what it holds. If foobar2000 starts again while it is still playing, playback resumes by itself at the point the device reached; within ten minutes, pressing play resumes there. This also covers restarts for installing components. Off: closing foobar2000 stops the device. |
 | Send interval (ms) | 50 | Playing time per network send, 10-1000. Longer means fewer wakeups. Limited to a quarter of the device buffer lead and half of foobar2000's Buffer length. |
 | Position check interval (s) | 30 | How often the device is asked for its position during steady playback. It is asked every second for a few seconds after a start, seek, pause or any state change; in between the position is extrapolated from the clock. Read when the output connects to the device. |
 | Force sample rate (Hz) | 0 | 0 keeps each track's rate. Set 48000 if a device rejects high-resolution audio. |

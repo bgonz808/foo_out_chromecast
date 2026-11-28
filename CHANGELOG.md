@@ -2,6 +2,13 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.24
+
+- Added: after a restart, playback resumes by itself if the device is still playing
+  what it was left with.
+- Added: "Keep the device playing when foobar2000 closes, and resume on restart"
+  (on by default) to turn the whole behaviour off.
+
 ## 0.0.23
 
 - Status page: the counts above the histogram's bars are one point smaller, to fit

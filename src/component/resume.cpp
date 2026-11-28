@@ -29,6 +29,7 @@
 #include <utility>
 
 #include "core/log.h"
+#include "settings.h"
 #include "status.h"
 
 namespace foc {
@@ -106,7 +107,8 @@ class ResumeTracker : public play_callback_static {
   void on_playback_seek(double position) override { tick(position); }
 
   void on_playback_stop(play_control::t_stop_reason reason) override {
-    if (reason != play_control::stop_reason_shutting_down || !via_chromecast_ || path_.empty()) {
+    if (reason != play_control::stop_reason_shutting_down || !via_chromecast_ || path_.empty() ||
+        !settings::resume_on_restart()) {
       return;
     }
     const StatusSnapshot status = StatusBoard::instance().snapshot();
@@ -177,6 +179,43 @@ class ResumeTracker : public play_callback_static {
 };
 
 play_callback_static_factory_t<ResumeTracker> g_resume_tracker;
+
+// Starts playback again after a restart, but only while the device is still
+// playing what it was left with (plus a few seconds). Later than that, music
+// starting by itself would be a surprise; the note still corrects the position
+// if the user presses play.
+void start_if_handing_over() {
+  constexpr std::int64_t kGraceMs = 5000;
+  if (!settings::resume_on_restart()) {
+    return;
+  }
+  const fb2k::stringRef stored = fb2k::configStore::get()->getConfigString(kResumeKey);
+  const std::optional<ResumeNote> note = decode(stored->c_str());
+  if (!note) {
+    return;
+  }
+  const std::int64_t age_ms = wall_clock_ms() - note->saved_at_ms;
+  if (age_ms < 0 || age_ms > static_cast<std::int64_t>(note->device_ms) + kGraceMs) {
+    return;
+  }
+  const auto playback = playback_control::get();
+  if (playback->is_playing()) {
+    return;  // foobar2000's own resume got there first
+  }
+  log(LogLevel::Info, "the device is still playing from before the restart; resuming playback");
+  playback->start();
+}
+
+class ResumeStartup : public initquit {
+ public:
+  // After start-up has finished, not during it.
+  void on_init() override {
+    fb2k::inMainThread([] { start_if_handing_over(); });
+  }
+  void on_quit() override {}
+};
+
+initquit_factory_t<ResumeStartup> g_resume_startup;
 
 }  // namespace
 }  // namespace foc
