@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -339,7 +340,19 @@ class VideoEncoder::Impl {
     if (!gpu_) {
       return fail("A picture on the graphics card was given to an encoder that takes them from memory.");
     }
-    return feed(sample_of_texture(nv12), key, out);
+    const auto wrapping = std::chrono::steady_clock::now();
+    const ComPtr<IMFSample> sample = sample_of_texture(nv12);
+    hand_over_ = HandOver{};
+    hand_over_.wrap_us = micros_since(wrapping);
+    return feed(sample, key, out);
+  }
+
+  [[nodiscard]] HandOver last_hand_over() const noexcept { return hand_over_; }
+
+  [[nodiscard]] static std::uint32_t micros_since(std::chrono::steady_clock::time_point from) noexcept {
+    return static_cast<std::uint32_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - from)
+            .count());
   }
 
   [[nodiscard]] ID3D11Device* device() const noexcept { return gpu_ ? device_.Get() : nullptr; }
@@ -355,6 +368,7 @@ class VideoEncoder::Impl {
     }
     if (events_ != nullptr) {
       // An encoder of this kind says when it wants a picture: wait for that.
+      const auto waiting = std::chrono::steady_clock::now();
       while (wanted_ == 0) {
         if (pump(true, out) != Pumped::Something) {
           return fail("The encoder stopped answering (0x" +
@@ -362,12 +376,23 @@ class VideoEncoder::Impl {
         }
       }
       --wanted_;
+      const auto giving = std::chrono::steady_clock::now();
+      hand_over_.wait_us = micros_since(waiting);
+      ULONG64 cycles_before = 0;
+      ULONG64 cycles_after = 0;
+      QueryThreadCycleTime(GetCurrentThread(), &cycles_before);
       if (encoder_->ProcessInput(0, picture.Get(), 0) < 0) {
         return fail("The encoder refused a picture.");
       }
+      QueryThreadCycleTime(GetCurrentThread(), &cycles_after);
+      const auto taking = std::chrono::steady_clock::now();
+      hand_over_.give_us = micros_since(giving);
+      constexpr ULONG64 kThousand = 1000;
+      hand_over_.give_kcycles = static_cast<std::uint32_t>((cycles_after - cycles_before) / kThousand);
       // Whatever it has ready now, without waiting.
       for (Pumped result = pump(false, out); result == Pumped::Something; result = pump(false, out)) {
       }
+      hand_over_.take_us = micros_since(taking);
     } else {
       HRESULT given = encoder_->ProcessInput(0, picture.Get(), 0);
       if (given == MF_E_NOTACCEPTING) {
@@ -679,7 +704,8 @@ class VideoEncoder::Impl {
   }
 
   // A picture on the encoder's card, as Media Foundation carries one, stamped with its
-  // time.
+  // time. (Keeping one sample per texture instead was measured: ProcessInput costs the
+  // same - tests/test_encoder_hand_over.cpp.)
   [[nodiscard]] ComPtr<IMFSample> sample_of_texture(ID3D11Texture2D& texture) const {
     ComPtr<IMFMediaBuffer> buffer;
     ComPtr<IMFSample> sample;
@@ -885,6 +911,7 @@ class VideoEncoder::Impl {
   std::vector<SettingNote> notes_;  // the settings asked for and what became of them
   std::vector<GUID> note_ids_;      // which setting each note is
   bool drained_ = false;
+  HandOver hand_over_;  // the last encode()'s, step by step
 };
 
 VideoEncoder::VideoEncoder() : impl_(std::make_unique<Impl>()) {}
@@ -928,6 +955,9 @@ bool VideoEncoder::encode(std::span<const std::byte> nv12, bool key, std::vector
 }
 void VideoEncoder::collect(std::vector<EncodedFrame>& out) {
   impl_->collect(out);
+}
+HandOver VideoEncoder::last_hand_over() const noexcept {
+  return impl_->last_hand_over();
 }
 void VideoEncoder::finish(std::vector<EncodedFrame>& out) {
   impl_->finish(out);

@@ -106,6 +106,26 @@ Converting only changed regions with the shader would now save card time (74 of 
 for the visualizer's place) but no processor time (the calls cost the same), and the
 four NV12 outputs in turn would need the union of four frames' changes: not worth it.
 
+## The encoder hand-over (measured; the largest per-frame cost left)
+
+After the conversion moved to the 3D engine, the picture thread's stages per frame
+(sandbox, 1080p60, medians): encoder hand-over ~490 us, layout taking the visualizer in
+87, layout EndDraw 84, taking the picture 60, conversion 24, layout drawing calls 9.
+
+The hand-over, timed in its steps (VideoEncoder::last_hand_over(); the Video page shows
+the medians under "Encoder hand-over"): wrapping the texture for Media Foundation 6-8 us,
+waiting for the encoder to ask 0-33, giving it (ProcessInput) 450-520, taking ready
+frames 1. ProcessInput keeps the thread busy throughout: ~1.4 M cycles a frame in the
+pipeline, ~1.0 M in isolation - ~60 M cycles a second at 60 frames.
+
+What does not change it (tests/test_encoder_hand_over.cpp, FOC_HANDOVER_AB, Intel):
+the NV12 textures' bind flags (render target, + video encoder, + shader resource, video
+encoder only), keeping one Media Foundation sample per texture, low-latency mode off
+(no waiting to be asked, but giving ~1.15 M cycles). It is Intel's encoder's own work.
+Left: fewer encoded frames (holds already skip unchanged pictures), a lower frame rate,
+or bypassing Media Foundation (Direct3D 12 video encoding: we would write the bitstream
+headers; research, not this burndown).
+
 ## Burndown (in order; each measured against the table above)
 
 1. (Done, above.) Direct2D draws to us: a proxy window target (ID2D1HwndRenderTarget: its own

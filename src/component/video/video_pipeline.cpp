@@ -262,6 +262,11 @@ class VideoPipeline::Worker {
     row("compose_end", status_.compose_end, 0);
     row("convert", status_.convert, 0);
     row("encode", status_.encode, 0);
+    row("encode_wrap", status_.encode_wrap, 0);
+    row("encode_wait", status_.encode_wait, 0);
+    row("encode_give", status_.encode_give, 0);
+    row("encode_give_kcycles", status_.encode_give_kcycles, 0);
+    row("encode_take", status_.encode_take, 0);
     row("age_taken", status_.age_taken, 0);
     row("age_encoded", status_.age_encoded, 0);
     row("age_sent", status_.age_sent, 0);
@@ -613,10 +618,24 @@ class VideoPipeline::Worker {
       }
       const std::uint32_t encode = micros_since(encoding);
       status_.encode.record(encode);
+      record_hand_over(encoder);
       second_.longest_encode_us = std::max(second_.longest_encode_us, encode);
       ++encoder_fed_;
       deliver(encode);
     }
+  }
+
+  // The hand-over's steps, for a picture given on the graphics card.
+  void record_hand_over(const video::VideoEncoder& encoder) {
+    if (card_picture_ == nullptr) {
+      return;
+    }
+    const video::HandOver steps = encoder.last_hand_over();
+    status_.encode_wrap.record(steps.wrap_us);
+    status_.encode_wait.record(steps.wait_us);
+    status_.encode_give.record(steps.give_us);
+    status_.encode_give_kcycles.record(steps.give_kcycles);
+    status_.encode_take.record(steps.take_us);
   }
 
   // How far the stream time the new picture was drawn for is from the middle of frame
@@ -1058,7 +1077,8 @@ class VideoPipeline::Worker {
       }
       for (video::StageTiming* stage :
            {&status_.between, &status_.take, &status_.compose_take, &status_.compose_draw,
-            &status_.compose_end, &status_.convert, &status_.encode}) {
+            &status_.compose_end, &status_.convert, &status_.encode, &status_.encode_wrap,
+            &status_.encode_wait, &status_.encode_give, &status_.encode_give_kcycles, &status_.encode_take}) {
         stage->rotate();
       }
     }

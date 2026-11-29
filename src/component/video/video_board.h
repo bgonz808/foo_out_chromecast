@@ -59,6 +59,13 @@ struct VideoStatus {
   video::StageTiming compose_end;   // the layout: Direct2D carrying them out (EndDraw)
   video::StageTiming convert;       // to the encoder's NV12 (graphics card or processor)
   video::StageTiming encode;        // handing it to the encoder
+  // The hand-over's steps: wrapping the picture, waiting to be asked for it, giving it,
+  // taking the frames ready (encoders that say when they want pictures).
+  video::StageTiming encode_wrap;
+  video::StageTiming encode_wait;
+  video::StageTiming encode_give;
+  video::StageTiming encode_give_kcycles;  // the thread's own work in it, thousands of cycles
+  video::StageTiming encode_take;
 
   // Latency: how old a new picture is (since the visualizer finished it) when the
   // picture thread takes it, when its frame comes out of the encoder, and when that

@@ -33,6 +33,17 @@ struct ID3D11Texture2D;
 
 namespace foc::video {
 
+// One picture's hand-over to the encoder, in its steps (microseconds): wrapping it for
+// Media Foundation, waiting for the encoder to ask for it, giving it (ProcessInput), and
+// taking the frames that were ready.
+struct HandOver {
+  std::uint32_t wrap_us = 0;
+  std::uint32_t wait_us = 0;
+  std::uint32_t give_us = 0;
+  std::uint32_t give_kcycles = 0;  // the calling thread's own work while giving (thousands of cycles)
+  std::uint32_t take_us = 0;
+};
+
 struct EncodedFrame {
   std::vector<std::byte> bytes;  // one frame, its units separated by start codes
   std::uint64_t number = 0;      // which picture this is, counting from 0
@@ -108,6 +119,9 @@ class VideoEncoder {
   // The same for a picture already on the encoder's card (while gpu()): an NV12 texture
   // of device(), the size started with, left alone until the frame for it comes out.
   [[nodiscard]] bool encode(ID3D11Texture2D& nv12, bool key, std::vector<EncodedFrame>& out);
+
+  // The last encode()'s hand-over, step by step.
+  [[nodiscard]] HandOver last_hand_over() const noexcept;
 
   // Frames the encoder has finished since, without waiting and without a new picture;
   // appended to `out`.

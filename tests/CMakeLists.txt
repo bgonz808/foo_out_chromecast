@@ -21,6 +21,7 @@ add_executable(foc_tests
   test_codec_ab.cpp
   test_convert_regions.cpp
   test_convert_shader.cpp
+  test_encoder_hand_over.cpp
   test_encoder_retune.cpp
   test_stage_timing.cpp
   test_video_encoder.cpp

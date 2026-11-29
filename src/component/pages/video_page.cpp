@@ -247,6 +247,15 @@ void draw_timing(Canvas& canvas, const VideoStatus& status) {
   }
   draw_stage(canvas, "Conversion to NV12", status.convert);
   draw_stage(canvas, "Encoder hand-over", status.encode);
+  if (status.encode_give.kept() != 0) {
+    constexpr double kMedian = 0.5;
+    canvas.text(std::format("medians: wrapping {}   waiting to be asked {}   giving {}   taking frames {}",
+                            ms_text(status.encode_wrap.percentile(kMedian)),
+                            ms_text(status.encode_wait.percentile(kMedian)),
+                            ms_text(status.encode_give.percentile(kMedian)),
+                            ms_text(status.encode_take.percentile(kMedian))),
+                true);
+  }
 }
 
 void draw_output(Canvas& canvas, const VideoStatus& status) {
