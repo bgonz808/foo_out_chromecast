@@ -8,13 +8,16 @@
 // neither side waits. This replaces reading the window with PrintWindow (16 to 30 ms
 // a picture) for every visualiser that draws this way.
 //
-// The hosted window is cloaked: real, composed by Windows, never shown. A visualiser
-// that asks whether its window is cloaked, or is told by Present that it is not
-// visible, may stop drawing. For hosted windows only, it is told "not cloaked", and
-// Present's "occluded" is not passed on.
+// A visualizer that believes nobody can see it may stop drawing: the Spectrum Analyzer
+// stops when foobar2000's main window is minimized (measured: 60 new pictures a
+// second, then 1-2 a second from the moment the window was minimized, for good). The
+// hosted window is cloaked - real, composed by Windows, never shown - and foobar2000
+// is often minimized while a cast plays. So a copy is told that its hosted window and
+// foobar2000's main window are visible, not minimized and not cloaked, and Present's
+// "occluded" is not passed on. Questions about other windows are answered truly.
 //
-// How: the copy's imports of DwmGetWindowAttribute and CreateDXGIFactory2 are
-// redirected (import_redirect.h); a factory made through them gets a private table of
+// How: the copy's imports of IsIconic, IsWindowVisible, DwmGetWindowAttribute and
+// CreateDXGIFactory2 are redirected (import_redirect.h); a factory made through them gets a private table of
 // functions with its swap-chain creation replaced, and each swap chain it makes gets a
 // private table with Present replaced. Only those objects of the copy are changed;
 // nothing in Windows, the original component, or other objects.
@@ -45,18 +48,23 @@ class PictureSink {
 
 // Counted since foobar2000 started, over all hosted visualisers.
 struct GraphicsFigures {
-  std::uint64_t cloak_questions = 0;   // "is my window cloaked?" - answered "no" for hosted windows
-  std::uint64_t swap_chains = 0;       // made by copies, and watched
-  std::uint64_t presents = 0;          // of watched swap chains
-  std::uint64_t occlusion_hidden = 0;  // presents that said "occluded", passed on as done
-  std::uint64_t captured = 0;          // pictures handed to a sink
-  std::uint64_t unmatched = 0;         // presents of a size no hosted window has
+  // Questions about the hosted or the main window, answered "shown":
+  std::uint64_t cloak_questions = 0;    // "is it cloaked?"
+  std::uint64_t iconic_questions = 0;   // "is it minimized?"
+  std::uint64_t visible_questions = 0;  // "is it visible?"
+  std::uint64_t answers_changed = 0;    // of those, ones whose true answer was "not shown"
+  std::uint64_t swap_chains = 0;        // made by copies, and watched
+  std::uint64_t presents = 0;           // of watched swap chains
+  std::uint64_t occlusion_hidden = 0;   // presents that said "occluded", passed on as done
+  std::uint64_t captured = 0;           // pictures handed to a sink
+  std::uint64_t unmatched = 0;          // presents of a size no hosted window has
   std::uint32_t longest_capture_us = 0;
 };
 
 // Redirects the copy's graphics imports (see above). Call right after loading the
-// copy, before any of its code runs.
-void watch_copy_graphics(HMODULE copy);
+// copy, before any of its code runs. `main_window` is what the copy is told is
+// foobar2000's main window.
+void watch_copy_graphics(HMODULE copy, HWND main_window);
 
 // The hosted window `window`, `width` x `height` pixels, whose presented pictures go
 // to `sink`; a null sink stops that. A swap chain made for a window directly is

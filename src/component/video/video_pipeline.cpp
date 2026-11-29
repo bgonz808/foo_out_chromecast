@@ -446,6 +446,13 @@ class VideoPipeline::Worker {
     second_.largest_clock_step_us = clock.largest_step_us;
     status_.clock = clock;
     status_.graphics = graphics_figures();
+    second_.presents = static_cast<std::uint32_t>(status_.graphics.presents);
+    second_.taken = static_cast<std::uint32_t>(status_.graphics.captured);
+    second_.unmatched = static_cast<std::uint32_t>(status_.graphics.unmatched);
+    second_.shown_questions =
+        static_cast<std::uint32_t>(status_.graphics.cloak_questions + status_.graphics.iconic_questions +
+                                   status_.graphics.visible_questions);
+    second_.answers_changed = static_cast<std::uint32_t>(status_.graphics.answers_changed);
     status_.distinct.push(second_.distinct);
     status_.frames.push(second_.frames);
     status_.pictures.push(second_.pictures);

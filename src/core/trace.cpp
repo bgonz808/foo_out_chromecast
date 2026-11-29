@@ -177,7 +177,11 @@ void picture_second(const PictureSecond& second) noexcept {
       TraceLoggingUInt32(second.waited_ms, "WaitedMs"),
       TraceLoggingUInt32(second.clock_held_back, "ClockHeldBack"),
       TraceLoggingUInt32(second.clock_jumps, "ClockJumps"),
-      TraceLoggingUInt32(second.largest_clock_step_us, "LargestClockStepUs"));
+      TraceLoggingUInt32(second.largest_clock_step_us, "LargestClockStepUs"),
+      TraceLoggingUInt32(second.presents, "Presents"), TraceLoggingUInt32(second.taken, "Taken"),
+      TraceLoggingUInt32(second.unmatched, "Unmatched"),
+      TraceLoggingUInt32(second.shown_questions, "ShownQuestions"),
+      TraceLoggingUInt32(second.answers_changed, "AnswersChanged"));
 }
 
 }  // namespace foc::trace

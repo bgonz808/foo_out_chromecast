@@ -2,6 +2,19 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.42
+
+- Fixed: the cast picture froze for good once foobar2000's window was minimized (the
+  Spectrum Analyzer stops drawing while it believes foobar2000 is minimized). The
+  hosted copy now has a main window of its own that is never minimized, foobar2000's
+  "is the UI visible" is always yes for it, and its questions about its windows
+  (minimized, visible, cloaked) are answered "shown". Measured: 60 new pictures a
+  second before and after minimizing (was 1-2 a second after).
+- Changed: the hosted window is registered before the visualizer is created, so its
+  first questions are answered the same way.
+- Video page and trace (PictureSecond): presents, pictures taken, unmatched, and the
+  visualizer's window questions with how many answers were changed.
+
 ## 0.0.41
 
 - Fixed: the cast picture froze or stuttered. The Spectrum Analyzer stopped drawing

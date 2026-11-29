@@ -1,3 +1,4 @@
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -107,6 +108,69 @@ FOC_TEST(h264_encoder_turns_pictures_into_frames) {
     FOC_CHECK(frames.at(kForcedKey).key);
     FOC_CHECK(!frames.at(kForcedKey - 1).key);
   }
+}
+
+// A still picture costs next to nothing: the frames after the first show nothing new.
+// (Measured, not just asserted: prints the bytes and the kinds of unit per frame.)
+FOC_TEST(h264_encoder_still_picture_is_cheap) {
+  constexpr std::uint32_t kWidth = 1920;
+  constexpr std::uint32_t kHeight = 1080;
+  constexpr std::uint32_t kPictures = 120;
+  H264Encoder encoder;
+  H264Encoder::Setup setup;
+  setup.width = kWidth;
+  setup.height = kHeight;
+  setup.frames_per_second = 60;
+  setup.settings.kbps = 8000;
+  setup.settings.effort = 50;
+  setup.settings.keyframe_seconds = 2;
+  if (!encoder.start(setup)) {
+    std::cout << "    (no H.264 encoder here: " << encoder.problem() << ")\n";
+    return;
+  }
+  std::vector<std::uint32_t> picture(static_cast<std::size_t>(kWidth) * kHeight);
+  for (std::size_t index = 0; index < picture.size(); ++index) {
+    picture.at(index) =
+        colour(static_cast<std::uint32_t>(index % 251), static_cast<std::uint32_t>(index % 241), 90);
+  }
+  std::vector<std::byte> nv12(nv12_bytes(kWidth, kHeight));
+  bgra_to_nv12(picture, kWidth, kHeight, nv12);
+  std::vector<EncodedFrame> frames;
+  for (std::uint32_t number = 0; number < kPictures; ++number) {
+    FOC_CHECK(encoder.encode(nv12, false, frames));
+  }
+  encoder.finish(frames);
+  std::size_t later_bytes = 0;
+  std::array<std::size_t, 32> unit_bytes{};
+  for (std::size_t index = 1; index < frames.size(); ++index) {
+    const std::vector<std::byte>& bytes = frames.at(index).bytes;
+    later_bytes += bytes.size();
+    // Units: after each start code 00 00 01, the type is the low five bits.
+    std::size_t start = 0;
+    std::size_t type = 0;
+    for (std::size_t at = 0; at + 3 < bytes.size(); ++at) {
+      if (bytes.at(at) == std::byte{0} && bytes.at(at + 1) == std::byte{0} &&
+          bytes.at(at + 2) == std::byte{1}) {
+        if (start != 0) {
+          unit_bytes.at(type) += at - start;
+        }
+        type = std::to_integer<std::size_t>(bytes.at(at + 3)) & 0x1FU;
+        start = at + 3;
+      }
+    }
+    if (start != 0) {
+      unit_bytes.at(type) += bytes.size() - start;
+    }
+  }
+  const std::size_t average = frames.size() > 1 ? later_bytes / (frames.size() - 1) : 0;
+  std::cout << "    still picture: first frame " << frames.front().bytes.size() << " bytes, then " << average
+            << " bytes a frame on average; by unit type:";
+  for (std::size_t type = 0; type < unit_bytes.size(); ++type) {
+    if (unit_bytes.at(type) != 0) {
+      std::cout << ' ' << type << '=' << unit_bytes.at(type);
+    }
+  }
+  std::cout << '\n';
 }
 
 }  // namespace

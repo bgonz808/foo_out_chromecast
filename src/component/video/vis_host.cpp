@@ -412,6 +412,41 @@ class StandInDsp : public dsp_config_manager_v3 {
   bool test_live_edit_scope() override { return false; }
 };
 
+// foobar2000's user interface, for the copy: the real one, except that it is always
+// "visible". A visualizer may stop drawing while foobar2000 is minimized; the cast
+// must not.
+class StandInUiControl : public ui_control_v2 {
+ public:
+  explicit StandInUiControl(ui_control::ptr real) : real_(std::move(real)) {
+    real_->service_query_t(real_v2_);
+  }
+  bool is_visible() override { return true; }
+  void activate() override { real_->activate(); }
+  void hide() override { real_->hide(); }
+  fb2k::hicon_t get_main_icon() override { return real_->get_main_icon(); }
+  fb2k::hicon_t load_main_icon(unsigned width, unsigned height) override {
+    return real_->load_main_icon(width, height);
+  }
+  void show_preferences(const GUID& page) override { real_->show_preferences(page); }
+  bool override_status_text_create(service_ptr_t<ui_status_text_override>& out) override {
+    return real_->override_status_text_create(out);
+  }
+  void register_status_host(fb2k::hwnd_t window, ui_status_host::ptr host) override {
+    if (real_v2_.is_valid()) {
+      real_v2_->register_status_host(window, host);
+    }
+  }
+  void unregister_status_host(fb2k::hwnd_t window) override {
+    if (real_v2_.is_valid()) {
+      real_v2_->unregister_status_host(window);
+    }
+  }
+
+ private:
+  ui_control::ptr real_;
+  ui_control_v2::ptr real_v2_;
+};
+
 // "Call me back on the main thread": the copy's main thread is ours.
 class StandInMainThreadCallbacks : public main_thread_callback_manager {
  public:
@@ -427,13 +462,20 @@ class StandInMainThreadCallbacks : public main_thread_callback_manager {
 // What the copy sees as foobar2000.
 class HostApi : public foobar2000_api {
  public:
-  HostApi(foobar2000_api* real FOC_LIFETIMEBOUND, DWORD thread, Story* story) : real_(real), thread_(thread) {
+  HostApi(foobar2000_api* real FOC_LIFETIMEBOUND, DWORD thread, Story* story,
+          HWND main_window FOC_LIFETIMEBOUND)
+      : real_(real), thread_(thread) {
     manager_ = fb2k::service_new<StandInManager>(story);
     play_callbacks_ = fb2k::service_new<StandInPlayCallbacks>(story);
     playback_ = fb2k::service_new<StandInPlayback>(story);
     library_ = fb2k::service_new<StandInLibrary>();
     dsp_ = fb2k::service_new<StandInDsp>();
     callbacks_ = fb2k::service_new<StandInMainThreadCallbacks>(story);
+    main_window_ = main_window;
+    ui_control::ptr real_ui;
+    if (ui_control::tryGet(real_ui)) {
+      ui_ = fb2k::service_new<StandInUiControl>(real_ui);
+    }
   }
   void set_client(foobar2000_client* client) { client_ = client; }
 
@@ -481,7 +523,10 @@ class HostApi : public foobar2000_api {
     }
     return false;
   }
-  fb2k::hwnd_t get_main_window() override { return real_->get_main_window(); }
+  // The copy's own main window: hidden, never minimized (see LoadedCopy::load).
+  fb2k::hwnd_t get_main_window() override {
+    return main_window_ != nullptr ? main_window_ : real_->get_main_window();
+  }
   // For the copy, "the main thread" is the thread it runs on.
   bool assert_main_thread() override { return GetCurrentThreadId() == thread_; }
   bool is_main_thread() override { return GetCurrentThreadId() == thread_; }
@@ -517,6 +562,9 @@ class HostApi : public foobar2000_api {
     if (guid == main_thread_callback_manager::class_guid) {
       return callbacks_;
     }
+    if (guid == ui_control::class_guid && ui_.is_valid()) {
+      return ui_;
+    }
     return nullptr;
   }
 
@@ -531,6 +579,8 @@ class HostApi : public foobar2000_api {
   service_ptr_t<service_base> library_;
   service_ptr_t<service_base> dsp_;
   service_ptr_t<service_base> callbacks_;
+  service_ptr_t<service_base> ui_;
+  HWND main_window_ = nullptr;
 };
 
 using GetInterface = foobar2000_client* (*)(foobar2000_api*, HINSTANCE);
@@ -666,6 +716,8 @@ class OnCopyThread {
 };
 
 // One component, loaded a second time from a temporary file, with the thread it runs on.
+void register_host_window_class();
+
 class LoadedCopy {
  public:
   explicit LoadedCopy(std::wstring original) : original_(std::move(original)) {
@@ -728,7 +780,17 @@ class LoadedCopy {
       return;
     }
     // Before any of its code runs: its windows' questions and swap chains come to us.
-    watch_copy_graphics(module);
+    // The copy's main window: what it believes is foobar2000's. Hidden like the
+    // hosted windows, and never minimized, whatever foobar2000's own window does.
+    register_host_window_class();
+    main_window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kHostWindowClass, L"", WS_POPUP, 0, 0,
+                                   1, 1, nullptr, nullptr, core_api::get_my_instance(), nullptr);
+    if (main_window_ != nullptr) {
+      BOOL cloak = TRUE;
+      DwmSetWindowAttribute(main_window_, DWMWA_CLOAK, &cloak, sizeof(cloak));
+      ShowWindow(main_window_, SW_SHOWNOACTIVATE);
+    }
+    watch_copy_graphics(module, main_window_);
     // The entry every component exports.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     void* const entry = reinterpret_cast<void*>(GetProcAddress(module, "foobar2000_get_interface"));
@@ -738,7 +800,7 @@ class LoadedCopy {
       problem_ = "The visualizer's component is not a foobar2000 component.";
       return;
     }
-    api_ = std::make_unique<HostApi>(g_foobar2000_api, GetCurrentThreadId(), &story_);
+    api_ = std::make_unique<HostApi>(g_foobar2000_api, GetCurrentThreadId(), &story_, main_window_);
     try {
       foobar2000_client* client = get_interface(api_.get(), module);
       api_->set_client(client);
@@ -802,6 +864,7 @@ class LoadedCopy {
   bool quitting_ FOC_GUARDED_BY(mutex_) = false;
   // The copy's thread only:
   std::unique_ptr<HostApi> api_;
+  HWND main_window_ = nullptr;  // the copy's stand-in for foobar2000's main window
   foobar2000_client* client_ = nullptr;
   std::string problem_;
   std::vector<std::shared_ptr<OnCopyThread>> residents_;
@@ -914,6 +977,10 @@ class VisualiserHost::Session : public OnCopyThread,
       BOOL cloak = TRUE;
       DwmSetWindowAttribute(window_, DWMWA_CLOAK, &cloak, sizeof(cloak));
       ShowWindow(window_, SW_SHOWNOACTIVATE);
+      // Before the visualizer exists: its first questions about its window are
+      // answered as they will be from then on.
+      set_picture_sink(window_, static_cast<std::uint32_t>(width_), static_cast<std::uint32_t>(height_),
+                       this);
       ui_element_config::ptr settings = element->get_default_configuration();
       if (!settings_.empty()) {
         settings = ui_element_config::g_create(which_, settings_.data(), settings_.size());
@@ -926,8 +993,6 @@ class VisualiserHost::Session : public OnCopyThread,
       }
       SetWindowPos(instance_->get_wnd(), nullptr, 0, 0, width_, height_,
                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-      set_picture_sink(window_, static_cast<std::uint32_t>(width_), static_cast<std::uint32_t>(height_),
-                       this);
       make_canvas();
       state_.store(State::Running);
     } catch (const std::exception& error) {

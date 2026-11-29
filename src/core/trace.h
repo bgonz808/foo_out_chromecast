@@ -116,6 +116,13 @@ struct PictureSecond {
   std::uint32_t clock_held_back = 0;          // in all: answers held because the clock was set back
   std::uint32_t clock_jumps = 0;              // in all: the clock set forward by more than a frame
   std::uint32_t largest_clock_step_us = 0;    // ever, between two answers in a row
+  // In all, over all hosted visualizers: pictures presented and taken, presents of no
+  // hosted window's size, and questions answered "shown" whose true answer was not.
+  std::uint32_t presents = 0;
+  std::uint32_t taken = 0;
+  std::uint32_t unmatched = 0;
+  std::uint32_t shown_questions = 0;
+  std::uint32_t answers_changed = 0;
 };
 void picture_second(const PictureSecond& second) noexcept;
 

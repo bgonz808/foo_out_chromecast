@@ -123,12 +123,15 @@ void draw_making(Canvas& canvas, const VideoStatus& status) {
                           milliseconds(status.clock.largest_step_us)),
               true);
   const GraphicsFigures& graphics = status.graphics;
-  canvas.text(std::format("presented {}   taken {}   unmatched {}   longest take {:.1f} ms   cloaked asked "
-                          "{}   occluded hidden {}",
-                          graphics.presents, graphics.captured, graphics.unmatched,
-                          milliseconds(graphics.longest_capture_us), graphics.cloak_questions,
-                          graphics.occlusion_hidden),
-              true);
+  canvas.text(
+      std::format("presented {}   taken {}   unmatched {}   longest take {:.1f} ms", graphics.presents,
+                  graphics.captured, graphics.unmatched, milliseconds(graphics.longest_capture_us)),
+      true);
+  canvas.text(
+      std::format("asked: minimized {}   visible {}   cloaked {}   changed to shown {}   occluded hidden {}",
+                  graphics.iconic_questions, graphics.visible_questions, graphics.cloak_questions,
+                  graphics.answers_changed, graphics.occlusion_hidden),
+      true);
   canvas.heading("Behind the sound (ms)");
   canvas.timeline(status.behind_ms, kBehindFloorMs);
   canvas.text(std::format("now {}   catch-up frames {}", latest(status.behind_ms), status.catch_up_total),

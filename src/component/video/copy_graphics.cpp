@@ -72,6 +72,7 @@ class Registry {
   // may live that long.
   std::vector<std::unique_ptr<std::array<void*, kTableEntries>>> tables FOC_GUARDED_BY(mutex);
   GraphicsFigures figures FOC_GUARDED_BY(mutex);
+  HWND main_window FOC_GUARDED_BY(mutex) = nullptr;
 };
 
 // The sink of a hosted window, `window` or one of its ancestors.
@@ -86,8 +87,7 @@ Sink* sink_of(Registry& registry FOC_LIFETIMEBOUND, HWND window) FOC_REQUIRES(re
 }
 
 // The sink whose window is this size: for a swap chain that has no window.
-Sink* sink_of_size(Registry& registry, UINT width, UINT height)
-    FOC_REQUIRES(registry.mutex) {
+Sink* sink_of_size(Registry& registry, UINT width, UINT height) FOC_REQUIRES(registry.mutex) {
   for (auto& [window, sink] : registry.sinks) {
     if (sink.width == width && sink.height == height && sink.sink != nullptr) {
       return &sink;
@@ -318,7 +318,14 @@ HRESULT WINAPI create_factory2(UINT flags, REFIID interface_id, void** factory) 
   return result;
 }
 
-// The copy's DwmGetWindowAttribute: a hosted window is "not cloaked".
+// Whether the copy is asking about a window it is to believe is on show: its hosted
+// window (or a window inside it), or foobar2000's main window.
+bool shown(Registry& registry, HWND window) FOC_REQUIRES(registry.mutex) {
+  return window != nullptr && (sink_of(registry, window) != nullptr || window == registry.main_window ||
+                               GetAncestor(window, GA_ROOT) == registry.main_window);
+}
+
+// The copy's DwmGetWindowAttribute: such a window is "not cloaked".
 HRESULT WINAPI window_attribute(HWND window, DWORD attribute, PVOID value, DWORD size) {
   const HRESULT result = DwmGetWindowAttribute(window, attribute, value, size);
   if (attribute != DWMWA_CLOAKED || value == nullptr || size < sizeof(DWORD)) {
@@ -326,22 +333,61 @@ HRESULT WINAPI window_attribute(HWND window, DWORD attribute, PVOID value, DWORD
   }
   Registry& registry = Registry::instance();
   const MutexLock lock(registry.mutex);
-  if (sink_of(registry, window) != nullptr) {
-    ++registry.figures.cloak_questions;
-    *static_cast<DWORD*>(value) = 0;
-    return S_OK;
+  if (!shown(registry, window)) {
+    return result;
   }
-  return result;
+  ++registry.figures.cloak_questions;
+  auto* cloaked = static_cast<DWORD*>(value);
+  registry.figures.answers_changed += (result >= 0 && *cloaked != 0) ? 1 : 0;
+  *cloaked = 0;
+  return S_OK;
+}
+
+// The copy's IsIconic: such a window is "not minimized".
+BOOL WINAPI is_iconic(HWND window) {
+  const BOOL truth = IsIconic(window);
+  Registry& registry = Registry::instance();
+  const MutexLock lock(registry.mutex);
+  if (!shown(registry, window)) {
+    return truth;
+  }
+  ++registry.figures.iconic_questions;
+  registry.figures.answers_changed += truth != FALSE ? 1 : 0;
+  return FALSE;
+}
+
+// The copy's IsWindowVisible: such a window is "visible".
+BOOL WINAPI is_window_visible(HWND window) {
+  const BOOL truth = IsWindowVisible(window);
+  Registry& registry = Registry::instance();
+  const MutexLock lock(registry.mutex);
+  if (!shown(registry, window)) {
+    return truth;
+  }
+  ++registry.figures.visible_questions;
+  registry.figures.answers_changed += truth == FALSE ? 1 : 0;
+  return TRUE;
 }
 
 // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-pro-bounds-pointer-arithmetic,cppcoreguidelines-owning-memory)
 
 }  // namespace
 
-void watch_copy_graphics(HMODULE copy) {
+void watch_copy_graphics(HMODULE copy, HWND main_window) {
+  {
+    Registry& registry = Registry::instance();
+    const MutexLock lock(registry.mutex);
+    registry.main_window = main_window;
+  }
   // The functions' addresses, as an import table holds them.
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
-  const std::array<video::ImportRedirect, 2> redirects{
+  const std::array<video::ImportRedirect, 4> redirects{
+      video::ImportRedirect{.library = "USER32.dll",
+                            .function = "IsIconic",
+                            .replacement = reinterpret_cast<void*>(&is_iconic)},
+      video::ImportRedirect{.library = "USER32.dll",
+                            .function = "IsWindowVisible",
+                            .replacement = reinterpret_cast<void*>(&is_window_visible)},
       video::ImportRedirect{.library = "dxgi.dll",
                             .function = "CreateDXGIFactory2",
                             .replacement = reinterpret_cast<void*>(&create_factory2)},
