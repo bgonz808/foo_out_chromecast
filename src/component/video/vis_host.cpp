@@ -978,10 +978,17 @@ class LoadedCopy {
         break;
       }
       run_callbacks();
+      // Messages until the queue is empty - or, once one has been handled, until a
+      // picture is due: a visualizer that asks to be painted again from its own painting
+      // (projectM) never lets the queue empty, and nothing would be taken or run.
+      const Clock::time_point due = soonest_due();
       MSG message{};
       while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE) != 0) {
         TranslateMessage(&message);
         DispatchMessageW(&message);
+        if (Clock::now() >= due) {
+          break;
+        }
       }
       for (const std::shared_ptr<OnCopyThread>& resident : std::vector(residents_)) {
         resident->picture();  // each decides whether one is due
@@ -992,12 +999,18 @@ class LoadedCopy {
     }
   }
 
-  // How long the thread may sleep: until the soonest of its residents' next tasks.
-  [[nodiscard]] DWORD wait_ms() const {
+  // The soonest of its residents' next tasks (max: none).
+  [[nodiscard]] Clock::time_point soonest_due() const {
     Clock::time_point soonest = Clock::time_point::max();
     for (const std::shared_ptr<OnCopyThread>& resident : residents_) {
       soonest = std::min(soonest, resident->next_due());
     }
+    return soonest;
+  }
+
+  // How long the thread may sleep: until the soonest of its residents' next tasks.
+  [[nodiscard]] DWORD wait_ms() const {
+    const Clock::time_point soonest = soonest_due();
     if (soonest == Clock::time_point::max()) {
       return INFINITE;
     }

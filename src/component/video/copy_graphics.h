@@ -68,6 +68,7 @@ class PictureSink {
 // Counted since foobar2000 started, over all hosted visualisers.
 struct GraphicsFigures {
   std::uint32_t drawn_on_card = 0;  // Direct2D targets of visualizers drawing on the encoder's card
+  std::uint32_t gl_contexts = 0;    // OpenGL contexts whose pictures are taken where they present
   // Questions about the hosted or the main window, answered "shown":
   std::uint64_t cloak_questions = 0;    // "is it cloaked?"
   std::uint64_t iconic_questions = 0;   // "is it minimized?"

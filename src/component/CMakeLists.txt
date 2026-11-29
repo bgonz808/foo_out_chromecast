@@ -27,6 +27,8 @@ add_library(foo_out_chromecast SHARED
   video/picture_test.cpp
   video/capture/d2d_target_proxy.cpp
   video/capture/d2d_target_proxy.h
+  video/capture/gl_interop.cpp
+  video/capture/gl_interop.h
   video/pacing/display_pacer.cpp
   video/pacing/display_pacer.h
   video/safety/visualizer_guard.cpp

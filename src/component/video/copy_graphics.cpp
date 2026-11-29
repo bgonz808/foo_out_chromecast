@@ -4,6 +4,7 @@
 
 #include <d2d1_1.h>
 #include <d3d11.h>
+#include <d3d11_4.h>
 #include <dwmapi.h>
 #include <dxgi1_3.h>
 #include <winternl.h>
@@ -25,6 +26,7 @@
 #include <vector>
 
 #include "capture/d2d_target_proxy.h"
+#include "capture/gl_interop.h"
 #include "component/video/video_board.h"
 #include "core/attributes.h"
 #include "core/sync.h"
@@ -237,6 +239,15 @@ class Registry {
   Mutex mutex;
   std::map<HWND, Sink> sinks FOC_GUARDED_BY(mutex);
   std::map<const void*, std::unique_ptr<Chain>> chains FOC_GUARDED_BY(mutex);
+  // OpenGL contexts of visualizers (keyed by HGLRC; their Chain is in `chains` by the
+  // same key): pictures taken at SwapBuffers. Their interop is used on the context's
+  // thread only.
+  struct GlTarget {
+    HDC dc = nullptr;                    // what the context draws to
+    std::unique_ptr<GlInterop> interop;  // the texture its pictures go into
+    bool failed = false;                 // the interop cannot be had (said once)
+  };
+  std::map<HGLRC, std::unique_ptr<GlTarget>> gl_targets FOC_GUARDED_BY(mutex);
   // A factory's own table of functions, and the private one it was given.
   struct Factory {
     void** original = nullptr;
@@ -1175,6 +1186,10 @@ ComPtr<ID3D11Device> device_on_card(Registry& registry, std::uint64_t card) FOC_
                           nullptr, nullptr) < 0) {
       return nullptr;
     }
+    // Two copies (the preview's and the cast's) may capture with it on their own threads.
+    if (ComPtr<ID3D11Multithread> guarded; device.As(&guarded) >= 0) {
+      guarded->SetMultithreadProtected(TRUE);
+    }
     const MutexLock lock(registry.mutex);
     registry.devices.emplace(card, device);
     return device;
@@ -1705,6 +1720,130 @@ HWND WINAPI top_window(HWND parent) {
   return nullptr;
 }
 
+// ---- OpenGL: the back buffer at SwapBuffers is the finished picture.
+
+// The first graphics card's id (where pictures read back are drawn when no sink wants a
+// card).
+std::optional<std::uint64_t> first_card() {
+  ComPtr<IDXGIFactory1> factory;
+  ComPtr<IDXGIAdapter1> adapter;
+  DXGI_ADAPTER_DESC1 description{};
+  if (CreateDXGIFactory1(IID_IDXGIFactory1, reinterpret_cast<void**>(factory.GetAddressOf())) < 0 ||
+      factory->EnumAdapters1(0, adapter.GetAddressOf()) < 0 || adapter->GetDesc1(&description) < 0) {
+    return std::nullopt;
+  }
+  return video::card_id(description.AdapterLuid);
+}
+
+// The interop texture of `target`'s context, at this size: on the card the window's sink
+// takes pictures on (else the first card: read back). Null if it cannot be had.
+GlInterop* gl_interop(Registry& registry, Registry::GlTarget& target FOC_LIFETIMEBOUND, HWND root, UINT width,
+                      UINT height) FOC_EXCLUDES(registry.mutex) {
+  if (target.failed) {
+    return nullptr;
+  }
+  if (target.interop != nullptr && target.interop->width() == width && target.interop->height() == height) {
+    return target.interop.get();
+  }
+  target.interop.reset();
+  std::optional<std::uint64_t> card = card_wanted(registry, root, width, height);
+  if (!card) {
+    card = first_card();
+  }
+  const ComPtr<ID3D11Device> device = card ? device_on_card(registry, *card) : nullptr;
+  std::string why = "no Direct3D device";
+  if (device != nullptr) {
+    target.interop = GlInterop::make(*device.Get(), width, height, why);
+  }
+  if (target.interop == nullptr) {
+    target.failed = true;
+    VideoBoard::instance().add_event(
+        "Picture: an OpenGL visualizer's pictures cannot be taken where it presents (" + why +
+        "); its window is read instead");
+    return nullptr;
+  }
+  {
+    const MutexLock lock(registry.mutex);
+    ++registry.figures.gl_contexts;
+  }
+  VideoBoard::instance().add_event(
+      "Picture: an OpenGL visualizer hands its pictures over where it presents (" +
+      target.interop->renderer() + ")");
+  return target.interop.get();
+}
+
+// Before an OpenGL visualizer's SwapBuffers: its picture, when one is due.
+void take_gl_picture(HDC dc) {
+  HGLRC context = current_gl_context();
+  HWND window = WindowFromDC(dc);
+  if (context == nullptr || window == nullptr || current_gl_dc() != dc) {
+    return;
+  }
+  Registry& registry = Registry::instance();
+  Registry::GlTarget* target = nullptr;
+  HWND root = nullptr;
+  {
+    const MutexLock lock(registry.mutex);
+    root = hosted_root(registry, window);
+    if (root == nullptr) {
+      return;  // not drawing in a window of ours
+    }
+    std::unique_ptr<Registry::GlTarget>& slot = registry.gl_targets[context];
+    if (slot == nullptr) {
+      slot = std::make_unique<Registry::GlTarget>();
+      slot->dc = dc;
+      auto chain = std::make_unique<Chain>();
+      chain->window = root;
+      registry.chains[static_cast<const void*>(context)] = std::move(chain);
+    }
+    target = slot.get();
+  }
+  const Watched found = watched(registry, context);
+  if (found.state == nullptr || !found.due) {
+    return;
+  }
+  RECT client{};
+  GetClientRect(window, &client);
+  if (client.right <= 0 || client.bottom <= 0) {
+    return;
+  }
+  GlInterop* interop =
+      gl_interop(registry, *target, root, static_cast<UINT>(client.right), static_cast<UINT>(client.bottom));
+  if (interop != nullptr && interop->take()) {
+    capture(registry, interop->texture(), *found.state);
+  }
+}
+
+BOOL WINAPI swap_buffers(HDC dc) {
+  take_gl_picture(dc);
+  return SwapBuffers(dc);
+}
+
+// A visualizer lets go of an OpenGL context: what was kept for it goes first, while the
+// context still is (made current for it if it is not).
+BOOL WINAPI delete_gl_context(HGLRC context) {
+  Registry& registry = Registry::instance();
+  std::unique_ptr<Registry::GlTarget> target;
+  {
+    const MutexLock lock(registry.mutex);
+    if (const auto found = registry.gl_targets.find(context); found != registry.gl_targets.end()) {
+      target = std::move(found->second);
+      registry.gl_targets.erase(found);
+    }
+    registry.chains.erase(static_cast<const void*>(context));
+  }
+  if (target != nullptr && target->interop != nullptr) {
+    HGLRC current = current_gl_context();
+    HDC current_dc = current_gl_dc();
+    const bool switched = current != context && make_gl_current(target->dc, context);
+    target->interop.reset();
+    if (switched) {
+      make_gl_current(current_dc, current);
+    }
+  }
+  return delete_gl(context) ? TRUE : FALSE;
+}
+
 // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-pro-bounds-pointer-arithmetic,cppcoreguidelines-owning-memory)
 
 }  // namespace
@@ -1717,7 +1856,13 @@ void watch_copy_graphics(HMODULE copy, HWND main_window) {
   }
   // The functions' addresses, as an import table holds them.
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
-  const std::array<video::ImportRedirect, 25> redirects{
+  const std::array<video::ImportRedirect, 27> redirects{
+      video::ImportRedirect{.library = "GDI32.dll",
+                            .function = "SwapBuffers",
+                            .replacement = reinterpret_cast<void*>(&swap_buffers)},
+      video::ImportRedirect{.library = "OPENGL32.dll",
+                            .function = "wglDeleteContext",
+                            .replacement = reinterpret_cast<void*>(&delete_gl_context)},
       video::ImportRedirect{.library = "USER32.dll",
                             .function = "IsIconic",
                             .replacement = reinterpret_cast<void*>(&is_iconic)},
