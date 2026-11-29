@@ -2,6 +2,28 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.52
+
+- Chromecast preview: paints on the display's refreshes (a precise timer kept to the
+  screen's own timing) instead of a 33 ms window timer, which Windows rounds to 31 and
+  47 ms by turns - the uneven pacing on the PC's screen. It no longer waits for the
+  display on foobar2000's main thread. Its visualizer copy draws one picture per
+  painted one, timed to be ready for it (it drew up to twice as many). Sandbox, preview
+  open and playing: foobar2000's CPU 1.78 -> 1.22 s in 10 s; the copy's thread 334 -> 172
+  M cycles a second, kernel time 33 -> 12 ms a second; the graphics driver's thread
+  half as busy.
+- Chromecast preview: with nothing playing for 3 s its visualizer copy idles (a picture
+  every 5 s, no 1 ms system timers). It drew at full speed while the preview was open,
+  stopped or paused (sandbox: 280 M cycles a second for nothing).
+- Cast picture: the layout is drawn only where it changed (the visualizer's place per
+  picture, the times per second, the bar per pixel of progress, the rest per track):
+  drawing time about halved at 1080p and 2160p, pixel for pixel the same.
+- Each hosted visualizer keeps its own picture rate (the preview and the cast set one
+  shared rate for each other).
+- Fixed: closing foobar2000 could hang in the graphics driver (seen once in the
+  sandbox, a preview open): graphics objects kept for the visualizers' pictures were let
+  go while the process ended. They are let go at quit now, while the driver still runs.
+
 ## 0.0.51
 
 - Fixed: memory leaked whenever the cast picture stopped. The video encoder was never

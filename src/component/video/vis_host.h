@@ -102,6 +102,10 @@ class VisualiserHost {
   // Call from the thread that calls start().
   void set_idle(bool idle);
 
+  // When the next picture is wanted: the visualizer draws one picture for it, finished
+  // by then (see set_picture_due). Any thread; cheap (nothing is woken).
+  void set_due(std::chrono::steady_clock::time_point due);
+
   // Pictures drawn with Direct3D on this card (video::card_id) are handed over there
   // (zero copy: HostedFrame::shared) instead of in memory; none: all in memory. Call
   // from the thread that calls start().

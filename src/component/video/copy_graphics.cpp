@@ -90,6 +90,10 @@ struct Sink {
   PictureSink* sink = nullptr;
   bool idle = false;           // nothing is being cast: its visualizer is held back (set_picture_idle)
   std::shared_ptr<Wake> wake;  // made with the sink
+  Clock::duration every{};     // how often a picture is wanted
+  // When the next picture is wanted (set_picture_due); none: pictures are taken every
+  // `every` from whenever the visualizer presents.
+  Clock::time_point next_due;
   // When a picture last came from the graphics card (a present, a Direct2D target):
   // painting with GDI meanwhile is not the picture.
   std::chrono::steady_clock::time_point last_drawn;
@@ -102,7 +106,11 @@ struct Chain {
   void** table = nullptr;        // the private one it was given
   Clock::time_point last_taken;  // the last picture taken from it
   Clock::time_point last_drawn;  // the last picture it finished
-  HWND window = nullptr;         // null for a swap chain made for composition
+  // For a sink with due times: when the visualizer was let go to draw, and how long it
+  // takes from then to its present (learned), so that it is let go that much early.
+  Clock::time_point released;
+  Clock::duration lead = std::chrono::milliseconds(4);
+  HWND window = nullptr;  // null for a swap chain made for composition
   ComPtr<ID3D11DeviceContext> context;
   std::array<ComPtr<ID3D11Texture2D>, kStagingSlots> staging;
   std::array<bool, kStagingSlots> pending{};
@@ -203,9 +211,13 @@ class Canvas {
 
 class Registry {
  public:
+  // Never destroyed: what it holds (devices' contexts, textures, shared handles) must
+  // not be let go while the process exits - by then the graphics driver's own threads
+  // are gone, and a driver waiting for them spins forever (seen with Intel's). It is
+  // let go at quit instead (release_copy_graphics); the system takes the rest.
   static Registry& instance() {
-    static Registry registry;
-    return registry;
+    static auto* const registry = new Registry();  // NOLINT(cppcoreguidelines-owning-memory)
+    return *registry;
   }
 
   // Held while a picture is handed to a sink (and while a sink is removed), never
@@ -618,13 +630,41 @@ Watched watched(Registry& registry, const void* object) FOC_EXCLUDES(registry.mu
     t_wake = sink->wake;
   }
   const Clock::time_point now = Clock::now();
+  Sink* const sink = state.window != nullptr ? sink_of(registry, state.window)
+                                             : sink_of_size(registry, state.drawn_width, state.drawn_height);
   // Catching up, the clock runs faster than real time: pictures are taken that much
   // more often.
   const auto every = std::chrono::duration_cast<Clock::duration>(
-      registry.every / g_picture_speed.load(std::memory_order_relaxed));
-  const bool due = now - state.last_taken >= every - kEarly;
-  if (due) {
-    state.last_taken = now;
+      (sink != nullptr && sink->every > Clock::duration::zero() ? sink->every : registry.every) /
+      g_picture_speed.load(std::memory_order_relaxed));
+  if (state.released != Clock::time_point{}) {
+    // How long it took from being let go to this present: it is let go that much
+    // earlier next time (smoothed; within 1 ms and half a picture).
+    constexpr int kKeep = 7;  // of 8 parts
+    constexpr int kParts = 8;
+    const Clock::duration took = now - state.released;
+    state.lead = std::clamp<Clock::duration>(((state.lead * kKeep) + took) / kParts,
+                                             std::chrono::milliseconds(1), every / 2);
+    state.released = {};
+  }
+  bool due = false;
+  if (sink != nullptr && sink->next_due != Clock::time_point{}) {
+    // From half a picture before: a visualizer let go early still waits for its own
+    // timer, and presents anywhere in its own frame time - the present nearest the due
+    // time is the one taken (the next due time is a whole picture on).
+    due = now >= sink->next_due - std::max<Clock::duration>(kEarly, every / 2);
+    if (due) {
+      state.last_taken = now;
+      sink->next_due += every;
+      if (sink->next_due <= now) {
+        sink->next_due = now + every;  // fell behind: the next one a picture from now
+      }
+    }
+  } else {
+    due = now - state.last_taken >= every - kEarly;
+    if (due) {
+      state.last_taken = now;
+    }
   }
   return Watched{.state = &state, .due = due};
 }
@@ -652,17 +692,35 @@ void pace(Chain& state) {
   Registry& registry = Registry::instance();
   Clock::duration shortest{};
   std::shared_ptr<Wake> wake;
+  Clock::time_point let_go;  // with due times: when it is to draw the next picture
   {
     const MutexLock lock(registry.mutex);
-    shortest = std::chrono::duration_cast<Clock::duration>(
-        registry.every / (kDrawsPerPicture * g_picture_speed.load(std::memory_order_relaxed)));
     const Sink* sink = state.window != nullptr
                            ? sink_of(registry, state.window)
                            : sink_of_size(registry, state.drawn_width, state.drawn_height);
+    const Clock::duration every =
+        sink != nullptr && sink->every > Clock::duration::zero() ? sink->every : registry.every;
+    shortest = std::chrono::duration_cast<Clock::duration>(
+        every / (kDrawsPerPicture * g_picture_speed.load(std::memory_order_relaxed)));
     if (sink != nullptr && sink->idle) {
       shortest = kIdleDrawEvery;
       wake = sink->wake;
+    } else if (sink != nullptr && sink->next_due != Clock::time_point{} &&
+               g_picture_speed.load(std::memory_order_relaxed) <= 1.0) {
+      let_go = sink->next_due - state.lead - std::chrono::milliseconds(1);
     }
+  }
+  if (let_go != Clock::time_point{}) {
+    // Drawn for the next due time, not before: one picture per picture wanted.
+    const Clock::time_point now = Clock::now();
+    if (now < let_go) {
+      wait_precisely(let_go - now);
+      const MutexLock lock(registry.mutex);
+      ++registry.figures.paced;
+    }
+    state.released = Clock::now();
+    state.last_drawn = state.released;
+    return;
   }
   if (wake != nullptr) {
     const Clock::time_point allowed = state.last_drawn + shortest;
@@ -1516,6 +1574,8 @@ void set_picture_sink(HWND window, std::uint32_t width, std::uint32_t height, Pi
                                                  .sink = sink,
                                                  .idle = false,
                                                  .wake = std::move(wake),
+                                                 .every = std::chrono::duration_cast<Clock::duration>(every),
+                                                 .next_due = {},
                                                  .last_drawn = {}});
     registry.every = every;
   }
@@ -1530,6 +1590,29 @@ void set_picture_idle(HWND window, bool idle) {
   }
   found->second.idle = idle;
   found->second.wake->set_idle(idle);
+}
+
+void set_picture_due(HWND window, std::chrono::steady_clock::time_point due) {
+  Registry& registry = Registry::instance();
+  const MutexLock lock(registry.mutex);
+  const auto found = registry.sinks.find(window);
+  if (found != registry.sinks.end()) {
+    found->second.next_due = due;
+  }
+}
+
+void release_copy_graphics() {
+  Registry& registry = Registry::instance();
+  std::map<const void*, std::unique_ptr<Chain>> chains;
+  std::map<HWND, std::unique_ptr<Canvas>> canvases;
+  {
+    const MutexLock taking(registry.taking);
+    const MutexLock lock(registry.mutex);
+    chains.swap(registry.chains);
+    canvases.swap(registry.canvases);
+    registry.sinks.clear();
+  }
+  // Let go here, outside the locks, while the driver's threads still run.
 }
 
 GraphicsFigures graphics_figures() {

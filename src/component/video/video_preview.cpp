@@ -37,6 +37,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -50,6 +51,7 @@
 #include "component/video/compose/layout_painter.h"
 #include "core/attributes.h"
 #include "layout_colours.h"
+#include "pacing/display_pacer.h"
 #include "video_settings.h"
 #include "vis_host.h"
 
@@ -60,9 +62,18 @@ using Microsoft::WRL::ComPtr;
 
 constexpr GUID kPreviewGuid = {0x3b1d9c64, 0x7a25, 0x4e8f, {0xa3, 0x16, 0x5c, 0x90, 0x2e, 0x47, 0xd1, 0x8b}};
 constexpr const wchar_t* kWindowClass = L"foo_out_chromecast.preview";
-constexpr UINT_PTR kFrameTimer = 1;
-constexpr UINT kFrameMs = 33;        // about 30 pictures a second: a preview, not the stream
-constexpr int kTextEveryTicks = 15;  // the text lines are re-read twice a second
+// The pacer's message: paint the next picture now.
+constexpr UINT kPictureMessage = WM_APP + 1;
+// A preview, not the stream: about 30 pictures a second (a whole number of the
+// display's refreshes apart); while nothing moves, two (enough to notice playback).
+constexpr int kPicturesPerSecond = 30;
+constexpr int kStillPicturesPerSecond = 2;
+// The text lines are re-read twice a second.
+constexpr std::chrono::milliseconds kTextEvery{500};
+// The copy's picture is wanted this long before the paint that shows it.
+constexpr std::chrono::milliseconds kCopyReadyBefore{4};
+// Nothing played for this long: the copy idles (as the cast's does after 3 s).
+constexpr std::chrono::seconds kCopyIdleAfter{3};
 
 // "Draw straight into the window", as opposed to a simulated resolution.
 constexpr int kFitWindow = 0;
@@ -226,7 +237,9 @@ class Hosted {
 
 class Preview {
  public:
-  explicit Preview(HWND window) : shared_(std::make_shared<Shared>()) {
+  explicit Preview(HWND window)
+      : shared_(std::make_shared<Shared>()),
+        pacer_(std::make_unique<DisplayPacer>(window, kPictureMessage, kPicturesPerSecond)) {
     shared_->window = window;
     for (std::size_t index = 0; index < kScripts.size(); ++index) {
       titleformat_compiler::get()->compile_safe(scripts_.at(index), kScripts.at(index));
@@ -274,6 +287,7 @@ class Preview {
     refresh_layout_accent();  // the theme may have changed
     if (IsWindowVisible(window) == 0 || IsIconic(GetAncestor(window, GA_ROOT)) != 0) {
       // Nobody can see it: no work, and nothing held on the graphics card.
+      pacer_->set_rate(kStillPicturesPerSecond);
       if (target_ != nullptr) {
         discard_graphics();
         factory_.Reset();
@@ -281,6 +295,16 @@ class Preview {
       }
       return;
     }
+    // Moving pictures while something plays; otherwise only a look now and then, and
+    // the copy idles (a picture every few seconds, no 1 ms timers) until it plays again.
+    const bool moving_now = now_.playing && !now_.paused;
+    pacer_->set_rate(moving_now ? kPicturesPerSecond : kStillPicturesPerSecond);
+    if (moving_now) {
+      last_moved_ = std::chrono::steady_clock::now();
+    }
+    offline_.set_idle(!moving_now && std::chrono::steady_clock::now() - last_moved_ >= kCopyIdleAfter);
+    // The copy draws the picture for the paint after this one, finished just before it.
+    offline_.set_due(pacer_->following() - kCopyReadyBefore);
     host_elements(window);
     const bool changed = refresh();
     const bool new_picture = feed_copy();
@@ -472,8 +496,8 @@ class Preview {
       request_cover();
       changed = true;
     }
-    if (new_track || ++ticks_since_text_ >= kTextEveryTicks) {
-      ticks_since_text_ = 0;
+    if (new_track || std::chrono::steady_clock::now() - text_read_ >= kTextEvery) {
+      text_read_ = std::chrono::steady_clock::now();
       changed = refresh_lines(playback, playing) || changed;
     }
     return changed;
@@ -545,7 +569,10 @@ class Preview {
       if (factory_->CreateHwndRenderTarget(
               D2D1::RenderTargetProperties(),
               D2D1::HwndRenderTargetProperties(
-                  window, D2D1::SizeU(static_cast<UINT32>(client.right), static_cast<UINT32>(client.bottom))),
+                  window, D2D1::SizeU(static_cast<UINT32>(client.right), static_cast<UINT32>(client.bottom)),
+                  // Never wait for the display on foobar2000's main thread: the pacer
+                  // paints just after a refresh, and the compositor shows it at the next.
+                  D2D1_PRESENT_OPTIONS_IMMEDIATELY),
               &target_) < 0) {
         return false;
       }
@@ -666,12 +693,14 @@ class Preview {
   }
 
   std::shared_ptr<Shared> shared_;
+  std::unique_ptr<DisplayPacer> pacer_;  // the pictures' moments
   std::array<titleformat_object::ptr, kScripts.size()> scripts_;
   visualisation_stream::ptr spectrum_;
   audio_chunk_impl chunk_;  // kept between pictures so that its memory is reused
   metadb_handle_ptr track_;
   NowPlaying now_;
-  int ticks_since_text_ = 0;
+  std::chrono::steady_clock::time_point text_read_;   // the text lines were last read
+  std::chrono::steady_clock::time_point last_moved_;  // something last played (unpaused)
   int height_ = kFitWindow;
   GUID chosen_{};  // the visualiser to host; null for the built-in spectrum
   Hosted visualiser_;
@@ -787,15 +816,10 @@ void show_menu(HWND window, Preview& preview, POINT at) {
 LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
   Preview* preview = preview_of(window);
   switch (message) {
-    case WM_CREATE:
-      SetTimer(window, kFrameTimer, kFrameMs, nullptr);
-      return 0;
-    case WM_DESTROY:
-      KillTimer(window, kFrameTimer);
-      return 0;
-    case WM_TIMER:
+    case kPictureMessage:
       if (preview != nullptr) {
         preview->tick(window);
+        UpdateWindow(window);  // painted now, just after the refresh, not later
       }
       return 0;
     case WM_SIZE:

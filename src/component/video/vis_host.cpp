@@ -1175,6 +1175,7 @@ class VisualiserHost::Session : public OnCopyThread,
       // answered as they will be from then on.
       set_picture_sink(window_, static_cast<std::uint32_t>(width_), static_cast<std::uint32_t>(height_), this,
                        std::chrono::duration_cast<std::chrono::microseconds>(picture_every_));
+      published_window_.store(window_);
       ui_element_config::ptr settings = element->get_default_configuration();
       if (!settings_.empty()) {
         settings = ui_element_config::g_create(which_, settings_.data(), settings_.size());
@@ -1213,6 +1214,14 @@ class VisualiserHost::Session : public OnCopyThread,
     idle_.store(idle);
     if (window_ != nullptr) {
       set_picture_idle(window_, idle);
+    }
+  }
+
+  // From any thread: the window is published when made and withdrawn when it goes; a
+  // window replaced meanwhile simply finds no sink.
+  void set_due(Clock::time_point due) {
+    if (HWND window = published_window_.load(); window != nullptr) {
+      set_picture_due(window, due);
     }
   }
 
@@ -1265,6 +1274,7 @@ class VisualiserHost::Session : public OnCopyThread,
   // On the copy's thread: takes everything down.
   void close() override {
     if (window_ != nullptr) {
+      published_window_.store(nullptr);
       set_picture_sink(window_, 0, 0, nullptr);  // before anything it draws into goes
     }
     try {
@@ -1406,6 +1416,7 @@ class VisualiserHost::Session : public OnCopyThread,
   Clock::time_point last_remade_;  // the copy's thread only
   // The copy's thread only:
   HWND window_ = nullptr;
+  std::atomic<HWND> published_window_{nullptr};  // window_, for set_due from other threads
   Receiver receiver_;
   service_ptr_t<Callback> callback_;
   ui_element_instance_ptr instance_;
@@ -1540,6 +1551,12 @@ void VisualiserHost::set_idle(bool idle) {
   session_->copy()->post([session = session_, idle] { session->set_idle(idle); });
 }
 
+void VisualiserHost::set_due(std::chrono::steady_clock::time_point due) {
+  if (session_ != nullptr) {
+    session_->set_due(due);
+  }
+}
+
 void VisualiserHost::share_on_card(std::optional<std::uint64_t> card) {
   shared_card_ = card;
   if (session_ != nullptr) {
@@ -1553,6 +1570,7 @@ bool VisualiserHost::latest(std::uint64_t after, HostedFrame& out) const {
 
 void shut_down_visualiser_hosts() {
   Copies::instance().close();
+  release_copy_graphics();  // the copies' threads have ended; the driver's still run
 }
 
 namespace {

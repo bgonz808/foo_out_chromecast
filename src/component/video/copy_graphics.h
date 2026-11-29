@@ -115,6 +115,17 @@ void set_picture_sink(HWND window, std::uint32_t width, std::uint32_t height, Pi
 // of pictures a second; it is let go at once when that ends.
 void set_picture_idle(HWND window, bool idle);
 
+// When the picture of `window` is next wanted. From then on its visualizer draws one
+// picture per due time (the next one `every` later, until told otherwise), released
+// just early enough to finish by then - it is not left to draw pictures nobody takes.
+// Any thread.
+void set_picture_due(HWND window, std::chrono::steady_clock::time_point due);
+
 [[nodiscard]] GraphicsFigures graphics_figures();
+
+// At quit, once the copies' threads have ended: lets go of the graphics objects kept for
+// their pictures while the graphics driver still runs (released as the process exits,
+// a driver can spin forever).
+void release_copy_graphics();
 
 }  // namespace foc
