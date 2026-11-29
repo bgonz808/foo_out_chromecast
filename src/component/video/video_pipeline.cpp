@@ -427,27 +427,12 @@ class VideoPipeline::Worker {
         continue;
       }
       const Clock::time_point converting = Clock::now();
-      bool changed = false;
-      if (host_.latest(picture_.number, picture_) && picture_.width == hosted_.cx &&
-          picture_.height == hosted_.cy) {
-        ++second_.pictures;
-        if (!seen_picture_) {
-          seen_picture_ = true;
-          VideoBoard::instance().add_event("Picture: first picture after " +
-                                           std::to_string(millis_since(began_)) + " ms");
-        }
-        status_.read_micros.record(picture_.read_micros);
-        second_.longest_read_us = std::max(second_.longest_read_us, picture_.read_micros);
-        changed = picture_.distinct != last_distinct_;
-        second_.distinct += static_cast<std::uint32_t>(picture_.distinct - last_distinct_);
-        last_distinct_ = picture_.distinct;
-      }
+      bool changed = take_latest();
       // The layout's own changes (the elapsed time's second) make a new picture too.
       changed = refresh_times() || changed;
       if (changed) {
         changed = convert_picture();
         const std::uint32_t convert = micros_since(converting);
-        status_.convert_micros.record(convert);
         second_.longest_convert_us = std::max(second_.longest_convert_us, convert);
       }
       const bool refresh = frames_made_ - last_encoded_ >= kRefreshFrames;
@@ -478,10 +463,38 @@ class VideoPipeline::Worker {
         start_timeline::reached(start_timeline::Stage::Drawn);
       }
       const std::uint32_t encode = micros_since(encoding);
+      status_.encode.record(encode);
       second_.longest_encode_us = std::max(second_.longest_encode_us, encode);
       ++encoder_fed_;
       deliver(encode);
     }
+  }
+
+  // The visualizer's latest picture, if there is a new one of the size hosted: counted
+  // and timed. True if it differs from the one before.
+  [[nodiscard]] bool take_latest() {
+    if (!host_.latest(picture_.number, picture_) || picture_.width != hosted_.cx ||
+        picture_.height != hosted_.cy) {
+      return false;
+    }
+    ++second_.pictures;
+    if (!seen_picture_) {
+      seen_picture_ = true;
+      VideoBoard::instance().add_event("Picture: first picture after " +
+                                       std::to_string(millis_since(began_)) + " ms");
+    }
+    status_.take.record(picture_.read_micros);
+    second_.longest_read_us = std::max(second_.longest_read_us, picture_.read_micros);
+    const Clock::time_point arrived = Clock::now();
+    if (last_picture_at_ != Clock::time_point{}) {
+      status_.between.record(static_cast<std::uint32_t>(
+          std::chrono::duration_cast<std::chrono::microseconds>(arrived - last_picture_at_).count()));
+    }
+    last_picture_at_ = arrived;
+    const bool changed = picture_.distinct != last_distinct_;
+    second_.distinct += static_cast<std::uint32_t>(picture_.distinct - last_distinct_);
+    last_distinct_ = picture_.distinct;
+    return changed;
   }
 
   // The newest picture, ready for the encoder: converted on the graphics card when it
@@ -492,11 +505,18 @@ class VideoPipeline::Worker {
       ID3D11Texture2D* composed = composer_->compose(now_, picture_);
       const Clock::time_point converting = Clock::now();
       ID3D11Texture2D* converted = composed != nullptr ? on_card_->convert(*composed) : nullptr;
+      const std::uint32_t vp = micros_since(converting);
       const CastComposer::Timing timing = composer_->timing();
       compose_longest_.acquire_us = std::max(compose_longest_.acquire_us, timing.acquire_us);
       compose_longest_.paint_us = std::max(compose_longest_.paint_us, timing.paint_us);
       compose_longest_.end_draw_us = std::max(compose_longest_.end_draw_us, timing.end_draw_us);
-      vp_longest_us_ = std::max(vp_longest_us_, micros_since(converting));
+      vp_longest_us_ = std::max(vp_longest_us_, vp);
+      if (composed != nullptr) {
+        status_.compose_take.record(timing.acquire_us);
+        status_.compose_draw.record(timing.paint_us);
+        status_.compose_end.record(timing.end_draw_us);
+        status_.convert.record(vp);
+      }
       if (converted == nullptr) {
         return false;
       }
@@ -504,17 +524,20 @@ class VideoPipeline::Worker {
       second_.on_card += picture_.shared ? 1 : 0;
       return true;
     }
+    const Clock::time_point converting = Clock::now();
     if (picture_.shared) {
       ID3D11Texture2D* converted = on_card_ != nullptr ? on_card_->convert(*picture_.shared) : nullptr;
       if (converted == nullptr) {
         return false;
       }
+      status_.convert.record(micros_since(converting));
       card_picture_ = converted;
       ++second_.on_card;
       return true;
     }
     card_picture_ = nullptr;
     video::bgra_to_nv12(picture_.pixels, setup_.width, setup_.height, nv12_);
+    status_.convert.record(micros_since(converting));
     return true;
   }
 
@@ -801,8 +824,11 @@ class VideoPipeline::Worker {
     status_.catch_up_total += second_.catch_up;
     if (++seconds_published_ % kRotateEverySeconds == 0) {
       status_.stats.rotate();
-      status_.read_micros.rotate();
-      status_.convert_micros.rotate();
+      for (video::StageTiming* stage :
+           {&status_.between, &status_.take, &status_.compose_take, &status_.compose_draw,
+            &status_.compose_end, &status_.convert, &status_.encode}) {
+        stage->rotate();
+      }
     }
     trace::picture_second(second_);
     VideoBoard::instance().publish(status_);
@@ -843,12 +869,13 @@ class VideoPipeline::Worker {
   std::array<titleformat_object::ptr, layout::kScripts.size()> scripts_;
   std::shared_ptr<CoverDrop> cover_ = std::make_shared<CoverDrop>();
   double track_length_ = 0.0;
-  SIZE hosted_{};
-  bool layout_changed_ = false;
-  bool idle_ = false;  // no sound for a while (see idle_when_quiet); this thread only
+  Clock::time_point last_picture_at_;  // when the visualizer's last new picture came
   Clock::time_point last_sound_ = Clock::now();
   CastComposer::Timing compose_longest_;  // this second's longest, by step
   std::uint32_t vp_longest_us_ = 0;
+  SIZE hosted_{};
+  bool layout_changed_ = false;
+  bool idle_ = false;            // no sound for a while (see idle_when_quiet); this thread only
   HostedFrame picture_;          // the visualiser's latest picture
   std::vector<std::byte> nv12_;  // the same, as the encoder takes it
   std::vector<video::EncodedFrame> encoded_;

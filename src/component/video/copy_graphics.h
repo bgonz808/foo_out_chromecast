@@ -45,9 +45,10 @@ class PictureSink {
   PictureSink& operator=(PictureSink&&) = delete;
 
   // `height` rows of `width` 32-bit pixels, `pitch` bytes apart; blue first unless
-  // `red_first`. Called on the visualiser's drawing thread; must be quick.
+  // `red_first`; taking it began at `started`. Called on the visualiser's drawing
+  // thread; must be quick.
   virtual void take(const std::byte* pixels, std::uint32_t pitch, std::uint32_t width, std::uint32_t height,
-                    bool red_first) = 0;
+                    bool red_first, std::chrono::steady_clock::time_point started) = 0;
   // The visualizer's graphics device was lost (removed, reset, hung): it will not draw
   // again by itself. Called on its drawing thread; must be quick.
   virtual void lost() = 0;
@@ -57,7 +58,8 @@ class PictureSink {
   // drawing thread; must be quick.
   [[nodiscard]] virtual std::optional<std::uint64_t> shared_card() const = 0;
   // A picture left on that card. Called on the drawing thread; must be quick.
-  virtual void take_shared(const video::SharedPicture& picture) = 0;
+  virtual void take_shared(const video::SharedPicture& picture,
+                           std::chrono::steady_clock::time_point started) = 0;
 };
 
 // Counted since foobar2000 started, over all hosted visualisers.

@@ -14,6 +14,7 @@
 #include "core/rolling_counts.h"
 #include "core/rolling_series.h"
 #include "core/sync.h"
+#include "core/video/stats/stage_timing.h"
 #include "core/video/stats/video_stats.h"
 #include "core/video/stream/video_frames.h"
 #include "video_settings.h"
@@ -47,8 +48,14 @@ struct VideoStatus {
   PictureHistory waited_ms;  // the sound's wait for the picture
 
   // Per frame (or picture), recent: microseconds.
-  RollingCounts<video::MicrosScale> read_micros;     // the visualiser's window read back
-  RollingCounts<video::MicrosScale> convert_micros;  // to the encoder's colour format
+  // Each stage of making a picture, picture by picture (histogram and exact marks).
+  video::StageTiming between;       // from one new picture of the visualizer's to the next
+  video::StageTiming take;          // taking it, on the visualizer's drawing thread
+  video::StageTiming compose_take;  // the layout: taking the picture in (copy or upload)
+  video::StageTiming compose_draw;  // the layout: the drawing calls
+  video::StageTiming compose_end;   // the layout: Direct2D carrying them out (EndDraw)
+  video::StageTiming convert;       // to the encoder's NV12 (graphics card or processor)
+  video::StageTiming encode;        // handing it to the encoder
 
   // The encoder's output (frame kinds, sizes, quantiser, encode time, bitrate,
   // keyframes) and what the sender did with it.

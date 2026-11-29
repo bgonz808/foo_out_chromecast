@@ -69,13 +69,14 @@ int draw(HDC dc, const RECT& client) {
   constexpr std::size_t kP90 = 90;
   constexpr std::size_t kP95 = 95;
   constexpr std::size_t kP99 = 99;
-  const std::array<Canvas::Marker, 7> markers{{{.name = "min", .value_ms = seconds.smallest()},
-                                               {.name = "med", .value_ms = seconds.percentile(kP50)},
-                                               {.name = "p70", .value_ms = seconds.percentile(kP70)},
-                                               {.name = "p90", .value_ms = seconds.percentile(kP90)},
-                                               {.name = "p95", .value_ms = seconds.percentile(kP95)},
-                                               {.name = "p99", .value_ms = seconds.percentile(kP99)},
-                                               {.name = "max", .value_ms = seconds.largest()}}};
+  const std::array<Canvas::Marker, 7> markers{
+      {{.name = "min", .value_ms = seconds.smallest(), .label = {}},
+       {.name = "med", .value_ms = seconds.percentile(kP50), .label = {}},
+       {.name = "p70", .value_ms = seconds.percentile(kP70), .label = {}},
+       {.name = "p90", .value_ms = seconds.percentile(kP90), .label = {}},
+       {.name = "p95", .value_ms = seconds.percentile(kP95), .label = {}},
+       {.name = "p99", .value_ms = seconds.percentile(kP99), .label = {}},
+       {.name = "max", .value_ms = seconds.largest(), .label = {}}}};
   canvas.heading("Delivery delays, seconds observed in each range (last 20 to 30 minutes)");
   canvas.histogram(
       status.delays, DelayHistogram::kLowerEdgesMs, Canvas::delay_axis_label,

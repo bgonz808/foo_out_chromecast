@@ -63,19 +63,6 @@ std::string share(std::uint64_t part, std::uint64_t whole) {
              : std::format("{:.0f}%", (static_cast<double>(part) * kPercent) / static_cast<double>(whole));
 }
 
-// A histogram's summary line: its median, 90th and 99th percentiles and largest.
-// "med 4.0   p90 8.0   p99 8.0   max 12.2 ms" for a histogram of microseconds.
-template <typename Counts>
-std::string ms_summary(const Counts& counts, std::uint32_t largest) {
-  constexpr double kMedian = 0.5;
-  constexpr double kP90 = 0.9;
-  constexpr double kP99 = 0.99;
-  return std::format("med {:.1f}   p90 {:.1f}   p99 {:.1f}   max {:.1f} ms",
-                     milliseconds(counts.percentile_edge(kMedian)),
-                     milliseconds(counts.percentile_edge(kP90)), milliseconds(counts.percentile_edge(kP99)),
-                     milliseconds(largest));
-}
-
 // The encoder's name without the vendor's decoration.
 std::string short_name(std::string name) {
   for (const std::string_view noise : {"\xC2\xAE", " Encoder MFT", " MFT"}) {
@@ -156,28 +143,53 @@ void draw_sending(Canvas& canvas, const VideoStatus& status) {
               true);
 }
 
+// Microseconds as milliseconds: two decimals below one, one above.
+std::string ms_text(std::uint32_t micros) {
+  constexpr double kMicrosPerMilli = 1000.0;
+  constexpr std::uint32_t kOneMilli = 1000;
+  return micros < kOneMilli ? std::format("{:.2f}", static_cast<double>(micros) / kMicrosPerMilli)
+                            : std::format("{:.1f}", static_cast<double>(micros) / kMicrosPerMilli);
+}
+
+// The axis of a stage's histogram, in ms.
+std::string stage_axis_label(std::uint32_t lower_edge_us) {
+  return lower_edge_us == 0 ? std::string() : ms_text(lower_edge_us);
+}
+
+// One stage: its histogram with the exact marks under the axis (the last ~2000
+// pictures), as the Chromecast page shows delivery delays.
+void draw_stage(Canvas& canvas, std::string_view title, const video::StageTiming& timing) {
+  constexpr std::array<double, 5> kFractions{0.0, 0.5, 0.9, 0.99, 1.0};
+  constexpr std::array<std::string_view, 5> kNames{"min", "med", "p90", "p99", "max"};
+  canvas.heading(std::format("{} (ms)", title));
+  if (timing.kept() == 0) {
+    canvas.text("-", true);
+    return;
+  }
+  std::array<std::string, kFractions.size()> labels;
+  std::array<Canvas::Marker, kFractions.size()> markers{};
+  std::string summary;
+  for (std::size_t index = 0; index < kFractions.size(); ++index) {
+    const std::uint32_t value = timing.percentile(kFractions.at(index));
+    labels.at(index) = ms_text(value);
+    markers.at(index) =
+        Canvas::Marker{.name = kNames.at(index), .value_ms = value, .label = labels.at(index)};
+    summary += std::format("{}{} {}", summary.empty() ? "" : "   ", kNames.at(index), labels.at(index));
+  }
+  canvas.histogram(timing.counts(), video::StageScale::kEdges, stage_axis_label, markers, kSmallChart);
+  canvas.text(std::format("{}   (last {})", summary, timing.kept()), true);
+}
+
 void draw_timing(Canvas& canvas, const VideoStatus& status) {
-  const VideoStats& stats = status.stats;
-  canvas.heading("Taking each picture (ms)");
-  canvas.histogram(status.read_micros.counts(), video::MicrosScale::kEdges, Canvas::micros_axis_label, {},
-                   kSmallChart);
-  canvas.text(ms_summary(status.read_micros, status.read_micros.largest()), true);
-  canvas.heading("Color conversion per picture (ms)");
-  canvas.histogram(status.convert_micros.counts(), video::MicrosScale::kEdges, Canvas::micros_axis_label, {},
-                   kSmallChart);
-  canvas.text(ms_summary(status.convert_micros, status.convert_micros.largest()), true);
-  canvas.heading("Encode per frame (ms)");
-  canvas.histogram(stats.encode_time_counts(), video::MicrosScale::kEdges, Canvas::micros_axis_label, {},
-                   kSmallChart);
-  constexpr double kMedian = 0.5;
-  constexpr double kP90 = 0.9;
-  constexpr double kP99 = 0.99;
-  canvas.text(std::format("med {:.1f}   p90 {:.1f}   p99 {:.1f}   max {:.1f} ms",
-                          milliseconds(stats.encode_micros_percentile(kMedian)),
-                          milliseconds(stats.encode_micros_percentile(kP90)),
-                          milliseconds(stats.encode_micros_percentile(kP99)),
-                          milliseconds(stats.slowest_encode_micros())),
-              true);
+  draw_stage(canvas, "Between the visualizer's pictures", status.between);
+  draw_stage(canvas, "Taking a picture, on the visualizer's thread", status.take);
+  if (status.compose_take.kept() != 0) {
+    draw_stage(canvas, "Layout: taking the picture in", status.compose_take);
+    draw_stage(canvas, "Layout: drawing calls", status.compose_draw);
+    draw_stage(canvas, "Layout: EndDraw", status.compose_end);
+  }
+  draw_stage(canvas, "Conversion to NV12", status.convert);
+  draw_stage(canvas, "Encoder hand-over", status.encode);
 }
 
 void draw_output(Canvas& canvas, const VideoStatus& status) {

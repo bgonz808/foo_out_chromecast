@@ -17,6 +17,7 @@ add_executable(foc_tests
   test_audio_window.cpp
   test_av_muxer.cpp
   test_gpu_pictures.cpp
+  test_stage_timing.cpp
   test_h264_encoder.cpp
   test_import_redirect.cpp
   test_rolling_series.cpp

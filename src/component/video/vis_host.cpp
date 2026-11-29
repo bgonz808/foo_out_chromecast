@@ -1104,15 +1104,19 @@ class VisualiserHost::Session : public OnCopyThread,
 
   // A picture left on the graphics card: nothing is copied. It counts as new (it is not
   // compared with the one before, which would mean reading it back).
-  void take_shared(const video::SharedPicture& picture) override FOC_EXCLUDES(mutex_) {
-    last_presented_.store(Clock::now().time_since_epoch().count());
+  void take_shared(const video::SharedPicture& picture, Clock::time_point started) override
+      FOC_EXCLUDES(mutex_) {
+    const Clock::time_point now = Clock::now();
+    last_presented_.store(now.time_since_epoch().count());
+    const auto read_micros = static_cast<std::uint32_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(now - started).count());
     const MutexLock lock(mutex_);
     frame_.shared = picture;
     frame_.width = static_cast<int>(picture.ring->width);
     frame_.height = static_cast<int>(picture.ring->height);
     ++frame_.number;
     ++frame_.distinct;
-    frame_.read_micros = 0;
+    frame_.read_micros = read_micros;
   }
 
   // On the copy's thread: makes the window and the element.
@@ -1167,9 +1171,8 @@ class VisualiserHost::Session : public OnCopyThread,
   // On the copy's thread: reads the window's picture.
   // A picture the visualiser presented, taken on its drawing thread (copy_graphics.h).
   void take(const std::byte* pixels, std::uint32_t pitch, std::uint32_t width, std::uint32_t height,
-            bool red_first) override {
-    const Clock::time_point started = Clock::now();
-    last_presented_.store(started.time_since_epoch().count());
+            bool red_first, Clock::time_point started) override {
+    last_presented_.store(Clock::now().time_since_epoch().count());
     store(pixels, pitch, width, height, red_first, started);
   }
 

@@ -338,7 +338,8 @@ void hand_over(Registry& registry, const Finished& picture) FOC_EXCLUDES(registr
       return;
     }
   }
-  sink->take(picture.pixels, picture.pitch, picture.width, picture.height, picture.red_first);
+  sink->take(picture.pixels, picture.pitch, picture.width, picture.height, picture.red_first,
+             picture.started);
   const MutexLock lock(registry.mutex);
   count_taken(registry, picture.started);
 }
@@ -369,7 +370,7 @@ void hand_over_shared(Registry& registry, HWND window, UINT width, UINT height,
       return;
     }
   }
-  sink->take_shared(picture);
+  sink->take_shared(picture, started);
   const MutexLock lock(registry.mutex);
   ++registry.figures.shared;
   count_taken(registry, started);

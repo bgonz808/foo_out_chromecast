@@ -168,7 +168,8 @@ class Canvas {
   // A named value to mark on the histogram's axis.
   struct Marker {
     std::string_view name;
-    std::uint32_t value_ms = 0;
+    std::uint32_t value_ms = 0;  // in the histogram's own units (ms for delays)
+    std::string_view label;      // shown under the name; empty: the value as a whole number
   };
 
   // `edges` are the buckets' lower edges and `label` names an edge on the axis (or
@@ -232,7 +233,7 @@ class Canvas {
       const int column = left_ + axis_position(marker.value_ms, slot, edges);
       fill(dc_, RECT{column, y_, column + 1, y_ + tick}, theme_.text);
       const std::wstring name = wide(marker.name);
-      const std::wstring value = std::to_wstring(marker.value_ms);
+      const std::wstring value = marker.label.empty() ? std::to_wstring(marker.value_ms) : wide(marker.label);
       SIZE name_extent{};
       SIZE value_extent{};
       GetTextExtentPoint32W(dc_, name.c_str(), static_cast<int>(name.size()), &name_extent);
