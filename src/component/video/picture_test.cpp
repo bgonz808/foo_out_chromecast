@@ -144,6 +144,7 @@ void run_test(GUID visualiser, const metadb_handle_ptr& playing) {
       frames = pipeline->begin_stream(format.sample_rate, format.channels);
       pipeline->set_track(playing);  // as the output does: what the visualizer may show
       muxer = std::make_unique<video::AvMuxer>(format, *frames, 0);
+      muxer->start_small();  // as the server does
     }
     if (chunk.get_channels() != format.channels || chunk.get_srate() != format.sample_rate) {
       break;  // a change of format: the test ends there

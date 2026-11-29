@@ -8,6 +8,8 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -399,8 +401,20 @@ std::string read_request_head(SOCKET socket, const std::atomic<bool>& stopping) 
 }
 
 // Sends everything, waiting out back-pressure, until `keep_going` says otherwise.
+// A copy of what this thread's stream connection sends (tests only; see copy_sent_streams).
+// NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables): a process-wide test switch
+std::atomic<bool> g_copy_sent{false};
+std::atomic<unsigned> g_copies{0};
+thread_local std::ofstream* t_sent_copy = nullptr;
+// NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
+
 template <typename KeepGoing>
 bool send_all(SOCKET socket, std::span<const std::byte> bytes, const KeepGoing& keep_going) {
+  if (t_sent_copy != nullptr && !bytes.empty()) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): a stream writes chars
+    t_sent_copy->write(reinterpret_cast<const char*>(bytes.data()),
+                       static_cast<std::streamsize>(bytes.size()));
+  }
   while (!bytes.empty()) {
     // The sockets API takes char*; std::byte and char may alias.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
@@ -615,7 +629,9 @@ class StreamEncoder {
   StreamEncoder& operator=(StreamEncoder&&) = delete;
   // With a picture. `first_frame` is where in the audio this connection starts.
   StreamEncoder(const PcmFormat& format, video::VideoFrames& video, std::uint64_t first_frame)
-      : muxer_(std::in_place, format, video, first_frame) {}
+      : muxer_(std::in_place, format, video, first_frame) {
+    muxer_->start_small();
+  }
 
   // What a video stream starts with; empty if its picture has not started in time.
   [[nodiscard]] std::vector<std::byte> video_header() {
@@ -710,10 +726,40 @@ void send_encoder_tail(SOCKET client, std::optional<StreamEncoder>& encoder, con
   }
 }
 
+// For tests: while it lives, what this thread sends goes to a file as well (streams
+// with a picture only; see StreamServer::copy_sent_streams).
+class SentCopy {
+ public:
+  explicit SentCopy(const PcmStream& stream) {
+    if (!g_copy_sent.load() || stream.video() == nullptr) {
+      return;
+    }
+    std::wstring folder(MAX_PATH + 1, L'\0');
+    folder.resize(GetTempPathW(static_cast<DWORD>(folder.size()), folder.data()));
+    file_.emplace(
+        std::filesystem::path(folder) / (L"foo_out_chromecast-sent-" + std::to_wstring(++g_copies) + L".mp4"),
+        std::ios::binary);
+    t_sent_copy = &*file_;
+  }
+  SentCopy(const SentCopy&) = delete;
+  SentCopy& operator=(const SentCopy&) = delete;
+  SentCopy(SentCopy&&) = delete;
+  SentCopy& operator=(SentCopy&&) = delete;
+  ~SentCopy() { t_sent_copy = nullptr; }
+
+ private:
+  std::optional<std::ofstream> file_;
+};
+
 }  // namespace
 
 // Pumps a live stream into the connection until it ends or either side gives up.
+void StreamServer::copy_sent_streams(bool on) noexcept {
+  g_copy_sent.store(on);
+}
+
 void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
+  const SentCopy copy(stream);
   const std::uint64_t token = stream.attach_reader();
   const auto keep_going = [this, &stream, token] {
     return !stop_requested_.load() && stream.reader_active(token);

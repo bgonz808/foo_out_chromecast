@@ -168,6 +168,26 @@ FOC_TEST(av_muxer_stretches_the_picture_over_holds) {
   FOC_CHECK(muxer.video_frames_written() == 4);
 }
 
+// With start_small(), the first fragments are a quarter, then half, of the usual one,
+// then the usual size: the device gets something to start on sooner.
+FOC_TEST(av_muxer_starts_with_small_fragments) {
+  VideoFrames video(1920, 1080, 60, 600);
+  push_frames(video, 0, 400, 120);
+  AvMuxer muxer(kCd, video, 0);
+  muxer.start_small();
+  std::vector<std::byte> out;
+  // 2 blocks (a quarter of 11), then 4 (half), then 11.
+  muxer.add(silence(kBlock * 2), milliseconds(0), out);
+  FOC_CHECK(muxer.fragments() == 1);
+  muxer.add(silence(kBlock * 4), milliseconds(0), out);
+  FOC_CHECK(muxer.fragments() == 2);
+  muxer.add(silence(kBlock * 10), milliseconds(0), out);
+  FOC_CHECK(muxer.fragments() == 2);
+  muxer.add(silence(kBlock * 1), milliseconds(0), out);
+  FOC_CHECK(muxer.fragments() == 3);
+  FOC_CHECK(count_of(out, "trun") == 6);  // sound and picture in each
+}
+
 FOC_TEST(av_muxer_starts_part_way_at_a_keyframe) {
   VideoFrames video(1920, 1080, 60, 600);
   push_frames(video, 0, 400, 120);   // keyframes at 0, 120, 240, 360

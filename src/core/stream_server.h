@@ -36,6 +36,10 @@ class StreamServer {
 
   // Binds and starts listening. `port` 0 picks an ephemeral port. Check ok().
   explicit StreamServer(std::uint16_t port);
+
+  // For tests: every stream connection with a picture also writes exactly what it
+  // sends to %TEMP%\foo_out_chromecast-sent-<n>.mp4 (n counts connections).
+  static void copy_sent_streams(bool on) noexcept;
   ~StreamServer();
   StreamServer(const StreamServer&) = delete;
   StreamServer& operator=(const StreamServer&) = delete;

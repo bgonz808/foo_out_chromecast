@@ -66,7 +66,7 @@ void AvMuxer::add(std::span<const std::byte> pcm, std::chrono::milliseconds pati
                                        .key = true});
       audio_frames_ += FlacEncoder::kBlockSize;
       frames_in_block_ = 0;
-      if (blocks_.size() >= blocks_per_fragment_) {
+      if (blocks_.size() >= blocks_wanted()) {
         write_fragment(patience, out);
       }
     }
@@ -86,6 +86,18 @@ void AvMuxer::finish(std::chrono::milliseconds patience, std::vector<std::byte>&
   if (!blocks_.empty()) {
     write_fragment(patience, out, true);
   }
+}
+
+// Blocks in the fragment being built: with start_small(), a quarter of the usual, then
+// half, then all of it.
+std::size_t AvMuxer::blocks_wanted() const noexcept {
+  constexpr std::uint32_t kSmallFragments = 2;
+  constexpr std::size_t kQuarter = 4;
+  if (!start_small_ || sequence_ >= kSmallFragments) {
+    return blocks_per_fragment_;
+  }
+  const std::size_t quarter = std::max<std::size_t>(blocks_per_fragment_ / kQuarter, 1);
+  return std::min(blocks_per_fragment_, quarter << sequence_);
 }
 
 // One frame taken from the queue: into this fragment's picture, or left out.

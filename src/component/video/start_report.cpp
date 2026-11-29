@@ -11,6 +11,7 @@
 #include <fstream>
 #include <string>
 
+#include "core/stream_server.h"
 #include "core/timing/start_timeline.h"
 #include "video_board.h"
 
@@ -18,6 +19,7 @@ namespace foc {
 namespace {
 
 constexpr const char* kStartFileKey = "foo_out_chromecast.video.start_file";
+constexpr const char* kCopySentKey = "foo_out_chromecast.video.copy_sent";
 
 std::atomic<bool> g_to_file{false};
 
@@ -61,6 +63,7 @@ class StartReport : public initquit {
   void on_init() override {
     g_to_file.store(fb2k::configStore::get()->getConfigInt(kStartFileKey, 0) != 0);
     start_timeline::set_listener(&report);
+    StreamServer::copy_sent_streams(fb2k::configStore::get()->getConfigInt(kCopySentKey, 0) != 0);
   }
   void on_quit() override { start_timeline::set_listener(nullptr); }
 };
