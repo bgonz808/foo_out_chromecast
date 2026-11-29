@@ -83,6 +83,12 @@ void watch_copy_graphics(HMODULE copy, HWND main_window);
 // A picture's time unless the host says otherwise: 60 a second.
 inline constexpr std::chrono::microseconds kSixtyAsecond{16667};
 
+// The picture's clock runs at `speed` times real time. Faster than real time
+// (catching up), pictures are taken that much more often, and the copies' drawing
+// threads (those that presented a hosted picture) have their short frame waits (50 ms
+// or less) cut short, so that visualizers draw as fast as they can.
+void set_picture_speed(double speed) noexcept;
+
 // `every`: how often a picture is wanted; pictures finished more often than that are
 // not taken, and a visualizer drawing more than twice as often is held back.
 void set_picture_sink(HWND window, std::uint32_t width, std::uint32_t height, PictureSink* sink,

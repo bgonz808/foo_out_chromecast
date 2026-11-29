@@ -1374,6 +1374,8 @@ void VisualiserHost::set_clock(double time, double speed) {
   if (session_ != nullptr) {
     session_->copy()->story().set_clock(time, speed);
   }
+  // Faster than real time (catching up): pictures taken, and drawn, that much faster.
+  set_picture_speed(speed);
 }
 
 ClockFigures VisualiserHost::clock_figures() const {

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -362,7 +363,40 @@ struct Watched {
   bool due = false;  // a picture is wanted from this one now
 };
 
+// Frames on demand (see want_frames_quickly).
+// NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables): process-wide switches
+std::atomic<double> g_picture_speed{1.0};
+thread_local bool t_draws = false;  // this thread presents hosted pictures
+// NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
+constexpr DWORD kFrameWaitMs = 50;
+// A visualizer draws at most this many pictures for each one taken (more is spinning).
+constexpr double kDrawsPerPicture = 2.0;
+
+// A wait of this thread that is a visualizer's pause between frames, to be cut short now.
+bool cut_short(DWORD milliseconds) noexcept {
+  constexpr double kRealTime = 1.01;
+  return milliseconds != 0 && milliseconds <= kFrameWaitMs && t_draws &&
+         g_picture_speed.load(std::memory_order_relaxed) > kRealTime;
+}
+
+DWORD WINAPI wait_single(HANDLE object, DWORD milliseconds) {
+  return WaitForSingleObject(object, cut_short(milliseconds) ? 0 : milliseconds);
+}
+
+DWORD WINAPI wait_single_ex(HANDLE object, DWORD milliseconds, BOOL alertable) {
+  return WaitForSingleObjectEx(object, cut_short(milliseconds) ? 0 : milliseconds, alertable);
+}
+
+void WINAPI sleep_for(DWORD milliseconds) {
+  Sleep(cut_short(milliseconds) ? 0 : milliseconds);
+}
+
+DWORD WINAPI sleep_for_ex(DWORD milliseconds, BOOL alertable) {
+  return SleepEx(cut_short(milliseconds) ? 0 : milliseconds, alertable);
+}
+
 Watched watched(Registry& registry, const void* object) FOC_EXCLUDES(registry.mutex) {
+  t_draws = true;
   // A little early is still on time: the wanted moments and the drawn ones drift.
   constexpr std::chrono::milliseconds kEarly{2};
   const MutexLock lock(registry.mutex);
@@ -373,7 +407,11 @@ Watched watched(Registry& registry, const void* object) FOC_EXCLUDES(registry.mu
   ++registry.figures.presents;
   Chain& state = *found->second;
   const Clock::time_point now = Clock::now();
-  const bool due = now - state.last_taken >= registry.every - kEarly;
+  // Catching up, the clock runs faster than real time: pictures are taken that much
+  // more often.
+  const auto every = std::chrono::duration_cast<Clock::duration>(
+      registry.every / g_picture_speed.load(std::memory_order_relaxed));
+  const bool due = now - state.last_taken >= every - kEarly;
   if (due) {
     state.last_taken = now;
   }
@@ -401,7 +439,8 @@ void pace(Chain& state) {
   Clock::duration shortest{};
   {
     const MutexLock lock(registry.mutex);
-    shortest = registry.every / 2;
+    shortest = std::chrono::duration_cast<Clock::duration>(
+        registry.every / (kDrawsPerPicture * g_picture_speed.load(std::memory_order_relaxed)));
   }
   const Clock::time_point now = Clock::now();
   const Clock::time_point allowed = state.last_drawn + shortest;
@@ -1097,7 +1136,7 @@ void watch_copy_graphics(HMODULE copy, HWND main_window) {
   }
   // The functions' addresses, as an import table holds them.
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
-  const std::array<video::ImportRedirect, 19> redirects{
+  const std::array<video::ImportRedirect, 23> redirects{
       video::ImportRedirect{.library = "USER32.dll",
                             .function = "IsIconic",
                             .replacement = reinterpret_cast<void*>(&is_iconic)},
@@ -1143,6 +1182,17 @@ void watch_copy_graphics(HMODULE copy, HWND main_window) {
       video::ImportRedirect{.library = "USER32.dll",
                             .function = "UnregisterPowerSettingNotification",
                             .replacement = reinterpret_cast<void*>(&unregister_power_notification)},
+      video::ImportRedirect{.library = "KERNEL32.dll",
+                            .function = "WaitForSingleObject",
+                            .replacement = reinterpret_cast<void*>(&wait_single)},
+      video::ImportRedirect{.library = "KERNEL32.dll",
+                            .function = "WaitForSingleObjectEx",
+                            .replacement = reinterpret_cast<void*>(&wait_single_ex)},
+      video::ImportRedirect{
+          .library = "KERNEL32.dll", .function = "Sleep", .replacement = reinterpret_cast<void*>(&sleep_for)},
+      video::ImportRedirect{.library = "KERNEL32.dll",
+                            .function = "SleepEx",
+                            .replacement = reinterpret_cast<void*>(&sleep_for_ex)},
       video::ImportRedirect{.library = "dwmapi.dll",
                             .function = "DwmFlush",
                             .replacement = reinterpret_cast<void*>(&dwm_flush)},
@@ -1158,6 +1208,10 @@ void watch_copy_graphics(HMODULE copy, HWND main_window) {
                             .replacement = reinterpret_cast<void*>(&window_attribute)}};
   // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
   (void)video::redirect_imports(copy, redirects);
+}
+
+void set_picture_speed(double speed) noexcept {
+  g_picture_speed.store(std::max(speed, 1.0), std::memory_order_relaxed);
 }
 
 void set_picture_sink(HWND window, std::uint32_t width, std::uint32_t height, PictureSink* sink,
