@@ -2,8 +2,13 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
-## 0.0.50 (not yet released)
+## 0.0.50
 
+- Fixed: with "Update screen on track change" off (tracks joined into one stream), the
+  cast picture's elapsed time kept counting from the track before (the TV showed 8:04 of
+  4:16). It now starts again from 0:00 on the frame where the new track's sound begins,
+  and the title, length and cover change on that frame. A seekbar visualizer on the cast
+  picture is told the position in the track.
 - HEVC: the cast picture can be HEVC (Advanced: "Cast picture: HEVC"), for devices that
   play it (Chromecast Ultra, Chromecast with Google TV, TVs with Cast built in). On the
   layout's still parts it is steadier than H.264 and uses far fewer bits (sandbox 1080p60

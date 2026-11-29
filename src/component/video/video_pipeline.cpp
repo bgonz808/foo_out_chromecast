@@ -999,6 +999,7 @@ class VideoPipeline::Worker {
   video::VideoParameters parameters_ FOC_GUARDED_BY(mutex_);  // the encoder's, once known
   std::uint64_t streams_ FOC_GUARDED_BY(mutex_) = 0;
   std::deque<TrackMark> marks_in_ FOC_GUARDED_BY(mutex_);  // named by the output, not yet taken
+  std::deque<TrackMark> marks_;                            // taken, not yet applied (this thread only)
   std::uint64_t written_ FOC_GUARDED_BY(mutex_) = 0;       // sample frames written to writing_
   bool stopping_ FOC_GUARDED_BY(mutex_) = false;
   std::string problem_ FOC_GUARDED_BY(mutex_);
@@ -1029,15 +1030,12 @@ class VideoPipeline::Worker {
   CastComposer::Timing compose_longest_;            // this second's longest, by step
   std::uint32_t vp_longest_us_ = 0;
   SIZE hosted_{};
-  bool layout_changed_ = false;
-  bool idle_ = false;            // no sound for a while (see idle_when_quiet); this thread only
   HostedFrame picture_;          // the visualiser's latest picture
   std::vector<std::byte> nv12_;  // the same, as the encoder takes it
   std::vector<video::EncodedFrame> encoded_;
   Piece active_;                    // the stream frames are being made for (its samples unused)
   std::uint64_t sound_frames_ = 0;  // of that stream's sound taken so far
   std::uint64_t frames_made_ = 0;   // for that stream
-  std::deque<TrackMark> marks_;     // taken, not yet applied (this thread only)
   // The elapsed time is origin_seconds_ at frame origin_frame_: where the stream starts
   // in its track, or 0 where a track begins inside it.
   std::uint64_t origin_frame_ = 0;
@@ -1053,6 +1051,8 @@ class VideoPipeline::Worker {
   bool seen_picture_ = false;  // the visualizer's first picture has come
   bool host_failure_told_ = false;
   bool catching_up_ = false;
+  bool layout_changed_ = false;
+  bool idle_ = false;  // no sound for a while (see idle_when_quiet); this thread only
   // Figures, published once a second.
   VideoStatus status_;
   trace::PictureSecond second_;
