@@ -33,6 +33,8 @@ class GpuNv12 {
   // round again: long after the encoder is done with it); null if it could not be had
   // (another size, the writer replacing it just then, no video processor).
   [[nodiscard]] ID3D11Texture2D* convert(const SharedPicture& picture);
+  // The same for a picture of this device's own (B8G8R8A8, the size wanted), not shared.
+  [[nodiscard]] ID3D11Texture2D* convert(ID3D11Texture2D& picture);
 
   // Why the last conversion failed.
   [[nodiscard]] const std::string& problem() const noexcept FOC_LIFETIMEBOUND { return problem_; }
@@ -53,6 +55,8 @@ class GpuNv12 {
   [[nodiscard]] bool fail(std::string why);
   [[nodiscard]] bool ready(DXGI_FORMAT input);
   [[nodiscard]] bool open(const SharedPicture& picture);
+  // The processor's run from `input` into the next output; null if it failed.
+  [[nodiscard]] ID3D11Texture2D* blt(ID3D11VideoProcessorInputView* input);
   void colours();
 
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
@@ -63,6 +67,7 @@ class GpuNv12 {
   Microsoft::WRL::ComPtr<ID3D11VideoProcessor> processor_;
   std::shared_ptr<const SharedRing> ring_;  // the ring the inputs were opened from
   std::array<Input, kSharedSlots> inputs_;
+  Input local_;  // the last local picture converted
   std::array<Output, kOutputs> outputs_;
   std::string problem_;
   std::size_t next_output_ = 0;

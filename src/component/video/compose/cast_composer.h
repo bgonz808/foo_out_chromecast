@@ -1,0 +1,77 @@
+// The cast picture, composed on the encoder's graphics card: the layout (cover, text,
+// times, progress; layout_painter.h) drawn with Direct2D on the encoder's own device,
+// and the visualizer's latest picture in its place - straight from the card when it
+// stayed there (zero copy), else uploaded once. The result is a BGRA texture of the
+// output's size, for the video processor to turn into the encoder's NV12.
+#pragma once
+
+#include <SDK/foobar2000.h>
+
+#include <d2d1_1.h>
+#include <d3d11.h>
+#include <wrl/client.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+
+#include "component/video/compose/layout_painter.h"
+#include "component/video/vis_host.h"
+#include "core/attributes.h"
+#include "core/video/gpu/shared_pictures.h"
+
+namespace foc {
+
+class CastComposer {
+ public:
+  // On `device` (the encoder's: video and BGRA support); pictures of `width` x `height`.
+  CastComposer(ID3D11Device& device, std::uint32_t width, std::uint32_t height);
+  ~CastComposer() = default;
+  CastComposer(const CastComposer&) = delete;
+  CastComposer& operator=(const CastComposer&) = delete;
+  CastComposer(CastComposer&&) = delete;
+  CastComposer& operator=(CastComposer&&) = delete;
+
+  // Everything could be made; problem() says why not.
+  [[nodiscard]] bool ready() const noexcept { return target_ != nullptr; }
+  [[nodiscard]] const std::string& problem() const noexcept FOC_LIFETIMEBOUND { return problem_; }
+
+  // The visualizer's place at an output of this size, in pixels (it is hosted at that size).
+  [[nodiscard]] static SIZE visualiser_size(std::uint32_t width, std::uint32_t height);
+
+  void set_cover(const layout::CoverPixels& cover);
+
+  // The picture with `now` and the visualizer's `picture` (none yet: number 0); null if
+  // it could not be drawn (problem() says why).
+  [[nodiscard]] ID3D11Texture2D* compose(const layout::NowPlaying& now, const HostedFrame& picture);
+
+ private:
+  struct Opened {
+    Microsoft::WRL::ComPtr<IDXGIKeyedMutex> lock;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
+  };
+
+  [[nodiscard]] bool fail(std::string why);
+  // The visualizer's picture as a bitmap of this device: opened (shared) or uploaded.
+  [[nodiscard]] ID2D1Bitmap1* shared_bitmap(const video::SharedPicture& picture, IDXGIKeyedMutex*& lock);
+  [[nodiscard]] ID2D1Bitmap1* uploaded_bitmap(const HostedFrame& picture);
+
+  Microsoft::WRL::ComPtr<ID3D11Device> device_;
+  Microsoft::WRL::ComPtr<ID2D1Factory1> factory_;
+  Microsoft::WRL::ComPtr<ID2D1DeviceContext> context_;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> output_;
+  Microsoft::WRL::ComPtr<ID2D1Bitmap1> target_;
+  layout::Painter painter_;
+  // The visualizer's pictures: those shared on the card (per ring and slot), and the one
+  // uploaded from memory.
+  std::shared_ptr<const video::SharedRing> ring_;
+  std::array<Opened, video::kSharedSlots> opened_;
+  Microsoft::WRL::ComPtr<ID2D1Bitmap1> uploaded_;
+  std::uint64_t uploaded_number_ = 0;
+  std::string problem_;
+  float scale_ = 1.0F;  // canvas units to pixels
+};
+
+}  // namespace foc

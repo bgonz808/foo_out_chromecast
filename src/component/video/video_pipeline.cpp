@@ -17,6 +17,8 @@
 #include <utility>
 #include <vector>
 
+#include "component/video/compose/cast_composer.h"
+#include "component/video/compose/layout_painter.h"
 #include "copy_graphics.h"
 #include "core/attributes.h"
 #include "core/log.h"
@@ -70,6 +72,15 @@ struct Piece {
   std::uint32_t sample_rate = 0;
   std::uint32_t channels = 0;
   std::vector<float> samples;
+  double start_seconds = 0.0;  // where in its track the stream starts
+};
+
+// A cover read and decoded on a background thread, waiting for the pipeline's.
+struct CoverDrop {
+  Mutex mutex;
+  std::uint64_t generation FOC_GUARDED_BY(mutex) = 0;
+  layout::CoverPixels cover FOC_GUARDED_BY(mutex);
+  bool ready FOC_GUARDED_BY(mutex) = false;
 };
 
 }  // namespace
@@ -94,7 +105,7 @@ class VideoPipeline::Worker {
   Worker& operator=(Worker&&) = delete;
 
   [[nodiscard]] std::shared_ptr<video::VideoFrames> begin_stream(std::uint32_t sample_rate,
-                                                                 std::uint32_t channels)
+                                                                 std::uint32_t channels, double start_seconds)
       FOC_EXCLUDES(mutex_) {
     auto frames = std::make_shared<video::VideoFrames>(
         setup_.width, setup_.height, setup_.frames_per_second,
@@ -106,7 +117,8 @@ class VideoPipeline::Worker {
                        .frames = frames,
                        .sample_rate = sample_rate,
                        .channels = channels,
-                       .samples = {}};
+                       .samples = {},
+                       .start_seconds = start_seconds};
       incoming_.push_back(writing_);
     }
     arrived_.notify_all();
@@ -175,6 +187,7 @@ class VideoPipeline::Worker {
       fail(std::string("The picture stopped: ") + error.what());
     }
     host_.stop();
+    composer_.reset();
     on_card_.reset();
     card_picture_ = nullptr;
     if (!failed_.load()) {
@@ -254,8 +267,8 @@ class VideoPipeline::Worker {
       on_card_ = std::make_unique<video::GpuNv12>(*encoder.device(), setup_.width, setup_.height);
       host_.share_on_card(encoder.card());
     }
-    host_.start(setup_.visualiser, static_cast<int>(setup_.width), static_cast<int>(setup_.height),
-                static_cast<int>(setup_.frames_per_second));
+    start_layout(encoder);
+    host_.start(setup_.visualiser, hosted_.cx, hosted_.cy, static_cast<int>(setup_.frames_per_second));
 
     std::deque<Piece> taken;
     for (;;) {
@@ -275,7 +288,9 @@ class VideoPipeline::Worker {
       }
       if (new_track) {
         host_.set_track(track);
+        learn_track(track);
       }
+      take_cover();
       for (Piece& piece : taken) {
         take(piece, encoder);
       }
@@ -321,7 +336,8 @@ class VideoPipeline::Worker {
                       .frames = piece.frames,
                       .sample_rate = piece.sample_rate,
                       .channels = piece.channels,
-                      .samples = {}};
+                      .samples = {},
+                      .start_seconds = piece.start_seconds};
       sound_frames_ = 0;
       frames_made_ = 0;
       last_encoded_ = 0;
@@ -384,8 +400,8 @@ class VideoPipeline::Worker {
       }
       const Clock::time_point converting = Clock::now();
       bool changed = false;
-      if (host_.latest(picture_.number, picture_) && std::cmp_equal(picture_.width, setup_.width) &&
-          std::cmp_equal(picture_.height, setup_.height)) {
+      if (host_.latest(picture_.number, picture_) && picture_.width == hosted_.cx &&
+          picture_.height == hosted_.cy) {
         ++second_.pictures;
         if (!seen_picture_) {
           seen_picture_ = true;
@@ -397,12 +413,14 @@ class VideoPipeline::Worker {
         changed = picture_.distinct != last_distinct_;
         second_.distinct += static_cast<std::uint32_t>(picture_.distinct - last_distinct_);
         last_distinct_ = picture_.distinct;
-        if (changed) {
-          changed = convert_picture();
-          const std::uint32_t convert = micros_since(converting);
-          status_.convert_micros.record(convert);
-          second_.longest_convert_us = std::max(second_.longest_convert_us, convert);
-        }
+      }
+      // The layout's own changes (the elapsed time's second) make a new picture too.
+      changed = refresh_times() || changed;
+      if (changed) {
+        changed = convert_picture();
+        const std::uint32_t convert = micros_since(converting);
+        status_.convert_micros.record(convert);
+        second_.longest_convert_us = std::max(second_.longest_convert_us, convert);
       }
       const bool refresh = frames_made_ - last_encoded_ >= kRefreshFrames;
       // A keyframe every few seconds of the stream's time, however many pictures were
@@ -442,6 +460,16 @@ class VideoPipeline::Worker {
   // stayed there (card_picture_), else in memory (nv12_). False if it could not be (the
   // picture before stays).
   [[nodiscard]] bool convert_picture() {
+    if (composer_ != nullptr) {
+      ID3D11Texture2D* composed = composer_->compose(now_, picture_);
+      ID3D11Texture2D* converted = composed != nullptr ? on_card_->convert(*composed) : nullptr;
+      if (converted == nullptr) {
+        return false;
+      }
+      card_picture_ = converted;
+      second_.on_card += picture_.shared ? 1 : 0;
+      return true;
+    }
     if (picture_.shared) {
       ID3D11Texture2D* converted = on_card_ != nullptr ? on_card_->convert(*picture_.shared) : nullptr;
       if (converted == nullptr) {
@@ -454,6 +482,109 @@ class VideoPipeline::Worker {
     card_picture_ = nullptr;
     video::bgra_to_nv12(picture_.pixels, setup_.width, setup_.height, nv12_);
     return true;
+  }
+
+  // The layout around the visualizer (Setup::layout): composed on the encoder's card, so
+  // only when pictures reach the encoder there. The visualizer is hosted at the size of
+  // its place in the layout; without the layout, at the picture's.
+  void start_layout(const video::H264Encoder& encoder) {
+    hosted_ = SIZE{.cx = static_cast<LONG>(setup_.width), .cy = static_cast<LONG>(setup_.height)};
+    if (!setup_.layout || on_card_ == nullptr) {
+      return;
+    }
+    composer_ = std::make_unique<CastComposer>(*encoder.device(), setup_.width, setup_.height);
+    if (!composer_->ready()) {
+      log(LogLevel::Warning, "picture: the visualizer alone ({})", composer_->problem());
+      composer_.reset();
+      return;
+    }
+    hosted_ = CastComposer::visualiser_size(setup_.width, setup_.height);
+    for (std::size_t index = 0; index < layout::kScripts.size(); ++index) {
+      titleformat_compiler::get()->compile_safe(scripts_.at(index), layout::kScripts.at(index));
+    }
+  }
+
+  // What the layout shows about the track: its text (the title-formatting scripts) and
+  // length now, its cover once read.
+  void learn_track(const metadb_handle_ptr& track) {
+    if (composer_ == nullptr) {
+      return;
+    }
+    now_.playing = track.is_valid();
+    track_length_ = track.is_valid() ? std::max(0.0, track->get_length()) : 0.0;
+    for (std::size_t index = 0; index < layout::kScripts.size(); ++index) {
+      pfc::string8 text;
+      if (track.is_valid() && scripts_.at(index).is_valid()) {
+        track->format_title(nullptr, text, scripts_.at(index), nullptr);
+      }
+      now_.lines.at(index) = layout::wide(std::string_view(text.c_str(), text.length()));
+    }
+    now_.second = -1;  // the times are written again
+    now_.total_second = -1;
+    layout_changed_ = true;
+    request_cover(track);
+  }
+
+  // Reads and decodes the track's front cover on a background thread.
+  void request_cover(const metadb_handle_ptr& track) {
+    std::uint64_t generation = 0;
+    {
+      const MutexLock lock(cover_->mutex);
+      generation = ++cover_->generation;
+      cover_->cover = layout::CoverPixels{};
+      cover_->ready = true;  // the old cover goes at once
+    }
+    if (track.is_empty()) {
+      return;
+    }
+    fb2k::splitTask([drop = cover_, track, generation] {
+      layout::CoverPixels found;
+      try {
+        const album_art_extractor_instance_v2::ptr extractor = album_art_manager_v2::get()->open(
+            pfc::list_single(track), pfc::list_single(album_art_ids::cover_front), fb2k::noAbort);
+        const album_art_data_ptr image = extractor->query(album_art_ids::cover_front, fb2k::noAbort);
+        if (image.is_valid() && image->size() > 0) {
+          layout::decode_cover(std::span(static_cast<const std::byte*>(image->data()), image->size()), found);
+        }
+      } catch (const std::exception&) {
+        found.pixels.clear();  // no cover, or it cannot be read: the layout shows none
+      }
+      const MutexLock lock(drop->mutex);
+      if (drop->generation == generation) {
+        drop->cover = std::move(found);
+        drop->ready = true;
+      }
+    });
+  }
+
+  // A cover that has been read goes to the composer.
+  void take_cover() {
+    if (composer_ == nullptr) {
+      return;
+    }
+    layout::CoverPixels cover;
+    {
+      const MutexLock lock(cover_->mutex);
+      if (!std::exchange(cover_->ready, false)) {
+        return;
+      }
+      cover = std::move(cover_->cover);
+      cover_->cover = layout::CoverPixels{};
+    }
+    composer_->set_cover(cover);
+    layout_changed_ = true;
+  }
+
+  // The elapsed time at the frame being made: where the stream started in its track,
+  // plus the frame's time. True if the picture must be drawn again for it.
+  [[nodiscard]] bool refresh_times() {
+    if (composer_ == nullptr) {
+      return false;
+    }
+    const double at = active_.start_seconds +
+                      (static_cast<double>(frames_made_) / static_cast<double>(setup_.frames_per_second));
+    const bool changed = layout::set_times(now_, at, track_length_) || std::exchange(layout_changed_, false);
+    return changed;
   }
 
   // Frames that came out of the encoder (in encoded_) go to their stream. They come
@@ -659,6 +790,15 @@ class VideoPipeline::Worker {
   // picture, when it is the one to encode (else nv12_ is).
   std::unique_ptr<video::GpuNv12> on_card_;
   ID3D11Texture2D* card_picture_ = nullptr;
+  // The layout (Setup::layout): its composer, what it shows, and the size the
+  // visualizer is hosted at.
+  std::unique_ptr<CastComposer> composer_;
+  layout::NowPlaying now_;
+  std::array<titleformat_object::ptr, layout::kScripts.size()> scripts_;
+  std::shared_ptr<CoverDrop> cover_ = std::make_shared<CoverDrop>();
+  double track_length_ = 0.0;
+  SIZE hosted_{};
+  bool layout_changed_ = false;
   HostedFrame picture_;          // the visualiser's latest picture
   std::vector<std::byte> nv12_;  // the same, as the encoder takes it
   std::vector<video::EncodedFrame> encoded_;
@@ -690,8 +830,9 @@ VideoPipeline::VideoPipeline(const Setup& setup) : worker_(std::make_shared<Work
 VideoPipeline::~VideoPipeline() = default;
 
 std::shared_ptr<video::VideoFrames> VideoPipeline::begin_stream(std::uint32_t sample_rate,
-                                                                std::uint32_t channels) {
-  return worker_->begin_stream(sample_rate, channels);
+                                                                std::uint32_t channels,
+                                                                double start_seconds) {
+  return worker_->begin_stream(sample_rate, channels, start_seconds);
 }
 void VideoPipeline::sound(std::span<const audio_sample> interleaved) {
   worker_->sound(interleaved);

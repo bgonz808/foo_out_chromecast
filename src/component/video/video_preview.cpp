@@ -47,6 +47,7 @@
 #include <utility>
 #include <vector>
 
+#include "component/video/compose/layout_painter.h"
 #include "core/attributes.h"
 #include "layout_colours.h"
 #include "video_settings.h"
@@ -58,152 +59,31 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 constexpr GUID kPreviewGuid = {0x3b1d9c64, 0x7a25, 0x4e8f, {0xa3, 0x16, 0x5c, 0x90, 0x2e, 0x47, 0xd1, 0x8b}};
-// IDWriteFactory's identifier. Its header offers it only through a compiler extension.
-constexpr GUID kTextFactoryId = {
-    0xb859ee5a, 0xd838, 0x4b5b, {0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48}};
 constexpr const wchar_t* kWindowClass = L"foo_out_chromecast.preview";
 constexpr UINT_PTR kFrameTimer = 1;
 constexpr UINT kFrameMs = 33;        // about 30 pictures a second: a preview, not the stream
 constexpr int kTextEveryTicks = 15;  // the text lines are re-read twice a second
 
-// The layout is designed on a 1920x1080 canvas and scaled to the size drawn.
-constexpr float kCanvasWidth = 1920.0F;
-constexpr float kCanvasHeight = 1080.0F;
 // "Draw straight into the window", as opposed to a simulated resolution.
 constexpr int kFitWindow = 0;
-
-// The text lines, as title-formatting scripts. Square brackets hide a part whose
-// fields are missing. (To become settings; these are the defaults.)
-constexpr std::array<const char*, 6> kScripts{
-    "[%title%]",
-    "[%artist%]",
-    "[%album%][ '('%date%')']",
-    "[%album artist%][  '|'  track %tracknumber%[ of %totaltracks%]][  '|'  disc %discnumber%[ of "
-    "%totaldiscs%]]",
-    "[$if2(%label%,%publisher%)][  '|'  $if2(%catalognumber%,%catalog%)]",
-    "[%codec%][  '|'  %__bitspersample% bit][  '|'  %samplerate% Hz][  '|'  %bitrate% kbps][  '|'  "
-    "%channels%]"};
-// Which script is which line. Each is also the number of the place its text is kept.
-constexpr std::size_t kTitleLine = 0;
-constexpr std::size_t kArtistLine = 1;
-constexpr std::size_t kAlbumLine = 2;
-constexpr std::size_t kDetailLine = 3;
-constexpr std::size_t kLabelLine = 4;
-constexpr std::size_t kFormatLine = 5;
-// Further places for text that does not come from a script.
-constexpr std::size_t kNothingPlace = 6;
-constexpr std::size_t kElapsedPlace = 7;
-constexpr std::size_t kTotalPlace = 8;
-constexpr std::size_t kProblemPlace = 9;
-constexpr std::size_t kPlaces = 10;
-
-std::wstring wide(std::string_view text) {
-  if (text.empty()) {
-    return {};
-  }
-  const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-  std::wstring out(static_cast<std::size_t>(std::max(length, 0)), L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), length);
-  return out;
-}
-
-std::wstring clock_text(int seconds) {
-  constexpr int kSecondsPerMinute = 60;
-  return std::format(L"{}:{:02}", seconds / kSecondsPerMinute, seconds % kSecondsPerMinute);
-}
-
-// What is playing, as the layout needs it.
-struct NowPlaying {
-  std::array<std::wstring, kScripts.size()> lines;
-  std::wstring elapsed;
-  std::wstring total;
-  double position = 0.0;
-  double length = 0.0;
-  int second = -1;        // the whole second `elapsed` was written for
-  int total_second = -1;  // and `total`
-  bool playing = false;
-  bool paused = false;
-};
-
-// A cover, decoded and scaled down: 32-bit pixels, blue first, ready for the
-// graphics card.
-struct CoverPixels {
-  std::vector<BYTE> pixels;
-  UINT width = 0;
-  UINT height = 0;
-  std::uint64_t generation = 0;
-};
 
 // Shared with the background task that reads covers, so that a result arriving after
 // the window has gone, or after the track changed again, is simply dropped.
 struct Shared {
   HWND window = nullptr;
   std::uint64_t generation = 0;
-  CoverPixels cover;  // waiting to be handed to the graphics card; empty afterwards
+  layout::CoverPixels cover;  // waiting to be handed to the graphics card; empty afterwards
   bool cover_changed = false;
 };
 
-// Decodes a picture file and scales it so that its longer side is at most 512
-// pixels: a 3000x3000 cover would otherwise take 36 MB. Runs on a background thread.
-// The file's bytes are read in place, not copied.
-void decode_cover(const album_art_data_ptr& file, CoverPixels& out) {
-  constexpr UINT kLongestSide = 512;
-  constexpr UINT kBytesPerPixel = 4;
-  // This thread may or may not have COM set up; set it up for the time being.
-  const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-  {
-    ComPtr<IWICImagingFactory> imaging;
-    ComPtr<IWICStream> stream;
-    ComPtr<IWICBitmapDecoder> decoder;
-    ComPtr<IWICBitmapFrameDecode> source;
-    ComPtr<IWICBitmapScaler> scaler;
-    ComPtr<IWICFormatConverter> converter;
-    void* created = nullptr;
-    // The decoder takes the bytes as writable but only reads them.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-    auto* bytes = const_cast<BYTE*>(static_cast<const BYTE*>(file->data()));
-    UINT width = 0;
-    UINT height = 0;
-    if (CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory,
-                         &created) >= 0 &&
-        created != nullptr) {
-      imaging.Attach(static_cast<IWICImagingFactory*>(created));
-    }
-    if (imaging != nullptr && imaging->CreateStream(&stream) >= 0 &&
-        stream->InitializeFromMemory(bytes, static_cast<DWORD>(file->size())) >= 0 &&
-        imaging->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder) >=
-            0 &&
-        decoder->GetFrame(0, &source) >= 0 && source->GetSize(&width, &height) >= 0 && width > 0 &&
-        height > 0) {
-      const UINT longest = std::max(width, height);
-      const UINT scaled_width =
-          longest > kLongestSide ? std::max(1U, (width * kLongestSide) / longest) : width;
-      const UINT scaled_height =
-          longest > kLongestSide ? std::max(1U, (height * kLongestSide) / longest) : height;
-      std::vector<BYTE> pixels(static_cast<std::size_t>(scaled_width) * scaled_height * kBytesPerPixel);
-      if (imaging->CreateBitmapScaler(&scaler) >= 0 &&
-          scaler->Initialize(source.Get(), scaled_width, scaled_height, WICBitmapInterpolationModeFant) >=
-              0 &&
-          imaging->CreateFormatConverter(&converter) >= 0 &&
-          converter->Initialize(scaler.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr,
-                                0.0, WICBitmapPaletteTypeMedianCut) >= 0 &&
-          converter->CopyPixels(nullptr, scaled_width * kBytesPerPixel, static_cast<UINT>(pixels.size()),
-                                pixels.data()) >= 0) {
-        out.pixels = std::move(pixels);
-        out.width = scaled_width;
-        out.height = scaled_height;
-      }
-    }
-  }
-  if (com >= 0) {
-    CoUninitialize();
-  }
-}
-
-// Where the layout leaves room for other components' elements, on the canvas.
-constexpr D2D1_RECT_F kVisualiserArea{.left = 60.0F, .top = 60.0F, .right = 1860.0F, .bottom = 700.0F};
-constexpr D2D1_RECT_F kBarArea{.left = 340.0F, .top = 1026.0F, .right = 1860.0F, .bottom = 1068.0F};
-
+using layout::CoverPixels;
+using layout::kBarArea;
+using layout::kCanvasHeight;
+using layout::kCanvasWidth;
+using layout::kScripts;
+using layout::kVisualiserArea;
+using layout::NowPlaying;
+using layout::wide;
 using video_settings::kAsCastKey;
 using video_settings::kVisualiserKey;
 
@@ -578,20 +458,9 @@ class Preview {
     changed = playing != now_.playing || paused != now_.paused;
     now_.playing = playing;
     now_.paused = paused;
-    now_.position = playing ? playback->playback_get_position() : 0.0;
-    now_.length = playing ? playback->playback_get_length() : 0.0;
-    const int second = playing ? static_cast<int>(now_.position) : -1;
-    if (second != now_.second) {
-      now_.second = second;
-      now_.elapsed = second >= 0 ? clock_text(second) : std::wstring();
-      changed = true;
-    }
-    const int total_second = playing ? static_cast<int>(now_.length) : -1;
-    if (total_second != now_.total_second) {
-      now_.total_second = total_second;
-      now_.total = total_second > 0 ? clock_text(total_second) : std::wstring(playing ? L"live" : L"");
-      changed = true;
-    }
+    changed = layout::set_times(now_, playing ? playback->playback_get_position() : 0.0,
+                                playing ? playback->playback_get_length() : 0.0) ||
+              changed;
     metadb_handle_ptr track;
     if (!playback->get_now_playing(track)) {
       track.release();
@@ -646,7 +515,8 @@ class Preview {
             pfc::list_single(track), pfc::list_single(album_art_ids::cover_front), fb2k::noAbort);
         const album_art_data_ptr image = extractor->query(album_art_ids::cover_front, fb2k::noAbort);
         if (image.is_valid() && image->size() > 0) {
-          decode_cover(image, *found);
+          layout::decode_cover(std::span(static_cast<const std::byte*>(image->data()), image->size()),
+                               *found);
         }
       } catch (const std::exception&) {
         found->pixels.clear();  // no cover, or it cannot be read: the layout shows none
@@ -683,10 +553,6 @@ class Preview {
       // has its own fixed size whatever the display's scaling.
       constexpr float kUnscaled = 96.0F;
       target_->SetDpi(kUnscaled, kUnscaled);
-      if (target_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &brush_) < 0) {
-        target_.Reset();
-        return false;
-      }
       if (cover_lost_) {
         request_cover();  // it went with the graphics objects: fetch it again
       }
@@ -704,46 +570,13 @@ class Preview {
         return false;
       }
     }
-    return prepare_text();
-  }
-
-  bool prepare_text() {
-    if (text_factory_ != nullptr) {
-      return true;
-    }
-    ComPtr<IUnknown> made;
-    if (DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, kTextFactoryId, &made) < 0 ||
-        made.As(&text_factory_) < 0) {
-      return false;
-    }
-    constexpr std::array<float, 4> kSizes{48.0F, 35.0F, 29.0F, 25.0F};
-    constexpr std::array<DWRITE_FONT_WEIGHT, 4> kWeights{DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                                                         DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-                                                         DWRITE_FONT_WEIGHT_NORMAL};
-    for (std::size_t index = 0; index < formats_.size(); ++index) {
-      if (text_factory_->CreateTextFormat(L"Segoe UI", nullptr, kWeights.at(index), DWRITE_FONT_STYLE_NORMAL,
-                                          DWRITE_FONT_STRETCH_NORMAL, kSizes.at(index), L"",
-                                          &formats_.at(index)) < 0) {
-        text_factory_.Reset();
-        return false;
-      }
-      // One line each; a line too long for its place ends in an ellipsis.
-      formats_.at(index)->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-      ComPtr<IDWriteInlineObject> ellipsis;
-      if (text_factory_->CreateEllipsisTrimmingSign(formats_.at(index).Get(), &ellipsis) >= 0) {
-        const DWRITE_TRIMMING trimming{
-            .granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER, .delimiter = 0, .delimiterCount = 0};
-        formats_.at(index)->SetTrimming(&trimming, ellipsis.Get());
-      }
-    }
-    return true;
+    return painter_.prepare_text();
   }
 
   // Gives back everything held on the graphics card.
   void discard_graphics() {
-    cover_lost_ = cover_lost_ || cover_ != nullptr;
-    cover_.Reset();
-    brush_.Reset();
+    cover_lost_ = cover_lost_ || painter_.has_cover();
+    painter_.forget_target();
     picture_.Reset();
     frame_.Reset();
     offline_picture_.Reset();
@@ -753,46 +586,9 @@ class Preview {
 
   // Hands a newly decoded cover to the graphics card and lets go of the pixels.
   void take_cover() {
-    constexpr UINT kBytesPerPixel = 4;
     shared_->cover_changed = false;
-    cover_.Reset();
-    CoverPixels& cover = shared_->cover;
-    if (!cover.pixels.empty()) {
-      (void)target_->CreateBitmap(D2D1::SizeU(cover.width, cover.height), cover.pixels.data(),
-                                  cover.width * kBytesPerPixel,
-                                  D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
-                                                                           D2D1_ALPHA_MODE_PREMULTIPLIED)),
-                                  &cover_);
-    }
-    cover = CoverPixels{};
-  }
-
-  void fill(D2D1_RECT_F area, std::uint32_t colour) {
-    brush_->SetColor(D2D1::ColorF(colour));
-    canvas_->FillRectangle(area, brush_.Get());
-  }
-
-  // Draws one line of text in its place. The laid-out text is kept until the text
-  // changes, so that drawing it again costs no new layout.
-  void label(std::size_t place, std::size_t format, const std::wstring& what, D2D1_RECT_F area,
-             std::uint32_t colour, DWRITE_TEXT_ALIGNMENT alignment = DWRITE_TEXT_ALIGNMENT_LEADING) {
-    if (what.empty()) {
-      return;
-    }
-    Label& kept = labels_.at(place);
-    if (kept.layout == nullptr || kept.text != what) {
-      kept.layout.Reset();
-      if (text_factory_->CreateTextLayout(what.c_str(), static_cast<UINT32>(what.size()),
-                                          formats_.at(format).Get(), area.right - area.left,
-                                          area.bottom - area.top, &kept.layout) < 0) {
-        return;
-      }
-      kept.layout->SetTextAlignment(alignment);
-      kept.text = what;
-    }
-    brush_->SetColor(D2D1::ColorF(colour));
-    canvas_->DrawTextLayout(D2D1::Point2F(area.left, area.top), kept.layout.Get(), brush_.Get(),
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    painter_.set_cover(*target_.Get(), shared_->cover);
+    shared_->cover = CoverPixels{};
   }
 
   // The stand-in for the visualiser: a spectrum of what is playing.
@@ -841,107 +637,33 @@ class Preview {
           static_cast<float>(std::clamp((decibels - kFloorDecibels) / -kFloorDecibels, 0.0, 1.0));
       const float left = area.left + (static_cast<float>(bar) * (bar_width + kGap));
       const float top = area.bottom - ((area.bottom - area.top) * level);
-      fill(D2D1::RectF(left, top, left + bar_width, area.bottom), level > kLoud ? kHigh : kLow);
+      painter_.fill(*canvas_, D2D1::RectF(left, top, left + bar_width, area.bottom),
+                    level > kLoud ? kHigh : kLow);
     }
   }
 
-  // The cover, fitted into its square whatever its own shape.
-  void draw_cover(D2D1_RECT_F square, std::uint32_t empty_colour) {
-    if (cover_ == nullptr) {
-      fill(square, empty_colour);
-      return;
-    }
-    const D2D1_SIZE_F size = cover_->GetSize();
-    const float side = square.right - square.left;
-    const float scale = side / std::max({size.width, size.height, 1.0F});
-    const float left = square.left + ((side - (size.width * scale)) / 2);
-    const float top = square.top + ((side - (size.height * scale)) / 2);
-    canvas_->DrawBitmap(cover_.Get(),
-                        D2D1::RectF(left, top, left + (size.width * scale), top + (size.height * scale)),
-                        1.0F, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-  }
-
-  // The whole picture, on the 1920x1080 canvas.
+  // The whole picture, on the 1920x1080 canvas: the layout, with the visualiser (or
+  // the stand-in spectrum) in its place.
   void draw_frame() {
-    constexpr std::uint32_t kBackground = 0x0E0F13;
-    constexpr std::uint32_t kPanel = 0x16181F;
-    constexpr std::uint32_t kBright = 0xF2F4F8;
-    constexpr std::uint32_t kText = 0xC9CED8;
     constexpr std::uint32_t kDim = 0x8A91A0;
-    const std::uint32_t accent = as_rgb(layout_accent());
-    constexpr std::uint32_t kTrack = 0x2A2E39;
-    constexpr float kMargin = 60.0F;
-    constexpr float kBandTop = 740.0F;
-    constexpr float kCoverSize = 240.0F;
-    constexpr float kTextLeft = kMargin + kCoverSize + 40.0F;
-    constexpr float kTextRight = kCanvasWidth - kMargin;
-    constexpr float kCoverTop = kBandTop + 30.0F;
-    constexpr float kFirstLineDown = 22.0F;
-    // Line heights: title, artist, album, the small lines.
-    constexpr std::array<float, 4> kRowHeights{66.0F, 48.0F, 40.0F, 34.0F};
     if (shared_->cover_changed) {
       take_cover();
     }
-    fill(D2D1::RectF(0, 0, kCanvasWidth, kBandTop), kBackground);
-
-    // Where the visualiser goes: a hosted one covers this; otherwise the spectrum.
     take_copy_picture();
-    if (offline_picture_ != nullptr) {
-      canvas_->DrawBitmap(offline_picture_.Get(), kVisualiserArea, 1.0F,
-                          D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-    } else if (!visualiser_.open()) {
-      draw_spectrum(kVisualiserArea);
-      label(kProblemPlace, 3, problem_, kVisualiserArea, kDim);
-    }
-
-    // The band along the bottom: cover, text, progress.
-    fill(D2D1::RectF(0, kBandTop, kCanvasWidth, kCanvasHeight), kPanel);
-    draw_cover(D2D1::RectF(kMargin, kCoverTop, kMargin + kCoverSize, kCoverTop + kCoverSize), kTrack);
-
-    float line = kBandTop + kFirstLineDown;
-    const auto row = [this, &line](std::size_t which, std::size_t format, std::uint32_t colour,
-                                   float height) {
-      if (!now_.lines.at(which).empty()) {
-        label(which, format, now_.lines.at(which), D2D1::RectF(kTextLeft, line, kTextRight, line + height),
-              colour);
-        line += height;
-      }
-    };
-    row(kTitleLine, 0, kBright, kRowHeights[0]);
-    row(kArtistLine, 1, kText, kRowHeights[1]);
-    row(kAlbumLine, 2, kText, kRowHeights[2]);
-    row(kDetailLine, 3, kDim, kRowHeights[3]);
-    row(kLabelLine, 3, kDim, kRowHeights[3]);
-    if (!now_.playing) {
-      static const std::wstring nothing = L"Nothing is playing";
-      label(kNothingPlace, 1, nothing,
-            D2D1::RectF(kTextLeft, kCoverTop, kTextRight, kCoverTop + kRowHeights[0]), kDim);
-    }
-
-    // Progress: the times and the format, then the bar (the waveform minibar when hosted).
-    constexpr float kPlainBarHeight = 10.0F;
-    constexpr float kTimesTop = 986.0F;
-    if (!bar_.open()) {
-      const float middle = (kBarArea.top + kBarArea.bottom) / 2;
-      const D2D1_RECT_F bar = D2D1::RectF(kBarArea.left, middle - (kPlainBarHeight / 2), kBarArea.right,
-                                          middle + (kPlainBarHeight / 2));
-      fill(bar, kTrack);
-      if (now_.length > 0.0) {
-        const auto share = static_cast<float>(std::clamp(now_.position / now_.length, 0.0, 1.0));
-        fill(D2D1::RectF(bar.left, bar.top, bar.left + ((bar.right - bar.left) * share), bar.bottom), accent);
-      }
-    }
-    const D2D1_RECT_F times = D2D1::RectF(kTextLeft, kTimesTop, kTextRight, kBarArea.top - 2.0F);
-    label(kElapsedPlace, 3, now_.elapsed, times, kText);
-    label(kTotalPlace, 3, now_.total, times, kText, DWRITE_TEXT_ALIGNMENT_TRAILING);
-    label(kFormatLine, 3, now_.lines.at(kFormatLine), times, kDim, DWRITE_TEXT_ALIGNMENT_CENTER);
+    painter_.paint(
+        *canvas_, now_,
+        [this](D2D1_RECT_F area) {
+          // A hosted visualiser covers its place; otherwise the spectrum stands in.
+          if (offline_picture_ != nullptr) {
+            canvas_->DrawBitmap(offline_picture_.Get(), area, 1.0F, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+          } else if (!visualiser_.open()) {
+            draw_spectrum(area);
+            painter_.label(*canvas_, layout::Painter::kProblemPlace, layout::Painter::kSmallest, problem_,
+                           area, kDim);
+          }
+        },
+        !bar_.open());
   }
-
-  // A line of text as last laid out.
-  struct Label {
-    std::wstring text;
-    ComPtr<IDWriteTextLayout> layout;
-  };
 
   std::shared_ptr<Shared> shared_;
   std::array<titleformat_object::ptr, kScripts.size()> scripts_;
@@ -970,13 +692,9 @@ class Preview {
   ComPtr<ID2D1HwndRenderTarget> target_;
   ComPtr<ID2D1BitmapRenderTarget> frame_;  // only while a resolution is simulated
   ComPtr<ID2D1Bitmap> picture_;            // what `frame_` draws into
-  ComPtr<ID2D1SolidColorBrush> brush_;
-  ComPtr<ID2D1Bitmap> cover_;
   ComPtr<ID2D1Bitmap> offline_picture_;
   ID2D1RenderTarget* canvas_ = nullptr;  // what is being drawn into, during a paint
-  ComPtr<IDWriteFactory> text_factory_;
-  std::array<ComPtr<IDWriteTextFormat>, 4> formats_;
-  std::array<Label, kPlaces> labels_;
+  layout::Painter painter_;              // the layout, as the cast draws it
 };
 
 // What the right-click menu offers. The output is 1080p, so nothing larger can show

@@ -37,6 +37,7 @@
 #include "device_volume.h"
 #include "settings.h"
 #include "status.h"
+#include "video/compose/seek_watch.h"
 #include "video/video_board.h"
 #include "video/video_pipeline.h"
 #include "video/video_settings.h"
@@ -819,14 +820,18 @@ class OutputChromecast : public output_impl {
                                                                .height = format.height,
                                                                .frames_per_second = format.frames_per_second,
                                                                .kbps = format.kbps,
-                                                               .zero_copy = format.zero_copy});
+                                                               .zero_copy = format.zero_copy,
+                                                               .layout = format.layout});
       picture_visualiser_ = visualiser;
       picture_format_ = format;
       picture_failure_told_ = false;
       picture_->set_track(track_);
     }
     note_picture_decision(fresh ? "sent: picture started" : "sent: picture continues");
-    return picture_->begin_stream(format_.sample_rate, format_.channels);
+    // After a seek the stream starts where the seek went (for the picture's elapsed time).
+    constexpr std::chrono::milliseconds kSeekJustNow{3000};
+    return picture_->begin_stream(format_.sample_rate, format_.channels,
+                                  recent_seek(track_, kSeekJustNow).value_or(0.0));
   }
 
   // Each stream's decision goes to the Video page and to the trace; a change of

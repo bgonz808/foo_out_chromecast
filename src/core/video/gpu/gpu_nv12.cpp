@@ -47,6 +47,9 @@ bool GpuNv12::ready(DXGI_FORMAT input) {
   processor_.Reset();
   enumerator_.Reset();
   outputs_ = {};
+  inputs_ = {};
+  ring_.reset();
+  local_ = {};
   if (video_ == nullptr) {
     return fail("The graphics device has no video processor.");
   }
@@ -162,14 +165,43 @@ ID3D11Texture2D* GpuNv12::convert(const SharedPicture& picture) {
     (void)fail("The shared picture was being replaced.");
     return nullptr;
   }
+  ID3D11Texture2D* converted = blt(input.view.Get());
+  input.lock->ReleaseSync(kFree);
+  return converted;
+}
+
+ID3D11Texture2D* GpuNv12::convert(ID3D11Texture2D& picture) {
+  D3D11_TEXTURE2D_DESC description{};
+  picture.GetDesc(&description);
+  if (description.Width != width_ || description.Height != height_) {
+    (void)fail("The picture is not the size wanted.");
+    return nullptr;
+  }
+  if (!ready(description.Format)) {
+    return nullptr;
+  }
+  if (local_.texture.Get() != &picture || local_.view == nullptr) {
+    local_ = {};
+    local_.texture = &picture;
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC as_input{};
+    as_input.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+    if (video_->CreateVideoProcessorInputView(&picture, enumerator_.Get(), &as_input,
+                                              local_.view.GetAddressOf()) < 0) {
+      local_ = {};
+      (void)fail("The video processor does not take the picture.");
+      return nullptr;
+    }
+  }
+  return blt(local_.view.Get());
+}
+
+ID3D11Texture2D* GpuNv12::blt(ID3D11VideoProcessorInputView* input) {
   const Output& output = outputs_.at(next_output_);
   next_output_ = (next_output_ + 1) % kOutputs;
   D3D11_VIDEO_PROCESSOR_STREAM stream{};
   stream.Enable = TRUE;
-  stream.pInputSurface = input.view.Get();
-  const HRESULT done = video_context_->VideoProcessorBlt(processor_.Get(), output.view.Get(), 0, 1, &stream);
-  input.lock->ReleaseSync(kFree);
-  if (done < 0) {
+  stream.pInputSurface = input;
+  if (video_context_->VideoProcessorBlt(processor_.Get(), output.view.Get(), 0, 1, &stream) < 0) {
     (void)fail("The video processor could not convert the picture.");
     return nullptr;
   }

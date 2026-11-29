@@ -14,6 +14,12 @@ add_library(foo_out_chromecast SHARED
   device_volume.h
   output_chromecast.cpp
   pages/charts.h
+  video/compose/cast_composer.cpp
+  video/compose/cast_composer.h
+  video/compose/layout_painter.cpp
+  video/compose/layout_painter.h
+  video/compose/seek_watch.cpp
+  video/compose/seek_watch.h
   video/copy_graphics.cpp
   video/copy_graphics.h
   video/layout_colours.cpp

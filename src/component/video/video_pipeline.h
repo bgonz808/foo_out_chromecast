@@ -41,6 +41,10 @@ class VideoPipeline {
     // Pictures stay on the graphics card where they can (the encoder's input, and a
     // visualizer drawing on that card); off: all through memory.
     bool zero_copy = true;
+    // The picture is the preview's layout (cover, text, times, progress) with the
+    // visualizer in its place; composed on the encoder's graphics card (so only with
+    // zero copy and a hardware encoder). Off: the visualizer alone, full size.
+    bool layout = true;
   };
 
   // Starts the pipeline's thread, which starts the visualiser and the encoder.
@@ -51,9 +55,11 @@ class VideoPipeline {
   VideoPipeline(VideoPipeline&&) = delete;
   VideoPipeline& operator=(VideoPipeline&&) = delete;
 
-  // A new stream of sound begins. Returns the queue its frames will arrive in.
+  // A new stream of sound begins, `start_seconds` into its track (after a seek; else 0).
+  // Returns the queue its frames will arrive in.
   [[nodiscard]] std::shared_ptr<video::VideoFrames> begin_stream(std::uint32_t sample_rate,
-                                                                 std::uint32_t channels);
+                                                                 std::uint32_t channels,
+                                                                 double start_seconds = 0.0);
   // Sound just written to that stream: samples of all channels in turn.
   void sound(std::span<const audio_sample> interleaved);
   // No stream is being written any more (stop, seek): frames in the making are dropped.
