@@ -62,6 +62,7 @@ struct PictureFormat {
   std::uint32_t height = 0;
   std::uint32_t frames_per_second = 0;
   std::uint32_t kbps = 0;
+  bool zero_copy = true;  // kept on the graphics card where it can be
   bool operator==(const PictureFormat&) const = default;
 };
 [[nodiscard]] PictureFormat picture_format();

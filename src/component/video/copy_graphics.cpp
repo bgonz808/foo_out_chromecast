@@ -21,6 +21,7 @@
 
 #include "core/attributes.h"
 #include "core/sync.h"
+#include "core/video/gpu/shared_pictures.h"
 #include "core/video/host/import_redirect.h"
 
 namespace foc {
@@ -77,6 +78,11 @@ struct Chain {
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
   // For a Direct2D target: bitmaps the processor can read, filled on the graphics card.
   std::array<ComPtr<ID2D1Bitmap1>, kStagingSlots> readable;
+  // Pictures handed over on the graphics card (zero copy), when the sink takes them there.
+  video::SharedPictureRing shared;
+  std::optional<std::uint64_t> card;  // the card the swap chain's device is on
+  bool card_known = false;
+  bool cannot_share = false;  // its device could not make shared textures
 };
 
 // Where a hosted window's painting goes instead of the screen: a memory device context
@@ -271,9 +277,19 @@ struct Finished {
   Clock::time_point started;
 };
 
+// One more picture taken, and how long taking it took.
+void count_taken(Registry& registry, Clock::time_point started) FOC_REQUIRES(registry.mutex) {
+  constexpr std::uint32_t kMicrosPerSecond = 1000000;
+  ++registry.figures.captured;
+  registry.figures.longest_capture_us =
+      std::max(registry.figures.longest_capture_us,
+               static_cast<std::uint32_t>(std::min<long long>(
+                   std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count(),
+                   kMicrosPerSecond)));
+}
+
 // Hands a finished picture to its window's sink.
 void hand_over(Registry& registry, const Finished& picture) FOC_EXCLUDES(registry.mutex, registry.taking) {
-  constexpr std::uint32_t kMicrosPerSecond = 1000000;
   const MutexLock taking(registry.taking);
   PictureSink* sink = nullptr;
   {
@@ -286,12 +302,70 @@ void hand_over(Registry& registry, const Finished& picture) FOC_EXCLUDES(registr
   }
   sink->take(picture.pixels, picture.pitch, picture.width, picture.height, picture.red_first);
   const MutexLock lock(registry.mutex);
-  ++registry.figures.captured;
-  registry.figures.longest_capture_us = std::max(
-      registry.figures.longest_capture_us,
-      static_cast<std::uint32_t>(std::min<long long>(
-          std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - picture.started).count(),
-          kMicrosPerSecond)));
+  count_taken(registry, picture.started);
+}
+
+// Hands a picture left on the graphics card to its window's sink.
+void hand_over_shared(Registry& registry, HWND window, UINT width, UINT height,
+                      const video::SharedPicture& picture, Clock::time_point started)
+    FOC_EXCLUDES(registry.mutex, registry.taking) {
+  const MutexLock taking(registry.taking);
+  PictureSink* sink = nullptr;
+  {
+    const MutexLock lock(registry.mutex);
+    sink = sink_for(registry, window, width, height, true);
+    if (sink == nullptr) {
+      ++registry.figures.unmatched;
+      return;
+    }
+  }
+  sink->take_shared(picture);
+  const MutexLock lock(registry.mutex);
+  ++registry.figures.shared;
+  count_taken(registry, started);
+}
+
+// The card the sink of `window` (or of this size) takes pictures on, if any.
+std::optional<std::uint64_t> card_wanted(Registry& registry, HWND window, UINT width, UINT height)
+    FOC_EXCLUDES(registry.mutex, registry.taking) {
+  const MutexLock taking(registry.taking);
+  const PictureSink* sink = nullptr;
+  {
+    const MutexLock lock(registry.mutex);
+    sink = sink_for(registry, window, width, height, false);
+  }
+  return sink == nullptr ? std::nullopt : sink->shared_card();
+}
+
+// The finished picture handed over on the graphics card (zero copy), when its sink
+// takes pictures there and the swap chain's device is on that card. False: it goes the
+// in-memory way. On the presenting thread; no lock held.
+bool share(Registry& registry, ID3D11Texture2D& back, const D3D11_TEXTURE2D_DESC& description, Chain& state,
+           Clock::time_point started) FOC_EXCLUDES(registry.mutex, registry.taking) {
+  if (state.cannot_share) {
+    return false;
+  }
+  const std::optional<std::uint64_t> wanted =
+      card_wanted(registry, state.window, description.Width, description.Height);
+  if (!wanted) {
+    return false;
+  }
+  if (!state.card_known) {
+    ComPtr<ID3D11Device> device;
+    back.GetDevice(&device);
+    state.card = video::card_of(*device.Get());
+    state.card_known = true;
+  }
+  if (state.card != wanted) {
+    return false;
+  }
+  const std::optional<video::SharedPicture> picture = state.shared.put(back);
+  if (!picture) {
+    state.cannot_share = state.shared.broken();
+    return !state.cannot_share;  // no texture free just then: this picture is skipped
+  }
+  hand_over_shared(registry, state.window, description.Width, description.Height, *picture, started);
+  return true;
 }
 
 // Copies the finished picture into the staging ring, and hands the picture copied two
@@ -306,6 +380,9 @@ void capture(Registry& registry, const ComPtr<ID3D11Texture2D>& back, Chain& sta
     return;
   }
   if (!has_sink(registry, state.window, description.Width, description.Height)) {
+    return;
+  }
+  if (share(registry, *back.Get(), description, state, started)) {
     return;
   }
   if (state.context == nullptr || state.width != description.Width || state.height != description.Height ||

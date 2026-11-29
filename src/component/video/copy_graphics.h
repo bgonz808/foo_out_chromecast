@@ -28,6 +28,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+
+#include "core/video/gpu/shared_pictures.h"
 
 namespace foc {
 
@@ -48,6 +51,13 @@ class PictureSink {
   // The visualizer's graphics device was lost (removed, reset, hung): it will not draw
   // again by itself. Called on its drawing thread; must be quick.
   virtual void lost() = 0;
+  // Pictures may stay on the graphics card instead (zero copy): the card this sink takes
+  // them on (video::card_id), if any. A visualizer drawing with Direct3D on that card
+  // then hands its pictures over there (take_shared); others as before. Asked on the
+  // drawing thread; must be quick.
+  [[nodiscard]] virtual std::optional<std::uint64_t> shared_card() const = 0;
+  // A picture left on that card. Called on the drawing thread; must be quick.
+  virtual void take_shared(const video::SharedPicture& picture) = 0;
 };
 
 // Counted since foobar2000 started, over all hosted visualisers.
@@ -68,6 +78,7 @@ struct GraphicsFigures {
   std::uint64_t present_failures = 0;   // presents that failed (device removed, reset, ...)
   std::uint32_t last_failure = 0;       // the last such result (an HRESULT)
   std::uint64_t captured = 0;           // pictures handed to a sink
+  std::uint64_t shared = 0;             // of those, handed over on the graphics card
   std::uint64_t unmatched = 0;          // presents of a size no hosted window has
   std::uint32_t longest_capture_us = 0;
 };

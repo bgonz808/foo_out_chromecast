@@ -2,6 +2,24 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.47 (in progress)
+
+- Zero copy: a visualizer that draws with Direct3D on the encoder's graphics card (the
+  Spectrum Analyzer) hands its pictures over on the card; the card converts them to
+  the encoder's format (exactly the in-memory arithmetic, checked pixel by pixel) and
+  the encoder takes them there. Nothing is copied to memory. Measured (sandbox, cast
+  simulator, 30 s, same build with the switch off/on, twice each): foobar2000's CPU
+  over the test 16.2-17.1 s -> 13.8-14.0 s; copy on the visualizer's drawing thread
+  1.4 ms -> none; conversion 1.2-1.3 ms -> 0.5-0.7 ms; hand-over to the encoder
+  1.6-1.9 ms -> 0.65-0.7 ms; longest held frame 0.18-0.22 s -> 0.05 s.
+- Other visualizers' pictures (Direct2D, GDI, window reads) go to the encoder as
+  textures too (uploaded once); hardware encoders are found card by card.
+- Fixed: an encoder that settled its output format mid-stream was asked for a frame
+  again too early and the picture stopped ("The encoder stopped answering").
+- New in Advanced: cast picture height (720/1080/1440/2160), frames a second, bitrate,
+  and "keep on the graphics card (zero copy)" (on; off sends every picture through
+  memory, should a graphics driver not cope).
+
 ## 0.0.46
 
 - Fixed: the first seconds of a cast (and after a skip) were a slideshow - the

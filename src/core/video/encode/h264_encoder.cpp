@@ -2,6 +2,7 @@
 
 #include "core/attributes.h"
 #include "core/net.h"
+#include "core/video/gpu/shared_pictures.h"
 #include "media_foundation.h"
 
 #include <Windows.h>
@@ -24,6 +25,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -236,7 +238,24 @@ class H264Encoder::Impl {
     if (encoder_ == nullptr) {
       return false;
     }
-    const ComPtr<IMFSample> picture = gpu_ ? texture_sample_of(nv12) : sample_of(nv12);
+    return feed(gpu_ ? texture_sample_of(nv12) : sample_of(nv12), key, out);
+  }
+
+  [[nodiscard]] bool encode(ID3D11Texture2D& nv12, bool key, std::vector<EncodedFrame>& out) {
+    if (encoder_ == nullptr) {
+      return false;
+    }
+    if (!gpu_) {
+      return fail("A picture on the graphics card was given to an encoder that takes them from memory.");
+    }
+    return feed(sample_of_texture(nv12), key, out);
+  }
+
+  [[nodiscard]] ID3D11Device* device() const noexcept { return gpu_ ? device_.Get() : nullptr; }
+  [[nodiscard]] std::optional<std::uint64_t> card() const noexcept { return gpu_ ? card_ : std::nullopt; }
+
+  // Hands a picture to the encoder.
+  [[nodiscard]] bool feed(const ComPtr<IMFSample>& picture, bool key, std::vector<EncodedFrame>& out) {
     if (picture == nullptr) {
       return fail("A picture could not be handed to the encoder.");
     }
@@ -420,6 +439,7 @@ class H264Encoder::Impl {
   void make_device(IMFActivate& encoder) {
     manager_.Reset();
     device_.Reset();
+    card_.reset();
     gpu_note_.clear();
     // Only on the card the encoder says it runs on (Chromium: "don't rely on MFT
     // rejecting the device manager"); one that does not say gets pictures in memory.
@@ -450,6 +470,7 @@ class H264Encoder::Impl {
       note_gpu("no graphics card matches the encoder's", 0);
       return;
     }
+    card_ = card_id(adapter_id);
     const UINT flags = static_cast<UINT>(D3D11_CREATE_DEVICE_VIDEO_SUPPORT) |
                        static_cast<UINT>(D3D11_CREATE_DEVICE_BGRA_SUPPORT);
     if (const HRESULT made =
@@ -495,9 +516,15 @@ class H264Encoder::Impl {
     }
     // Both planes, one after the other, rows `width` bytes apart (as NV12 is laid out).
     context_->UpdateSubresource(texture.Get(), 0, nullptr, nv12.data(), setup_.width, 0);
+    return sample_of_texture(*texture.Get());
+  }
+
+  // A picture on the encoder's card, as Media Foundation carries one, stamped with its
+  // time.
+  [[nodiscard]] ComPtr<IMFSample> sample_of_texture(ID3D11Texture2D& texture) const {
     ComPtr<IMFMediaBuffer> buffer;
     ComPtr<IMFSample> sample;
-    if (MFCreateDXGISurfaceBuffer(IID_ID3D11Texture2D, texture.Get(), 0, FALSE, &buffer) < 0 ||
+    if (MFCreateDXGISurfaceBuffer(IID_ID3D11Texture2D, &texture, 0, FALSE, &buffer) < 0 ||
         MFCreateSample(&sample) < 0 || sample->AddBuffer(buffer.Get()) < 0) {
       return nullptr;
     }
@@ -687,6 +714,7 @@ class H264Encoder::Impl {
   ComPtr<IMFDXGIDeviceManager> manager_;
   std::array<ComPtr<ID3D11Texture2D>, kTextureRing> textures_;
   std::size_t next_texture_ = 0;
+  std::optional<std::uint64_t> card_;  // the card device_ is on
   std::string problem_;
   std::string name_;
   std::uint64_t fed_ = 0;  // pictures given so far
@@ -718,6 +746,15 @@ bool H264Encoder::gpu() const noexcept {
 }
 const std::string& H264Encoder::gpu_note() const noexcept {
   return impl_->gpu_note();
+}
+ID3D11Device* H264Encoder::device() const noexcept {
+  return impl_->device();
+}
+std::optional<std::uint64_t> H264Encoder::card() const noexcept {
+  return impl_->card();
+}
+bool H264Encoder::encode(ID3D11Texture2D& nv12, bool key, std::vector<EncodedFrame>& out) {
+  return impl_->encode(nv12, key, out);
 }
 bool H264Encoder::encode(std::span<const std::byte> nv12, bool key, std::vector<EncodedFrame>& out) {
   return impl_->encode(nv12, key, out);

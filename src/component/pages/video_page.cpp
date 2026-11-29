@@ -124,9 +124,9 @@ void draw_making(Canvas& canvas, const VideoStatus& status) {
                           milliseconds(status.clock.largest_step_us)),
               true);
   const GraphicsFigures& graphics = status.graphics;
-  canvas.text(std::format("presents {}  taken {}  missed {}  unreadable {}  take max {:.1f} ms",
-                          graphics.presents, graphics.captured, graphics.unmatched, graphics.unreadable,
-                          milliseconds(graphics.longest_capture_us)),
+  canvas.text(std::format("presents {}  taken {}  on GPU {}  missed {}  unreadable {}  take max {:.1f} ms",
+                          graphics.presents, graphics.captured, graphics.shared, graphics.unmatched,
+                          graphics.unreadable, milliseconds(graphics.longest_capture_us)),
               true);
   canvas.text(std::format("failed {} (last {:#x})", graphics.present_failures, graphics.last_failure), true);
   canvas.text(std::format("asked: min {}  vis {}  cloak {}  top {}  faked {}  occl {}",

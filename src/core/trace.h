@@ -102,6 +102,7 @@ struct PictureSecond {
   std::uint32_t frames = 0;     // encoded
   std::uint32_t pictures = 0;   // pictures read from the visualiser and used
   std::uint32_t distinct = 0;   // of those, ones that differed from the one before
+  std::uint32_t on_card = 0;    // of those, ones that stayed on the graphics card (zero copy)
   std::uint32_t repeats = 0;    // frames that showed the same picture as the one before
   std::uint32_t catch_up = 0;   // frames made as fast as possible (far behind the sound)
   std::uint32_t behind_ms = 0;  // how far behind the sound's head frames were, at the end

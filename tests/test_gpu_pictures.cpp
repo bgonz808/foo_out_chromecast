@@ -1,0 +1,251 @@
+// Pictures handed over on the graphics card (zero copy): a drawing device's picture,
+// shared, turned into NV12 on the encoder's device and encoded there - compared with
+// the in-memory conversion, pixel by pixel.
+#include <Windows.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <optional>
+#include <vector>
+
+#include "core/video/encode/h264_encoder.h"
+#include "core/video/encode/nv12.h"
+#include "core/video/gpu/gpu_nv12.h"
+#include "core/video/gpu/shared_pictures.h"
+#include "testing.h"
+
+namespace {
+
+using foc::video::EncodedFrame;
+using foc::video::GpuNv12;
+using foc::video::H264Encoder;
+using foc::video::SharedPicture;
+using foc::video::SharedPictureRing;
+using Microsoft::WRL::ComPtr;
+
+constexpr std::uint32_t kWidth = 640;
+constexpr std::uint32_t kHeight = 360;
+
+// A device on `card`, as a visualizer would have one.
+ComPtr<ID3D11Device> drawing_device(std::uint64_t card) {
+  ComPtr<IDXGIFactory1> factory;
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
+  void** const made = reinterpret_cast<void**>(factory.GetAddressOf());
+  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+  if (CreateDXGIFactory1(IID_IDXGIFactory1, made) < 0) {
+    return nullptr;
+  }
+  ComPtr<IDXGIAdapter1> adapter;
+  for (UINT index = 0; factory->EnumAdapters1(index, adapter.ReleaseAndGetAddressOf()) >= 0; ++index) {
+    DXGI_ADAPTER_DESC1 description{};
+    if (adapter->GetDesc1(&description) >= 0 && foc::video::card_id(description.AdapterLuid) == card) {
+      ComPtr<ID3D11Device> device;
+      if (D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                            nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, nullptr) >= 0) {
+        return device;
+      }
+    }
+  }
+  return nullptr;
+}
+
+// Blocks of 8 x 8 pixels in strong colours and greys (blue first): the colour of a 2 x 2
+// block never straddles two of them, so the two conversions must agree everywhere but
+// at the blocks' edges (where the card may filter the colour across them).
+std::vector<std::uint32_t> test_picture() {
+  constexpr std::array<std::uint32_t, 8> kColours{0x00FF0000U, 0x0000FF00U, 0x000000FFU, 0x00FFFF00U,
+                                                  0x0000FFFFU, 0x00FFFFFFU, 0x00000000U, 0x00808080U};
+  constexpr std::uint32_t kBlock = 8;
+  constexpr std::uint32_t kStep = 3;
+  std::vector<std::uint32_t> picture(static_cast<std::size_t>(kWidth) * kHeight);
+  for (std::uint32_t row = 0; row < kHeight; ++row) {
+    for (std::uint32_t column = 0; column < kWidth; ++column) {
+      const std::uint32_t block = (column / kBlock) + ((row / kBlock) * kStep);
+      picture.at((static_cast<std::size_t>(row) * kWidth) + column) = kColours.at(block % kColours.size());
+    }
+  }
+  return picture;
+}
+
+D3D11_TEXTURE2D_DESC picture_description(DXGI_FORMAT format) {
+  D3D11_TEXTURE2D_DESC description{};
+  description.Width = kWidth;
+  description.Height = kHeight;
+  description.MipLevels = 1;
+  description.ArraySize = 1;
+  description.Format = format;
+  description.SampleDesc.Count = 1;
+  description.Usage = D3D11_USAGE_DEFAULT;
+  description.BindFlags = D3D11_BIND_RENDER_TARGET;
+  return description;
+}
+
+// The bytes of an NV12 texture of `device`, as nv12.h lays them out.
+std::vector<std::byte> read_back(ID3D11Device& device, ID3D11Texture2D& nv12) {
+  D3D11_TEXTURE2D_DESC description{};
+  nv12.GetDesc(&description);
+  description.Usage = D3D11_USAGE_STAGING;
+  description.BindFlags = 0;
+  description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  description.MiscFlags = 0;
+  ComPtr<ID3D11Texture2D> staging;
+  ComPtr<ID3D11DeviceContext> context;
+  device.GetImmediateContext(context.GetAddressOf());
+  if (device.CreateTexture2D(&description, nullptr, staging.GetAddressOf()) < 0) {
+    return {};
+  }
+  context->CopyResource(staging.Get(), &nv12);
+  D3D11_MAPPED_SUBRESOURCE mapped{};
+  if (context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped) < 0) {
+    return {};
+  }
+  std::vector<std::byte> bytes(foc::video::nv12_bytes(kWidth, kHeight));
+  const auto* source = static_cast<const std::byte*>(mapped.pData);
+  // The colour plane follows the brightness plane's `height` rows; rows `RowPitch` apart.
+  for (std::uint32_t row = 0; row < kHeight + (kHeight / 2); ++row) {
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): rows of a mapped texture
+    const std::byte* line = source + (static_cast<std::size_t>(row) * mapped.RowPitch);
+    // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+    std::memcpy(&bytes.at(static_cast<std::size_t>(row) * kWidth), line, kWidth);
+  }
+  context->Unmap(staging.Get(), 0);
+  return bytes;
+}
+
+struct Difference {
+  int largest = 0;
+  double mean = 0.0;
+};
+
+Difference differ(const std::vector<std::byte>& one, const std::vector<std::byte>& other, std::size_t from,
+                  std::size_t to) {
+  Difference result;
+  double sum = 0.0;
+  for (std::size_t index = from; index < to; ++index) {
+    const int gap = std::abs(std::to_integer<int>(one.at(index)) - std::to_integer<int>(other.at(index)));
+    result.largest = std::max(result.largest, gap);
+    sum += gap;
+  }
+  result.mean = sum / static_cast<double>(to - from);
+  return result;
+}
+
+H264Encoder::Setup encoder_setup() {
+  H264Encoder::Setup setup;
+  setup.width = kWidth;
+  setup.height = kHeight;
+  setup.frames_per_second = 30;
+  setup.settings.kbps = 2000;
+  setup.settings.effort = 50;
+  setup.settings.keyframe_seconds = 2;
+  setup.settings.low_latency = true;
+  setup.on_gpu = true;
+  return setup;
+}
+
+// Converts and compares; then encodes ten pictures straight from the card.
+void compare_and_encode(H264Encoder& encoder, ID3D11Device& drawing) {
+  const std::vector<std::uint32_t> picture = test_picture();
+  const D3D11_TEXTURE2D_DESC description = picture_description(DXGI_FORMAT_B8G8R8A8_UNORM);
+  const D3D11_SUBRESOURCE_DATA initial{
+      .pSysMem = picture.data(), .SysMemPitch = kWidth * sizeof(std::uint32_t), .SysMemSlicePitch = 0};
+  ComPtr<ID3D11Texture2D> source;
+  FOC_CHECK(drawing.CreateTexture2D(&description, &initial, source.GetAddressOf()) >= 0);
+
+  SharedPictureRing ring;
+  const std::optional<SharedPicture> shared = ring.put(*source.Get());
+  FOC_CHECK(shared.has_value());
+  FOC_CHECK(ring.card() == encoder.card());
+  GpuNv12 converter(*encoder.device(), kWidth, kHeight);
+  ID3D11Texture2D* nv12 = shared ? converter.convert(*shared) : nullptr;
+  if (nv12 == nullptr) {
+    std::cout << "  conversion failed: " << converter.problem() << '\n';
+    FOC_CHECK(nv12 != nullptr);
+    return;
+  }
+  const std::vector<std::byte> on_card = read_back(*encoder.device(), *nv12);
+  std::vector<std::byte> in_memory(foc::video::nv12_bytes(kWidth, kHeight));
+  foc::video::bgra_to_nv12(picture, kWidth, kHeight, in_memory);
+  FOC_CHECK(on_card.size() == in_memory.size());
+  if (on_card.size() != in_memory.size()) {
+    return;
+  }
+  const std::size_t plane = static_cast<std::size_t>(kWidth) * kHeight;
+  const Difference brightness = differ(on_card, in_memory, 0, plane);
+  const Difference colour = differ(on_card, in_memory, plane, in_memory.size());
+  std::cout << "  card against memory: brightness largest " << brightness.largest << " mean "
+            << brightness.mean << ", colour largest " << colour.largest << " mean " << colour.mean << '\n';
+  FOC_CHECK(brightness.largest <= 2);
+  FOC_CHECK(colour.mean <= 2.0);
+
+  // Encoded from the card, ten pictures in a row (the writer never waiting).
+  std::vector<EncodedFrame> out;
+  constexpr int kPictures = 10;
+  for (int number = 0; number < kPictures; ++number) {
+    const std::optional<SharedPicture> next = ring.put(*source.Get());
+    ID3D11Texture2D* converted = next ? converter.convert(*next) : nullptr;
+    FOC_CHECK(converted != nullptr);
+    if (converted == nullptr) {
+      return;
+    }
+    FOC_CHECK(encoder.encode(*converted, number == 0, out));
+  }
+  encoder.finish(out);
+  FOC_CHECK(out.size() == static_cast<std::size_t>(kPictures) && out.front().key);
+}
+
+FOC_TEST(gpu_pictures_match_the_memory_conversion_and_encode) {
+  H264Encoder encoder;
+  const bool started = encoder.start(encoder_setup());
+  const std::optional<std::uint64_t> card = encoder.card();
+  if (!started || encoder.device() == nullptr || !card) {
+    std::cout << "  (no hardware encoder on a graphics card here: skipped)\n";
+    return;
+  }
+  const ComPtr<ID3D11Device> drawing = drawing_device(*card);
+  FOC_CHECK(drawing != nullptr);
+  if (drawing != nullptr) {
+    compare_and_encode(encoder, *drawing.Get());
+  }
+}
+
+// The writer never waits: with nobody reading, each new picture replaces an unread one.
+FOC_TEST(shared_ring_replaces_unread_pictures) {
+  H264Encoder encoder;
+  const bool started = encoder.start(encoder_setup());
+  const std::optional<std::uint64_t> card = encoder.card();
+  if (!started || encoder.device() == nullptr || !card) {
+    std::cout << "  (no hardware encoder on a graphics card here: skipped)\n";
+    return;
+  }
+  const ComPtr<ID3D11Device> drawing = drawing_device(*card);
+  if (drawing == nullptr) {
+    return;
+  }
+  const D3D11_TEXTURE2D_DESC description = picture_description(DXGI_FORMAT_R8G8B8A8_UNORM);
+  ComPtr<ID3D11Texture2D> source;
+  FOC_CHECK(drawing->CreateTexture2D(&description, nullptr, source.GetAddressOf()) >= 0);
+  SharedPictureRing ring;
+  std::optional<SharedPicture> last;
+  int handed = 0;
+  constexpr int kPuts = 7;
+  for (int put = 0; put < kPuts; ++put) {
+    last = ring.put(*source.Get());
+    handed += last ? 1 : 0;
+  }
+  FOC_CHECK(handed == kPuts);
+  // The newest is read (red first this time); the slots it went round are reused.
+  GpuNv12 converter(*encoder.device(), kWidth, kHeight);
+  FOC_CHECK(last.has_value() && converter.convert(*last) != nullptr);
+  FOC_CHECK(ring.put(*source.Get()).has_value());
+}
+
+}  // namespace

@@ -1,0 +1,74 @@
+// Shared pictures (shared_pictures.h) turned into NV12 on another device - the
+// encoder's - without leaving the graphics card: the card's video processor does the
+// colour conversion, with the same arithmetic as the in-memory one (nv12.h: BT.709,
+// limited range).
+#pragma once
+
+#include "core/attributes.h"
+#include "shared_pictures.h"
+
+#include <Windows.h>
+#include <d3d11.h>
+#include <wrl/client.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+
+namespace foc::video {
+
+class GpuNv12 {
+ public:
+  // On `device` (made with video support); pictures of `width` x `height`.
+  GpuNv12(ID3D11Device& device, std::uint32_t width, std::uint32_t height);
+  ~GpuNv12() = default;
+  GpuNv12(const GpuNv12&) = delete;
+  GpuNv12& operator=(const GpuNv12&) = delete;
+  GpuNv12(GpuNv12&&) = delete;
+  GpuNv12& operator=(GpuNv12&&) = delete;
+
+  // The picture as NV12, in one of a small ring of textures (each kept until it comes
+  // round again: long after the encoder is done with it); null if it could not be had
+  // (another size, the writer replacing it just then, no video processor).
+  [[nodiscard]] ID3D11Texture2D* convert(const SharedPicture& picture);
+
+  // Why the last conversion failed.
+  [[nodiscard]] const std::string& problem() const noexcept FOC_LIFETIMEBOUND { return problem_; }
+
+ private:
+  static constexpr std::size_t kOutputs = 4;
+
+  struct Input {
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+    Microsoft::WRL::ComPtr<IDXGIKeyedMutex> lock;
+    Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> view;
+  };
+  struct Output {
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+    Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> view;
+  };
+
+  [[nodiscard]] bool fail(std::string why);
+  [[nodiscard]] bool ready(DXGI_FORMAT input);
+  [[nodiscard]] bool open(const SharedPicture& picture);
+  void colours();
+
+  Microsoft::WRL::ComPtr<ID3D11Device> device_;
+  Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
+  Microsoft::WRL::ComPtr<ID3D11VideoDevice> video_;
+  Microsoft::WRL::ComPtr<ID3D11VideoContext> video_context_;
+  Microsoft::WRL::ComPtr<ID3D11VideoProcessorEnumerator> enumerator_;
+  Microsoft::WRL::ComPtr<ID3D11VideoProcessor> processor_;
+  std::shared_ptr<const SharedRing> ring_;  // the ring the inputs were opened from
+  std::array<Input, kSharedSlots> inputs_;
+  std::array<Output, kOutputs> outputs_;
+  std::string problem_;
+  std::size_t next_output_ = 0;
+  std::uint32_t width_;
+  std::uint32_t height_;
+  DXGI_FORMAT input_format_ = DXGI_FORMAT_UNKNOWN;  // the processor's
+};
+
+}  // namespace foc::video

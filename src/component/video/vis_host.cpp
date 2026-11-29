@@ -1054,7 +1054,28 @@ class VisualiserHost::Session : public OnCopyThread,
     out.number = frame_.number;
     out.read_micros = frame_.read_micros;
     out.distinct = frame_.distinct;
+    out.shared = frame_.shared;
     return true;
+  }
+
+  void share_on_card(std::optional<std::uint64_t> card) noexcept { shared_card_.store(card.value_or(0)); }
+
+  [[nodiscard]] std::optional<std::uint64_t> shared_card() const override {
+    const std::uint64_t card = shared_card_.load();
+    return card == 0 ? std::nullopt : std::optional<std::uint64_t>(card);
+  }
+
+  // A picture left on the graphics card: nothing is copied. It counts as new (it is not
+  // compared with the one before, which would mean reading it back).
+  void take_shared(const video::SharedPicture& picture) override FOC_EXCLUDES(mutex_) {
+    last_presented_.store(Clock::now().time_since_epoch().count());
+    const MutexLock lock(mutex_);
+    frame_.shared = picture;
+    frame_.width = static_cast<int>(picture.ring->width);
+    frame_.height = static_cast<int>(picture.ring->height);
+    ++frame_.number;
+    ++frame_.distinct;
+    frame_.read_micros = 0;
   }
 
   // On the copy's thread: makes the window and the element.
@@ -1229,6 +1250,7 @@ class VisualiserHost::Session : public OnCopyThread,
         std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count());
     const MutexLock lock(mutex_);
     std::swap(spare_, frame_.pixels);
+    frame_.shared.reset();
     frame_.width = static_cast<int>(width);
     frame_.height = static_cast<int>(height);
     ++frame_.number;
@@ -1284,6 +1306,7 @@ class VisualiserHost::Session : public OnCopyThread,
   // When a presented picture was last taken (steady clock ticks): while they come, the
   // window is not read.
   std::atomic<Clock::rep> last_presented_{0};
+  std::atomic<std::uint64_t> shared_card_{0};  // video::card_id; 0: pictures in memory
   std::atomic<bool> remake_wanted_{false};
   Clock::time_point last_remade_;  // the copy's thread only
   // The copy's thread only:
@@ -1324,6 +1347,7 @@ void VisualiserHost::start(const GUID& which, int width, int height, int picture
   copy->story().let_clock_follow_sound();
   FullSpeed::begin();
   session_ = std::make_shared<Session>(copy, which, width, height, pictures_per_second, std::move(settings));
+  session_->share_on_card(shared_card_);
   copy->story().session_opened();
   copy->post([session = session_] {
     session->open();
@@ -1391,6 +1415,13 @@ void VisualiserHost::restart_clock(double time) {
 void VisualiserHost::set_position(double track_seconds) {
   if (session_ != nullptr) {
     session_->copy()->story().set_position(track_seconds);
+  }
+}
+
+void VisualiserHost::share_on_card(std::optional<std::uint64_t> card) {
+  shared_card_ = card;
+  if (session_ != nullptr) {
+    session_->share_on_card(card);
   }
 }
 

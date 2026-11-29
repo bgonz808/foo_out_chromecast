@@ -48,6 +48,8 @@ constexpr GUID kPictureRateGuid = {
     0x8b47d2e6, 0x1a93, 0x4c05, {0xb6, 0x2e, 0x0d, 0x7f, 0x91, 0xa3, 0x58, 0xc4}};
 constexpr GUID kPictureKbpsGuid = {
     0x5e91c3a8, 0x7d24, 0x4f6b, {0x83, 0x0a, 0xe7, 0x4b, 0x2c, 0x69, 0xd1, 0x15}};
+constexpr GUID kPictureZeroCopyGuid = {
+    0xbd69fb75, 0xc041, 0x4748, {0xba, 0x7f, 0xe7, 0x17, 0xd7, 0x89, 0x99, 0x58}};
 
 constexpr std::uint64_t kMaxPort = std::numeric_limits<std::uint16_t>::max();
 // Deep by default: it is what carries playback through network drops and restarts.
@@ -88,6 +90,7 @@ constexpr double kPrioritySkipInQueue = 10.5;
 constexpr double kPriorityPictureHeight = 10.6;
 constexpr double kPriorityPictureRate = 10.7;
 constexpr double kPriorityPictureKbps = 10.8;
+constexpr double kPriorityPictureZeroCopy = 10.9;
 // The cast picture's format: defaults and limits.
 constexpr std::uint64_t kPictureHeight = 1080;
 constexpr std::uint64_t kLowestPicture = 360;
@@ -170,6 +173,12 @@ advconfig_integer_factory g_picture_kbps("Cast picture: bitrate (kbit/s, 1000-40
                                          "foo_out_chromecast.picture_kbps", kPictureKbpsGuid, kBranchGuid,
                                          kPriorityPictureKbps, kPictureKbps, kLeastPictureKbps,
                                          kMostPictureKbps);
+// On: pictures stay on the graphics card from the visualizer to the encoder where they
+// can. Off: every picture comes back to memory (as before 0.0.47), should a graphics
+// driver not cope.
+advconfig_checkbox_factory g_picture_zero_copy("Cast picture: keep on the graphics card (zero copy)",
+                                               "foo_out_chromecast.picture_zero_copy", kPictureZeroCopyGuid,
+                                               kBranchGuid, kPriorityPictureZeroCopy, true);
 advconfig_checkbox_factory g_debug("Log protocol details to console", "foo_out_chromecast.debug", kDebugGuid,
                                    kBranchGuid, kPriorityDebug, false);
 
@@ -282,7 +291,8 @@ PictureFormat picture_format() {
   return PictureFormat{.width = width,
                        .height = height,
                        .frames_per_second = static_cast<std::uint32_t>(g_picture_rate.get()),
-                       .kbps = static_cast<std::uint32_t>(g_picture_kbps.get())};
+                       .kbps = static_cast<std::uint32_t>(g_picture_kbps.get()),
+                       .zero_copy = g_picture_zero_copy.get()};
 }
 
 }  // namespace foc::settings

@@ -51,6 +51,10 @@ add_library(foc_core STATIC
   video/encode/media_foundation.h
   video/encode/nv12.cpp
   video/encode/nv12.h
+  video/gpu/gpu_nv12.cpp
+  video/gpu/gpu_nv12.h
+  video/gpu/shared_pictures.cpp
+  video/gpu/shared_pictures.h
   video/stats/video_stats.h
   video/stream/frames_in_flight.h
   video/stream/picture_clock.cpp

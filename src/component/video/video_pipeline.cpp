@@ -26,6 +26,7 @@
 #include "core/video/encode/frame_kind.h"
 #include "core/video/encode/h264_encoder.h"
 #include "core/video/encode/nv12.h"
+#include "core/video/gpu/gpu_nv12.h"
 #include "core/video/package/fmp4.h"
 #include "core/video/stream/frames_in_flight.h"
 #include "core/video/stream/picture_clock.h"
@@ -174,6 +175,8 @@ class VideoPipeline::Worker {
       fail(std::string("The picture stopped: ") + error.what());
     }
     host_.stop();
+    on_card_.reset();
+    card_picture_ = nullptr;
     if (!failed_.load()) {
       status_.state = "stopped";
       VideoBoard::instance().publish(status_);
@@ -212,7 +215,7 @@ class VideoPipeline::Worker {
     // wait inside the encoder for the next one.
     encoding.settings.low_latency = true;
     // Pictures go to a hardware encoder as textures on its own graphics card.
-    encoding.on_gpu = true;
+    encoding.on_gpu = setup_.zero_copy;
     pfc::string8 visualiser;
     if (!ui_element::g_get_name(visualiser, setup_.visualiser)) {
       visualiser = "(not installed)";
@@ -238,11 +241,18 @@ class VideoPipeline::Worker {
           std::make_unique<std::ofstream>(std::filesystem::path(folder) / L"foo_out_chromecast-seconds.csv");
       *seconds_file_
           << "second,frames,pictures,new,held,catchup,behind_ms,fed,longest_encode_us,speed,made,due,"
-             "queued,written,left_out,vis_time,vis_reads,held_back,jumps,feeds,gpu\n";
+             "queued,written,left_out,vis_time,vis_reads,held_back,jumps,feeds,gpu,on_card,read_us,convert_"
+             "us\n";
     }
     blank();
     if (!failed_.load()) {
       learn_parameters_first(encoder);
+    }
+    // Zero copy: a visualizer drawing on the encoder's card hands its pictures over there,
+    // and they are converted there.
+    if (encoder.device() != nullptr && encoder.card()) {
+      on_card_ = std::make_unique<video::GpuNv12>(*encoder.device(), setup_.width, setup_.height);
+      host_.share_on_card(encoder.card());
     }
     host_.start(setup_.visualiser, static_cast<int>(setup_.width), static_cast<int>(setup_.height),
                 static_cast<int>(setup_.frames_per_second));
@@ -388,7 +398,7 @@ class VideoPipeline::Worker {
         second_.distinct += static_cast<std::uint32_t>(picture_.distinct - last_distinct_);
         last_distinct_ = picture_.distinct;
         if (changed) {
-          video::bgra_to_nv12(picture_.pixels, setup_.width, setup_.height, nv12_);
+          changed = convert_picture();
           const std::uint32_t convert = micros_since(converting);
           status_.convert_micros.record(convert);
           second_.longest_convert_us = std::max(second_.longest_convert_us, convert);
@@ -411,7 +421,9 @@ class VideoPipeline::Worker {
       const bool key = std::exchange(key_wanted_, false);
       const Clock::time_point encoding = Clock::now();
       in_flight_.given(active_.stream, number);
-      if (!encoder.encode(nv12_, key, encoded_)) {
+      const bool given = card_picture_ != nullptr ? encoder.encode(*card_picture_, key, encoded_)
+                                                  : encoder.encode(nv12_, key, encoded_);
+      if (!given) {
         fail(encoder.problem());
         return;
       }
@@ -424,6 +436,24 @@ class VideoPipeline::Worker {
       ++encoder_fed_;
       deliver(encode);
     }
+  }
+
+  // The newest picture, ready for the encoder: converted on the graphics card when it
+  // stayed there (card_picture_), else in memory (nv12_). False if it could not be (the
+  // picture before stays).
+  [[nodiscard]] bool convert_picture() {
+    if (picture_.shared) {
+      ID3D11Texture2D* converted = on_card_ != nullptr ? on_card_->convert(*picture_.shared) : nullptr;
+      if (converted == nullptr) {
+        return false;
+      }
+      card_picture_ = converted;
+      ++second_.on_card;
+      return true;
+    }
+    card_picture_ = nullptr;
+    video::bgra_to_nv12(picture_.pixels, setup_.width, setup_.height, nv12_);
+    return true;
   }
 
   // Frames that came out of the encoder (in encoded_) go to their stream. They come
@@ -577,7 +607,8 @@ class VideoPipeline::Worker {
                      << clock_.speed() << ',' << frames_made_ << ',' << frames_due() << ',' << status_.queued
                      << ',' << sent.frames_written << ',' << sent.frames_left_out << ',' << clock.last_time
                      << ',' << clock.reads << ',' << clock.held_back << ',' << clock.jumps << ','
-                     << clock.feeds << ',' << (status_.gpu ? 1 : 0) << '\n';
+                     << clock.feeds << ',' << (status_.gpu ? 1 : 0) << ',' << second_.on_card << ','
+                     << second_.longest_read_us << ',' << second_.longest_convert_us << '\n';
       seconds_file_->flush();
     }
     status_.distinct.push(second_.distinct);
@@ -622,6 +653,10 @@ class VideoPipeline::Worker {
 
   // The thread's own:
   VisualiserHost host_;
+  // Zero copy: pictures left on the encoder's card are converted there; the newest such
+  // picture, when it is the one to encode (else nv12_ is).
+  std::unique_ptr<video::GpuNv12> on_card_;
+  ID3D11Texture2D* card_picture_ = nullptr;
   HostedFrame picture_;          // the visualiser's latest picture
   std::vector<std::byte> nv12_;  // the same, as the encoder takes it
   std::vector<video::EncodedFrame> encoded_;

@@ -38,6 +38,9 @@ class VideoPipeline {
     std::uint32_t kbps = 0;
     // A test aid: each second's figures also go to %TEMP%\foo_out_chromecast-seconds.csv.
     bool write_seconds = false;
+    // Pictures stay on the graphics card where they can (the encoder's input, and a
+    // visualizer drawing on that card); off: all through memory.
+    bool zero_copy = true;
   };
 
   // Starts the pipeline's thread, which starts the visualiser and the encoder.

@@ -818,7 +818,8 @@ class OutputChromecast : public output_impl {
                                                                .width = format.width,
                                                                .height = format.height,
                                                                .frames_per_second = format.frames_per_second,
-                                                               .kbps = format.kbps});
+                                                               .kbps = format.kbps,
+                                                               .zero_copy = format.zero_copy});
       picture_visualiser_ = visualiser;
       picture_format_ = format;
       picture_failure_told_ = false;

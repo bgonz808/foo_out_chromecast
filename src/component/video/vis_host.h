@@ -20,9 +20,12 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
+
+#include "core/video/gpu/shared_pictures.h"
 
 namespace foc {
 
@@ -36,6 +39,8 @@ struct HostedFrame {
   // Of the pictures read so far, how many differed from the one read before: the
   // visualiser's own drawing rate, as opposed to how often it is read.
   std::uint64_t distinct = 0;
+  // A picture left on the graphics card (see share_on_card): then `pixels` are not it.
+  std::optional<video::SharedPicture> shared;
 };
 
 // The copy's clock as the visualiser saw it, counted since the host started.
@@ -92,12 +97,18 @@ class VisualiserHost {
   // Where in that track the sound just given is, in seconds; it runs on from there.
   void set_position(double track_seconds);
 
+  // Pictures drawn with Direct3D on this card (video::card_id) are handed over there
+  // (zero copy: HostedFrame::shared) instead of in memory; none: all in memory. Call
+  // from the thread that calls start().
+  void share_on_card(std::optional<std::uint64_t> card);
+
   // Copies the latest picture into `out` if there is one newer than number `after`.
   [[nodiscard]] bool latest(std::uint64_t after, HostedFrame& out) const;
 
  private:
   class Session;
   std::shared_ptr<Session> session_;
+  std::optional<std::uint64_t> shared_card_;
 };
 
 // Takes every hosted element down and ends the copies' threads. Called once, when

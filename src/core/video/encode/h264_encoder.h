@@ -6,7 +6,8 @@
 // otherwise), and the frames are wanted as they are, for our own packaging.
 //
 // A hardware encoder is used when one starts; otherwise Microsoft's software one.
-// Pictures are given from main memory as NV12 (see nv12.h).
+// Pictures are given as NV12 (see nv12.h): from main memory, or - with a hardware
+// encoder on its own graphics device - as textures already on that card.
 //
 // All calls must come from one thread: the one that called start().
 #pragma once
@@ -14,12 +15,19 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
 #include "core/attributes.h"
 #include "encoder_catalog.h"
+
+// Direct3D's, declared here so that this header needs none of Windows'.
+// NOLINTBEGIN(cppcoreguidelines-virtual-class-destructor): COM interfaces, declared only
+struct ID3D11Device;
+struct ID3D11Texture2D;
+// NOLINTEND(cppcoreguidelines-virtual-class-destructor)
 
 namespace foc::video {
 
@@ -62,12 +70,19 @@ class H264Encoder {
   [[nodiscard]] bool gpu() const noexcept;
   // How setting up the graphics device went (for the Video page and tests).
   [[nodiscard]] const std::string& gpu_note() const noexcept FOC_LIFETIMEBOUND;
+  // The encoder's graphics device and the card it is on (while gpu()): pictures made
+  // there can be encoded without leaving it.
+  [[nodiscard]] ID3D11Device* device() const noexcept;
+  [[nodiscard]] std::optional<std::uint64_t> card() const noexcept;  // see card_id()
 
   // Gives the encoder the next picture (NV12, nv12_bytes() long). `key` asks for this
   // one to be a keyframe. Frames that are ready are appended to `out`: possibly none,
   // possibly several, each for an earlier picture or this one. False if the encoder
   // failed; it must then be started again.
   [[nodiscard]] bool encode(std::span<const std::byte> nv12, bool key, std::vector<EncodedFrame>& out);
+  // The same for a picture already on the encoder's card (while gpu()): an NV12 texture
+  // of device(), the size started with, left alone until the frame for it comes out.
+  [[nodiscard]] bool encode(ID3D11Texture2D& nv12, bool key, std::vector<EncodedFrame>& out);
 
   // Frames the encoder has finished since, without waiting and without a new picture;
   // appended to `out`.
