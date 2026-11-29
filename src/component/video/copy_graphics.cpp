@@ -21,8 +21,10 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include "capture/d2d_target_proxy.h"
 #include "component/video/video_board.h"
 #include "core/attributes.h"
 #include "core/sync.h"
@@ -108,6 +110,9 @@ struct Chain {
   void** table = nullptr;        // the private one it was given
   Clock::time_point last_taken;  // the last picture taken from it
   Clock::time_point last_drawn;  // the last picture it finished
+  // A Direct2D target of ours over this texture (on the encoder's card) stands in for the
+  // visualizer's window target: its pictures are shared from here (no reading back).
+  ComPtr<ID3D11Texture2D> own_texture;
   // For a sink with due times: when the visualizer was let go to draw, and how long it
   // takes from then to its present (learned), so that it is let go that much early.
   Clock::time_point released;
@@ -244,6 +249,8 @@ class Registry {
   // How often a picture is wanted (the most frequent of the sinks).
   Clock::duration every FOC_GUARDED_BY(mutex) = kSixtyAsecond;
   std::map<HWND, std::unique_ptr<Canvas>> canvases FOC_GUARDED_BY(mutex);  // per painting window
+  // A graphics device per card for Direct2D visualizers drawing there (proxies).
+  std::map<std::uint64_t, ComPtr<ID3D11Device>> devices FOC_GUARDED_BY(mutex);
   HWND main_window FOC_GUARDED_BY(mutex) = nullptr;
 };
 
@@ -948,7 +955,17 @@ Chain* before_end_draw(ID2D1RenderTarget* target) {
   }
   if (found.due &&
       reinterpret_cast<DrawEndFunction>(found.state->original[kFlush])(target, nullptr, nullptr) >= 0) {
-    capture_target(registry, target, *found.state);
+    // Drawn into our own texture on the encoder's card: handed over there; otherwise (or
+    // if that does not work) read back.
+    bool shared = false;
+    if (found.state->own_texture != nullptr) {
+      D3D11_TEXTURE2D_DESC description{};
+      found.state->own_texture->GetDesc(&description);
+      shared = share(registry, *found.state->own_texture.Get(), description, *found.state, Clock::now());
+    }
+    if (!shared) {
+      capture_target(registry, target, *found.state);
+    }
   }
   return found.state;
 }
@@ -1125,6 +1142,110 @@ using HwndTargetFunction = HRESULT(STDMETHODCALLTYPE*)(ID2D1Factory*, const D2D1
                                                        const D2D1_HWND_RENDER_TARGET_PROPERTIES*,
                                                        ID2D1HwndRenderTarget**);
 
+// A graphics device on `card` that Direct2D can draw with (one per card, kept).
+ComPtr<ID3D11Device> device_on_card(Registry& registry, std::uint64_t card) FOC_EXCLUDES(registry.mutex) {
+  {
+    const MutexLock lock(registry.mutex);
+    if (const auto found = registry.devices.find(card); found != registry.devices.end()) {
+      return found->second;
+    }
+  }
+  ComPtr<IDXGIFactory1> factory;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
+  if (CreateDXGIFactory1(IID_IDXGIFactory1, reinterpret_cast<void**>(factory.GetAddressOf())) < 0) {
+    return nullptr;
+  }
+  ComPtr<IDXGIAdapter1> adapter;
+  for (UINT index = 0; factory->EnumAdapters1(index, adapter.ReleaseAndGetAddressOf()) >= 0; ++index) {
+    DXGI_ADAPTER_DESC1 description{};
+    if (adapter->GetDesc1(&description) < 0 || video::card_id(description.AdapterLuid) != card) {
+      continue;
+    }
+    ComPtr<ID3D11Device> device;
+    constexpr std::array<D3D_FEATURE_LEVEL, 3> kLevels{D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
+                                                       D3D_FEATURE_LEVEL_10_1};
+    if (D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                          kLevels.data(), static_cast<UINT>(kLevels.size()), D3D11_SDK_VERSION, &device,
+                          nullptr, nullptr) < 0) {
+      return nullptr;
+    }
+    const MutexLock lock(registry.mutex);
+    registry.devices.emplace(card, device);
+    return device;
+  }
+  return nullptr;
+}
+
+// For a window target the visualizer asks for: when its window's sink takes pictures on
+// a graphics card, a proxy drawing into a texture there (see d2d_target_proxy.h); null
+// (the window target as asked) otherwise, or if anything on the way fails.
+ID2D1HwndRenderTarget* proxy_target(ID2D1Factory& factory, const D2D1_RENDER_TARGET_PROPERTIES& properties,
+                                    const D2D1_HWND_RENDER_TARGET_PROPERTIES& window_properties) {
+  Registry& registry = Registry::instance();
+  D2D1_SIZE_U size = window_properties.pixelSize;
+  if (size.width == 0 || size.height == 0) {
+    RECT client{};
+    GetClientRect(window_properties.hwnd, &client);
+    size = D2D1::SizeU(static_cast<UINT32>(client.right), static_cast<UINT32>(client.bottom));
+  }
+  if (size.width == 0 || size.height == 0) {
+    return nullptr;
+  }
+  const std::optional<std::uint64_t> card =
+      card_wanted(registry, window_properties.hwnd, size.width, size.height);
+  if (!card) {
+    return nullptr;  // its pictures are taken in memory: the window target as asked
+  }
+  const ComPtr<ID3D11Device> device = device_on_card(registry, *card);
+  if (device == nullptr) {
+    return nullptr;
+  }
+  const bool gdi =
+      (static_cast<UINT>(properties.usage) & static_cast<UINT>(D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE)) != 0;
+  D3D11_TEXTURE2D_DESC description{};
+  description.Width = size.width;
+  description.Height = size.height;
+  description.MipLevels = 1;
+  description.ArraySize = 1;
+  description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  description.SampleDesc.Count = 1;
+  description.Usage = D3D11_USAGE_DEFAULT;
+  description.BindFlags =
+      static_cast<UINT>(D3D11_BIND_RENDER_TARGET) | static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE);
+  description.MiscFlags = gdi ? static_cast<UINT>(D3D11_RESOURCE_MISC_GDI_COMPATIBLE) : 0U;
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<IDXGISurface> surface;
+  if (device->CreateTexture2D(&description, nullptr, &texture) < 0 || texture.As(&surface) < 0) {
+    return nullptr;
+  }
+  // As asked, but on the texture: its format where none was said, and drawn by the card.
+  D2D1_RENDER_TARGET_PROPERTIES wanted = properties;
+  if (wanted.pixelFormat.format == DXGI_FORMAT_UNKNOWN) {
+    wanted.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  }
+  if (wanted.pixelFormat.alphaMode == D2D1_ALPHA_MODE_UNKNOWN) {
+    wanted.pixelFormat.alphaMode = D2D1_ALPHA_MODE_IGNORE;
+  }
+  wanted.type = D2D1_RENDER_TARGET_TYPE_DEFAULT;
+  ComPtr<ID2D1RenderTarget> real;
+  if (factory.CreateDxgiSurfaceRenderTarget(surface.Get(), &wanted, &real) < 0) {
+    return nullptr;
+  }
+  const std::array<Replacement, 2> replacements{
+      Replacement{.entry = 0, .function = reinterpret_cast<void*>(&target_query)},
+      Replacement{.entry = kEndDraw, .function = reinterpret_cast<void*>(&end_draw)}};
+  watch(real.Get(), window_properties.hwnd, replacements);
+  {
+    const MutexLock lock(registry.mutex);
+    if (const auto found = registry.chains.find(real.Get()); found != registry.chains.end()) {
+      found->second->own_texture = std::move(texture);
+    }
+    ++registry.figures.drawn_on_card;
+  }
+  VideoBoard::instance().add_event("Picture: a Direct2D visualizer draws on the encoder's graphics card");
+  return make_window_target_proxy(std::move(real), window_properties.hwnd, size);
+}
+
 HRESULT STDMETHODCALLTYPE create_hwnd_target(ID2D1Factory* factory,
                                              const D2D1_RENDER_TARGET_PROPERTIES* properties,
                                              const D2D1_HWND_RENDER_TARGET_PROPERTIES* window_properties,
@@ -1132,6 +1253,13 @@ HRESULT STDMETHODCALLTYPE create_hwnd_target(ID2D1Factory* factory,
   void* const* original = factory_original(factory);
   if (original == nullptr) {
     return E_UNEXPECTED;
+  }
+  if (factory != nullptr && properties != nullptr && window_properties != nullptr && target != nullptr) {
+    if (ID2D1HwndRenderTarget* proxy = proxy_target(*factory, *properties, *window_properties);
+        proxy != nullptr) {
+      *target = proxy;
+      return S_OK;
+    }
   }
   const HRESULT result = reinterpret_cast<HwndTargetFunction>(original[kCreateHwndRenderTarget])(
       factory, properties, window_properties, target);
@@ -1713,11 +1841,13 @@ void release_copy_graphics() {
   Registry& registry = Registry::instance();
   std::map<const void*, std::unique_ptr<Chain>> chains;
   std::map<HWND, std::unique_ptr<Canvas>> canvases;
+  std::map<std::uint64_t, ComPtr<ID3D11Device>> devices;
   {
     const MutexLock taking(registry.taking);
     const MutexLock lock(registry.mutex);
     chains.swap(registry.chains);
     canvases.swap(registry.canvases);
+    devices.swap(registry.devices);
     registry.sinks.clear();
   }
   // Let go here, outside the locks, while the driver's threads still run.

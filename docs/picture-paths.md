@@ -35,9 +35,24 @@ The Direct2D built-ins ask their target for ID2D1DeviceContext (and an internal
 interface, {2DE345B4-2284-48EB-B1E5-44D95A0AC066}): a stand-in for their window target
 must hand them a real device context.
 
+## After: Direct2D draws to us (burndown 1, done)
+
+The built-ins' window target is a proxy (capture/d2d_target_proxy.cpp: ID2D1HwndRenderTarget
+whose window functions are ours, drawing forwarded to a real Direct2D target over a
+texture on the encoder's card; asked for ID2D1DeviceContext it gives the real one). Same
+sandbox test; frames identical to the readback path's.
+
+| Visualizer | CPU | Read | Upload -> card copy | Convert | On card |
+|---|---|---|---|---|---|
+| Spectrum, built-in | 6.2 -> 4.4 s (-29%) | 1.14 -> 0.15 ms | 0.65 -> 0.19 ms | 1.16 -> 0.75 ms | 0 -> all (48/s) |
+| Oscilloscope | 8.5 -> 6.8 s (-20%) | 0.86 -> 0.19 ms | 0.53 -> 0.23 ms | 1.01 -> 0.79 ms | 0 -> all (44/s) |
+| Peak Meter, built-in | 4.4 -> 3.1 s (-30%) | 1.02 -> 0.19 ms | 0.70 -> 0.23 ms | 1.25 -> 0.93 ms | 0 -> all (48/s) |
+
+Their 44-48 pictures a second is their own update rate (the same before and after).
+
 ## Burndown (in order; each measured against the table above)
 
-1. Direct2D draws to us: a stand-in window target (ID2D1HwndRenderTarget: its own
+1. (Done, above.) Direct2D draws to us: a proxy window target (ID2D1HwndRenderTarget: its own
    CheckWindowState, Resize, GetHwnd; drawing forwarded) over a real Direct2D target on a
    texture on the encoder's card; asked for ID2D1DeviceContext it gives the real one. The
    picture is on the card at EndDraw: no readback, no upload. Falls back to today's
@@ -50,6 +65,10 @@ must hand them a real device context.
 4. GDI: only the changed strips uploaded, scrolls done on the card.
 5. OpenGL (projectM): SwapBuffers hooked, the back buffer read asynchronously (a pixel
    buffer object) or shared with Direct3D (WGL_NV_DX_interop2) where the driver can.
-6. Routes made explicit: a ranked list per visualizer, health-checked, demoted by its
+6. Latency characterized before batching (the user): per picture, its age from the
+   visualizer finishing it to being taken, to leaving the encoder, to being sent; and the
+   sync offset (the visualizer's clock when it drew against the frame's place in the
+   stream) - histograms with marks, so batching's cost shows beside its savings.
+7. Routes made explicit: a ranked list per visualizer, health-checked, demoted by its
    measured cost on this machine; a "picture route: auto / graphics card / memory"
    setting; the route in use on the Video page.

@@ -25,6 +25,8 @@ add_library(foo_out_chromecast SHARED
   video/host/stand_in_playlists.h
   video/layout_colours.cpp
   video/picture_test.cpp
+  video/capture/d2d_target_proxy.cpp
+  video/capture/d2d_target_proxy.h
   video/pacing/display_pacer.cpp
   video/pacing/display_pacer.h
   video/safety/visualizer_guard.cpp
