@@ -230,6 +230,42 @@ class VideoPipeline::Worker {
       status_.state = "stopped";
       VideoBoard::instance().publish(status_);
     }
+    write_timings_file();
+  }
+
+  // A test aid (with the seconds file): every timing's exact marks, in microseconds, to
+  // %TEMP%\foo_out_chromecast-timings.csv as the pipeline stops.
+  void write_timings_file() const {
+    if (!setup_.write_seconds) {
+      return;
+    }
+    std::wstring folder(MAX_PATH + 1, L'\0');
+    folder.resize(GetTempPathW(static_cast<DWORD>(folder.size()), folder.data()));
+    std::ofstream file(std::filesystem::path(folder) / L"foo_out_chromecast-timings.csv");
+    file << "timing,count,min,median,p90,p99,max\n";
+    const auto row = [&file](std::string_view name, const auto& timing, std::int64_t zero) {
+      constexpr std::array<double, 5> kFractions{0.0, 0.5, 0.9, 0.99, 1.0};
+      file << name << ',' << timing.kept();
+      if (timing.kept() == 0) {
+        file << ",,,,,\n";  // nothing recorded: no marks
+        return;
+      }
+      for (const double fraction : kFractions) {
+        file << ',' << (static_cast<std::int64_t>(timing.percentile(fraction)) - zero);
+      }
+      file << '\n';
+    };
+    row("between", status_.between, 0);
+    row("take", status_.take, 0);
+    row("compose_take", status_.compose_take, 0);
+    row("compose_draw", status_.compose_draw, 0);
+    row("compose_end", status_.compose_end, 0);
+    row("convert", status_.convert, 0);
+    row("encode", status_.encode, 0);
+    row("age_taken", status_.age_taken, 0);
+    row("age_encoded", status_.age_encoded, 0);
+    row("age_sent", status_.age_sent, 0);
+    row("sync", status_.sync, video::SyncScale::kZero);
   }
 
   // A test aid: each second's figures to %TEMP%\\foo_out_chromecast-seconds.csv.
@@ -470,6 +506,7 @@ class VideoPipeline::Worker {
       key_wanted_ = true;
       clock_.begin(seconds(Clock::now()), follows_song);
       host_.restart_clock(0.0);
+      stream_began_ = Clock::now();
       apply_marks();  // tracks named while the stream before was written apply from here
       if (failed_.load() && active_.frames != nullptr) {
         active_.frames->end();
@@ -532,7 +569,8 @@ class VideoPipeline::Worker {
       }
       const Clock::time_point converting = Clock::now();
       tell_position();
-      bool changed = take_latest();
+      const bool fresh = take_latest();  // a new picture of the visualizer's
+      bool changed = fresh;
       // The layout's own changes (the elapsed time's second) make a new picture too.
       changed = refresh_times() || changed;
       if (changed) {
@@ -558,7 +596,11 @@ class VideoPipeline::Worker {
       encoded_.clear();
       const bool key = std::exchange(key_wanted_, false);
       const Clock::time_point encoding = Clock::now();
-      in_flight_.given(active_.stream, number);
+      const bool new_picture = fresh && changed;
+      in_flight_.given(active_.stream, number, new_picture ? picture_.finished : Clock::time_point{});
+      if (new_picture) {
+        record_sync(number);
+      }
       const bool given = card_picture_ != nullptr ? encoder.encode(*card_picture_, key, encoded_)
                                                   : encoder.encode(nv12_, key, encoded_);
       if (!given) {
@@ -577,6 +619,22 @@ class VideoPipeline::Worker {
     }
   }
 
+  // How far the stream time the new picture was drawn for is from the middle of frame
+  // `number`'s time on screen (0: centered; a frame shows from n / rate to (n + 1) / rate):
+  // while the clock runs steadily, for pictures drawn on this stream's clock by a
+  // visualizer that asked it the time.
+  void record_sync(std::uint64_t number) {
+    constexpr double kMicrosPerSecond = 1e6;
+    constexpr double kMiddle = 0.5;
+    if (catching_up_ || !picture_.drawn_at || picture_.finished < stream_began_) {
+      return;
+    }
+    const double middle =
+        (static_cast<double>(number) + kMiddle) / static_cast<double>(setup_.frames_per_second);
+    status_.sync.record(
+        video::SyncScale::biased(std::llround((*picture_.drawn_at - middle) * kMicrosPerSecond)));
+  }
+
   // The visualizer's latest picture, if there is a new one of the size hosted: counted
   // and timed. True if it differs from the one before.
   [[nodiscard]] bool take_latest() {
@@ -591,6 +649,9 @@ class VideoPipeline::Worker {
                                        std::to_string(millis_since(began_)) + " ms");
     }
     status_.take.record(picture_.read_micros);
+    if (picture_.finished != Clock::time_point{}) {
+      status_.age_taken.record(micros_since(picture_.finished));
+    }
     second_.longest_read_us = std::max(second_.longest_read_us, picture_.read_micros);
     const Clock::time_point arrived = Clock::now();
     if (last_picture_at_ != Clock::time_point{}) {
@@ -796,6 +857,10 @@ class VideoPipeline::Worker {
         continue;
       }
       frame.number = given->number;
+      frame.finished = given->finished;
+      if (given->finished != Clock::time_point{}) {
+        status_.age_encoded.record(micros_since(given->finished));
+      }
       if (frame.key) {
         last_key_ = frame.number;
       }
@@ -980,8 +1045,17 @@ class VideoPipeline::Worker {
     status_.frames_total += second_.frames;
     status_.repeats_total += second_.repeats;
     status_.catch_up_total += second_.catch_up;
+    if (active_.frames != nullptr) {
+      status_.age_sent = active_.frames->sent_ages();
+    }
     if (++seconds_published_ % kRotateEverySeconds == 0) {
       status_.stats.rotate();
+      status_.age_taken.rotate();
+      status_.age_encoded.rotate();
+      status_.sync.rotate();
+      if (active_.frames != nullptr) {
+        active_.frames->rotate_sent_ages();
+      }
       for (video::StageTiming* stage :
            {&status_.between, &status_.take, &status_.compose_take, &status_.compose_draw,
             &status_.compose_end, &status_.convert, &status_.encode}) {
@@ -1040,8 +1114,9 @@ class VideoPipeline::Worker {
   CastComposer::Timing compose_longest_;            // this second's longest, by step
   std::uint32_t vp_longest_us_ = 0;
   SIZE hosted_{};
-  HostedFrame picture_;          // the visualiser's latest picture
-  std::vector<std::byte> nv12_;  // the same, as the encoder takes it
+  HostedFrame picture_;             // the visualiser's latest picture
+  Clock::time_point stream_began_;  // the stream being written began (its clock from 0)
+  std::vector<std::byte> nv12_;     // the same, as the encoder takes it
   std::vector<video::EncodedFrame> encoded_;
   Piece active_;                    // the stream frames are being made for (its samples unused)
   std::uint64_t sound_frames_ = 0;  // of that stream's sound taken so far

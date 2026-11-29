@@ -60,6 +60,16 @@ struct VideoStatus {
   video::StageTiming convert;       // to the encoder's NV12 (graphics card or processor)
   video::StageTiming encode;        // handing it to the encoder
 
+  // Latency: how old a new picture is (since the visualizer finished it) when the
+  // picture thread takes it, when its frame comes out of the encoder, and when that
+  // frame is handed to the connection (the current stream's); and sync: the stream time
+  // the picture was drawn for against its frame's place in the stream (not while
+  // catching up at a stream's start).
+  video::LatencyTiming age_taken;
+  video::LatencyTiming age_encoded;
+  video::LatencyTiming age_sent;
+  video::SyncTiming sync;
+
   // The encoder's output (frame kinds, sizes, quantiser, encode time, bitrate,
   // keyframes) and what the sender did with it.
   video::VideoStats stats{video_settings::kFramesPerSecond, video_settings::kWidth, video_settings::kHeight};

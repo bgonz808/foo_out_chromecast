@@ -18,6 +18,7 @@
 
 #include <SDK/foobar2000.h>
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -41,6 +42,10 @@ struct HostedFrame {
   std::uint64_t distinct = 0;
   // A picture left on the graphics card (see share_on_card): then `pixels` are not it.
   std::optional<video::SharedPicture> shared;
+  // When the visualizer finished it, and the time its clock had last told it then: the
+  // stream time it drew (latency and sync, on the Video page); none if it did not ask.
+  std::chrono::steady_clock::time_point finished;
+  std::optional<double> drawn_at;
 };
 
 // The copy's clock as the visualiser saw it, counted since the host started.

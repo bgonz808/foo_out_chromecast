@@ -182,6 +182,16 @@ class Story {
     clock_figures_.last_time = time;
     return time;
   }
+  // The time it last told the copy (the stream time its latest drawing was for), and how
+  // many times it has been asked: a copy that never asks (a seekbar) draws for no time.
+  struct Told {
+    double time = 0.0;
+    std::uint64_t reads = 0;
+  };
+  [[nodiscard]] Told last_told() const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return Told{.time = last_told_, .reads = clock_figures_.reads};
+  }
   [[nodiscard]] double position() const FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
     return position_ + std::chrono::duration<double>(Clock::now() - position_set_).count();
@@ -1108,6 +1118,8 @@ class VisualiserHost::Session : public OnCopyThread,
     out.read_micros = frame_.read_micros;
     out.distinct = frame_.distinct;
     out.shared = frame_.shared;
+    out.finished = frame_.finished;
+    out.drawn_at = frame_.drawn_at;
     return true;
   }
 
@@ -1126,8 +1138,11 @@ class VisualiserHost::Session : public OnCopyThread,
     last_presented_.store(now.time_since_epoch().count());
     const auto read_micros = static_cast<std::uint32_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(now - started).count());
+    const std::optional<double> drawn_at = drawn_for();
     const MutexLock lock(mutex_);
     frame_.shared = picture;
+    frame_.finished = started;
+    frame_.drawn_at = drawn_at;
     frame_.width = static_cast<int>(picture.ring->width);
     frame_.height = static_cast<int>(picture.ring->height);
     ++frame_.number;
@@ -1198,9 +1213,9 @@ class VisualiserHost::Session : public OnCopyThread,
   // On the copy's thread: reads the window's picture.
   // A picture the visualiser presented, taken on its drawing thread (copy_graphics.h).
   void take(const std::byte* pixels, std::uint32_t pitch, std::uint32_t width, std::uint32_t height,
-            bool red_first, Clock::time_point started) override {
+            bool red_first, Clock::time_point finished, Clock::time_point started) override {
     last_presented_.store(Clock::now().time_since_epoch().count());
-    store(pixels, pitch, width, height, red_first, started);
+    store(pixels, pitch, width, height, red_first, finished, started);
   }
 
   // Its graphics device is gone: the element is made again (on the copy's thread).
@@ -1268,7 +1283,9 @@ class VisualiserHost::Session : public OnCopyThread,
     // the next one waits at least as long as this one took.
     next_picture_ = std::max(next_picture_, Clock::now() + (Clock::now() - started));
     store(static_cast<const std::byte*>(bits_), static_cast<std::uint32_t>(width_) * sizeof(std::uint32_t),
-          static_cast<std::uint32_t>(width_), static_cast<std::uint32_t>(height_), false, started);
+          static_cast<std::uint32_t>(width_), static_cast<std::uint32_t>(height_), false,
+          started,  // what the window showed as the read began
+          started);
   }
 
   // On the copy's thread: takes everything down.
@@ -1322,8 +1339,23 @@ class VisualiserHost::Session : public OnCopyThread,
   // differs from the one before (a checksum over a sample of its pixels).
   // A finished picture: copied into the spare buffer (no lock held meanwhile, so the
   // pipeline is never kept waiting by the copy), which then becomes the newest.
+  // The stream time the visualizer's latest drawing was for: its clock's last answer.
+  // The stream time the visualizer's latest drawing was for: its clock's last answer, if
+  // it asked since the picture before (none for one that never asks, such as a seekbar).
+  [[nodiscard]] std::optional<double> drawn_for() {
+    if (copy_ == nullptr) {
+      return std::nullopt;
+    }
+    const Story::Told told = copy_->story().last_told();
+    if (reads_seen_.exchange(told.reads) == told.reads) {
+      return std::nullopt;
+    }
+    return told.time;
+  }
+
   void store(const std::byte* pixels, std::uint32_t pitch, std::uint32_t width, std::uint32_t height,
-             bool red_first, Clock::time_point started) FOC_EXCLUDES(mutex_, filling_) {
+             bool red_first, Clock::time_point finished, Clock::time_point started)
+      FOC_EXCLUDES(mutex_, filling_) {
     constexpr std::size_t kSampleEvery = 7;
     constexpr std::uint32_t kMix = 31;
     constexpr std::uint32_t kRedBlue = 0x00FF00FFU;
@@ -1352,9 +1384,12 @@ class VisualiserHost::Session : public OnCopyThread,
     }
     const auto read_micros = static_cast<std::uint32_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count());
+    const std::optional<double> drawn_at = drawn_for();
     const MutexLock lock(mutex_);
     std::swap(spare_, frame_.pixels);
     frame_.shared.reset();
+    frame_.finished = finished;
+    frame_.drawn_at = drawn_at;
     frame_.width = static_cast<int>(width);
     frame_.height = static_cast<int>(height);
     ++frame_.number;
@@ -1410,6 +1445,7 @@ class VisualiserHost::Session : public OnCopyThread,
   // When a presented picture was last taken (steady clock ticks): while they come, the
   // window is not read.
   std::atomic<Clock::rep> last_presented_{0};
+  std::atomic<std::uint64_t> reads_seen_{0};   // the clock's reads as of the picture before
   std::atomic<std::uint64_t> shared_card_{0};  // video::card_id; 0: pictures in memory
   std::atomic<bool> remake_wanted_{false};
   std::atomic<bool> idle_{false};

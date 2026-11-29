@@ -4,6 +4,7 @@
 // encoded frame is. A frame for a stream that has ended since is recognized as such.
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <optional>
@@ -13,13 +14,15 @@ namespace foc::video {
 class FramesInFlight {
  public:
   struct Picture {
-    std::uint64_t stream = 0;  // 0: no stream (a picture encoded for its own sake)
-    std::uint64_t number = 0;  // its frame number in that stream
+    std::uint64_t stream = 0;                        // 0: no stream (a picture encoded for its own sake)
+    std::uint64_t number = 0;                        // its frame number in that stream
+    std::chrono::steady_clock::time_point finished;  // the visualizer finished it (none: not new)
   };
 
   // A picture went into the encoder.
-  void given(std::uint64_t stream, std::uint64_t number) {
-    waiting_.push_back({.stream = stream, .number = number});
+  void given(std::uint64_t stream, std::uint64_t number,
+             std::chrono::steady_clock::time_point finished = {}) {
+    waiting_.push_back({.stream = stream, .number = number, .finished = finished});
   }
 
   // An encoded frame came out: the picture it is. Empty if none was waiting (an

@@ -152,6 +152,14 @@ void AvMuxer::place(const EncodedFrame& frame, std::uint64_t origin_frame) {
   waiting_for_key_ = false;
   next_video_ = frame.number + 1;
   ++video_written_;
+  if (frame.finished != std::chrono::steady_clock::time_point{}) {
+    constexpr long long kLongest = 0xFFFFFFFF;
+    sent_ages_.push_back(static_cast<std::uint32_t>(std::clamp<long long>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
+                                                              frame.finished)
+            .count(),
+        0, kLongest)));
+  }
 }
 
 void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std::byte>& out, bool last) {
@@ -199,6 +207,10 @@ void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std
   fmp4_fragment(out, ++sequence_, std::span<const TrackRun>(runs).first(count));
   video_->note_fragment(video_written_ - written_before, video_skipped_ - skipped_before, sound_.size(),
                         pictures_.size(), static_cast<std::uint32_t>(waited.count()));
+  if (!sent_ages_.empty()) {
+    video_->note_sent_ages(sent_ages_);
+    sent_ages_.clear();
+  }
   fragment_starts_ = audio_frames_;
   blocks_.clear();
   sound_.clear();

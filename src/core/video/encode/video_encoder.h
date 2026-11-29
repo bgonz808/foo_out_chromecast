@@ -12,6 +12,7 @@
 // All calls must come from one thread: the one that called start().
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -38,6 +39,9 @@ struct EncodedFrame {
   bool key = false;              // a decoder can start here
   std::uint32_t quantiser = 0;   // how hard it was squeezed (0 if the encoder does not say)
   bool after_loss = false;       // frames before it were lost on the way (see VideoFrames)
+  // When the visualizer finished the picture it shows, if it is a new one (not a picture
+  // given again for a keyframe): its age is measured on the way (latency).
+  std::chrono::steady_clock::time_point finished;
 };
 
 // One encoder setting as it was asked for and as the encoder took it: what this PC's

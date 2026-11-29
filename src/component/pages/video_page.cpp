@@ -156,9 +156,39 @@ std::string stage_axis_label(std::uint32_t lower_edge_us) {
   return lower_edge_us == 0 ? std::string() : ms_text(lower_edge_us);
 }
 
-// One stage: its histogram with the exact marks under the axis (the last ~2000
-// pictures), as the Chromecast page shows delivery delays.
-void draw_stage(Canvas& canvas, std::string_view title, const video::StageTiming& timing) {
+// Microseconds that may run to seconds: whole ms below a second, seconds above.
+std::string age_text(std::uint32_t micros) {
+  constexpr std::uint32_t kSecond = 1000000;
+  constexpr std::uint32_t kTenMillis = 10000;
+  constexpr double kMicrosPerSecond = 1e6;
+  constexpr double kMicrosPerMilli = 1000.0;
+  if (micros >= kSecond) {
+    return std::format("{:.1f} s", static_cast<double>(micros) / kMicrosPerSecond);
+  }
+  return micros >= kTenMillis ? std::format("{:.0f}", static_cast<double>(micros) / kMicrosPerMilli)
+                              : ms_text(micros);
+}
+std::string age_axis_label(std::uint32_t lower_edge_us) {
+  return lower_edge_us == 0 ? std::string() : age_text(lower_edge_us);
+}
+
+// A sync offset (biased, see SyncScale), signed ms: "+" the picture is ahead.
+std::string sync_text(std::uint32_t biased) {
+  constexpr double kMicrosPerMilli = 1000.0;
+  const std::int64_t offset = video::SyncScale::unbiased(biased);
+  return offset == 0 ? std::string("0")
+                     : std::format("{:+.1f}", static_cast<double>(offset) / kMicrosPerMilli);
+}
+std::string sync_axis_label(std::uint32_t lower_edge) {
+  return lower_edge == 0 ? std::string() : sync_text(lower_edge);
+}
+
+// One timing: its histogram with the exact marks under the axis (the last ~2000
+// pictures), as the Chromecast page shows delivery delays. `axis` writes the axis's
+// edges, `marks` the marked values.
+template <typename Timing>
+void draw_marked(Canvas& canvas, std::string_view title, const Timing& timing,
+                 std::string (*axis)(std::uint32_t), std::string (*marks)(std::uint32_t)) {
   constexpr std::array<double, 5> kFractions{0.0, 0.5, 0.9, 0.99, 1.0};
   constexpr std::array<std::string_view, 5> kNames{"min", "med", "p90", "p99", "max"};
   canvas.heading(std::format("{} (ms)", title));
@@ -171,13 +201,27 @@ void draw_stage(Canvas& canvas, std::string_view title, const video::StageTiming
   std::string summary;
   for (std::size_t index = 0; index < kFractions.size(); ++index) {
     const std::uint32_t value = timing.percentile(kFractions.at(index));
-    labels.at(index) = ms_text(value);
+    labels.at(index) = marks(value);
     markers.at(index) =
         Canvas::Marker{.name = kNames.at(index), .value_ms = value, .label = labels.at(index)};
     summary += std::format("{}{} {}", summary.empty() ? "" : "   ", kNames.at(index), labels.at(index));
   }
-  canvas.histogram(timing.counts(), video::StageScale::kEdges, stage_axis_label, markers, kSmallChart);
+  canvas.histogram(timing.counts(), Timing::ScaleType::kEdges, axis, markers, kSmallChart);
   canvas.text(std::format("{}   (last {})", summary, timing.kept()), true);
+}
+
+// One stage: its histogram with the exact marks under the axis (the last ~2000
+// pictures), as the Chromecast page shows delivery delays.
+void draw_stage(Canvas& canvas, std::string_view title, const video::StageTiming& timing) {
+  draw_marked(canvas, title, timing, stage_axis_label, ms_text);
+}
+
+// How old a new picture is on its way, and how far it is from its place in the stream.
+void draw_latency(Canvas& canvas, const VideoStatus& status) {
+  draw_marked(canvas, "Picture age when taken", status.age_taken, age_axis_label, age_text);
+  draw_marked(canvas, "Picture age out of the encoder", status.age_encoded, age_axis_label, age_text);
+  draw_marked(canvas, "Picture age when sent", status.age_sent, age_axis_label, age_text);
+  draw_marked(canvas, "Sync: drawn for vs the middle of its frame", status.sync, sync_axis_label, sync_text);
 }
 
 void draw_timing(Canvas& canvas, const VideoStatus& status) {
@@ -307,6 +351,7 @@ int draw(HDC dc, const RECT& client) {
   draw_making(canvas, status);
   draw_sending(canvas, status);
   draw_timing(canvas, status);
+  draw_latency(canvas, status);
   draw_output(canvas, status);
   SelectObject(dc, old_font);
   return canvas.height(client);

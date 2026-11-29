@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -135,6 +136,23 @@ void VideoFrames::note_fragment(std::uint64_t written, std::uint64_t left_out, s
 SendFigures VideoFrames::send_figures() const {
   const MutexLock lock(mutex_);
   return sent_;
+}
+
+void VideoFrames::note_sent_ages(std::span<const std::uint32_t> ages_us) {
+  const MutexLock lock(mutex_);
+  for (const std::uint32_t age : ages_us) {
+    sent_ages_.record(age);
+  }
+}
+
+LatencyTiming VideoFrames::sent_ages() const {
+  const MutexLock lock(mutex_);
+  return sent_ages_;
+}
+
+void VideoFrames::rotate_sent_ages() {
+  const MutexLock lock(mutex_);
+  sent_ages_.rotate();
 }
 
 std::size_t VideoFrames::queued() const {

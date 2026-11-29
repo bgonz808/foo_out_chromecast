@@ -50,6 +50,32 @@ sandbox test; frames identical to the readback path's.
 
 Their 44-48 pictures a second is their own update rate (the same before and after).
 
+## Latency (measured, 2026-11-29)
+
+A picture's age since the visualizer finished it - when the picture thread takes it, when
+its frame comes out of the encoder, when that frame is handed to the connection - and
+sync: the stream time it was drawn for against the middle of its frame's time on screen
+(0 is centered; only visualizers that ask the clock). On the Video page (histograms with
+marks) and, with the seconds file, in %TEMP%oo_out_chromecast-timings.csv. Sandbox,
+1080p60, median / p90 / p99 in ms:
+
+| Visualizer (path) | Taken | Out of the encoder | Sent | Sync |
+|---|---|---|---|---|
+| Spectrum Analyzer (D3D11) | 5.9 / 11.2 / 15.4 | 20.9 / 26.1 / 31.7 | 503 / 930 / 1030 | centered (+8.3 ms before the fix below) |
+| Spectrum, built-in (Direct2D proxy) | 7.1 / 13.8 / 16.9 | 19.7 / 29.8 / 33.7 | 502 / 930 / 1034 | +0.4 / +7.1 / +9.0 |
+| Spectrogram (GDI) | 7.8 / 14.3 / 16.3 | 21.4 / 31.0 / 34.3 | 512 / 932 / 1033 | (+8.1 / +14.7 / +16.6 before) |
+| Audio Lens (GDI+) | 7.6 / 14.5 / 16.8 | 20.6 / 28.9 / 34.4 | 503 / 924 / 1028 | none (a seekbar: never asks the clock) |
+
+- Taken: up to a frame (pictures are taken when their frame is due).
+- The encoder adds about one frame (16.7 ms): its output is collected with the next input.
+- Sent: 0 to 1 s, evenly - frames wait for their fragment (about a second of sound,
+  av_muxer.cpp), on every path. So frames made in batches cost nothing on the way to the
+  device while a batch is finished before its fragment is cut (the "waits" figure says
+  when the sound waited for the picture).
+- Sync: within a frame. Measured first against the frame's start, it read +8 to +10 ms
+  median: half a frame, i.e. centered; now measured against the middle.
+- The largest ages (about 2 s) are a stream's first picture, drawn before the stream.
+
 ## Burndown (in order; each measured against the table above)
 
 1. (Done, above.) Direct2D draws to us: a proxy window target (ID2D1HwndRenderTarget: its own
@@ -65,10 +91,8 @@ Their 44-48 pictures a second is their own update rate (the same before and afte
 4. GDI: only the changed strips uploaded, scrolls done on the card.
 5. OpenGL (projectM): SwapBuffers hooked, the back buffer read asynchronously (a pixel
    buffer object) or shared with Direct3D (WGL_NV_DX_interop2) where the driver can.
-6. Latency characterized before batching (the user): per picture, its age from the
-   visualizer finishing it to being taken, to leaving the encoder, to being sent; and the
-   sync offset (the visualizer's clock when it drew against the frame's place in the
-   stream) - histograms with marks, so batching's cost shows beside its savings.
+6. (Done, above.) Latency characterized before batching: ages when taken, out of the
+   encoder, sent; sync against the frame's middle.
 7. Routes made explicit: a ranked list per visualizer, health-checked, demoted by its
    measured cost on this machine; a "picture route: auto / graphics card / memory"
    setting; the route in use on the Video page.

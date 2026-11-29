@@ -87,6 +87,7 @@ class AvMuxer {
   std::uint32_t sequence_ = 0;
   std::uint64_t video_written_ = 0;
   std::uint64_t video_skipped_ = 0;
+  std::vector<std::uint32_t> sent_ages_;  // of the new pictures in the fragment being built (microseconds)
 };
 
 }  // namespace foc::video

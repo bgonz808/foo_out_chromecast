@@ -121,6 +121,7 @@ struct Chain {
   ComPtr<ID3D11DeviceContext> context;
   std::array<ComPtr<ID3D11Texture2D>, kStagingSlots> staging;
   std::array<bool, kStagingSlots> pending{};
+  std::array<Clock::time_point, kStagingSlots> finished{};  // when each slot's picture was presented
   std::size_t next = 0;
   UINT width = 0;  // of the staging textures / readable bitmaps
   UINT height = 0;
@@ -332,8 +333,9 @@ struct Finished {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   bool red_first = false;
-  bool drawn = true;  // from the graphics card (not GDI painting)
-  Clock::time_point started;
+  bool drawn = true;           // from the graphics card (not GDI painting)
+  Clock::time_point finished;  // the visualizer finished it
+  Clock::time_point started;   // taking it began
 };
 
 // One more picture taken, and how long taking it took.
@@ -360,7 +362,7 @@ void hand_over(Registry& registry, const Finished& picture) FOC_EXCLUDES(registr
     }
   }
   sink->take(picture.pixels, picture.pitch, picture.width, picture.height, picture.red_first,
-             picture.started);
+             picture.finished, picture.started);
   const MutexLock lock(registry.mutex);
   count_taken(registry, picture.started);
 }
@@ -489,6 +491,7 @@ void capture(Registry& registry, const ComPtr<ID3D11Texture2D>& back, Chain& sta
   }
   state.context->CopyResource(state.staging.at(state.next).Get(), back.Get());
   state.pending.at(state.next) = true;
+  state.finished.at(state.next) = started;
   const std::size_t oldest = (state.next + 1) % kStagingSlots;
   state.next = oldest;
   if (!state.pending.at(oldest)) {
@@ -505,6 +508,7 @@ void capture(Registry& registry, const ComPtr<ID3D11Texture2D>& back, Chain& sta
                                .height = state.height,
                                .red_first = red_first,
                                .drawn = true,
+                               .finished = state.finished.at(oldest),
                                .started = started});
   state.context->Unmap(state.staging.at(oldest).Get(), 0);
   state.pending.at(oldest) = false;
@@ -921,6 +925,7 @@ void capture_target(Registry& registry, ID2D1RenderTarget* target, Chain& state)
     return;
   }
   state.pending.at(state.next) = true;
+  state.finished.at(state.next) = started;
   const std::size_t oldest = (state.next + 1) % kStagingSlots;
   state.next = oldest;
   if (!state.pending.at(oldest)) {
@@ -938,6 +943,7 @@ void capture_target(Registry& registry, ID2D1RenderTarget* target, Chain& state)
                                .height = state.height,
                                .red_first = format.format == DXGI_FORMAT_R8G8B8A8_UNORM,
                                .drawn = true,
+                               .finished = state.finished.at(oldest),
                                .started = started});
   state.readable.at(oldest)->Unmap();
   state.pending.at(oldest) = false;
@@ -1571,6 +1577,7 @@ BOOL WINAPI end_paint(HWND window, const PAINTSTRUCT* paint) {
   }
   if (canvas != nullptr) {
     GdiFlush();
+    const Clock::time_point painted = Clock::now();
     hand_over(registry, Finished{.window = root,
                                  .pixels = canvas->bits(),
                                  .pitch = static_cast<std::uint32_t>(canvas->width()) *
@@ -1579,7 +1586,8 @@ BOOL WINAPI end_paint(HWND window, const PAINTSTRUCT* paint) {
                                  .height = static_cast<std::uint32_t>(canvas->height()),
                                  .red_first = false,
                                  .drawn = false,
-                                 .started = Clock::now()});
+                                 .finished = painted,
+                                 .started = painted});
   }
   return EndPaint(window, &real);
 }

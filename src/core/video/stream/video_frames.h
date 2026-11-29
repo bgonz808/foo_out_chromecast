@@ -21,12 +21,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <span>
 #include <vector>
 
 #include "core/sync.h"
 #include "core/video/codec.h"
 #include "core/video/encode/video_encoder.h"
 #include "core/video/package/fmp4.h"
+#include "core/video/stats/stage_timing.h"
 
 namespace foc::video {
 
@@ -90,6 +92,12 @@ class VideoFrames {
   void note_fragment(std::uint64_t written, std::uint64_t left_out, std::uint64_t audio_bytes,
                      std::uint64_t video_bytes, std::uint32_t waited_ms) FOC_EXCLUDES(mutex_);
   [[nodiscard]] SendFigures send_figures() const FOC_EXCLUDES(mutex_);
+  // The sending side reports the frames a fragment carries that show new pictures: how
+  // old each picture was (microseconds since the visualizer finished it) as the fragment
+  // was handed to the connection.
+  void note_sent_ages(std::span<const std::uint32_t> ages_us) FOC_EXCLUDES(mutex_);
+  [[nodiscard]] LatencyTiming sent_ages() const FOC_EXCLUDES(mutex_);
+  void rotate_sent_ages() FOC_EXCLUDES(mutex_);
   // Frames waiting to be taken, and the number of the newest one pushed (plus one).
   [[nodiscard]] std::size_t queued() const FOC_EXCLUDES(mutex_);
   [[nodiscard]] std::uint64_t next_number() const FOC_EXCLUDES(mutex_);
@@ -116,6 +124,7 @@ class VideoFrames {
   std::uint64_t dropped_ FOC_GUARDED_BY(mutex_) = 0;
   bool ended_ FOC_GUARDED_BY(mutex_) = false;
   SendFigures sent_ FOC_GUARDED_BY(mutex_);
+  LatencyTiming sent_ages_ FOC_GUARDED_BY(mutex_);
 };
 
 }  // namespace foc::video
