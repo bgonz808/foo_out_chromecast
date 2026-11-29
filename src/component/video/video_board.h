@@ -83,11 +83,15 @@ class VideoBoard {
   // The pipeline's periodic report: everything except the events, which the board keeps.
   void publish(const VideoStatus& status) FOC_EXCLUDES(mutex_);
   void add_event(std::string text) FOC_EXCLUDES(mutex_);
+  // A test aid: every event also goes to this file, with milliseconds since the
+  // process started (empty: none).
+  void set_event_file(std::wstring path) FOC_EXCLUDES(mutex_);
   [[nodiscard]] VideoStatus snapshot() const FOC_EXCLUDES(mutex_);
 
   static constexpr std::size_t kMaxEvents = 16;
 
  private:
+  std::wstring event_file_ FOC_GUARDED_BY(mutex_);
   VideoBoard() = default;
 
   mutable Mutex mutex_;

@@ -32,6 +32,7 @@
 #include "host/stand_in_playlists.h"
 #include "layout_colours.h"
 #include "safety/visualizer_guard.h"
+#include "video_board.h"
 #include "video_settings.h"
 
 namespace foc {
@@ -943,7 +944,13 @@ class LoadedCopy {
 
   void run() {
     name_this_thread(L"foo_out_chromecast: visualizer copy");
+    const Clock::time_point loading = Clock::now();
     load();
+    VideoBoard::instance().add_event(
+        "Visualizer copy loaded in " +
+        std::to_string(
+            std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - loading).count()) +
+        " ms" + (problem_.empty() ? std::string() : " (" + problem_ + ")"));
     for (;;) {
       // Until a message, a task, a callback - or the next thing its residents have due.
       MsgWaitForMultipleObjects(1, &wake_, FALSE, wait_ms(), QS_ALLINPUT);
@@ -1130,6 +1137,16 @@ class VisualiserHost::Session : public OnCopyThread,
 
   // On the copy's thread: makes the window and the element.
   void open() {
+    const Clock::time_point opening = Clock::now();
+    make_element();
+    VideoBoard::instance().add_event(
+        "Visualizer element started in " +
+        std::to_string(
+            std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - opening).count()) +
+        " ms");
+  }
+
+  void make_element() {
     if (copy_->client() == nullptr) {
       fail(copy_->problem().empty() ? "The visualizer's component could not be started." : copy_->problem());
       return;

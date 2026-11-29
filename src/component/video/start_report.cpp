@@ -62,6 +62,11 @@ class StartReport : public initquit {
  public:
   void on_init() override {
     g_to_file.store(fb2k::configStore::get()->getConfigInt(kStartFileKey, 0) != 0);
+    if (g_to_file.load()) {
+      std::wstring folder(MAX_PATH + 1, L'\0');
+      folder.resize(GetTempPathW(static_cast<DWORD>(folder.size()), folder.data()));
+      VideoBoard::instance().set_event_file(folder + L"foo_out_chromecast-events.txt");
+    }
     start_timeline::set_listener(&report);
     StreamServer::copy_sent_streams(fb2k::configStore::get()->getConfigInt(kCopySentKey, 0) != 0);
   }

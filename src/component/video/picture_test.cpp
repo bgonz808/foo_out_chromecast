@@ -46,6 +46,9 @@ constexpr std::int64_t kShortestTest = 10;
 constexpr std::int64_t kLongestTest = 900;
 constexpr const char* kTestSecondsKey = "foo_out_chromecast.video.picture_test_seconds";
 constexpr const char* kTestIdleSecondsKey = "foo_out_chromecast.video.picture_test_idle_seconds";
+// A test aid: no sound from this second of the test, for this many seconds (as a pause).
+constexpr const char* kTestPauseAtKey = "foo_out_chromecast.video.picture_test_pause_at";
+constexpr const char* kTestPauseSecondsKey = "foo_out_chromecast.video.picture_test_pause_seconds";
 // A test aid: sound given as at a cast's cold start (see Burst).
 constexpr const char* kBurstKey = "foo_out_chromecast.video.picture_test_burst";
 constexpr std::chrono::milliseconds kTick{20};
@@ -141,6 +144,23 @@ bool header_written(video::AvMuxer& muxer, std::uint64_t& written, std::ofstream
 }
 
 // The test itself, on a thread of its own.
+// A test aid: the pipeline is kept this long with no sound after the test, as after a cast
+// when playback has stopped (to measure what it costs while idle).
+void idle_tail(VideoBoard& board) {
+  const auto idle = std::chrono::seconds(std::clamp<std::int64_t>(
+      fb2k::configStore::get()->getConfigInt(kTestIdleSecondsKey, 0), 0, kLongestTest));
+  if (idle.count() > 0) {
+    board.add_event("Picture test: idle for " + std::to_string(idle.count()) + " s");
+    std::this_thread::sleep_for(idle);
+  }
+}
+
+// Whether the test's sound is paused now (picture_test_pause_at / _seconds).
+bool in_pause(Clock::time_point started, std::chrono::seconds at, std::chrono::seconds length) {
+  const Clock::duration into = Clock::now() - started;
+  return length.count() > 0 && into >= at && into < at + length;
+}
+
 void run_test(GUID visualiser, const metadb_handle_ptr& playing, bool burst_on,
               settings::PictureFormat format_wanted) {
   name_this_thread(L"foo_out_chromecast: picture test");
@@ -178,6 +198,8 @@ void run_test(GUID visualiser, const metadb_handle_ptr& playing, bool burst_on,
   const std::chrono::seconds length{std::clamp<std::int64_t>(
       fb2k::configStore::get()->getConfigInt(kTestSecondsKey, kTestSeconds), kShortestTest, kLongestTest)};
   const auto started = Clock::now();
+  const std::chrono::seconds pause_at{fb2k::configStore::get()->getConfigInt(kTestPauseAtKey, 0)};
+  const std::chrono::seconds pause_for{fb2k::configStore::get()->getConfigInt(kTestPauseSecondsKey, 0)};
   board.add_event("Picture test: started, " + std::to_string(length.count()) + " s");
   while (Clock::now() - started < length) {
     std::this_thread::sleep_for(kTick);
@@ -187,6 +209,10 @@ void run_test(GUID visualiser, const metadb_handle_ptr& playing, bool burst_on,
     }
     if (fed_until < 0.0 || now < fed_until) {
       fed_until = now;
+      continue;
+    }
+    if (in_pause(started, pause_at, pause_for)) {
+      fed_until = now;  // paused: the sound meanwhile is not given
       continue;
     }
     if (now <= fed_until || !feed->get_chunk_absolute(chunk, fed_until, now - fed_until) ||
@@ -245,14 +271,7 @@ void run_test(GUID visualiser, const metadb_handle_ptr& playing, bool burst_on,
     write_out(file, out);
   }
   file.close();
-  // A test aid: the pipeline kept this long with no sound, as after a cast when playback
-  // has stopped (to measure what it costs while idle).
-  const auto idle = std::chrono::seconds(std::clamp<std::int64_t>(
-      fb2k::configStore::get()->getConfigInt(kTestIdleSecondsKey, 0), 0, kLongestTest));
-  if (idle.count() > 0) {
-    board.add_event("Picture test: idle for " + std::to_string(idle.count()) + " s");
-    std::this_thread::sleep_for(idle);
-  }
+  idle_tail(board);
   board.add_event(muxer == nullptr ? std::string("Picture test: nothing was playing")
                                    : "Picture test: " + std::to_string(written / 1024) + " KB written to " +
                                          path.string());

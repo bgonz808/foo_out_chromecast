@@ -279,9 +279,12 @@ class VideoPipeline::Worker {
     status_.kbps = setup_.kbps;
     status_.stats = video::VideoStats(setup_.frames_per_second, setup_.width, setup_.height);
     status_.state = "starting";
+    const Clock::time_point starting = Clock::now();
     if (!encoder.start(encoding)) {
       fail(encoder.problem());
     } else {
+      VideoBoard::instance().add_event("Picture: encoder started in " +
+                                       std::to_string(millis_since(starting)) + " ms");
       started(encoder);
     }
     VideoBoard::instance().publish(status_);
@@ -379,6 +382,7 @@ class VideoPipeline::Worker {
     last_sound_ = Clock::now();
     if (std::exchange(idle_, false)) {
       host_.set_idle(false);  // sound again: the visualizer draws in earnest
+      resumed_at_ = Clock::now();
     }
     host_.feed(piece.samples, active_.sample_rate, active_.channels,
                static_cast<double>(sound_frames_) / active_.sample_rate);
@@ -491,6 +495,11 @@ class VideoPipeline::Worker {
           std::chrono::duration_cast<std::chrono::microseconds>(arrived - last_picture_at_).count()));
     }
     last_picture_at_ = arrived;
+    if (resumed_at_ != Clock::time_point{}) {
+      VideoBoard::instance().add_event("Picture: after idling, the first new picture " +
+                                       std::to_string(millis_since(resumed_at_)) + " ms after the sound");
+      resumed_at_ = {};
+    }
     const bool changed = picture_.distinct != last_distinct_;
     second_.distinct += static_cast<std::uint32_t>(picture_.distinct - last_distinct_);
     last_distinct_ = picture_.distinct;
@@ -871,6 +880,7 @@ class VideoPipeline::Worker {
   double track_length_ = 0.0;
   Clock::time_point last_picture_at_;  // when the visualizer's last new picture came
   Clock::time_point last_sound_ = Clock::now();
+  Clock::time_point resumed_at_;          // sound came back after idling; no picture since
   CastComposer::Timing compose_longest_;  // this second's longest, by step
   std::uint32_t vp_longest_us_ = 0;
   SIZE hosted_{};
