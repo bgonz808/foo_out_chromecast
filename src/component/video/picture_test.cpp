@@ -146,11 +146,14 @@ bool header_written(video::AvMuxer& muxer, std::uint64_t& written, std::ofstream
 // The test itself, on a thread of its own.
 // A test aid: the pipeline is kept this long with no sound after the test, as after a cast
 // when playback has stopped (to measure what it costs while idle).
-void idle_tail(VideoBoard& board) {
+void idle_tail(VideoBoard& board, VideoPipeline* pipeline) {
   const auto idle = std::chrono::seconds(std::clamp<std::int64_t>(
       fb2k::configStore::get()->getConfigInt(kTestIdleSecondsKey, 0), 0, kLongestTest));
   if (idle.count() > 0) {
     board.add_event("Picture test: idle for " + std::to_string(idle.count()) + " s");
+    if (pipeline != nullptr) {
+      pipeline->end_streams();  // as when playback stops: the pipeline may come to rest
+    }
     std::this_thread::sleep_for(idle);
   }
 }
@@ -271,7 +274,7 @@ void run_test(GUID visualiser, const metadb_handle_ptr& playing, bool burst_on,
     write_out(file, out);
   }
   file.close();
-  idle_tail(board);
+  idle_tail(board, pipeline.get());
   board.add_event(muxer == nullptr ? std::string("Picture test: nothing was playing")
                                    : "Picture test: " + std::to_string(written / 1024) + " KB written to " +
                                          path.string());

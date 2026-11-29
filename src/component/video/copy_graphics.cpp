@@ -504,7 +504,7 @@ thread_local bool t_draws = false;          // this thread presents hosted pictu
 thread_local std::shared_ptr<Wake> t_wake;  // of the sink it draws for (idling)
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 // While idle, a drawing thread's pause between frames is held this much longer.
-constexpr DWORD kIdleHoldMs = 500;
+constexpr DWORD kIdleHoldMs = 5000;
 constexpr DWORD kFrameWaitMs = 50;
 // A visualizer draws at most this many pictures for each one taken (more is spinning).
 constexpr double kDrawsPerPicture = 2.0;
@@ -646,8 +646,9 @@ void wait_precisely(Clock::duration span) {
 // screen locked, not composed), it waits out the rest on a precise timer, so that it
 // never spins.
 void pace(Chain& state) {
-  // Idle: a couple of pictures a second, enough to stay alive and current.
-  constexpr std::chrono::milliseconds kIdleDrawEvery{500};
+  // Idle: frozen, but for one draw every few seconds (a safety: it stays alive); let go at
+  // once when idling ends (measured: the first new picture 0-5 ms after the sound).
+  constexpr std::chrono::milliseconds kIdleDrawEvery{5000};
   Registry& registry = Registry::instance();
   Clock::duration shortest{};
   std::shared_ptr<Wake> wake;

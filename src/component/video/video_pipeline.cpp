@@ -48,6 +48,10 @@ constexpr std::chrono::seconds kQuietBeforeIdle{3};
 // While idle the thread wakes when something arrives, and at least this often (the
 // figures are published once a second).
 constexpr std::chrono::milliseconds kIdleTick{1000};
+// No stream for this long (playback stopped): the pipeline rests - its encoder, layout and
+// hosted visualizer are let go (~70 MB and every cycle). Starting again costs ~100-200 ms,
+// while the device takes several times that to start playing; a pause keeps its stream.
+constexpr std::chrono::seconds kRestAfter{15};
 // Frames a stream's queue keeps when nobody is taking them.
 constexpr std::size_t kQueuedSeconds = 8;
 constexpr std::uint32_t kMiddleEffort = 50;
@@ -110,6 +114,7 @@ class VideoPipeline::Worker {
   Worker(Worker&&) = delete;
   Worker& operator=(Worker&&) = delete;
 
+  // Null if the pipeline is resting (see kRestAfter): a fresh one takes the stream.
   [[nodiscard]] std::shared_ptr<video::VideoFrames> begin_stream(std::uint32_t sample_rate,
                                                                  std::uint32_t channels, double start_seconds)
       FOC_EXCLUDES(mutex_) {
@@ -118,6 +123,9 @@ class VideoPipeline::Worker {
         static_cast<std::size_t>(setup_.frames_per_second) * kQueuedSeconds);
     {
       const MutexLock lock(mutex_);
+      if (resting_.load()) {
+        return nullptr;
+      }
       frames->seed_parameters(parameters_);
       writing_ = Piece{.stream = ++streams_,
                        .frames = frames,
@@ -167,6 +175,7 @@ class VideoPipeline::Worker {
   }
 
   [[nodiscard]] bool failed() const noexcept { return failed_.load(); }
+  [[nodiscard]] bool resting() const noexcept { return resting_.load(); }
   [[nodiscard]] std::string problem() const FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
     return problem_;
@@ -201,6 +210,11 @@ class VideoPipeline::Worker {
     composer_.reset();
     on_card_.reset();
     card_picture_ = nullptr;
+    if (resting_.load()) {
+      VideoBoard::instance().add_event("Picture: resting (no stream for " +
+                                       std::to_string(kRestAfter.count()) +
+                                       " s); it starts again with the next stream");
+    }
     if (!failed_.load()) {
       status_.state = "stopped";
       VideoBoard::instance().publish(status_);
@@ -300,17 +314,8 @@ class VideoPipeline::Worker {
     for (;;) {
       metadb_handle_ptr track;
       bool new_track = false;
-      {
-        MutexLock lock(mutex_);
-        if (incoming_.empty() && !stopping_) {
-          (void)arrived_.wait_for(lock, idle_ ? kIdleTick : kIdleWait);
-        }
-        if (stopping_) {
-          break;
-        }
-        taken.swap(incoming_);
-        new_track = std::exchange(track_changed_, false);
-        track = track_;
+      if (!next_work(taken, track, new_track)) {
+        break;
       }
       if (new_track) {
         host_.set_track(track);
@@ -341,6 +346,28 @@ class VideoPipeline::Worker {
     }
   }
 
+  // Waits for something to do and takes it. False when the thread is to end (stopping,
+  // or resting: see kRestAfter).
+  [[nodiscard]] bool next_work(std::deque<Piece>& taken, metadb_handle_ptr& track, bool& new_track)
+      FOC_EXCLUDES(mutex_) {
+    MutexLock lock(mutex_);
+    if (incoming_.empty() && !stopping_) {
+      (void)arrived_.wait_for(lock, idle_ ? kIdleTick : kIdleWait);
+    }
+    if (stopping_) {
+      return false;
+    }
+    // Decided under the lock begin_stream takes: no stream can slip in meanwhile.
+    if (incoming_.empty() && active_.stream == 0 && Clock::now() - streamless_since_ >= kRestAfter) {
+      resting_.store(true);
+      return false;
+    }
+    taken.swap(incoming_);
+    new_track = std::exchange(track_changed_, false);
+    track = track_;
+    return true;
+  }
+
   // One piece of what the output handed over.
   void take(Piece& piece, video::H264Encoder& encoder) {
     if (piece.stream != active_.stream) {
@@ -358,6 +385,9 @@ class VideoPipeline::Worker {
         ++status_.streams;
       }
       last_sent_ = video::SendFigures{};
+      if (piece.stream == 0) {
+        streamless_since_ = Clock::now();
+      }
       const bool follows_song = active_.stream != 0 && piece.stream != 0;
       active_ = Piece{.stream = piece.stream,
                       .frames = piece.frames,
@@ -864,6 +894,8 @@ class VideoPipeline::Worker {
   bool stopping_ FOC_GUARDED_BY(mutex_) = false;
   std::string problem_ FOC_GUARDED_BY(mutex_);
   std::atomic<bool> failed_{false};
+  std::atomic<bool> resting_{false};                   // see kRestAfter: the thread has ended
+  Clock::time_point streamless_since_ = Clock::now();  // this thread only
 
   // The thread's own:
   VisualiserHost host_;
@@ -930,6 +962,10 @@ void VideoPipeline::end_streams() {
 void VideoPipeline::set_track(const metadb_handle_ptr& track) {
   worker_->set_track(track);
 }
+bool VideoPipeline::resting() const {
+  return worker_->resting();
+}
+
 bool VideoPipeline::failed() const {
   return worker_->failed();
 }

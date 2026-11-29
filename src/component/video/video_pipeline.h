@@ -56,7 +56,7 @@ class VideoPipeline {
   VideoPipeline& operator=(VideoPipeline&&) = delete;
 
   // A new stream of sound begins, `start_seconds` into its track (after a seek; else 0).
-  // Returns the queue its frames will arrive in.
+  // Returns the queue its frames will arrive in; null if the pipeline is resting.
   [[nodiscard]] std::shared_ptr<video::VideoFrames> begin_stream(std::uint32_t sample_rate,
                                                                  std::uint32_t channels,
                                                                  double start_seconds = 0.0);
@@ -70,6 +70,9 @@ class VideoPipeline {
   // True once the picture cannot be made (no visualiser, no encoder): the sound
   // should go on without it. problem() says why, in a sentence.
   [[nodiscard]] bool failed() const;
+  // No stream for a while: everything is let go and the thread has ended. A new stream
+  // needs a fresh pipeline (begin_stream gives null).
+  [[nodiscard]] bool resting() const;
   [[nodiscard]] std::string problem() const;
 
  private:

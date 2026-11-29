@@ -810,8 +810,8 @@ class OutputChromecast : public output_impl {
     }
     // A pipeline that failed is never given another stream: it is replaced.
     const settings::PictureFormat format = settings::picture_format();
-    const bool fresh = picture_ == nullptr || picture_->failed() || picture_visualiser_ != visualiser ||
-                       !(picture_format_ == format);
+    const bool fresh = picture_ == nullptr || picture_->failed() || picture_->resting() ||
+                       picture_visualiser_ != visualiser || !(picture_format_ == format);
     if (fresh) {
       picture_.reset();  // the old one first: its thread ends before the new one starts
       picture_ =
@@ -830,8 +830,24 @@ class OutputChromecast : public output_impl {
     note_picture_decision(fresh ? "sent: picture started" : "sent: picture continues");
     // After a seek the stream starts where the seek went (for the picture's elapsed time).
     constexpr std::chrono::milliseconds kSeekJustNow{3000};
-    return picture_->begin_stream(format_.sample_rate, format_.channels,
-                                  recent_seek(track_, kSeekJustNow).value_or(0.0));
+    const double start = recent_seek(track_, kSeekJustNow).value_or(0.0);
+    std::shared_ptr<video::VideoFrames> frames =
+        picture_->begin_stream(format_.sample_rate, format_.channels, start);
+    if (frames == nullptr) {
+      // It came to rest just now: a fresh one takes the stream.
+      picture_.reset();
+      picture_ =
+          std::make_unique<VideoPipeline>(VideoPipeline::Setup{.visualiser = visualiser,
+                                                               .width = format.width,
+                                                               .height = format.height,
+                                                               .frames_per_second = format.frames_per_second,
+                                                               .kbps = format.kbps,
+                                                               .zero_copy = format.zero_copy,
+                                                               .layout = format.layout});
+      picture_->set_track(track_);
+      frames = picture_->begin_stream(format_.sample_rate, format_.channels, start);
+    }
+    return frames;
   }
 
   // Each stream's decision goes to the Video page and to the trace; a change of
