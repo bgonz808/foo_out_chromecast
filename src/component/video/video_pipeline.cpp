@@ -233,7 +233,7 @@ class VideoPipeline::Worker {
     *seconds_file_
         << "second,frames,pictures,new,held,catchup,behind_ms,fed,longest_encode_us,speed,made,due,"
            "queued,written,left_out,vis_time,vis_reads,held_back,jumps,feeds,gpu,on_card,read_us,"
-           "convert_us,share_refused,acquire_us,paint_us,end_draw_us,vp_us\n";
+           "convert_us,share_refused,acquire_us,paint_us,end_draw_us,vp_us,presents\n";
   }
 
   // The visualizer's host: told about the encoder's card (zero copy) and the layout,
@@ -865,7 +865,8 @@ class VideoPipeline::Worker {
                      << second_.longest_read_us << ',' << second_.longest_convert_us << ','
                      << status_.graphics.share_refused << ":0x" << std::hex << status_.graphics.share_result
                      << std::dec << ',' << compose_longest_.acquire_us << ',' << compose_longest_.paint_us
-                     << ',' << compose_longest_.end_draw_us << ',' << vp_longest_us_ << '\n';
+                     << ',' << compose_longest_.end_draw_us << ',' << vp_longest_us_ << ','
+                     << status_.graphics.presents << '\n';
       seconds_file_->flush();
       compose_longest_ = CastComposer::Timing{};
       vp_longest_us_ = 0;
