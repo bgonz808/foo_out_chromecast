@@ -97,6 +97,11 @@ class VisualiserHost {
   // Where in that track the sound just given is, in seconds; it runs on from there.
   void set_position(double track_seconds);
 
+  // Nothing is being cast (no sound for a while): the visualizer is held to a couple of
+  // pictures a second and nothing is read from it, until this is called with false.
+  // Call from the thread that calls start().
+  void set_idle(bool idle);
+
   // Pictures drawn with Direct3D on this card (video::card_id) are handed over there
   // (zero copy: HostedFrame::shared) instead of in memory; none: all in memory. Call
   // from the thread that calls start().
@@ -109,6 +114,7 @@ class VisualiserHost {
   class Session;
   std::shared_ptr<Session> session_;
   std::optional<std::uint64_t> shared_card_;
+  bool idle_ = false;
 };
 
 // Takes every hosted element down and ends the copies' threads. Called once, when

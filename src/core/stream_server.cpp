@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "log.h"
+#include "thread_name.h"
 #include "timing/start_timeline.h"
 #include "trace.h"
 
@@ -333,6 +334,7 @@ void StreamServer::reap_finished(bool all) {
 }
 
 void StreamServer::accept_loop() {
+  name_this_thread(L"foo_out_chromecast: stream server");
   const Event accept_event(Event::Reset::Auto);
   if (!accept_event.valid() || WSAEventSelect(listener_.get(), accept_event.get(), FD_ACCEPT) != 0) {
     log(LogLevel::Error, "stream server: cannot watch the listening socket: {}", last_socket_error_text());
@@ -363,6 +365,7 @@ void StreamServer::accept_loop() {
       connections_.push_back(
           Connection{.thread = std::thread([this, done, socket = std::move(client)]() mutable {
                        // Moving bytes to a device that buffers seconds of audio.
+                       name_this_thread(L"foo_out_chromecast: stream to device");
                        prefer_efficiency_for_this_thread();
                        serve(std::move(socket));
                        done->store(true);

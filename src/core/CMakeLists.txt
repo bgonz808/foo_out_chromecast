@@ -28,6 +28,8 @@ add_library(foc_core STATIC
   stream_server.h
   attributes.h
   sync.h
+  thread_name.cpp
+  thread_name.h
   tls_client.cpp
   tls_client.h
   trace.cpp

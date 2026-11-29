@@ -23,6 +23,7 @@
 #include "core/attributes.h"
 #include "core/log.h"
 #include "core/sync.h"
+#include "core/thread_name.h"
 #include "core/timing/start_timeline.h"
 #include "core/trace.h"
 #include "core/video/encode/frame_kind.h"
@@ -42,6 +43,11 @@ namespace {
 // How long the thread sleeps when it has nothing to do: short enough that a frame
 // is never late by much, long enough to cost nothing.
 constexpr std::chrono::milliseconds kIdleWait{4};
+// No sound for this long: nothing is being cast (stopped or paused), the visualizer idles.
+constexpr std::chrono::seconds kQuietBeforeIdle{3};
+// While idle the thread wakes when something arrives, and at least this often (the
+// figures are published once a second).
+constexpr std::chrono::milliseconds kIdleTick{1000};
 // Frames a stream's queue keeps when nobody is taking them.
 constexpr std::size_t kQueuedSeconds = 8;
 constexpr std::uint32_t kMiddleEffort = 50;
@@ -138,6 +144,7 @@ class VideoPipeline::Worker {
     for (const audio_sample sample : interleaved) {
       samples.push_back(static_cast<float>(sample));
     }
+    arrived_.notify_all();  // an idle thread sleeps until something arrives
   }
 
   void end_streams() FOC_EXCLUDES(mutex_) {
@@ -151,9 +158,12 @@ class VideoPipeline::Worker {
   }
 
   void set_track(const metadb_handle_ptr& track) FOC_EXCLUDES(mutex_) {
-    const MutexLock lock(mutex_);
-    track_ = track;
-    track_changed_ = true;
+    {
+      const MutexLock lock(mutex_);
+      track_ = track;
+      track_changed_ = true;
+    }
+    arrived_.notify_all();
   }
 
   [[nodiscard]] bool failed() const noexcept { return failed_.load(); }
@@ -181,6 +191,7 @@ class VideoPipeline::Worker {
   }
 
   void run() {
+    name_this_thread(L"foo_out_chromecast: picture");
     try {
       work();
     } catch (const std::exception& error) {
@@ -194,6 +205,34 @@ class VideoPipeline::Worker {
       status_.state = "stopped";
       VideoBoard::instance().publish(status_);
     }
+  }
+
+  // A test aid: each second's figures to %TEMP%\\foo_out_chromecast-seconds.csv.
+  void open_seconds_file() {
+    if (!setup_.write_seconds) {
+      return;
+    }
+    std::wstring folder(MAX_PATH + 1, L'\0');
+    folder.resize(GetTempPathW(static_cast<DWORD>(folder.size()), folder.data()));
+    seconds_file_ =
+        std::make_unique<std::ofstream>(std::filesystem::path(folder) / L"foo_out_chromecast-seconds.csv");
+    *seconds_file_
+        << "second,frames,pictures,new,held,catchup,behind_ms,fed,longest_encode_us,speed,made,due,"
+           "queued,written,left_out,vis_time,vis_reads,held_back,jumps,feeds,gpu,on_card,read_us,"
+           "convert_us,share_refused,acquire_us,paint_us,end_draw_us,vp_us\n";
+  }
+
+  // The visualizer's host: told about the encoder's card (zero copy) and the layout,
+  // then started.
+  void start_host(const video::H264Encoder& encoder) {
+    // Zero copy: a visualizer drawing on the encoder's card hands its pictures over there,
+    // and they are converted there.
+    if (encoder.device() != nullptr && encoder.card()) {
+      on_card_ = std::make_unique<video::GpuNv12>(*encoder.device(), setup_.width, setup_.height);
+      host_.share_on_card(encoder.card());
+    }
+    start_layout(encoder);
+    host_.start(setup_.visualiser, hosted_.cx, hosted_.cy, static_cast<int>(setup_.frames_per_second));
   }
 
   // The encoder is running: said in the log, the trace, the status and the events.
@@ -247,28 +286,12 @@ class VideoPipeline::Worker {
     }
     VideoBoard::instance().publish(status_);
     second_started_ = Clock::now();
-    if (setup_.write_seconds) {
-      std::wstring folder(MAX_PATH + 1, L'\0');
-      folder.resize(GetTempPathW(static_cast<DWORD>(folder.size()), folder.data()));
-      seconds_file_ =
-          std::make_unique<std::ofstream>(std::filesystem::path(folder) / L"foo_out_chromecast-seconds.csv");
-      *seconds_file_
-          << "second,frames,pictures,new,held,catchup,behind_ms,fed,longest_encode_us,speed,made,due,"
-             "queued,written,left_out,vis_time,vis_reads,held_back,jumps,feeds,gpu,on_card,read_us,"
-             "convert_us,share_refused,acquire_us,paint_us,end_draw_us,vp_us\n";
-    }
+    open_seconds_file();
     blank();
     if (!failed_.load()) {
       learn_parameters_first(encoder);
     }
-    // Zero copy: a visualizer drawing on the encoder's card hands its pictures over there,
-    // and they are converted there.
-    if (encoder.device() != nullptr && encoder.card()) {
-      on_card_ = std::make_unique<video::GpuNv12>(*encoder.device(), setup_.width, setup_.height);
-      host_.share_on_card(encoder.card());
-    }
-    start_layout(encoder);
-    host_.start(setup_.visualiser, hosted_.cx, hosted_.cy, static_cast<int>(setup_.frames_per_second));
+    start_host(encoder);
 
     std::deque<Piece> taken;
     for (;;) {
@@ -277,7 +300,7 @@ class VideoPipeline::Worker {
       {
         MutexLock lock(mutex_);
         if (incoming_.empty() && !stopping_) {
-          (void)arrived_.wait_for(lock, kIdleWait);
+          (void)arrived_.wait_for(lock, idle_ ? kIdleTick : kIdleWait);
         }
         if (stopping_) {
           break;
@@ -295,6 +318,7 @@ class VideoPipeline::Worker {
         take(piece, encoder);
       }
       taken.clear();
+      idle_when_quiet();
       if (!failed_.load()) {
         make_frames(encoder, frames_allowed());
         encoded_.clear();
@@ -351,6 +375,10 @@ class VideoPipeline::Worker {
     }
     if (piece.samples.empty() || active_.channels == 0 || active_.sample_rate == 0) {
       return;
+    }
+    last_sound_ = Clock::now();
+    if (std::exchange(idle_, false)) {
+      host_.set_idle(false);  // sound again: the visualizer draws in earnest
     }
     host_.feed(piece.samples, active_.sample_rate, active_.channels,
                static_cast<double>(sound_frames_) / active_.sample_rate);
@@ -488,6 +516,15 @@ class VideoPipeline::Worker {
     card_picture_ = nullptr;
     video::bgra_to_nv12(picture_.pixels, setup_.width, setup_.height, nv12_);
     return true;
+  }
+
+  // No sound for a while (stopped, paused, nothing cast yet): the visualizer idles and
+  // this thread sleeps, until sound comes again.
+  void idle_when_quiet() {
+    if (!idle_ && Clock::now() - last_sound_ >= kQuietBeforeIdle) {
+      idle_ = true;
+      host_.set_idle(true);
+    }
   }
 
   // The layout around the visualizer (Setup::layout): composed on the encoder's card, so
@@ -808,6 +845,8 @@ class VideoPipeline::Worker {
   double track_length_ = 0.0;
   SIZE hosted_{};
   bool layout_changed_ = false;
+  bool idle_ = false;  // no sound for a while (see idle_when_quiet); this thread only
+  Clock::time_point last_sound_ = Clock::now();
   CastComposer::Timing compose_longest_;  // this second's longest, by step
   std::uint32_t vp_longest_us_ = 0;
   HostedFrame picture_;          // the visualiser's latest picture

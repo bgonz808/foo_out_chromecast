@@ -27,6 +27,7 @@
 #include "copy_graphics.h"
 #include "core/attributes.h"
 #include "core/sync.h"
+#include "core/thread_name.h"
 #include "core/video/host/audio_window.h"
 #include "layout_colours.h"
 #include "video_settings.h"
@@ -72,7 +73,9 @@ class FullSpeed {
 using Clock = std::chrono::steady_clock;
 
 constexpr const wchar_t* kHostWindowClass = L"foo_out_chromecast.vis_host";
-constexpr DWORD kLoopWaitMs = 4;
+// The longest a copy's thread sleeps while something is due (a guard; it is woken
+// when anything arrives).
+constexpr long long kLongestSleepMs = 1000;
 // The sound the visualizer can read, behind the newest that has arrived. At a cast's
 // cold start the output delivers 5 s ahead at once (and deepens its lead after network
 // stalls), while the picture's clock is still at the start: with less kept, the
@@ -243,8 +246,20 @@ class Story {
 
   // "Call me back on the main thread": kept until the copy's thread comes round.
   void queue_callback(service_ptr_t<main_thread_callback> callback) FOC_EXCLUDES(mutex_) {
+    HANDLE waker = nullptr;
+    {
+      const MutexLock lock(mutex_);
+      callbacks_.push_back(std::move(callback));
+      waker = waker_;
+    }
+    if (waker != nullptr) {
+      SetEvent(waker);  // the copy's thread sleeps until something is due
+    }
+  }
+  // What wakes the copy's thread (set before it starts).
+  void set_waker(HANDLE waker) FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
-    callbacks_.push_back(std::move(callback));
+    waker_ = waker;
   }
   [[nodiscard]] std::vector<service_ptr_t<main_thread_callback>> take_callbacks() FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
@@ -265,6 +280,7 @@ class Story {
   Clock::time_point position_set_ FOC_GUARDED_BY(mutex_) = Clock::now();
   metadb_handle_ptr track_ FOC_GUARDED_BY(mutex_);
   std::vector<play_callback*> listeners_ FOC_GUARDED_BY(mutex_);
+  HANDLE waker_ FOC_GUARDED_BY(mutex_) = nullptr;
   std::vector<service_ptr_t<main_thread_callback>> callbacks_ FOC_GUARDED_BY(mutex_);
   std::atomic<bool> mono_{false};
 };
@@ -807,6 +823,8 @@ class OnCopyThread {
   OnCopyThread& operator=(OnCopyThread&&) = delete;
   virtual void picture() = 0;  // time to take one
   virtual void close() = 0;
+  // When picture() next has something to do; max(): only when woken.
+  [[nodiscard]] virtual Clock::time_point next_due() const = 0;
 };
 
 // One component, loaded a second time from a temporary file, with the thread it runs on.
@@ -815,6 +833,7 @@ void register_host_window_class();
 class LoadedCopy {
  public:
   explicit LoadedCopy(std::wstring original) : original_(std::move(original)) {
+    story_.set_waker(wake_);
     thread_ = std::thread([this] { run(); });
   }
   ~LoadedCopy() { quit(); }
@@ -849,6 +868,9 @@ class LoadedCopy {
       thread_.join();
     }
   }
+
+  // Wakes its thread (it sleeps until something is due).
+  void wake() const noexcept { SetEvent(wake_); }
 
   // For use on the copy's thread only.
   [[nodiscard]] foobar2000_client* client() const noexcept { return client_; }
@@ -911,9 +933,11 @@ class LoadedCopy {
   }
 
   void run() {
+    name_this_thread(L"foo_out_chromecast: visualizer copy");
     load();
     for (;;) {
-      MsgWaitForMultipleObjects(1, &wake_, FALSE, kLoopWaitMs, QS_ALLINPUT);
+      // Until a message, a task, a callback - or the next thing its residents have due.
+      MsgWaitForMultipleObjects(1, &wake_, FALSE, wait_ms(), QS_ALLINPUT);
       std::vector<std::function<void()>> tasks;
       bool quitting = false;
       {
@@ -940,6 +964,19 @@ class LoadedCopy {
     for (const std::shared_ptr<OnCopyThread>& resident : std::exchange(residents_, {})) {
       resident->close();
     }
+  }
+
+  // How long the thread may sleep: until the soonest of its residents' next tasks.
+  [[nodiscard]] DWORD wait_ms() const {
+    Clock::time_point soonest = Clock::time_point::max();
+    for (const std::shared_ptr<OnCopyThread>& resident : residents_) {
+      soonest = std::min(soonest, resident->next_due());
+    }
+    if (soonest == Clock::time_point::max()) {
+      return INFINITE;
+    }
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(soonest - Clock::now()).count();
+    return static_cast<DWORD>(std::clamp<long long>(left, 0, kLongestSleepMs));
   }
 
   // The calls the copy asked to have made "on the main thread".
@@ -1137,20 +1174,45 @@ class VisualiserHost::Session : public OnCopyThread,
   }
 
   // Its graphics device is gone: the element is made again (on the copy's thread).
-  void lost() override { remake_wanted_.store(true); }
+  void lost() override {
+    remake_wanted_.store(true);
+    copy_->wake();
+  }
+
+  // Nothing is being cast: no pictures are wanted (on the copy's thread).
+  void set_idle(bool idle) {
+    idle_.store(idle);
+    if (window_ != nullptr) {
+      set_picture_idle(window_, idle);
+    }
+  }
+
+  [[nodiscard]] Clock::time_point next_due() const override {
+    if (remake_wanted_.load()) {
+      return last_remade_ + kRemakeAtMost;
+    }
+    if (idle_.load() || state_.load() != State::Running || memory_ == nullptr || bits_ == nullptr) {
+      return Clock::time_point::max();
+    }
+    // While it presents, the window is not read: due when presents stop coming.
+    const Clock::time_point presented{Clock::duration(last_presented_.load())};
+    return std::max(next_picture_, presented + kPresentsCount);
+  }
 
   // On the copy's thread: reads the window's picture - only while the visualiser
   // presents nothing that can be taken where it is finished.
   void picture() override {
     constexpr UINT kWholeContent = 2;  // PW_RENDERFULLCONTENT: also what the graphics card drew
-    constexpr std::chrono::milliseconds kPresentsCount{250};
-    constexpr std::chrono::seconds kRemakeAtMost{5};
     if (remake_wanted_.load() && Clock::now() - last_remade_ >= kRemakeAtMost) {
       remake_wanted_.store(false);
       last_remade_ = Clock::now();
       close();
       open();
+      set_idle(idle_.load());  // the new window idles as the old one did
       return;
+    }
+    if (idle_.load()) {
+      return;  // nothing is being cast
     }
     if (state_.load() != State::Running || memory_ == nullptr || bits_ == nullptr ||
         Clock::now() < next_picture_) {
@@ -1213,6 +1275,9 @@ class VisualiserHost::Session : public OnCopyThread,
  private:
   using Receiver = LayoutColours;
   using Callback = ui_element_instance_callback_impl<ui_element_instance_callback_receiver>;
+  // Presents that came this recently mean the window need not be read.
+  static constexpr std::chrono::milliseconds kPresentsCount{250};
+  static constexpr std::chrono::seconds kRemakeAtMost{5};
 
   // Keeps a picture as the latest: blue first, top row first; counts it, and whether it
   // differs from the one before (a checksum over a sample of its pixels).
@@ -1308,6 +1373,7 @@ class VisualiserHost::Session : public OnCopyThread,
   std::atomic<Clock::rep> last_presented_{0};
   std::atomic<std::uint64_t> shared_card_{0};  // video::card_id; 0: pictures in memory
   std::atomic<bool> remake_wanted_{false};
+  std::atomic<bool> idle_{false};
   Clock::time_point last_remade_;  // the copy's thread only
   // The copy's thread only:
   HWND window_ = nullptr;
@@ -1365,7 +1431,9 @@ void VisualiserHost::stop() {
     session->copy()->remove(session);
   });
   session_.reset();
-  FullSpeed::end();
+  if (!std::exchange(idle_, false)) {
+    FullSpeed::end();  // (an idle host gave full speed back already)
+  }
 }
 
 VisualiserHost::State VisualiserHost::state() const {
@@ -1416,6 +1484,20 @@ void VisualiserHost::set_position(double track_seconds) {
   if (session_ != nullptr) {
     session_->copy()->story().set_position(track_seconds);
   }
+}
+
+void VisualiserHost::set_idle(bool idle) {
+  if (session_ == nullptr || idle == idle_) {
+    return;
+  }
+  idle_ = idle;
+  // Idle: no full speed and no 1 ms timers for nothing; back at once when it ends.
+  if (idle) {
+    FullSpeed::end();
+  } else {
+    FullSpeed::begin();
+  }
+  session_->copy()->post([session = session_, idle] { session->set_idle(idle); });
 }
 
 void VisualiserHost::share_on_card(std::optional<std::uint64_t> card) {

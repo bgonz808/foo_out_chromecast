@@ -6,6 +6,7 @@
 #include <d3d11.h>
 #include <dwmapi.h>
 #include <dxgi1_3.h>
+#include <winternl.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -14,9 +15,11 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include "core/attributes.h"
@@ -52,10 +55,41 @@ constexpr std::size_t kCheckWindowState = 57;
 constexpr std::size_t kStagingSlots = 3;
 constexpr UINT kPresentTestOnly = DXGI_PRESENT_TEST;
 
+// Signalled when a window stops being idle, so that a draw held for idling goes at once.
+class Wake {
+ public:
+  Wake() : event_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
+  [[nodiscard]] bool idle() const noexcept { return idle_.load(std::memory_order_relaxed); }
+  void set_idle(bool idle) noexcept {
+    idle_.store(idle, std::memory_order_relaxed);
+    if (idle) {
+      ResetEvent(event_);
+    } else {
+      SetEvent(event_);
+    }
+  }
+  ~Wake() {
+    if (event_ != nullptr) {
+      CloseHandle(event_);
+    }
+  }
+  Wake(const Wake&) = delete;
+  Wake& operator=(const Wake&) = delete;
+  Wake(Wake&&) = delete;
+  Wake& operator=(Wake&&) = delete;
+  [[nodiscard]] HANDLE get() const noexcept { return event_; }
+
+ private:
+  HANDLE event_;
+  std::atomic<bool> idle_{false};
+};
+
 struct Sink {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   PictureSink* sink = nullptr;
+  bool idle = false;           // nothing is being cast: its visualizer is held back (set_picture_idle)
+  std::shared_ptr<Wake> wake;  // made with the sink
   // When a picture last came from the graphics card (a present, a Direct2D target):
   // painting with GDI meanwhile is not the picture.
   std::chrono::steady_clock::time_point last_drawn;
@@ -73,8 +107,12 @@ struct Chain {
   std::array<ComPtr<ID3D11Texture2D>, kStagingSlots> staging;
   std::array<bool, kStagingSlots> pending{};
   std::size_t next = 0;
-  UINT width = 0;
+  UINT width = 0;  // of the staging textures / readable bitmaps
   UINT height = 0;
+  // The size it last drew at (on every path): a swap chain without a window of its own
+  // is matched to its sink by it.
+  UINT drawn_width = 0;
+  UINT drawn_height = 0;
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
   // For a Direct2D target: bitmaps the processor can read, filled on the graphics card.
   std::array<ComPtr<ID2D1Bitmap1>, kStagingSlots> readable;
@@ -395,6 +433,8 @@ void capture(Registry& registry, const ComPtr<ID3D11Texture2D>& back, Chain& sta
   if (description.SampleDesc.Count != 1 || (description.Format != DXGI_FORMAT_B8G8R8A8_UNORM && !red_first)) {
     return;
   }
+  state.drawn_width = description.Width;
+  state.drawn_height = description.Height;
   if (!has_sink(registry, state.window, description.Width, description.Height)) {
     return;
   }
@@ -459,8 +499,11 @@ struct Watched {
 // Frames on demand (see want_frames_quickly).
 // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables): process-wide switches
 std::atomic<double> g_picture_speed{1.0};
-thread_local bool t_draws = false;  // this thread presents hosted pictures
+thread_local bool t_draws = false;          // this thread presents hosted pictures
+thread_local std::shared_ptr<Wake> t_wake;  // of the sink it draws for (idling)
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
+// While idle, a drawing thread's pause between frames is held this much longer.
+constexpr DWORD kIdleHoldMs = 500;
 constexpr DWORD kFrameWaitMs = 50;
 // A visualizer draws at most this many pictures for each one taken (more is spinning).
 constexpr double kDrawsPerPicture = 2.0;
@@ -472,20 +515,87 @@ bool cut_short(DWORD milliseconds) noexcept {
          g_picture_speed.load(std::memory_order_relaxed) > kRealTime;
 }
 
+// Whether `object` is a waitable timer (asked of Windows once per handle, remembered for
+// the last few on this thread): a visualizer that paces itself with one waits on it.
+bool is_timer(HANDLE object) noexcept {
+  struct Known {
+    HANDLE handle = nullptr;
+    bool timer = false;
+  };
+  constexpr std::size_t kRemembered = 4;
+  thread_local std::array<Known, kRemembered> known{};
+  thread_local std::size_t next = 0;
+  for (const Known& entry : known) {
+    if (entry.handle == object) {
+      return entry.timer;
+    }
+  }
+  using QueryObject = LONG(WINAPI*)(HANDLE, int, void*, ULONG, ULONG*);
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): GetProcAddress's untyped result
+  static void* const found = [] {
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    return ntdll == nullptr ? nullptr : reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQueryObject"));
+  }();
+  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+  bool timer = false;
+  if (found != nullptr) {
+    // OBJECT_TYPE_INFORMATION: its name (a counted string) first, then the name's text.
+    constexpr int kTypeInformation = 2;
+    constexpr std::size_t kRoom = 512;
+    alignas(8) std::array<std::byte, kRoom> answer{};
+    ULONG length = 0;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the function's real type
+    if (reinterpret_cast<QueryObject>(found)(object, kTypeInformation, answer.data(), kRoom, &length) >= 0) {
+      UNICODE_STRING name{};
+      std::memcpy(&name, answer.data(), sizeof(name));
+      timer =
+          name.Buffer != nullptr && std::wstring_view(name.Buffer, name.Length / sizeof(wchar_t)) == L"Timer";
+    }
+  }
+  known.at(next) = Known{.handle = object, .timer = timer};
+  next = (next + 1) % kRemembered;
+  return timer;
+}
+
+// After a drawing thread's pause between frames: while nothing is cast, held up to half
+// a second more, and let go at once when that ends. Only pure pauses - a timer that
+// fired, a sleep, a short wait that ran out - never a wait that took something.
+void hold_while_idle(bool pause) noexcept {
+  if (!pause || !t_draws || t_wake == nullptr || !t_wake->idle()) {
+    return;
+  }
+  WaitForSingleObject(t_wake->get(), kIdleHoldMs);
+}
+
+[[nodiscard]] bool frame_pause(HANDLE object, DWORD milliseconds, DWORD result) noexcept {
+  if (!t_draws || t_wake == nullptr || !t_wake->idle()) {
+    return false;  // (asked first: is_timer is not free)
+  }
+  return (result == WAIT_TIMEOUT && milliseconds != 0 && milliseconds <= kFrameWaitMs) ||
+         (result == WAIT_OBJECT_0 && is_timer(object));
+}
+
 DWORD WINAPI wait_single(HANDLE object, DWORD milliseconds) {
-  return WaitForSingleObject(object, cut_short(milliseconds) ? 0 : milliseconds);
+  const DWORD result = WaitForSingleObject(object, cut_short(milliseconds) ? 0 : milliseconds);
+  hold_while_idle(frame_pause(object, milliseconds, result));
+  return result;
 }
 
 DWORD WINAPI wait_single_ex(HANDLE object, DWORD milliseconds, BOOL alertable) {
-  return WaitForSingleObjectEx(object, cut_short(milliseconds) ? 0 : milliseconds, alertable);
+  const DWORD result = WaitForSingleObjectEx(object, cut_short(milliseconds) ? 0 : milliseconds, alertable);
+  hold_while_idle(frame_pause(object, milliseconds, result));
+  return result;
 }
 
 void WINAPI sleep_for(DWORD milliseconds) {
   Sleep(cut_short(milliseconds) ? 0 : milliseconds);
+  hold_while_idle(milliseconds != 0 && milliseconds <= kFrameWaitMs);
 }
 
 DWORD WINAPI sleep_for_ex(DWORD milliseconds, BOOL alertable) {
-  return SleepEx(cut_short(milliseconds) ? 0 : milliseconds, alertable);
+  const DWORD result = SleepEx(cut_short(milliseconds) ? 0 : milliseconds, alertable);
+  hold_while_idle(result == 0 && milliseconds != 0 && milliseconds <= kFrameWaitMs);
+  return result;
 }
 
 Watched watched(Registry& registry, const void* object) FOC_EXCLUDES(registry.mutex) {
@@ -499,6 +609,13 @@ Watched watched(Registry& registry, const void* object) FOC_EXCLUDES(registry.mu
   }
   ++registry.figures.presents;
   Chain& state = *found->second;
+  // This thread draws for that sink: its pauses follow the sink's idling.
+  if (const Sink* sink = state.window != nullptr
+                             ? sink_of(registry, state.window)
+                             : sink_of_size(registry, state.drawn_width, state.drawn_height);
+      sink != nullptr && t_wake != sink->wake) {
+    t_wake = sink->wake;
+  }
   const Clock::time_point now = Clock::now();
   // Catching up, the clock runs faster than real time: pictures are taken that much
   // more often.
@@ -528,12 +645,33 @@ void wait_precisely(Clock::duration span) {
 // screen locked, not composed), it waits out the rest on a precise timer, so that it
 // never spins.
 void pace(Chain& state) {
+  // Idle: a couple of pictures a second, enough to stay alive and current.
+  constexpr std::chrono::milliseconds kIdleDrawEvery{500};
   Registry& registry = Registry::instance();
   Clock::duration shortest{};
+  std::shared_ptr<Wake> wake;
   {
     const MutexLock lock(registry.mutex);
     shortest = std::chrono::duration_cast<Clock::duration>(
         registry.every / (kDrawsPerPicture * g_picture_speed.load(std::memory_order_relaxed)));
+    const Sink* sink = state.window != nullptr
+                           ? sink_of(registry, state.window)
+                           : sink_of_size(registry, state.drawn_width, state.drawn_height);
+    if (sink != nullptr && sink->idle) {
+      shortest = kIdleDrawEvery;
+      wake = sink->wake;
+    }
+  }
+  if (wake != nullptr) {
+    const Clock::time_point allowed = state.last_drawn + shortest;
+    const Clock::time_point now = Clock::now();
+    if (now < allowed) {
+      // Held, unless the idling ends meanwhile.
+      const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(allowed - now).count() + 1;
+      WaitForSingleObject(wake->get(), static_cast<DWORD>(left));
+    }
+    state.last_drawn = Clock::now();
+    return;
   }
   const Clock::time_point now = Clock::now();
   const Clock::time_point allowed = state.last_drawn + shortest;
@@ -676,6 +814,8 @@ void capture_target(Registry& registry, ID2D1RenderTarget* target, Chain& state)
   const D2D1_SIZE_U size = target->GetPixelSize();
   const D2D1_PIXEL_FORMAT format = target->GetPixelFormat();
   // A target drawing into a device context has no window of its own: matched by size.
+  state.drawn_width = size.width;
+  state.drawn_height = size.height;
   if (!has_sink(registry, state.window, size.width, size.height)) {
     give_up(registry, Unreadable::NoSink);
     return;
@@ -1318,10 +1458,26 @@ void set_picture_sink(HWND window, std::uint32_t width, std::uint32_t height, Pi
       return entry.first == window || IsChild(window, entry.first) != 0 || IsWindow(entry.first) == 0;
     });
   } else {
-    registry.sinks.insert_or_assign(window,
-                                    Sink{.width = width, .height = height, .sink = sink, .last_drawn = {}});
+    auto wake = std::make_shared<Wake>();
+    registry.sinks.insert_or_assign(window, Sink{.width = width,
+                                                 .height = height,
+                                                 .sink = sink,
+                                                 .idle = false,
+                                                 .wake = std::move(wake),
+                                                 .last_drawn = {}});
     registry.every = every;
   }
+}
+
+void set_picture_idle(HWND window, bool idle) {
+  Registry& registry = Registry::instance();
+  const MutexLock lock(registry.mutex);
+  const auto found = registry.sinks.find(window);
+  if (found == registry.sinks.end()) {
+    return;
+  }
+  found->second.idle = idle;
+  found->second.wake->set_idle(idle);
 }
 
 GraphicsFigures graphics_figures() {

@@ -16,6 +16,7 @@
 #include "log.h"
 #include "net.h"
 #include "sync.h"
+#include "thread_name.h"
 #include "timing/start_timeline.h"
 #include "tls_client.h"
 #include "trace.h"
@@ -190,6 +191,7 @@ class CastSession::Worker {
   // Thread entry point. Nothing may escape a thread function, so every failure -
   // including an allocation failure while reporting one - ends here.
   void run() {
+    name_this_thread(L"foo_out_chromecast: cast session");
     prefer_efficiency_for_this_thread();  // control messages and timeouts only
     try {
       while (true) {

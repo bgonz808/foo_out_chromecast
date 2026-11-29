@@ -109,6 +109,10 @@ void set_picture_speed(double speed) noexcept;
 void set_picture_sink(HWND window, std::uint32_t width, std::uint32_t height, PictureSink* sink,
                       std::chrono::microseconds every = kSixtyAsecond);
 
+// While `idle` (nothing is being cast), the visualizer in `window` is held to a couple
+// of pictures a second; it is let go at once when that ends.
+void set_picture_idle(HWND window, bool idle);
+
 [[nodiscard]] GraphicsFigures graphics_figures();
 
 }  // namespace foc

@@ -26,6 +26,7 @@
 #include "component/settings.h"
 #include "core/attributes.h"
 #include "core/pcm_stream.h"
+#include "core/thread_name.h"
 #include "core/video/package/av_muxer.h"
 #include "core/video/stream/video_frames.h"
 #include "video_board.h"
@@ -44,6 +45,7 @@ constexpr std::int64_t kTestSeconds = 30;
 constexpr std::int64_t kShortestTest = 10;
 constexpr std::int64_t kLongestTest = 900;
 constexpr const char* kTestSecondsKey = "foo_out_chromecast.video.picture_test_seconds";
+constexpr const char* kTestIdleSecondsKey = "foo_out_chromecast.video.picture_test_idle_seconds";
 // A test aid: sound given as at a cast's cold start (see Burst).
 constexpr const char* kBurstKey = "foo_out_chromecast.video.picture_test_burst";
 constexpr std::chrono::milliseconds kTick{20};
@@ -141,6 +143,7 @@ bool header_written(video::AvMuxer& muxer, std::uint64_t& written, std::ofstream
 // The test itself, on a thread of its own.
 void run_test(GUID visualiser, const metadb_handle_ptr& playing, bool burst_on,
               settings::PictureFormat format_wanted) {
+  name_this_thread(L"foo_out_chromecast: picture test");
   VideoBoard& board = VideoBoard::instance();
   visualisation_stream::ptr feed;
   try {
@@ -242,6 +245,14 @@ void run_test(GUID visualiser, const metadb_handle_ptr& playing, bool burst_on,
     write_out(file, out);
   }
   file.close();
+  // A test aid: the pipeline kept this long with no sound, as after a cast when playback
+  // has stopped (to measure what it costs while idle).
+  const auto idle = std::chrono::seconds(std::clamp<std::int64_t>(
+      fb2k::configStore::get()->getConfigInt(kTestIdleSecondsKey, 0), 0, kLongestTest));
+  if (idle.count() > 0) {
+    board.add_event("Picture test: idle for " + std::to_string(idle.count()) + " s");
+    std::this_thread::sleep_for(idle);
+  }
   board.add_event(muxer == nullptr ? std::string("Picture test: nothing was playing")
                                    : "Picture test: " + std::to_string(written / 1024) + " KB written to " +
                                          path.string());
