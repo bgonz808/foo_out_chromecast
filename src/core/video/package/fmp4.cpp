@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace foc::video {
@@ -95,7 +96,7 @@ void unity_matrix(Boxes& box) {
 }
 
 // What the H.264 decoder needs before the first frame: profile, level, parameter sets.
-void h264_configuration(Boxes& box, const H264Parameters& parameters) {
+void h264_configuration(Boxes& box, const VideoParameters& parameters) {
   constexpr std::uint32_t kFourByteLengths = 0xFF;  // 6 reserved bits set, length size 4
   constexpr std::uint32_t kOneSequenceSet = 0xE1;   // 3 reserved bits set, count 1
   constexpr std::size_t kProfileBytes = 3;          // profile, compatibility, level follow the unit header
@@ -116,12 +117,77 @@ void h264_configuration(Boxes& box, const H264Parameters& parameters) {
   box.close(start);
 }
 
+// HEVC's parameter sets with their escapes removed (00 00 03 -> 00 00), as far as
+// `wanted` bytes: the fields read from them are in that raw form.
+std::vector<std::byte> unescaped(std::span<const std::byte> unit, std::size_t wanted) {
+  constexpr std::byte kEscape{3};
+  std::vector<std::byte> out;
+  std::size_t zeros = 0;
+  for (const std::byte value : unit) {
+    if (out.size() >= wanted) {
+      break;
+    }
+    if (zeros >= 2 && value == kEscape) {
+      zeros = 0;
+      continue;
+    }
+    zeros = value == std::byte{0} ? zeros + 1 : 0;
+    out.push_back(value);
+  }
+  return out;
+}
+
+// What the HEVC decoder needs before the first frame (HEVCDecoderConfigurationRecord):
+// the profile, tier and level as the SPS states them, then the three parameter sets.
+void hevc_configuration(Boxes& box, const VideoParameters& parameters) {
+  constexpr std::size_t kHeader = 2;         // the unit's header
+  constexpr std::size_t kLayersByte = 1;     // VPS id, sub-layers, nesting
+  constexpr std::size_t kProfileBytes = 12;  // profile space..level: 1 + 4 + 6 + 1
+  constexpr std::uint32_t kNoSegmentation = 0xF000;
+  constexpr std::uint32_t kNoParallelism = 0xFC;
+  constexpr std::uint32_t kChroma420 = 0xFD;         // reserved bits, 4:2:0
+  constexpr std::uint32_t kEightBits = 0xF8;         // reserved bits, bit depth 8
+  constexpr std::uint32_t kLayersAndLengths = 0x0F;  // one temporal layer, nested, 4-byte lengths
+  constexpr std::uint32_t kComplete = 0x80;
+  constexpr std::uint32_t kVideoSet = 32;
+  constexpr std::uint32_t kSequenceSet = 33;
+  constexpr std::uint32_t kPictureSet = 34;
+  const std::vector<std::byte> sequence =
+      unescaped(parameters.sequence, kHeader + kLayersByte + kProfileBytes);
+  const std::size_t start = box.open("hvcC");
+  box.u8(1);
+  if (sequence.size() == kHeader + kLayersByte + kProfileBytes) {
+    box.bytes(std::span<const std::byte>(sequence).subspan(kHeader + kLayersByte, kProfileBytes));
+  } else {
+    box.zeros(kProfileBytes);
+  }
+  box.u16(kNoSegmentation);
+  box.u8(kNoParallelism);
+  box.u8(kChroma420);
+  box.u8(kEightBits);
+  box.u8(kEightBits);
+  box.u16(0);  // frame rate: not stated
+  box.u8(kLayersAndLengths);
+  box.u8(3);  // three arrays: VPS, SPS, PPS
+  for (const auto& [type, unit] :
+       {std::pair{kVideoSet, &parameters.video}, std::pair{kSequenceSet, &parameters.sequence},
+        std::pair{kPictureSet, &parameters.picture}}) {
+    box.u8(kComplete | type);
+    box.u16(1);
+    box.u16(static_cast<std::uint32_t>(unit->size()));
+    box.bytes(*unit);
+  }
+  box.close(start);
+}
+
 void video_description(Boxes& box, const VideoTrack& track) {
   constexpr std::uint32_t kDotsPerInch72 = 0x00480000;
   constexpr std::uint32_t kColourDepth = 0x0018;
   constexpr std::uint32_t kNoColourTable = 0xFFFF;
   constexpr std::size_t kCompressorName = 32;
-  const std::size_t entry = box.open("avc1");
+  const bool hevc = track.parameters.codec == Codec::Hevc;
+  // hvc1: the parameter sets only in the description (they are taken out of the frames).
+  const std::size_t entry = box.open(hevc ? "hvc1" : "avc1");
   box.zeros(6);
   box.u16(1);  // uses the one data reference
   box.zeros(16);
@@ -134,7 +200,11 @@ void video_description(Boxes& box, const VideoTrack& track) {
   box.zeros(kCompressorName);
   box.u16(kColourDepth);
   box.u16(kNoColourTable);
-  h264_configuration(box, track.parameters);
+  if (hevc) {
+    hevc_configuration(box, track.parameters);
+  } else {
+    h264_configuration(box, track.parameters);
+  }
   box.close(entry);
 }
 
@@ -279,15 +349,53 @@ std::size_t next_start_code(std::span<const std::byte> data, std::size_t from) n
   return data.size();
 }
 
+// The unit types that matter here, per codec. A unit's type is H.264's low five bits of
+// its one header byte, HEVC's six bits after the first of its two.
+struct UnitTypes {
+  std::uint32_t mask;
+  unsigned shift;
+  std::uint32_t video_set;  // VPS (H.264 has none: a type that never occurs)
+  std::uint32_t sequence_set;
+  std::uint32_t picture_set;
+  std::uint32_t delimiter;
+
+  [[nodiscard]] std::uint32_t type_of(std::byte header) const noexcept {
+    return (std::to_integer<std::uint32_t>(header) >> shift) & mask;
+  }
+  [[nodiscard]] bool is_parameter_set(std::uint32_t type) const noexcept {
+    return type == video_set || type == sequence_set || type == picture_set;
+  }
+};
+constexpr UnitTypes kH264Units{
+    .mask = 0x1F, .shift = 0, .video_set = 0x100, .sequence_set = 7, .picture_set = 8, .delimiter = 9};
+constexpr UnitTypes kHevcUnits{
+    .mask = 0x3F, .shift = 1, .video_set = 32, .sequence_set = 33, .picture_set = 34, .delimiter = 35};
+
+// Where a parameter set of `type` is kept in `parameters`; null if it is none, or none
+// are kept.
+std::vector<std::byte>* parameter_set(const UnitTypes& types, std::uint32_t type,
+                                      VideoParameters* parameters FOC_LIFETIMEBOUND) {
+  if (parameters == nullptr) {
+    return nullptr;
+  }
+  if (type == types.video_set) {
+    return &parameters->video;
+  }
+  if (type == types.sequence_set) {
+    return &parameters->sequence;
+  }
+  return type == types.picture_set ? &parameters->picture : nullptr;
+}
+
 }  // namespace
 
-std::size_t h264_frame_for_mp4(std::span<const std::byte> frame, std::vector<std::byte>& out,
-                               H264Parameters* parameters) {
+std::size_t frame_for_mp4(Codec codec, std::span<const std::byte> frame, std::vector<std::byte>& out,
+                          VideoParameters* parameters) {
   constexpr std::size_t kStartCodeBytes = 3;
-  constexpr std::uint8_t kTypeMask = 0x1F;
-  constexpr std::uint8_t kSequenceSet = 7;
-  constexpr std::uint8_t kPictureSet = 8;
-  constexpr std::uint8_t kDelimiter = 9;
+  const UnitTypes& types = codec == Codec::Hevc ? kHevcUnits : kH264Units;
+  if (parameters != nullptr) {
+    parameters->codec = codec;
+  }
   const std::size_t before = out.size();
   Boxes writer(out);
   for (std::size_t start = next_start_code(frame, 0); start < frame.size();) {
@@ -301,13 +409,10 @@ std::size_t h264_frame_for_mp4(std::span<const std::byte> frame, std::vector<std
     }
     if (begin < end) {
       const std::span<const std::byte> unit = frame.subspan(begin, end - begin);
-      const std::uint8_t type = std::to_integer<std::uint8_t>(unit.front()) & kTypeMask;
-      if (type == kSequenceSet || type == kPictureSet) {
-        if (parameters != nullptr) {
-          (type == kSequenceSet ? parameters->sequence : parameters->picture)
-              .assign(unit.begin(), unit.end());
-        }
-      } else if (type != kDelimiter) {
+      const std::uint32_t type = types.type_of(unit.front());
+      if (std::vector<std::byte>* set = parameter_set(types, type, parameters); set != nullptr) {
+        set->assign(unit.begin(), unit.end());
+      } else if (!types.is_parameter_set(type) && type != types.delimiter) {
         writer.u32(static_cast<std::uint32_t>(unit.size()));
         writer.bytes(unit);
       }
@@ -348,7 +453,7 @@ std::vector<std::byte> fmp4_initialisation(const VideoTrack& video, const AudioT
   const std::size_t type = box.open("ftyp");
   box.text("isom");
   box.u32(0);
-  box.text("isomiso5avc1mp41");
+  box.text(video.parameters.codec == Codec::Hevc ? "isomiso5hvc1mp41" : "isomiso5avc1mp41");
   box.close(type);
 
   const std::size_t movie = box.open("moov");

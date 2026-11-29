@@ -19,6 +19,8 @@
 
 #include <SDK/foobar2000.h>
 
+#include "core/video/codec.h"
+
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -45,6 +47,9 @@ class VideoPipeline {
     // visualizer in its place; composed on the encoder's graphics card (so only with
     // zero copy and a hardware encoder). Off: the visualizer alone, full size.
     bool layout = true;
+    // HEVC needs a device that decodes it (Chromecast Ultra, with Google TV, TVs with
+    // Cast built in) and a hardware encoder; H.264 plays everywhere.
+    video::Codec codec = video::Codec::H264;
   };
 
   // Starts the pipeline's thread, which starts the visualiser and the encoder.

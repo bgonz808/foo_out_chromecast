@@ -2,6 +2,23 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.50 (not yet released)
+
+- HEVC: the cast picture can be HEVC (Advanced: "Cast picture: HEVC"), for devices that
+  play it (Chromecast Ultra, Chromecast with Google TV, TVs with Cast built in). On the
+  layout's still parts it is steadier than H.264 and uses far fewer bits (sandbox 1080p60
+  at 8000 kbit/s: 2.65 against 6.69 Mbit/s). It plays 2160p60 within the Chromecast
+  Ultra's limits; H.264 above 1080p does not (the Video page's events say so). Without a
+  hardware HEVC encoder the picture is H.264.
+- A visualizer that crashed foobar2000 while cast is not hosted again until it or this
+  component changes; the crash report and minidump are kept.
+- Audio Lens Seekbar casts (it asked for playlists; its copy gets an empty set).
+- A stopped picture costs nothing: 15 s after the last stream the picture's thread ends,
+  and the next one starts fresh (~130-200 ms, hidden behind the device's own start). A
+  paused one draws a picture every 5 s.
+- The picture thread wakes when the next frame is due (169 wakes a second at 60 frames,
+  was 325).
+
 ## 0.0.49
 
 - Fixed: with "Skips stay in the device's queue" every skip stopped playback with

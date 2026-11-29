@@ -158,6 +158,22 @@ void idle_tail(VideoBoard& board, VideoPipeline* pipeline) {
   }
 }
 
+// The pipeline as the output makes it, with the figures written each second when the
+// cast simulator runs.
+std::unique_ptr<VideoPipeline> make_pipeline(const GUID& visualiser, const settings::PictureFormat& format,
+                                             bool write_seconds) {
+  return std::make_unique<VideoPipeline>(
+      VideoPipeline::Setup{.visualiser = visualiser,
+                           .width = format.width,
+                           .height = format.height,
+                           .frames_per_second = format.frames_per_second,
+                           .kbps = format.kbps,
+                           .write_seconds = write_seconds,
+                           .zero_copy = format.zero_copy,
+                           .layout = format.layout,
+                           .codec = format.hevc ? video::Codec::Hevc : video::Codec::H264});
+}
+
 // Whether the test's sound is paused now (picture_test_pause_at / _seconds).
 bool in_pause(Clock::time_point started, std::chrono::seconds at, std::chrono::seconds length) {
   const Clock::duration into = Clock::now() - started;
@@ -228,15 +244,7 @@ void run_test(GUID visualiser, const metadb_handle_ptr& playing, bool burst_on,
           .sample_rate = chunk.get_srate(),
           .channels = static_cast<std::uint16_t>(std::min<unsigned>(chunk.get_channels(), kMostChannels)),
           .bits_per_sample = kBitsPerSample};
-      pipeline = std::make_unique<VideoPipeline>(
-          VideoPipeline::Setup{.visualiser = visualiser,
-                               .width = format_wanted.width,
-                               .height = format_wanted.height,
-                               .frames_per_second = format_wanted.frames_per_second,
-                               .kbps = format_wanted.kbps,
-                               .write_seconds = burst_on,
-                               .zero_copy = format_wanted.zero_copy,
-                               .layout = format_wanted.layout});
+      pipeline = make_pipeline(visualiser, format_wanted, burst_on);
       frames = pipeline->begin_stream(format.sample_rate, format.channels);
       pipeline->set_track(playing);  // as the output does: what the visualizer may show
       muxer = std::make_unique<video::AvMuxer>(format, *frames, 0);

@@ -24,7 +24,8 @@
 #include <vector>
 
 #include "core/sync.h"
-#include "core/video/encode/h264_encoder.h"
+#include "core/video/codec.h"
+#include "core/video/encode/video_encoder.h"
 #include "core/video/package/fmp4.h"
 
 namespace foc::video {
@@ -45,11 +46,15 @@ struct SendFigures {
 class VideoFrames {
  public:
   // `most` frames are kept at most.
-  VideoFrames(std::uint32_t width, std::uint32_t height, std::uint32_t frames_per_second, std::size_t most);
+  VideoFrames(std::uint32_t width, std::uint32_t height, std::uint32_t frames_per_second, std::size_t most,
+              Codec codec = Codec::H264);
 
   [[nodiscard]] std::uint32_t width() const noexcept { return width_; }
   [[nodiscard]] std::uint32_t height() const noexcept { return height_; }
   [[nodiscard]] std::uint32_t frames_per_second() const noexcept { return frames_per_second_; }
+  [[nodiscard]] Codec codec() const noexcept { return codec_.load(); }
+  // Before the first frame only: the encoder that was wanted would not start.
+  void set_codec(Codec codec) noexcept { codec_.store(codec); }
 
   // ---- the encoding side
 
@@ -66,12 +71,12 @@ class VideoFrames {
   // `timeout` for the first one. False if there are none (yet).
   // The encoder's parameter sets, known before this stream's first keyframe (the same
   // encoder made them for an earlier one): its header need not wait.
-  void seed_parameters(const H264Parameters& known) FOC_EXCLUDES(mutex_);
+  void seed_parameters(const VideoParameters& known) FOC_EXCLUDES(mutex_);
   // A connection is waiting for a keyframe (it started part-way, or frames were lost):
   // the encoding side makes one at its next frame instead of the next scheduled one.
   void want_keyframe() noexcept { key_wanted_.store(true); }
   [[nodiscard]] bool take_keyframe_request() noexcept { return key_wanted_.exchange(false); }
-  [[nodiscard]] bool parameters(std::chrono::milliseconds timeout, H264Parameters& out) const
+  [[nodiscard]] bool parameters(std::chrono::milliseconds timeout, VideoParameters& out) const
       FOC_EXCLUDES(mutex_);
 
   // Moves every queued frame numbered below `end` to `out`, in order. Waits up to
@@ -98,11 +103,12 @@ class VideoFrames {
   const std::uint32_t height_;
   const std::uint32_t frames_per_second_;
   const std::size_t most_;
+  std::atomic<Codec> codec_;
 
   mutable Mutex mutex_;
   mutable CondVar changed_;
   std::deque<EncodedFrame> frames_ FOC_GUARDED_BY(mutex_);
-  H264Parameters parameters_ FOC_GUARDED_BY(mutex_);
+  VideoParameters parameters_ FOC_GUARDED_BY(mutex_);
   std::atomic<bool> key_wanted_{false};
   std::uint64_t next_number_ FOC_GUARDED_BY(mutex_) = 0;  // one past the newest frame pushed
   std::uint64_t decided_ FOC_GUARDED_BY(mutex_) = 0;      // everything below it pushed or held

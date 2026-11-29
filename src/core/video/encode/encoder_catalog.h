@@ -15,9 +15,9 @@
 #include <string_view>
 #include <vector>
 
-namespace foc::video {
+#include "core/video/codec.h"
 
-enum class Codec : std::uint8_t { H264, Hevc };
+namespace foc::video {
 
 enum class RateControl : std::uint8_t {
   ConstantBitrate,  // aim for a bitrate

@@ -34,7 +34,8 @@ template <typename Value>
 }
 
 // Runs every registered test; returns the number of failed checks.
-[[nodiscard]] int run_all();
+// Every test, or only those whose names contain `only` when it is not empty.
+[[nodiscard]] int run_all(std::string_view only = {});
 
 }  // namespace foc::test
 

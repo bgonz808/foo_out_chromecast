@@ -5,7 +5,7 @@
 // small index plus the frames it describes. Nothing in a fragment refers forwards,
 // so it can be sent the moment it is made, and the stream has no stated end.
 //
-// H.264 video, and optionally FLAC audio as a second track: our own lossless frames,
+// H.264 or HEVC video, and optionally FLAC audio as a second track: our own lossless frames,
 // carried untouched. Windows' own writer does this for H.264 but refuses HEVC and
 // cannot carry FLAC, so the packaging is ours. It only copies bytes and fills in
 // index tables: no audio or video is processed here.
@@ -16,6 +16,8 @@
 #include <span>
 #include <vector>
 
+#include "core/video/codec.h"
+
 namespace foc::video {
 
 inline constexpr std::uint32_t kVideoTrackId = 1;
@@ -23,11 +25,15 @@ inline constexpr std::uint32_t kAudioTrackId = 2;
 
 // The decoder's parameter sets, as found in front of a keyframe, without their
 // start codes.
-struct H264Parameters {
+struct VideoParameters {
+  Codec codec = Codec::H264;
+  std::vector<std::byte> video;     // VPS (HEVC only)
   std::vector<std::byte> sequence;  // SPS
   std::vector<std::byte> picture;   // PPS
 
-  [[nodiscard]] bool complete() const noexcept { return !sequence.empty() && !picture.empty(); }
+  [[nodiscard]] bool complete() const noexcept {
+    return !sequence.empty() && !picture.empty() && (codec != Codec::Hevc || !video.empty());
+  }
 };
 
 struct VideoTrack {
@@ -36,7 +42,7 @@ struct VideoTrack {
   // Time units a second for this track; frame durations are given in these. 60000
   // gives 1000 units to a frame at 60 frames a second.
   std::uint32_t timescale = 0;
-  H264Parameters parameters;
+  VideoParameters parameters;
 };
 
 // A FLAC track. Its time units are samples: a block of 4096 samples lasts 4096.
@@ -67,10 +73,10 @@ struct TrackRun {
 // An encoder hands frames over with their units separated by start codes
 // (00 00 01); MP4 wants each unit prefixed by its length instead, and the parameter
 // sets kept apart. Appends the frame's picture units to `out` in MP4 form and, when
-// `parameters` is given, stores any parameter sets found there. Returns the number
-// of bytes appended (0 if the frame held no picture).
-std::size_t h264_frame_for_mp4(std::span<const std::byte> frame, std::vector<std::byte>& out,
-                               H264Parameters* parameters);
+// `parameters` is given, stores any parameter sets found there (and the codec).
+// Returns the number of bytes appended (0 if the frame held no picture).
+std::size_t frame_for_mp4(Codec codec, std::span<const std::byte> frame, std::vector<std::byte>& out,
+                          VideoParameters* parameters);
 
 // The stream description out of a FLAC stream header ("fLaC" + description), as
 // FlacEncoder::stream_header() returns it. Empty if that is not what it was given.

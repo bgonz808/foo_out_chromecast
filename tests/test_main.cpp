@@ -1,8 +1,11 @@
 #include "testing.h"
 
+#include <cstddef>
 #include <exception>
 #include <iostream>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace foc::test {
@@ -37,8 +40,13 @@ void check(bool condition, std::string_view expression, std::source_location whe
   std::cerr << "  FAILED " << where.file_name() << ':' << where.line() << ": " << expression << '\n';
 }
 
-int run_all() {
+int run_all(std::string_view only) {
+  std::size_t ran = 0;
   for (const Case& test : cases()) {
+    if (!only.empty() && test.name.find(only) == std::string::npos) {
+      continue;
+    }
+    ++ran;
     const int before = failures();
     try {
       test.function();
@@ -48,15 +56,18 @@ int run_all() {
     }
     std::cout << (failures() == before ? "[ ok ] " : "[FAIL] ") << test.name << '\n';
   }
-  std::cout << cases().size() << " tests, " << failures() << " failed checks\n";
+  std::cout << ran << " tests, " << failures() << " failed checks\n";
   return failures();
 }
 
 }  // namespace foc::test
 
-int main() {
+// foc_tests [part of a test's name]
+int main(int argc, char** argv) {
   try {
-    return foc::test::run_all() == 0 ? 0 : 1;
+    const std::span<char*> arguments(argv, static_cast<std::size_t>(argc));
+    const std::string_view only = arguments.size() > 1 ? std::string_view(arguments[1]) : std::string_view();
+    return foc::test::run_all(only) == 0 ? 0 : 1;
   } catch (...) {
     return 2;
   }

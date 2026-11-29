@@ -1,4 +1,4 @@
-#include "h264_encoder.h"
+#include "video_encoder.h"
 
 #include "core/attributes.h"
 #include "core/net.h"
@@ -113,8 +113,10 @@ EnumerateTwo enumerate_two() {
 // The H.264 encoders of one kind, in Windows' order of preference. Hardware ones are
 // found card by card, so that each says which card it runs on (MFT_ENUM_ADAPTER_LUID),
 // as Chromium does; without MFTEnum2 they do not say.
-Activations encoders_found(bool hardware) {
-  const MFT_REGISTER_TYPE_INFO output{.guidMajorType = MFMediaType_Video, .guidSubtype = MFVideoFormat_H264};
+Activations encoders_found(Codec codec, bool hardware) {
+  const MFT_REGISTER_TYPE_INFO output{
+      .guidMajorType = MFMediaType_Video,
+      .guidSubtype = codec == Codec::Hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264};
   const UINT32 flags =
       (hardware ? static_cast<UINT32>(MFT_ENUM_FLAG_HARDWARE) : static_cast<UINT32>(MFT_ENUM_FLAG_SYNCMFT)) |
       static_cast<UINT32>(MFT_ENUM_FLAG_SORTANDFILTER);
@@ -159,7 +161,7 @@ Activations encoders_found(bool hardware) {
 }
 
 // A picture format: `subtype` at this size and rate.
-ComPtr<IMFMediaType> picture_type(const GUID& subtype, const H264Encoder::Setup& setup) {
+ComPtr<IMFMediaType> picture_type(const GUID& subtype, const VideoEncoder::Setup& setup) {
   ComPtr<IMFMediaType> type;
   if (MFCreateMediaType(&type) < 0) {
     return nullptr;
@@ -186,14 +188,32 @@ void set_number(ICodecAPI* api, const GUID& which, std::uint32_t value) {
   (void)api->SetValue(&which, &setting);  // an encoder that does not know a setting keeps its own
 }
 
-void set_flag(ICodecAPI* api, const GUID& which, bool value) {
-  if (api == nullptr) {
-    return;
+// A setting's value as a whole number: yes/no as 1/0. None for a kind not used here.
+std::optional<std::uint32_t> number_of(const VARIANT& value) {
+  switch (value.vt) {
+    case VT_UI4:
+      return value.ulVal;
+    case VT_BOOL:
+      return value.boolVal != VARIANT_FALSE ? 1U : 0U;
+    case VT_UI8:
+      return static_cast<std::uint32_t>(value.ullVal);
+    default:
+      return std::nullopt;
   }
+}
+
+VARIANT number_value(std::uint32_t value) {
+  VARIANT setting{};
+  setting.vt = VT_UI4;
+  setting.ulVal = value;
+  return setting;
+}
+
+VARIANT flag_value(bool value) {
   VARIANT setting{};
   setting.vt = VT_BOOL;
   setting.boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
-  (void)api->SetValue(&which, &setting);
+  return setting;
 }
 // NOLINTEND(cppcoreguidelines-pro-type-union-access)
 
@@ -203,7 +223,7 @@ void set_flag(ICodecAPI* api, const GUID& which, bool value) {
 // with one long before it comes round again.
 constexpr std::size_t kTextureRing = 8;
 
-class H264Encoder::Impl {
+class VideoEncoder::Impl {
  public:
   [[nodiscard]] bool start(const Setup& setup) {
     problem_.clear();
@@ -219,7 +239,8 @@ class H264Encoder::Impl {
       problem_ = "The picture size or rate is not one an encoder takes.";
       return false;
     }
-    if ((setup.allow_hardware && open(true)) || open(false)) {
+    // HEVC: hardware only (software HEVC is not offered: far slower, and unmeasured).
+    if ((setup.allow_hardware && open(true)) || (setup.codec == Codec::H264 && open(false))) {
       return true;
     }
     if (problem_.empty()) {
@@ -233,6 +254,9 @@ class H264Encoder::Impl {
   [[nodiscard]] bool hardware() const noexcept { return hardware_; }
   [[nodiscard]] bool gpu() const noexcept { return gpu_; }
   [[nodiscard]] const std::string& gpu_note() const noexcept FOC_LIFETIMEBOUND { return gpu_note_; }
+  [[nodiscard]] std::span<const SettingNote> settings_taken() const noexcept FOC_LIFETIMEBOUND {
+    return notes_;
+  }
 
   [[nodiscard]] bool encode(std::span<const std::byte> nv12, bool key, std::vector<EncodedFrame>& out) {
     if (encoder_ == nullptr) {
@@ -361,7 +385,7 @@ class H264Encoder::Impl {
   // Tries the hardware encoders, or the software ones, in Windows' order of
   // preference, until one starts and takes our settings.
   [[nodiscard]] bool open(bool hardware) {
-    for (const ComPtr<IMFActivate>& candidate : encoders_found(hardware)) {
+    for (const ComPtr<IMFActivate>& candidate : encoders_found(setup_.codec, hardware)) {
       void* created = nullptr;
       if (candidate->ActivateObject(IID_IMFTransform, &created) < 0 || created == nullptr) {
         continue;
@@ -385,6 +409,7 @@ class H264Encoder::Impl {
   // encoders need.
   [[nodiscard]] bool configure() {
     constexpr std::uint32_t kHighProfile = 100;  // eAVEncH264VProfile_High
+    constexpr std::uint32_t kMainProfile = 1;    // eAVEncH265VProfile_Main_420_8
     ComPtr<IMFAttributes> attributes;
     UINT32 asynchronous = 0;
     if (encoder_->GetAttributes(&attributes) >= 0 && attributes != nullptr &&
@@ -406,23 +431,27 @@ class H264Encoder::Impl {
     }
     (void)encoder_.As(&api_);
     const std::uint32_t bits = setup_.settings.kbps * kBitsPerKilobit;
-    set_number(api_.Get(), kAVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR);
-    set_number(api_.Get(), kAVEncCommonMeanBitRate, bits);
-    set_number(api_.Get(), kAVEncMPVGOPSize,
-               setup_.frames_per_second * std::max<std::uint32_t>(setup_.settings.keyframe_seconds, 1));
-    set_number(api_.Get(), kAVEncCommonQualityVsSpeed, setup_.settings.effort);
-    set_flag(api_.Get(), kAVLowLatencyMode, setup_.settings.low_latency);
+    notes_.clear();
+    note_ids_.clear();
+    apply("rate control (CBR 0)", kAVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR);
+    apply("bitrate", kAVEncCommonMeanBitRate, bits);
+    apply("keyframe interval (frames)", kAVEncMPVGOPSize,
+          setup_.frames_per_second * std::max<std::uint32_t>(setup_.settings.keyframe_seconds, 1));
+    apply("quality vs speed", kAVEncCommonQualityVsSpeed, setup_.settings.effort);
+    apply("low latency", kAVLowLatencyMode, setup_.settings.low_latency ? 1U : 0U, true);
 
-    const ComPtr<IMFMediaType> output = picture_type(MFVideoFormat_H264, setup_);
+    const bool hevc = setup_.codec == Codec::Hevc;
+    const ComPtr<IMFMediaType> output = picture_type(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264, setup_);
     const ComPtr<IMFMediaType> input = picture_type(MFVideoFormat_NV12, setup_);
     if (output == nullptr || input == nullptr) {
       return false;
     }
     output->SetUINT32(MF_MT_AVG_BITRATE, bits);
-    output->SetUINT32(MF_MT_MPEG2_PROFILE, kHighProfile);
+    output->SetUINT32(MF_MT_MPEG2_PROFILE, hevc ? kMainProfile : kHighProfile);
     if (encoder_->SetOutputType(0, output.Get(), 0) < 0 || encoder_->SetInputType(0, input.Get(), 0) < 0) {
       return false;
     }
+    read_back();
     if (asynchronous != 0 && encoder_.As(&events_) < 0) {
       return false;
     }
@@ -430,6 +459,31 @@ class H264Encoder::Impl {
     encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
     return true;
+  }
+
+  // Gives the encoder one setting and notes whether it took it.
+  void apply(std::string_view name, const GUID& which, std::uint32_t value, bool flag = false) {
+    SettingNote note{.name = name, .wanted = value, .accepted = false, .now = std::nullopt};
+    if (api_ != nullptr) {
+      VARIANT setting = flag ? flag_value(value != 0) : number_value(value);
+      note.accepted = api_->SetValue(&which, &setting) >= 0;  // one that does not know it keeps its own
+    }
+    notes_.push_back(note);
+    note_ids_.push_back(which);
+  }
+
+  // What each setting is now, the formats being set (some encoders reset settings then).
+  void read_back() {
+    if (api_ == nullptr) {
+      return;
+    }
+    for (std::size_t index = 0; index < notes_.size(); ++index) {
+      VARIANT value{};
+      if (api_->GetValue(&note_ids_.at(index), &value) >= 0) {
+        notes_.at(index).now = number_of(value);
+      }
+      VariantClear(&value);
+    }
   }
 
   // Windows hands out its objects and blobs through untyped pointers.
@@ -721,48 +775,53 @@ class H264Encoder::Impl {
   unsigned wanted_ = 0;    // pictures the encoder has asked for and not yet been given
   bool hardware_ = false;
   bool gpu_ = false;
-  HRESULT last_failure_ = S_OK;  // why the encoder last stopped answering
-  std::string gpu_note_;         // how setting up the graphics device went
+  HRESULT last_failure_ = S_OK;     // why the encoder last stopped answering
+  std::string gpu_note_;            // how setting up the graphics device went
+  std::vector<SettingNote> notes_;  // the settings asked for and what became of them
+  std::vector<GUID> note_ids_;      // which setting each note is
   bool drained_ = false;
 };
 
-H264Encoder::H264Encoder() : impl_(std::make_unique<Impl>()) {}
-H264Encoder::~H264Encoder() = default;
+VideoEncoder::VideoEncoder() : impl_(std::make_unique<Impl>()) {}
+VideoEncoder::~VideoEncoder() = default;
 
-bool H264Encoder::start(const Setup& setup) {
+bool VideoEncoder::start(const Setup& setup) {
   return impl_->start(setup);
 }
-const std::string& H264Encoder::problem() const noexcept {
+const std::string& VideoEncoder::problem() const noexcept {
   return impl_->problem();
 }
-const std::string& H264Encoder::name() const noexcept {
+const std::string& VideoEncoder::name() const noexcept {
   return impl_->name();
 }
-bool H264Encoder::hardware() const noexcept {
+bool VideoEncoder::hardware() const noexcept {
   return impl_->hardware();
 }
-bool H264Encoder::gpu() const noexcept {
+bool VideoEncoder::gpu() const noexcept {
   return impl_->gpu();
 }
-const std::string& H264Encoder::gpu_note() const noexcept {
+std::span<const SettingNote> VideoEncoder::settings_taken() const noexcept {
+  return impl_->settings_taken();
+}
+const std::string& VideoEncoder::gpu_note() const noexcept {
   return impl_->gpu_note();
 }
-ID3D11Device* H264Encoder::device() const noexcept {
+ID3D11Device* VideoEncoder::device() const noexcept {
   return impl_->device();
 }
-std::optional<std::uint64_t> H264Encoder::card() const noexcept {
+std::optional<std::uint64_t> VideoEncoder::card() const noexcept {
   return impl_->card();
 }
-bool H264Encoder::encode(ID3D11Texture2D& nv12, bool key, std::vector<EncodedFrame>& out) {
+bool VideoEncoder::encode(ID3D11Texture2D& nv12, bool key, std::vector<EncodedFrame>& out) {
   return impl_->encode(nv12, key, out);
 }
-bool H264Encoder::encode(std::span<const std::byte> nv12, bool key, std::vector<EncodedFrame>& out) {
+bool VideoEncoder::encode(std::span<const std::byte> nv12, bool key, std::vector<EncodedFrame>& out) {
   return impl_->encode(nv12, key, out);
 }
-void H264Encoder::collect(std::vector<EncodedFrame>& out) {
+void VideoEncoder::collect(std::vector<EncodedFrame>& out) {
   impl_->collect(out);
 }
-void H264Encoder::finish(std::vector<EncodedFrame>& out) {
+void VideoEncoder::finish(std::vector<EncodedFrame>& out) {
   impl_->finish(out);
 }
 

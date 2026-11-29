@@ -6,7 +6,7 @@
 #include <vector>
 
 #include "core/pcm_stream.h"
-#include "core/video/encode/h264_encoder.h"
+#include "core/video/encode/video_encoder.h"
 #include "core/video/package/av_muxer.h"
 #include "core/video/stream/video_frames.h"
 #include "testing.h"
@@ -212,7 +212,7 @@ FOC_TEST(video_frames_are_bounded_and_end) {
   video.end();
   video.take_before(1000, milliseconds(60000), taken);  // returns at once: nothing more will come
   FOC_CHECK(taken.size() == 5 && taken.back().number == 24);
-  foc::video::H264Parameters parameters;
+  foc::video::VideoParameters parameters;
   FOC_CHECK(video.parameters(milliseconds(0), parameters) && parameters.complete());
 }
 

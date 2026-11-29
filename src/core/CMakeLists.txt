@@ -36,6 +36,7 @@ add_library(foc_core STATIC
   trace.h
   timing/start_timeline.cpp
   timing/start_timeline.h
+  video/codec.h
   video/encode/encoder_catalog.cpp
   video/encode/encoder_catalog.h
   video/package/av_muxer.cpp
@@ -46,8 +47,8 @@ add_library(foc_core STATIC
   video/encode/frame_kind.h
   video/host/audio_window.cpp
   video/host/audio_window.h
-  video/encode/h264_encoder.cpp
-  video/encode/h264_encoder.h
+  video/encode/video_encoder.cpp
+  video/encode/video_encoder.h
   video/host/import_redirect.cpp
   video/host/import_redirect.h
   video/encode/media_foundation.h

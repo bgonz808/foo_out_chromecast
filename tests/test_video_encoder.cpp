@@ -11,7 +11,7 @@
 
 #include "core/video/encode/encoder_catalog.h"
 #include "core/video/encode/frame_kind.h"
-#include "core/video/encode/h264_encoder.h"
+#include "core/video/encode/video_encoder.h"
 #include "core/video/encode/nv12.h"
 #include "testing.h"
 
@@ -21,7 +21,7 @@ using foc::video::bgra_to_nv12;
 using foc::video::bgra_to_nv12_plain;
 using foc::video::bgra_to_nv12_with;
 using foc::video::EncodedFrame;
-using foc::video::H264Encoder;
+using foc::video::VideoEncoder;
 using foc::video::nv12_bytes;
 using foc::video::Nv12Path;
 
@@ -121,8 +121,8 @@ FOC_TEST(nv12_fast_matches_plain) {
 FOC_TEST(h264_encoder_takes_pictures_as_textures) {
   constexpr std::uint32_t kWidth = 1280;
   constexpr std::uint32_t kHeight = 720;
-  H264Encoder encoder;
-  H264Encoder::Setup setup;
+  VideoEncoder encoder;
+  VideoEncoder::Setup setup;
   setup.width = kWidth;
   setup.height = kHeight;
   setup.frames_per_second = 30;
@@ -181,8 +181,8 @@ FOC_TEST(h264_encoder_memory_and_textures_measured) {
     return static_cast<double>(value(kernel) + value(user)) / kTicksPerMs;
   };
   for (const bool textures : {false, true}) {
-    H264Encoder encoder;
-    H264Encoder::Setup setup;
+    VideoEncoder encoder;
+    VideoEncoder::Setup setup;
     setup.width = kWidth;
     setup.height = kHeight;
     setup.frames_per_second = 60;
@@ -224,8 +224,8 @@ FOC_TEST(h264_encoder_turns_pictures_into_frames) {
   constexpr std::uint32_t kHeight = 240;
   constexpr std::uint32_t kPictures = 45;
   constexpr std::uint32_t kForcedKey = 30;
-  H264Encoder encoder;
-  H264Encoder::Setup setup;
+  VideoEncoder encoder;
+  VideoEncoder::Setup setup;
   setup.width = kWidth;
   setup.height = kHeight;
   setup.frames_per_second = 30;
@@ -277,8 +277,8 @@ FOC_TEST(h264_encoder_still_picture_is_cheap) {
   constexpr std::uint32_t kWidth = 1920;
   constexpr std::uint32_t kHeight = 1080;
   constexpr std::uint32_t kPictures = 120;
-  H264Encoder encoder;
-  H264Encoder::Setup setup;
+  VideoEncoder encoder;
+  VideoEncoder::Setup setup;
   setup.width = kWidth;
   setup.height = kHeight;
   setup.frames_per_second = 60;

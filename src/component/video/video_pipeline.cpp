@@ -27,8 +27,8 @@
 #include "core/timing/start_timeline.h"
 #include "core/trace.h"
 #include "core/video/encode/frame_kind.h"
-#include "core/video/encode/h264_encoder.h"
 #include "core/video/encode/nv12.h"
+#include "core/video/encode/video_encoder.h"
 #include "core/video/gpu/gpu_nv12.h"
 #include "core/video/package/fmp4.h"
 #include "core/video/stream/frames_in_flight.h"
@@ -118,14 +118,15 @@ class VideoPipeline::Worker {
   [[nodiscard]] std::shared_ptr<video::VideoFrames> begin_stream(std::uint32_t sample_rate,
                                                                  std::uint32_t channels, double start_seconds)
       FOC_EXCLUDES(mutex_) {
-    auto frames = std::make_shared<video::VideoFrames>(
-        setup_.width, setup_.height, setup_.frames_per_second,
-        static_cast<std::size_t>(setup_.frames_per_second) * kQueuedSeconds);
+    std::shared_ptr<video::VideoFrames> frames;
     {
       const MutexLock lock(mutex_);
       if (resting_.load()) {
         return nullptr;
       }
+      frames = std::make_shared<video::VideoFrames>(
+          setup_.width, setup_.height, setup_.frames_per_second,
+          static_cast<std::size_t>(setup_.frames_per_second) * kQueuedSeconds, codec_.load());
       frames->seed_parameters(parameters_);
       writing_ = Piece{.stream = ++streams_,
                        .frames = frames,
@@ -238,7 +239,7 @@ class VideoPipeline::Worker {
 
   // The visualizer's host: told about the encoder's card (zero copy) and the layout,
   // then started.
-  void start_host(const video::H264Encoder& encoder) {
+  void start_host(const video::VideoEncoder& encoder) {
     // Zero copy: a visualizer drawing on the encoder's card hands its pictures over there,
     // and they are converted there.
     if (encoder.device() != nullptr && encoder.card()) {
@@ -250,7 +251,7 @@ class VideoPipeline::Worker {
   }
 
   // The encoder is running: said in the log, the trace, the status and the events.
-  void started(const video::H264Encoder& encoder) {
+  void started(const video::VideoEncoder& encoder) {
     log(LogLevel::Info, "picture: {}x{} at {} frames a second, {} kbit/s, encoder \"{}\" ({})", setup_.width,
         setup_.height, setup_.frames_per_second, setup_.kbps, encoder.name(),
         encoder.hardware() ? "hardware" : "software");
@@ -266,11 +267,18 @@ class VideoPipeline::Worker {
     trace::picture_start(status_.visualiser, encoder.name(), encoder.hardware(), setup_.width, setup_.height,
                          setup_.frames_per_second, setup_.kbps);
     VideoBoard::instance().add_event("Picture started: " + status_.visualiser + ", " + encoder.name());
+    // Google's limits (developers.google.com/cast/docs/media): H.264 to 1080p60 on
+    // Chromecast Ultra and 3rd gen, 4K30 with Google TV; HEVC to 4K60 on both.
+    constexpr std::uint32_t kH264Tallest = 1080;
+    if (codec_.load() == video::Codec::H264 && setup_.height > kH264Tallest) {
+      VideoBoard::instance().add_event(
+          "Picture: H.264 above 1080p is past what most Chromecasts decode; use HEVC");
+    }
   }
 
   void work() {
-    video::H264Encoder encoder;
-    video::H264Encoder::Setup encoding;
+    video::VideoEncoder encoder;
+    video::VideoEncoder::Setup encoding;
     encoding.width = setup_.width;
     encoding.height = setup_.height;
     encoding.frames_per_second = setup_.frames_per_second;
@@ -282,6 +290,7 @@ class VideoPipeline::Worker {
     encoding.settings.low_latency = true;
     // Pictures go to a hardware encoder as textures on its own graphics card.
     encoding.on_gpu = setup_.zero_copy;
+    encoding.codec = codec_.load();
     pfc::string8 visualiser;
     if (!ui_element::g_get_name(visualiser, setup_.visualiser)) {
       visualiser = "(not installed)";
@@ -294,7 +303,7 @@ class VideoPipeline::Worker {
     status_.stats = video::VideoStats(setup_.frames_per_second, setup_.width, setup_.height);
     status_.state = "starting";
     const Clock::time_point starting = Clock::now();
-    if (!encoder.start(encoding)) {
+    if (!start_encoder(encoder, encoding)) {
       fail(encoder.problem());
     } else {
       VideoBoard::instance().add_event("Picture: encoder started in " +
@@ -371,7 +380,7 @@ class VideoPipeline::Worker {
   }
 
   // One piece of what the output handed over.
-  void take(Piece& piece, video::H264Encoder& encoder) {
+  void take(Piece& piece, video::VideoEncoder& encoder) {
     if (piece.stream != active_.stream) {
       // Another stream starts (or none): the one before gets the frames still due
       // to it, and is closed.
@@ -451,7 +460,7 @@ class VideoPipeline::Worker {
 
   // Encodes the frames before number `until`, each showing the visualiser's latest
   // picture, with the visualiser's clock at that frame's time.
-  void make_frames(video::H264Encoder& encoder, std::uint64_t until) {
+  void make_frames(video::VideoEncoder& encoder, std::uint64_t until) {
     if (active_.frames == nullptr) {
       return;
     }
@@ -594,7 +603,7 @@ class VideoPipeline::Worker {
   // The layout around the visualizer (Setup::layout): composed on the encoder's card, so
   // only when pictures reach the encoder there. The visualizer is hosted at the size of
   // its place in the layout; without the layout, at the picture's.
-  void start_layout(const video::H264Encoder& encoder) {
+  void start_layout(const video::VideoEncoder& encoder) {
     hosted_ = SIZE{.cx = static_cast<LONG>(setup_.width), .cy = static_cast<LONG>(setup_.height)};
     if (!setup_.layout || on_card_ == nullptr) {
       return;
@@ -740,8 +749,8 @@ class VideoPipeline::Worker {
   // a new stream's header can be written before its own first keyframe.
   void learn_parameters(const video::EncodedFrame& frame) FOC_EXCLUDES(mutex_) {
     std::vector<std::byte> unused;
-    video::H264Parameters found;
-    (void)video::h264_frame_for_mp4(frame.bytes, unused, &found);
+    video::VideoParameters found;
+    (void)video::frame_for_mp4(codec_.load(), frame.bytes, unused, &found);
     if (!found.complete()) {
       return;
     }
@@ -762,7 +771,31 @@ class VideoPipeline::Worker {
   }
 
   // Before any stream: one blank keyframe, only for its parameter sets.
-  void learn_parameters_first(video::H264Encoder& encoder) {
+  // Starts the encoder; HEVC that will not start (no hardware HEVC encoder here, or
+  // one that refuses) gives way to H.264, and the streams not yet written to follow.
+  bool start_encoder(video::VideoEncoder& encoder, video::VideoEncoder::Setup& encoding) {
+    if (encoder.start(encoding)) {
+      return true;
+    }
+    if (encoding.codec != video::Codec::Hevc) {
+      return false;
+    }
+    VideoBoard::instance().add_event("Picture: HEVC would not start (" + encoder.problem() +
+                                     "); H.264 instead");
+    encoding.codec = video::Codec::H264;
+    {
+      const MutexLock lock(mutex_);
+      codec_.store(video::Codec::H264);
+      for (const Piece& piece : incoming_) {
+        if (piece.frames) {
+          piece.frames->set_codec(video::Codec::H264);
+        }
+      }
+    }
+    return encoder.start(encoding);
+  }
+
+  void learn_parameters_first(video::VideoEncoder& encoder) {
     in_flight_.given(0, 0);
     encoded_.clear();
     if (!encoder.encode(nv12_, true, encoded_)) {
@@ -795,7 +828,7 @@ class VideoPipeline::Worker {
   // frame itself), its size, and what it cost.
   void record(const video::EncodedFrame& frame, std::uint32_t encode_micros) {
     video::FrameRecord record;
-    record.kind = video::classify_frame(video::Codec::H264, frame.bytes);
+    record.kind = video::classify_frame(codec_.load(), frame.bytes);
     if (frame.key) {
       record.reason = frame.number == 0 ? video::KeyframeReason::Start : video::KeyframeReason::Interval;
     }
@@ -906,14 +939,17 @@ class VideoPipeline::Worker {
   CondVar arrived_;
   std::deque<Piece> incoming_ FOC_GUARDED_BY(mutex_);
   Piece writing_ FOC_GUARDED_BY(mutex_);  // the stream the output is writing (its samples unused)
-  video::H264Parameters parameters_ FOC_GUARDED_BY(mutex_);  // the encoder's, once known
+  video::VideoParameters parameters_ FOC_GUARDED_BY(mutex_);  // the encoder's, once known
   std::uint64_t streams_ FOC_GUARDED_BY(mutex_) = 0;
   metadb_handle_ptr track_ FOC_GUARDED_BY(mutex_);
   bool track_changed_ FOC_GUARDED_BY(mutex_) = false;
   bool stopping_ FOC_GUARDED_BY(mutex_) = false;
   std::string problem_ FOC_GUARDED_BY(mutex_);
   std::atomic<bool> failed_{false};
-  std::atomic<bool> resting_{false};                   // see kRestAfter: the thread has ended
+  std::atomic<bool> resting_{false};  // see kRestAfter: the thread has ended
+  // The codec in use: as set up, or H.264 when HEVC would not start. Changed under
+  // mutex_ with the queued streams.
+  std::atomic<video::Codec> codec_{setup_.codec};
   Clock::time_point streamless_since_ = Clock::now();  // this thread only
 
   // The thread's own:

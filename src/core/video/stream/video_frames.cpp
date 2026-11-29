@@ -10,11 +10,12 @@
 namespace foc::video {
 
 VideoFrames::VideoFrames(std::uint32_t width, std::uint32_t height, std::uint32_t frames_per_second,
-                         std::size_t most)
+                         std::size_t most, Codec codec)
     : width_(width),
       height_(height),
       frames_per_second_(std::max<std::uint32_t>(frames_per_second, 1)),
-      most_(std::max<std::size_t>(most, 1)) {}
+      most_(std::max<std::size_t>(most, 1)),
+      codec_(codec) {}
 
 void VideoFrames::push(EncodedFrame frame) {
   {
@@ -22,8 +23,8 @@ void VideoFrames::push(EncodedFrame frame) {
     if (frame.key) {
       // Only the parameter sets are wanted here; the frame itself is kept as it came.
       std::vector<std::byte> unused;
-      H264Parameters found;
-      (void)h264_frame_for_mp4(frame.bytes, unused, &found);
+      VideoParameters found;
+      (void)frame_for_mp4(codec_.load(), frame.bytes, unused, &found);
       if (found.complete()) {
         parameters_ = std::move(found);
       }
@@ -69,7 +70,7 @@ void VideoFrames::end() {
   changed_.notify_all();
 }
 
-void VideoFrames::seed_parameters(const H264Parameters& known) {
+void VideoFrames::seed_parameters(const VideoParameters& known) {
   if (!known.complete()) {
     return;
   }
@@ -83,7 +84,7 @@ void VideoFrames::seed_parameters(const H264Parameters& known) {
   changed_.notify_all();
 }
 
-bool VideoFrames::parameters(std::chrono::milliseconds timeout, H264Parameters& out) const {
+bool VideoFrames::parameters(std::chrono::milliseconds timeout, VideoParameters& out) const {
   const auto deadline = std::chrono::steady_clock::now() + timeout;
   MutexLock lock(mutex_);
   while (!parameters_.complete() && !ended_) {

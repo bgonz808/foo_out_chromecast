@@ -64,6 +64,7 @@ struct PictureFormat {
   std::uint32_t kbps = 0;
   bool zero_copy = true;  // kept on the graphics card where it can be
   bool layout = true;     // cover, text and progress around the visualizer
+  bool hevc = false;      // HEVC instead of H.264 (a device that plays it)
   bool operator==(const PictureFormat&) const = default;
 };
 [[nodiscard]] PictureFormat picture_format();

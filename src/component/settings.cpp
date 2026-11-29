@@ -50,6 +50,8 @@ constexpr GUID kPictureKbpsGuid = {
     0x5e91c3a8, 0x7d24, 0x4f6b, {0x83, 0x0a, 0xe7, 0x4b, 0x2c, 0x69, 0xd1, 0x15}};
 constexpr GUID kPictureZeroCopyGuid = {
     0xbd69fb75, 0xc041, 0x4748, {0xba, 0x7f, 0xe7, 0x17, 0xd7, 0x89, 0x99, 0x58}};
+constexpr GUID kPictureHevcGuid = {
+    0xade893ce, 0x082b, 0x4e38, {0x90, 0x4f, 0x5a, 0x8a, 0x5b, 0xa5, 0xea, 0x6b}};
 constexpr GUID kPictureLayoutGuid = {
     0xe689286f, 0x317b, 0x4b19, {0x88, 0x71, 0x16, 0x9c, 0x1e, 0x5e, 0xe9, 0xa7}};
 
@@ -94,6 +96,7 @@ constexpr double kPriorityPictureRate = 10.7;
 constexpr double kPriorityPictureKbps = 10.8;
 constexpr double kPriorityPictureZeroCopy = 10.9;
 constexpr double kPriorityPictureLayout = 10.55;
+constexpr double kPriorityPictureHevc = 10.58;
 // The cast picture's format: defaults and limits.
 constexpr std::uint64_t kPictureHeight = 1080;
 constexpr std::uint64_t kLowestPicture = 360;
@@ -187,6 +190,12 @@ advconfig_checkbox_factory g_picture_zero_copy("Cast picture: keep on the graphi
 advconfig_checkbox_factory g_picture_layout("Cast picture: cover, text and progress",
                                             "foo_out_chromecast.picture_layout", kPictureLayoutGuid,
                                             kBranchGuid, kPriorityPictureLayout, true);
+// HEVC: about half H.264's bitrate for the same picture, on devices that decode it
+// (Chromecast Ultra, Chromecast with Google TV, TVs with Cast built in) and with a
+// hardware HEVC encoder in this PC.
+advconfig_checkbox_factory g_picture_hevc("Cast picture: HEVC (devices that play it, e.g. Chromecast Ultra)",
+                                          "foo_out_chromecast.picture_hevc", kPictureHevcGuid, kBranchGuid,
+                                          kPriorityPictureHevc, false);
 advconfig_checkbox_factory g_debug("Log protocol details to console", "foo_out_chromecast.debug", kDebugGuid,
                                    kBranchGuid, kPriorityDebug, false);
 
@@ -301,7 +310,8 @@ PictureFormat picture_format() {
                        .frames_per_second = static_cast<std::uint32_t>(g_picture_rate.get()),
                        .kbps = static_cast<std::uint32_t>(g_picture_kbps.get()),
                        .zero_copy = g_picture_zero_copy.get(),
-                       .layout = g_picture_layout.get()};
+                       .layout = g_picture_layout.get(),
+                       .hevc = g_picture_hevc.get()};
 }
 
 }  // namespace foc::settings

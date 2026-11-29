@@ -18,6 +18,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/attributes.h"
@@ -39,7 +40,18 @@ struct EncodedFrame {
   bool after_loss = false;       // frames before it were lost on the way (see VideoFrames)
 };
 
-class H264Encoder {
+// One encoder setting as it was asked for and as the encoder took it: what this PC's
+// encoder honours (for the Video page and tests).
+struct SettingNote {
+  std::string_view name;  // fixed text
+  std::uint32_t wanted = 0;
+  bool accepted = false;  // the encoder said yes when it was set
+  // Read back once the formats were set (an encoder may change its settings then);
+  // none if the encoder would not say.
+  std::optional<std::uint32_t> now;
+};
+
+class VideoEncoder {
  public:
   struct Setup {
     std::uint32_t width = 0;  // both even
@@ -47,17 +59,18 @@ class H264Encoder {
     std::uint32_t frames_per_second = 0;
     EncoderSettings settings;    // ConstantBitrate with kbps; effort; keyframe_seconds; low_latency
     bool allow_hardware = true;  // false: the software encoder only
+    Codec codec = Codec::H264;   // HEVC: hardware only (none in software is offered)
     // A hardware encoder takes its pictures as textures on its own graphics device
     // (see gpu()), so that pictures on the graphics card need not come back to memory.
     bool on_gpu = false;
   };
 
-  H264Encoder();
-  ~H264Encoder();
-  H264Encoder(const H264Encoder&) = delete;
-  H264Encoder& operator=(const H264Encoder&) = delete;
-  H264Encoder(H264Encoder&&) = delete;
-  H264Encoder& operator=(H264Encoder&&) = delete;
+  VideoEncoder();
+  ~VideoEncoder();
+  VideoEncoder(const VideoEncoder&) = delete;
+  VideoEncoder& operator=(const VideoEncoder&) = delete;
+  VideoEncoder(VideoEncoder&&) = delete;
+  VideoEncoder& operator=(VideoEncoder&&) = delete;
 
   // Finds and configures an encoder. False if none could be started: problem() says why.
   [[nodiscard]] bool start(const Setup& setup);
@@ -70,6 +83,8 @@ class H264Encoder {
   [[nodiscard]] bool gpu() const noexcept;
   // How setting up the graphics device went (for the Video page and tests).
   [[nodiscard]] const std::string& gpu_note() const noexcept FOC_LIFETIMEBOUND;
+  // The settings asked for, in the order they were given, and what became of each.
+  [[nodiscard]] std::span<const SettingNote> settings_taken() const noexcept FOC_LIFETIMEBOUND;
   // The encoder's graphics device and the card it is on (while gpu()): pictures made
   // there can be encoded without leaving it.
   [[nodiscard]] ID3D11Device* device() const noexcept;

@@ -15,8 +15,8 @@ namespace {
 using foc::video::fmp4_fragment;
 using foc::video::fmp4_initialisation;
 using foc::video::FragmentSample;
-using foc::video::h264_frame_for_mp4;
-using foc::video::H264Parameters;
+using foc::video::frame_for_mp4;
+using foc::video::VideoParameters;
 using foc::video::VideoTrack;
 
 std::vector<std::byte> bytes(std::initializer_list<unsigned> values) {
@@ -63,8 +63,8 @@ FOC_TEST(fmp4_turns_start_codes_into_lengths) {
                                             0, 0, 0, 1,    0x68, 0xEE, 0x3C,              // picture set
                                             0, 0, 1, 0x65, 0x88, 0x84, 0x21});            // the picture
   std::vector<std::byte> out;
-  H264Parameters parameters;
-  FOC_CHECK(h264_frame_for_mp4(key, out, &parameters) == 8);
+  VideoParameters parameters;
+  FOC_CHECK(frame_for_mp4(foc::video::Codec::H264, key, out, &parameters) == 8);
   FOC_CHECK(out == bytes({0, 0, 0, 4, 0x65, 0x88, 0x84, 0x21}));
   FOC_CHECK(parameters.sequence == bytes({0x67, 0x64, 0x00, 0x2A, 0xAC}));
   FOC_CHECK(parameters.picture == bytes({0x68, 0xEE, 0x3C}));
@@ -72,13 +72,13 @@ FOC_TEST(fmp4_turns_start_codes_into_lengths) {
 
   // A second frame is appended after the first; two picture units stay two.
   const std::vector<std::byte> two_slices = bytes({0, 0, 1, 0x41, 0x9A, 0, 0, 1, 0x41, 0x9B, 0x01});
-  FOC_CHECK(h264_frame_for_mp4(two_slices, out, nullptr) == 13);
+  FOC_CHECK(frame_for_mp4(foc::video::Codec::H264, two_slices, out, nullptr) == 13);
   FOC_CHECK(out.size() == 21);
   FOC_CHECK(u32_at(out, 8) == 2 && u32_at(out, 14) == 3);
 
   // Nothing recognisable: nothing appended.
   std::vector<std::byte> none;
-  FOC_CHECK(h264_frame_for_mp4(bytes({1, 2, 3}), none, nullptr) == 0);
+  FOC_CHECK(frame_for_mp4(foc::video::Codec::H264, bytes({1, 2, 3}), none, nullptr) == 0);
   FOC_CHECK(none.empty());
 }
 

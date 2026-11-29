@@ -16,7 +16,7 @@
 #include <optional>
 #include <vector>
 
-#include "core/video/encode/h264_encoder.h"
+#include "core/video/encode/video_encoder.h"
 #include "core/video/encode/nv12.h"
 #include "core/video/gpu/gpu_nv12.h"
 #include "core/video/gpu/shared_pictures.h"
@@ -26,7 +26,7 @@ namespace {
 
 using foc::video::EncodedFrame;
 using foc::video::GpuNv12;
-using foc::video::H264Encoder;
+using foc::video::VideoEncoder;
 using foc::video::SharedPicture;
 using foc::video::SharedPictureRing;
 using Microsoft::WRL::ComPtr;
@@ -138,8 +138,8 @@ Difference differ(const std::vector<std::byte>& one, const std::vector<std::byte
   return result;
 }
 
-H264Encoder::Setup encoder_setup() {
-  H264Encoder::Setup setup;
+VideoEncoder::Setup encoder_setup() {
+  VideoEncoder::Setup setup;
   setup.width = kWidth;
   setup.height = kHeight;
   setup.frames_per_second = 30;
@@ -152,7 +152,7 @@ H264Encoder::Setup encoder_setup() {
 }
 
 // Converts and compares; then encodes ten pictures straight from the card.
-void compare_and_encode(H264Encoder& encoder, ID3D11Device& drawing) {
+void compare_and_encode(VideoEncoder& encoder, ID3D11Device& drawing) {
   const std::vector<std::uint32_t> picture = test_picture();
   const D3D11_TEXTURE2D_DESC description = picture_description(DXGI_FORMAT_B8G8R8A8_UNORM);
   const D3D11_SUBRESOURCE_DATA initial{
@@ -203,7 +203,7 @@ void compare_and_encode(H264Encoder& encoder, ID3D11Device& drawing) {
 }
 
 FOC_TEST(gpu_pictures_match_the_memory_conversion_and_encode) {
-  H264Encoder encoder;
+  VideoEncoder encoder;
   const bool started = encoder.start(encoder_setup());
   const std::optional<std::uint64_t> card = encoder.card();
   if (!started || encoder.device() == nullptr || !card) {
@@ -219,7 +219,7 @@ FOC_TEST(gpu_pictures_match_the_memory_conversion_and_encode) {
 
 // The writer never waits: with nobody reading, each new picture replaces an unread one.
 FOC_TEST(shared_ring_replaces_unread_pictures) {
-  H264Encoder encoder;
+  VideoEncoder encoder;
   const bool started = encoder.start(encoder_setup());
   const std::optional<std::uint64_t> card = encoder.card();
   if (!started || encoder.device() == nullptr || !card) {

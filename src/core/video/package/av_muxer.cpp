@@ -127,7 +127,7 @@ void AvMuxer::place(const EncodedFrame& frame, std::uint64_t origin_frame) {
     return;
   }
   asked_for_key_ = false;
-  const std::size_t bytes = h264_frame_for_mp4(frame.bytes, pictures_, nullptr);
+  const std::size_t bytes = frame_for_mp4(video_->codec(), frame.bytes, pictures_, nullptr);
   if (bytes == 0) {
     ++video_skipped_;
     waiting_for_key_ = true;
