@@ -241,8 +241,8 @@ class VideoPipeline::Worker {
           std::make_unique<std::ofstream>(std::filesystem::path(folder) / L"foo_out_chromecast-seconds.csv");
       *seconds_file_
           << "second,frames,pictures,new,held,catchup,behind_ms,fed,longest_encode_us,speed,made,due,"
-             "queued,written,left_out,vis_time,vis_reads,held_back,jumps,feeds,gpu,on_card,read_us,convert_"
-             "us\n";
+             "queued,written,left_out,vis_time,vis_reads,held_back,jumps,feeds,gpu,on_card,read_us,"
+             "convert_us,share_refused\n";
     }
     blank();
     if (!failed_.load()) {
@@ -608,7 +608,9 @@ class VideoPipeline::Worker {
                      << ',' << sent.frames_written << ',' << sent.frames_left_out << ',' << clock.last_time
                      << ',' << clock.reads << ',' << clock.held_back << ',' << clock.jumps << ','
                      << clock.feeds << ',' << (status_.gpu ? 1 : 0) << ',' << second_.on_card << ','
-                     << second_.longest_read_us << ',' << second_.longest_convert_us << '\n';
+                     << second_.longest_read_us << ',' << second_.longest_convert_us << ','
+                     << status_.graphics.share_refused << ":0x" << std::hex << status_.graphics.share_result
+                     << std::dec << '\n';
       seconds_file_->flush();
     }
     status_.distinct.push(second_.distinct);

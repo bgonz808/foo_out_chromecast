@@ -79,7 +79,11 @@ struct GraphicsFigures {
   std::uint32_t last_failure = 0;       // the last such result (an HRESULT)
   std::uint64_t captured = 0;           // pictures handed to a sink
   std::uint64_t shared = 0;             // of those, handed over on the graphics card
-  std::uint64_t unmatched = 0;          // presents of a size no hosted window has
+  // Why the last picture that could have stayed on the card did not (0: none refused;
+  // see copy_graphics.cpp ShareRefused), and Windows' answer then.
+  std::uint32_t share_refused = 0;
+  std::uint32_t share_result = 0;
+  std::uint64_t unmatched = 0;  // presents of a size no hosted window has
   std::uint32_t longest_capture_us = 0;
 };
 

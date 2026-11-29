@@ -305,6 +305,18 @@ void hand_over(Registry& registry, const Finished& picture) FOC_EXCLUDES(registr
   count_taken(registry, picture.started);
 }
 
+// Why a picture that could have stayed on the card did not (kept in share_refused).
+enum class ShareRefused : std::uint8_t {
+  OtherCard = 1,  // the visualizer draws on another card than the encoder's
+  NoSharing = 2,  // its device could not make shared textures
+};
+
+void refused(Registry& registry, ShareRefused why, HRESULT result) FOC_EXCLUDES(registry.mutex) {
+  const MutexLock lock(registry.mutex);
+  registry.figures.share_refused = static_cast<std::uint32_t>(why);
+  registry.figures.share_result = static_cast<std::uint32_t>(result);
+}
+
 // Hands a picture left on the graphics card to its window's sink.
 void hand_over_shared(Registry& registry, HWND window, UINT width, UINT height,
                       const video::SharedPicture& picture, Clock::time_point started)
@@ -357,11 +369,15 @@ bool share(Registry& registry, ID3D11Texture2D& back, const D3D11_TEXTURE2D_DESC
     state.card_known = true;
   }
   if (state.card != wanted) {
+    refused(registry, ShareRefused::OtherCard, S_OK);
     return false;
   }
   const std::optional<video::SharedPicture> picture = state.shared.put(back);
   if (!picture) {
     state.cannot_share = state.shared.broken();
+    if (state.cannot_share) {
+      refused(registry, ShareRefused::NoSharing, S_OK);
+    }
     return !state.cannot_share;  // no texture free just then: this picture is skipped
   }
   hand_over_shared(registry, state.window, description.Width, description.Height, *picture, started);
