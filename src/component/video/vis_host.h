@@ -31,7 +31,19 @@ struct HostedFrame {
   std::vector<std::uint32_t> pixels;
   int width = 0;
   int height = 0;
-  std::uint64_t number = 0;  // counts pictures; 0 means none yet
+  std::uint64_t number = 0;       // counts pictures; 0 means none yet
+  std::uint32_t read_micros = 0;  // how long reading it from the window took
+  // Of the pictures read so far, how many differed from the one read before: the
+  // visualiser's own drawing rate, as opposed to how often it is read.
+  std::uint64_t distinct = 0;
+};
+
+// The copy's clock as the visualiser saw it, counted since the host started.
+struct ClockFigures {
+  std::uint64_t reads = 0;       // times the visualiser asked for the time
+  std::uint64_t held_back = 0;   // answers held at the last one, because the clock was set back
+  std::uint32_t largest_step_us = 0;  // the largest step between two answers in a row
+  std::uint64_t jumps = 0;       // times it was set forward by more than a frame
 };
 
 class VisualiserHost {
@@ -65,10 +77,14 @@ class VisualiserHost {
             double time);
   // What it should believe is playing.
   void set_track(const metadb_handle_ptr& track);
-  // Sets the copy's clock: the time in the stream it is to believe it is now. The
-  // clock runs on from there in real time. Until this is first called, the clock
-  // follows the end of the sound given.
-  void set_clock(double time);
+  // Sets the copy's clock: the time in the stream it is to believe it is now, and
+  // how fast it runs from there (1 is real time). The visualiser never sees it go
+  // backwards: a clock set back holds still until it has caught up. Until this is
+  // first called, the clock follows the end of the sound given.
+  void set_clock(double time, double speed = 1.0);
+  [[nodiscard]] ClockFigures clock_figures() const;
+  // A new stream: the clock starts again at `time` (it may go back, once).
+  void restart_clock(double time);
   // Where in that track the sound just given is, in seconds; it runs on from there.
   void set_position(double track_seconds);
 

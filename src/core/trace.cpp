@@ -135,6 +135,51 @@ void stream_end(std::uint64_t total_bytes) noexcept {
   TraceLoggingWrite(g_provider, "StreamEnd", TraceLoggingUInt64(total_bytes, "TotalBytes"));
 }
 
+void picture_decision(std::string_view device, std::string_view decision) noexcept {
+  TraceLoggingWrite(g_provider, "PictureDecision",
+                    TraceLoggingCountedUtf8String(device.data(), length_of(device), "Device"),
+                    TraceLoggingCountedUtf8String(decision.data(), length_of(decision), "Decision"));
+}
+
+void picture_start(std::string_view visualiser, std::string_view encoder, bool hardware, std::uint32_t width,
+                   std::uint32_t height, std::uint32_t frames_per_second, std::uint32_t kbps) noexcept {
+  TraceLoggingWrite(g_provider, "PictureStart",
+                    TraceLoggingCountedUtf8String(visualiser.data(), length_of(visualiser), "Visualiser"),
+                    TraceLoggingCountedUtf8String(encoder.data(), length_of(encoder), "Encoder"),
+                    TraceLoggingBool(hardware, "Hardware"), TraceLoggingUInt32(width, "Width"),
+                    TraceLoggingUInt32(height, "Height"),
+                    TraceLoggingUInt32(frames_per_second, "FramesPerSecond"),
+                    TraceLoggingUInt32(kbps, "Kbps"));
+}
+
+void picture_failed(std::string_view reason) noexcept {
+  TraceLoggingWrite(g_provider, "PictureFailed",
+                    TraceLoggingCountedUtf8String(reason.data(), length_of(reason), "Reason"));
+}
+
+void picture_stream(std::uint64_t stream, bool begins) noexcept {
+  TraceLoggingWrite(g_provider, "PictureStream", TraceLoggingUInt64(stream, "Stream"),
+                    TraceLoggingBool(begins, "Begins"));
+}
+
+void picture_second(const PictureSecond& second) noexcept {
+  TraceLoggingWrite(
+      g_provider, "PictureSecond", TraceLoggingUInt32(second.frames, "Frames"),
+      TraceLoggingUInt32(second.pictures, "Pictures"), TraceLoggingUInt32(second.distinct, "Distinct"),
+      TraceLoggingUInt32(second.repeats, "Repeats"), TraceLoggingUInt32(second.catch_up, "CatchUp"),
+      TraceLoggingUInt32(second.behind_ms, "BehindMs"),
+      TraceLoggingUInt32(second.longest_read_us, "LongestReadUs"),
+      TraceLoggingUInt32(second.longest_convert_us, "LongestConvertUs"),
+      TraceLoggingUInt32(second.longest_encode_us, "LongestEncodeUs"),
+      TraceLoggingUInt32(second.video_bytes, "VideoBytes"), TraceLoggingUInt32(second.queued, "Queued"),
+      TraceLoggingUInt32(second.dropped, "Dropped"),
+      TraceLoggingUInt32(second.fragments_without_video, "FragmentsWithoutVideo"),
+      TraceLoggingUInt32(second.waited_ms, "WaitedMs"),
+      TraceLoggingUInt32(second.clock_held_back, "ClockHeldBack"),
+      TraceLoggingUInt32(second.clock_jumps, "ClockJumps"),
+      TraceLoggingUInt32(second.largest_clock_step_us, "LargestClockStepUs"));
+}
+
 }  // namespace foc::trace
 
 #ifdef __clang__

@@ -174,8 +174,9 @@ class Canvas {
   // `edges` are the buckets' lower edges and `label` names an edge on the axis (or
   // returns nothing for an edge left unnamed).
   void histogram(std::span<const std::uint64_t> counts, std::span<const std::uint32_t> edges,
-                 std::string (*label_of)(std::uint32_t), std::span<const Marker> markers) {
-    const int height = line_ * kChartLines;
+                 std::string (*label_of)(std::uint32_t), std::span<const Marker> markers,
+                 int chart_lines = kChartLines) {
+    const int height = line_ * chart_lines;
     const int slot = std::max((right_ - left_) / static_cast<int>(counts.size()), kBarGap + 1);
     const std::uint64_t highest = std::ranges::max(counts);
     const double scale = highest > 0 ? std::log1p(static_cast<double>(highest)) : 1.0;
@@ -249,7 +250,8 @@ class Canvas {
     }
     SelectObject(dc_, normal_font);
     DeleteObject(count_font);
-    y_ += tick + (row * 2) + (line_ / 4);
+    // Without marks, nothing goes below the axis.
+    y_ += markers.empty() ? (line_ / 4) - line_ : tick + (row * 2) + (line_ / 4);
   }
 
   // Where a delay falls along the histogram's axis, in pixels from its left edge:
@@ -296,22 +298,118 @@ class Canvas {
     return (y_ + margin_) - static_cast<int>(area.top);
   }
 
-  // One column per second, newest at the right.
+  // One column per value (a second, usually), newest at the right. The scale goes up
+  // to the largest value shown, and at least to `floor`, so that a quiet stretch
+  // does not look dramatic.
   template <typename Series>
-  void timeline(const Series& seconds) {
-    constexpr std::uint16_t kFloorMs = 100;  // so an idle link does not look dramatic
+  void timeline(const Series& seconds, std::uint32_t floor = kDefaultFloor) {
+    stacked(
+        seconds.size(), floor,
+        [&seconds](std::size_t ago) { return static_cast<std::uint64_t>(seconds.ago(ago)); },
+        [](std::size_t) { return std::uint64_t{0}; });
+  }
+
+  // Two values per column, one on top of the other: `lower(ago)` in the accent colour
+  // and `upper(ago)` above it in a quieter one. `count` columns, newest at the right.
+  template <typename Lower, typename Upper>
+  void stacked(std::size_t count, std::uint64_t floor, const Lower& lower, const Upper& upper) {
+    constexpr int kUpperShare = 45;
     const int height = line_ * kTimelineLines;
     const RECT area{left_, y_, right_, y_ + height};
     fill(dc_, area, theme_.track);
     const int width = right_ - left_;
-    const std::uint16_t highest = std::max(kFloorMs, seconds.largest());
-    const std::size_t shown = std::min(seconds.size(), static_cast<std::size_t>(std::max(width, 0)));
+    // Columns as wide as the space allows, at least a pixel each.
+    const int column_width =
+        std::max(1, count == 0 ? 1 : width / static_cast<int>(std::max<std::size_t>(count, 1)));
+    const std::size_t shown = std::min(count, static_cast<std::size_t>(std::max(width / column_width, 0)));
+    std::uint64_t highest = std::max<std::uint64_t>(floor, 1);
     for (std::size_t ago = 0; ago < shown; ++ago) {
-      const int column = right_ - 1 - static_cast<int>(ago);
-      const int bar = (static_cast<int>(seconds.ago(ago)) * height) / highest;
-      fill(dc_, RECT{column, area.bottom - std::max(bar, 1), column + 1, area.bottom}, theme_.accent);
+      highest = std::max(highest, lower(ago) + upper(ago));
+    }
+    const COLORREF quieter = blend(theme_.text, theme_.background, kUpperShare);
+    for (std::size_t ago = 0; ago < shown; ++ago) {
+      const int column = right_ - (column_width * static_cast<int>(ago + 1));
+      const auto below = static_cast<int>((lower(ago) * static_cast<std::uint64_t>(height)) / highest);
+      const auto above =
+          static_cast<int>(((lower(ago) + upper(ago)) * static_cast<std::uint64_t>(height)) / highest);
+      fill(dc_, RECT{column, area.bottom - above, column + column_width, area.bottom - below}, quieter);
+      fill(dc_, RECT{column, area.bottom - std::max(below, 1), column + column_width, area.bottom},
+           theme_.accent);
     }
     y_ += height + (line_ / 4);
+  }
+
+  // A heat map: one row per counter, one column per step of time (newest at the
+  // right), each cell as bright as its count compared with the largest. Brightness
+  // follows the square root, like the history strips, so that rare values show.
+  template <typename Grid>
+  void heat_map(const Grid& grid, std::span<const std::string_view> row_names) {
+    constexpr int kFloorPercent = 18;
+    constexpr int kFullPercent = 100;
+    const int row_height = std::max(line_, 2);  // each row as tall as its name
+    int names_width = 0;
+    for (const std::string_view name : row_names) {
+      const std::wstring text = wide(name);
+      SIZE extent{};
+      GetTextExtentPoint32W(dc_, text.c_str(), static_cast<int>(text.size()), &extent);
+      names_width = std::max(names_width, static_cast<int>(extent.cx));
+    }
+    const int cells_left = left_ + names_width + (line_ / 2);
+    const int width = right_ - cells_left;
+    const int column_width = std::max(1, width / static_cast<int>(Grid::kColumns));
+    const std::size_t shown =
+        std::min(grid.columns(), static_cast<std::size_t>(std::max(width / column_width, 0)));
+    const std::uint32_t most = std::max<std::uint32_t>(grid.largest(), 1);
+    SetTextColor(dc_, theme_.dim);
+    for (std::size_t row = 0; row < Grid::kRows; ++row) {
+      const int top = y_ + (static_cast<int>(row) * row_height);
+      if (row < row_names.size() && !row_names[row].empty()) {
+        const std::wstring text = wide(row_names[row]);
+        RECT place{left_, top - (line_ / 4), cells_left, top + row_height + (line_ / 4)};
+        DrawTextW(dc_, text.c_str(), static_cast<int>(text.size()), &place,
+                  DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
+      }
+      fill(dc_, RECT{cells_left, top, right_, top + row_height - 1}, theme_.track);
+      for (std::size_t ago = 0; ago < shown; ++ago) {
+        const std::uint32_t count = grid.ago(ago).at(row);
+        if (count == 0) {
+          continue;
+        }
+        const int share = kFloorPercent +
+                          static_cast<int>(std::sqrt(static_cast<double>(count) / static_cast<double>(most)) *
+                                           (kFullPercent - kFloorPercent));
+        const int column = right_ - (column_width * static_cast<int>(ago + 1));
+        fill(dc_, RECT{column, top, column + column_width, top + row_height - 1},
+             blend(theme_.accent, theme_.track, share));
+      }
+    }
+    y_ += (static_cast<int>(Grid::kRows) * row_height) + (line_ / 4);
+  }
+
+  // Axis names for other scales. Each names its scale's lower edges; the last one
+  // gets a "+": it holds everything above.
+  [[nodiscard]] static std::string micros_axis_label(std::uint32_t lower_edge_us) {
+    constexpr std::uint32_t kMicrosPerMilli = 1000;
+    if (lower_edge_us == 0) {
+      return {};  // the first bar starts at nothing: its neighbour's label says enough
+    }
+    if (lower_edge_us < kMicrosPerMilli) {
+      return std::format(".{}", (lower_edge_us * 100) / kMicrosPerMilli);
+    }
+    return std::to_string(lower_edge_us / kMicrosPerMilli);
+  }
+  [[nodiscard]] static std::string bytes_axis_label(std::uint32_t lower_edge) {
+    constexpr std::uint32_t kKilo = 1024;
+    return lower_edge < kKilo ? std::to_string(lower_edge) : std::to_string(lower_edge / kKilo) + "k";
+  }
+  [[nodiscard]] static std::string number_axis_label(std::uint32_t lower_edge) {
+    return std::to_string(lower_edge);
+  }
+  [[nodiscard]] static std::string tenths_axis_label(std::uint32_t lower_edge_tenths) {
+    constexpr std::uint32_t kTenths = 10;
+    return lower_edge_tenths % kTenths == 0
+               ? std::to_string(lower_edge_tenths / kTenths)
+               : std::format("{:.1f}", static_cast<double>(lower_edge_tenths) / kTenths);
   }
 
  private:
@@ -327,6 +425,7 @@ class Canvas {
   static constexpr int kTimelineLines = 2;
   static constexpr int kBarGap = 2;
   static constexpr int kStripDivisor = 4;
+  static constexpr std::uint32_t kDefaultFloor = 100;
 
   HDC dc_;
   const Theme& theme_;  // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members): lives for one paint

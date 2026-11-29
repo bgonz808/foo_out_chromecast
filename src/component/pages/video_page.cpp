@@ -1,0 +1,269 @@
+// Preferences > Playback > Output > Chromecast > Video: a live view of the cast
+// picture - what is being made, how fast and how well, what the encoder produces,
+// and what reaches the device. Read-only; the picture is switched on and set up from
+// the Chromecast preview's right-click menu.
+#include <SDK/foobar2000.h>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <span>
+#include <string>
+#include <string_view>
+
+#include "../video/video_board.h"
+#include "charts.h"
+#include "core/video/encode/frame_kind.h"
+#include "core/video/stats/video_stats.h"
+#include "live_page.h"
+#include "page_ids.h"
+
+namespace foc {
+namespace {
+
+using video::FrameKind;
+using video::KeyframeReason;
+using video::VideoStats;
+
+std::string_view reason_name(KeyframeReason reason) {
+  switch (reason) {
+    case KeyframeReason::Start:
+      return "start of a stream";
+    case KeyframeReason::Interval:
+      return "interval";
+    case KeyframeReason::TrackChange:
+      return "track change";
+    case KeyframeReason::PictureChange:
+      return "picture change";
+    case KeyframeReason::Resume:
+      return "resume";
+    case KeyframeReason::Fragment:
+      return "fragment";
+    case KeyframeReason::Encoder:
+      return "encoder's own";
+    case KeyframeReason::None:
+      break;
+  }
+  return "-";
+}
+
+double milliseconds(std::uint32_t micros) {
+  constexpr double kMicrosPerMilli = 1000.0;
+  return static_cast<double>(micros) / kMicrosPerMilli;
+}
+
+// "50%" of `part` in `whole`, or "-" when there is no whole.
+std::string share(std::uint64_t part, std::uint64_t whole) {
+  constexpr double kPercent = 100.0;
+  return whole == 0
+             ? std::string("-")
+             : std::format("{:.0f}%", (static_cast<double>(part) * kPercent) / static_cast<double>(whole));
+}
+
+// A histogram's summary line: its median, 90th and 99th percentiles and largest.
+// "med 4.0   p90 8.0   p99 8.0   max 12.2 ms" for a histogram of microseconds.
+template <typename Counts>
+std::string ms_summary(const Counts& counts, std::uint32_t largest) {
+  constexpr double kMedian = 0.5;
+  constexpr double kP90 = 0.9;
+  constexpr double kP99 = 0.99;
+  return std::format("med {:.1f}   p90 {:.1f}   p99 {:.1f}   max {:.1f} ms",
+                     milliseconds(counts.percentile_edge(kMedian)),
+                     milliseconds(counts.percentile_edge(kP90)), milliseconds(counts.percentile_edge(kP99)),
+                     milliseconds(largest));
+}
+
+// The encoder's name without the vendor's decoration.
+std::string short_name(std::string name) {
+  for (const std::string_view noise : {"\xC2\xAE", " Encoder MFT", " MFT"}) {
+    for (std::size_t at = name.find(noise); at != std::string::npos; at = name.find(noise)) {
+      name.erase(at, noise.size());
+    }
+  }
+  return name;
+}
+
+std::uint32_t latest(const PictureHistory& series) {
+  return series.size() == 0 ? 0U : series.ago(0);
+}
+
+constexpr int kSmallChart = 3;  // lines high
+
+void draw_making(Canvas& canvas, const VideoStatus& status) {
+  constexpr std::uint32_t kBehindFloorMs = 1000;
+  constexpr std::uint32_t kWaitFloorMs = 100;
+  canvas.heading("Frames per second, last 2 minutes");
+  canvas.timeline(status.frames, status.frames_per_second);
+  canvas.text(std::format("made {}   read {}   different {}   repeated {}   repeated overall {}",
+                          latest(status.frames), latest(status.pictures), latest(status.distinct),
+                          latest(status.repeats), share(status.repeats_total, status.frames_total)),
+              true);
+  canvas.text(std::format("visualiser clock: asked {}   held back {}   jumps {}   largest step {:.1f} ms",
+                          status.clock.reads, status.clock.held_back, status.clock.jumps,
+                          milliseconds(status.clock.largest_step_us)),
+              true);
+  canvas.heading("Behind the sound (ms)");
+  canvas.timeline(status.behind_ms, kBehindFloorMs);
+  canvas.text(std::format("now {}   catch-up frames {}", latest(status.behind_ms), status.catch_up_total),
+              true);
+  canvas.heading("Sound waiting for the picture (ms per second)");
+  canvas.timeline(status.waited_ms, kWaitFloorMs);
+  const video::SendFigures& sent = status.sent;
+  canvas.text(
+      std::format("waits {}   total {} ms   longest {} ms", sent.waits, sent.waited_ms, sent.longest_wait_ms),
+      true);
+}
+
+void draw_sending(Canvas& canvas, const VideoStatus& status) {
+  constexpr std::uint64_t kKilo = 1024;
+  const video::SendFigures& sent = status.sent;
+  canvas.heading("Sent, this stream");
+  canvas.text(std::format("fragments {}   without picture {}   frames {}   left out {}", sent.fragments,
+                          sent.fragments_without_video, sent.frames_written, sent.frames_left_out));
+  canvas.text(std::format("queued {}   dropped {}   video {} KB   audio {} KB", status.queued, status.dropped,
+                          sent.video_bytes / kKilo, sent.audio_bytes / kKilo),
+              true);
+}
+
+void draw_timing(Canvas& canvas, const VideoStatus& status) {
+  const VideoStats& stats = status.stats;
+  canvas.heading("Read-back per picture (ms)");
+  canvas.histogram(status.read_micros.counts(), video::MicrosScale::kEdges, Canvas::micros_axis_label, {},
+                   kSmallChart);
+  canvas.text(ms_summary(status.read_micros, status.read_micros.largest()), true);
+  canvas.heading("Colour conversion per picture (ms)");
+  canvas.histogram(status.convert_micros.counts(), video::MicrosScale::kEdges, Canvas::micros_axis_label, {},
+                   kSmallChart);
+  canvas.text(ms_summary(status.convert_micros, status.convert_micros.largest()), true);
+  canvas.heading("Encode per frame (ms)");
+  canvas.histogram(stats.encode_time_counts(), video::MicrosScale::kEdges, Canvas::micros_axis_label, {},
+                   kSmallChart);
+  constexpr double kMedian = 0.5;
+  constexpr double kP90 = 0.9;
+  constexpr double kP99 = 0.99;
+  canvas.text(std::format("med {:.1f}   p90 {:.1f}   p99 {:.1f}   max {:.1f} ms",
+                          milliseconds(stats.encode_micros_percentile(kMedian)),
+                          milliseconds(stats.encode_micros_percentile(kP90)),
+                          milliseconds(stats.encode_micros_percentile(kP99)),
+                          milliseconds(stats.slowest_encode_micros())),
+              true);
+}
+
+void draw_output(Canvas& canvas, const VideoStatus& status) {
+  const VideoStats& stats = status.stats;
+  constexpr std::uint64_t kBitrateFloor = 1000;
+  constexpr double kPerMille = 1000.0;
+  constexpr std::uint64_t kWholePerMille = 1000;
+  constexpr double kKilo = 1024.0;
+  canvas.heading("Bitrate (kbit/s): video, audio on top");
+  canvas.stacked(
+      static_cast<std::size_t>(std::min<std::uint64_t>(stats.seconds(), VideoStats::kTimelineSeconds)),
+      kBitrateFloor, [&stats](std::size_t ago) { return std::uint64_t{stats.kbps_seconds_ago(ago)}; },
+      [&stats](std::size_t ago) { return std::uint64_t{stats.audio_kbps_seconds_ago(ago)}; });
+  canvas.text(std::format("video {}   audio {}   peak {}", stats.kbps_seconds_ago(0),
+                          stats.audio_kbps_seconds_ago(0), stats.peak_kbps()),
+              true);
+
+  canvas.heading("Frame types");
+  std::string kinds;
+  for (const FrameKind kind : {FrameKind::Key, FrameKind::Intra, FrameKind::Predicted,
+                               FrameKind::Bidirectional, FrameKind::Unknown}) {
+    const VideoStats::PerKind figures = stats.kind(kind);
+    if (figures.frames != 0) {
+      kinds += std::format(
+          "{}{} {} ({})   avg {:.1f} KB{}", kinds.empty() ? "" : "      ", video::frame_kind_name(kind),
+          figures.frames, share(figures.frames, stats.frames()), figures.mean_bytes() / kKilo,
+          figures.quantiser_frames == 0 ? std::string()
+                                        : std::format("   qp {:.0f}", figures.mean_quantiser()));
+    }
+  }
+  canvas.text(kinds.empty() ? std::string("-") : kinds);
+  canvas.text(
+      std::format("{:.3f} bit/pixel   keyframes {} of bytes   {} frames since key", stats.bits_per_pixel(),
+                  share(static_cast<std::uint64_t>(stats.keyframe_share() * kPerMille), kWholePerMille),
+                  stats.frames_since_keyframe()),
+      true);
+  static constexpr std::array<std::string_view, 5> kKinds{"?", "key", "I", "P", "B"};
+  canvas.heading("Bytes by frame type, per second");
+  canvas.heat_map(stats.kind_bytes_over_time(), kKinds);
+
+  canvas.heading("Frame size (bytes)");
+  canvas.histogram(stats.frame_bytes_counts(), video::FrameBytesScale::kEdges, Canvas::bytes_axis_label, {},
+                   kSmallChart);
+  if (stats.quantiser_counts() != decltype(stats.quantiser_counts()){}) {
+    canvas.heading("Quantiser (higher is coarser)");
+    canvas.histogram(stats.quantiser_counts(), video::QuantiserScale::kEdges, Canvas::number_axis_label, {},
+                     kSmallChart);
+  }
+
+  canvas.heading("Keyframe interval (s)");
+  canvas.histogram(stats.keyframe_gap_counts(), video::KeyframeGapScale::kEdges, Canvas::tenths_axis_label,
+                   {}, kSmallChart);
+  static constexpr std::array<std::string_view, video::KeyframeGapScale::kEdges.size()> kGaps{
+      "0", "0.5", "1", "2", "5", "10", "20", "30", "60", "120", "300"};
+  canvas.heading("Keyframe interval over time (s), 10 s per column");
+  canvas.heat_map(stats.keyframe_gaps_over_time(), kGaps);
+  std::string recent;
+  for (std::size_t ago = 0; ago < VideoStats::kKeyframeLog; ++ago) {
+    const VideoStats::KeyframeEntry entry = stats.keyframe_ago(ago);
+    if (entry.reason == KeyframeReason::None) {
+      break;
+    }
+    recent += std::format("{}{} {}", recent.empty() ? "" : "   ", entry.frame, reason_name(entry.reason));
+  }
+  canvas.text("recent keys: " + (recent.empty() ? std::string("-") : recent), true);
+}
+
+int draw(HDC dc, const RECT& client) {
+  constexpr std::size_t kEventsShown = 4;
+  const Theme theme = current_theme();
+  fill(dc, client, theme.background);
+  HGDIOBJ old_font = SelectObject(dc, theme.font);
+  const VideoStatus status = VideoBoard::instance().snapshot();
+  Canvas canvas(dc, client, theme);
+  canvas.text(
+      std::format("Picture: {}{}", status.state, status.problem.empty() ? "" : " - " + status.problem));
+  if (status.encoder.empty() && status.events.empty()) {
+    canvas.text(
+        "Turn on: Chromecast preview > right-click > choose a visualiser > Send the visualiser's picture",
+        true);
+    SelectObject(dc, old_font);
+    return canvas.height(client);
+  }
+  canvas.text(std::format("{}  >  {} ({})    {}x{}  {} fps  {} kbit/s", status.visualiser,
+                          short_name(status.encoder), status.hardware ? "hw" : "sw", status.width,
+                          status.height, status.frames_per_second, status.kbps),
+              true);
+  canvas.heading("Recent events");
+  if (status.events.empty()) {
+    canvas.text("none", true);
+  }
+  const std::size_t first = status.events.size() > kEventsShown ? status.events.size() - kEventsShown : 0;
+  for (std::size_t index = first; index < status.events.size(); ++index) {
+    canvas.text(status.events.at(index));
+  }
+  draw_making(canvas, status);
+  draw_sending(canvas, status);
+  draw_timing(canvas, status);
+  draw_output(canvas, status);
+  SelectObject(dc, old_font);
+  return canvas.height(client);
+}
+
+class VideoPage : public preferences_page_v3 {
+ public:
+  const char* get_name() override { return "Video"; }
+  GUID get_guid() override { return pages::kVideoPage; }
+  GUID get_parent_guid() override { return pages::kChromecastPage; }
+  preferences_page_instance::ptr instantiate(fb2k::hwnd_t parent,
+                                             preferences_page_callback::ptr /*callback*/) override {
+    return fb2k::service_new<LivePageInstance>(parent, draw);
+  }
+};
+
+preferences_page_factory_t<VideoPage> g_video_page;
+
+}  // namespace
+}  // namespace foc

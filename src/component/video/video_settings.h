@@ -30,6 +30,16 @@ inline constexpr std::uint32_t kHeight = 1080;
 inline constexpr std::uint32_t kFramesPerSecond = 60;
 inline constexpr std::uint32_t kKbps = 8000;
 
+}  // namespace foc::video_settings
+
+namespace foc {
+// Whether foobar2000 plays through the Chromecast output (output_chromecast.cpp).
+// Main thread only.
+[[nodiscard]] bool chromecast_output_selected();
+}  // namespace foc
+
+namespace foc::video_settings {
+
 [[nodiscard]] inline std::string element_settings_key(const GUID& element) {
   return std::string(kElementSettingsPrefix) + pfc::print_guid(element).c_str();
 }

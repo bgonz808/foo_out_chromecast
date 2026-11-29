@@ -37,6 +37,7 @@
 #include "device_volume.h"
 #include "settings.h"
 #include "status.h"
+#include "video/video_board.h"
 #include "video/video_pipeline.h"
 #include "video/video_settings.h"
 
@@ -784,12 +785,25 @@ class OutputChromecast : public output_impl {
   [[nodiscard]] std::shared_ptr<video::VideoFrames> begin_picture() {
     constexpr std::uint16_t kMostChannels = 2;
     const GUID visualiser = fb2k::configStore::get()->getConfigGUID(video_settings::kVisualiserKey);
-    if (!video_settings::send_picture() || visualiser == pfc::guid_null || format_.channels > kMostChannels ||
-        video_settings::picture_failed_on(device_key_)) {
+    std::string_view why_not;
+    if (!video_settings::send_picture()) {
+      why_not = "not sent: switched off";
+    } else if (visualiser == pfc::guid_null) {
+      why_not = "not sent: no visualiser chosen (the built-in spectrum is the preview's own)";
+    } else if (format_.channels > kMostChannels) {
+      why_not = "not sent: more than two channels";
+    } else if (video_settings::picture_failed_on(device_key_)) {
+      why_not = "not sent: it failed on this device; turn the switch on again to retry";
+    }
+    if (!why_not.empty()) {
       picture_.reset();
+      note_picture_decision(why_not);
       return nullptr;
     }
-    if (picture_ == nullptr || picture_visualiser_ != visualiser) {
+    // A pipeline that failed is never given another stream: it is replaced.
+    const bool fresh = picture_ == nullptr || picture_->failed() || picture_visualiser_ != visualiser;
+    if (fresh) {
+      picture_.reset();  // the old one first: its thread ends before the new one starts
       picture_ = std::make_unique<VideoPipeline>(
           VideoPipeline::Setup{.visualiser = visualiser,
                                .width = video_settings::kWidth,
@@ -797,9 +811,22 @@ class OutputChromecast : public output_impl {
                                .frames_per_second = video_settings::kFramesPerSecond,
                                .kbps = video_settings::kKbps});
       picture_visualiser_ = visualiser;
+      picture_failure_told_ = false;
       picture_->set_track(track_);
     }
+    note_picture_decision(fresh ? "sent: picture started" : "sent: picture continues");
     return picture_->begin_stream(format_.sample_rate, format_.channels);
+  }
+
+  // Each stream's decision goes to the Video page and to the trace; a change of
+  // decision also to the console.
+  void note_picture_decision(std::string_view decision) {
+    trace::picture_decision(device_name_, decision);
+    if (decision != last_picture_decision_) {
+      last_picture_decision_ = decision;
+      VideoBoard::instance().add_event(device_name_ + ": " + std::string(decision));
+      log(LogLevel::Info, "picture for \"{}\": {}", device_name_, decision);
+    }
   }
 
   // A picture that cannot be made must not cost the sound: the stream goes on
@@ -810,6 +837,7 @@ class OutputChromecast : public output_impl {
     }
     picture_failure_told_ = true;
     video_settings::note_picture_failed_on(device_key_);
+    last_picture_decision_.clear();
     StatusBoard::instance().add_event("Picture stopped (" + picture_->problem() +
                                       "); sound continues without it");
     log(LogLevel::Info,
@@ -857,6 +885,7 @@ class OutputChromecast : public output_impl {
   std::unique_ptr<VideoPipeline> picture_;
   GUID picture_visualiser_{};
   bool picture_failure_told_ = false;
+  std::string last_picture_decision_;
 
   std::shared_ptr<StreamServer> server_;
   std::unique_ptr<CastSession> session_;
@@ -888,6 +917,16 @@ class OutputChromecast : public output_impl {
   // When on_update() first saw that the device had been told about the current stream.
   std::optional<std::chrono::steady_clock::time_point> load_announced_;
 };
+
+}  // namespace
+
+bool chromecast_output_selected() {
+  outputCoreConfig_t config{};
+  output_manager_v2::get()->getCoreConfig(config);
+  return config.m_output == kOutputGuid;
+}
+
+namespace {
 
 class OutputEntry : public output_entry_v4 {
  public:

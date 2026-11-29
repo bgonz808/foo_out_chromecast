@@ -1,0 +1,86 @@
+// A live picture of the cast picture, for the Video page: what the pipeline is doing
+// and how it has been doing - figures per second, timing histograms, the encoder's
+// output, and what the sender did with it. The pipeline publishes into it once a
+// second; the output adds its decisions; the page reads a copy when it repaints.
+// Nothing here is persisted.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "core/rolling_counts.h"
+#include "core/rolling_series.h"
+#include "core/sync.h"
+#include "core/video/stats/video_stats.h"
+#include "core/video/stream/video_frames.h"
+#include "video_settings.h"
+#include "vis_host.h"
+
+namespace foc {
+
+inline constexpr std::size_t kPictureSeconds = 120;
+using PictureHistory = RollingSeries<std::uint32_t, kPictureSeconds>;
+
+struct VideoStatus {
+  // "off", "starting", "running", "failed"; with the reason when it failed.
+  std::string state = "off";
+  std::string problem;
+  std::string visualiser;
+  std::string encoder;
+  bool hardware = false;
+  std::uint32_t width = video_settings::kWidth;
+  std::uint32_t height = video_settings::kHeight;
+  std::uint32_t frames_per_second = video_settings::kFramesPerSecond;
+  std::uint32_t kbps = video_settings::kKbps;
+
+  // Each second, for the last two minutes.
+  PictureHistory frames;     // encoded
+  PictureHistory pictures;   // pictures read from the visualiser and used
+  PictureHistory distinct;   // of those, ones that differed from the one before
+  PictureHistory repeats;    // frames that repeated the picture before
+  PictureHistory behind_ms;  // how far behind the sound's head
+  PictureHistory waited_ms;  // the sound's wait for the picture
+
+  // Per frame (or picture), recent: microseconds.
+  RollingCounts<video::MicrosScale> read_micros;     // the visualiser's window read back
+  RollingCounts<video::MicrosScale> convert_micros;  // to the encoder's colour format
+
+  // The encoder's output (frame kinds, sizes, quantiser, encode time, bitrate,
+  // keyframes) and what the sender did with it.
+  video::VideoStats stats{video_settings::kFramesPerSecond, video_settings::kWidth, video_settings::kHeight};
+  video::SendFigures sent;
+  std::uint64_t dropped = 0;  // frames the queue dropped because nobody took them
+  std::size_t queued = 0;
+
+  // Totals since the pipeline started.
+  std::uint64_t streams = 0;
+  std::uint64_t frames_total = 0;
+  std::uint64_t repeats_total = 0;
+  std::uint64_t catch_up_total = 0;
+  ClockFigures clock;  // the visualiser's clock, as it saw it
+
+  // Decisions and failures, oldest first, each with its clock time.
+  std::vector<std::string> events;
+};
+
+class VideoBoard {
+ public:
+  [[nodiscard]] static VideoBoard& instance();
+
+  // The pipeline's periodic report: everything except the events, which the board keeps.
+  void publish(const VideoStatus& status) FOC_EXCLUDES(mutex_);
+  void add_event(std::string text) FOC_EXCLUDES(mutex_);
+  [[nodiscard]] VideoStatus snapshot() const FOC_EXCLUDES(mutex_);
+
+  static constexpr std::size_t kMaxEvents = 16;
+
+ private:
+  VideoBoard() = default;
+
+  mutable Mutex mutex_;
+  VideoStatus current_ FOC_GUARDED_BY(mutex_);
+};
+
+}  // namespace foc

@@ -1,0 +1,14 @@
+// The preferences pages' identifiers: Playback > Output > Chromecast, and the pages
+// under it.
+#pragma once
+
+#include <SDK/foobar2000.h>
+
+namespace foc::pages {
+
+inline constexpr GUID kChromecastPage = {
+    0x6f0c3a52, 0x1b7e, 0x4d0a, {0x9c, 0x41, 0x5e, 0x2f, 0x86, 0x0b, 0x7d, 0x13}};
+inline constexpr GUID kVideoPage = {
+    0x2d7e4b19, 0x8c53, 0x4a6f, {0xb1, 0x0e, 0x73, 0x5a, 0xc9, 0x26, 0x4f, 0x88}};
+
+}  // namespace foc::pages

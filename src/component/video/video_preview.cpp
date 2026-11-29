@@ -391,6 +391,7 @@ class Preview {
 
   // One tick of the timer: re-read what is playing; ask for a picture if one is due.
   void tick(HWND window) {
+    refresh_layout_accent();  // the theme may have changed
     if (IsWindowVisible(window) == 0 || IsIconic(GetAncestor(window, GA_ROOT)) != 0) {
       // Nobody can see it: no work, and nothing held on the graphics card.
       if (target_ != nullptr) {
@@ -867,7 +868,7 @@ class Preview {
     constexpr std::uint32_t kBright = 0xF2F4F8;
     constexpr std::uint32_t kText = 0xC9CED8;
     constexpr std::uint32_t kDim = 0x8A91A0;
-    constexpr std::uint32_t kAccent = 0x4C8DF6;
+    const std::uint32_t accent = as_rgb(layout_accent());
     constexpr std::uint32_t kTrack = 0x2A2E39;
     constexpr float kMargin = 60.0F;
     constexpr float kBandTop = 740.0F;
@@ -927,8 +928,7 @@ class Preview {
       fill(bar, kTrack);
       if (now_.length > 0.0) {
         const auto share = static_cast<float>(std::clamp(now_.position / now_.length, 0.0, 1.0));
-        fill(D2D1::RectF(bar.left, bar.top, bar.left + ((bar.right - bar.left) * share), bar.bottom),
-             kAccent);
+        fill(D2D1::RectF(bar.left, bar.top, bar.left + ((bar.right - bar.left) * share), bar.bottom), accent);
       }
     }
     const D2D1_RECT_F times = D2D1::RectF(kTextLeft, kTimesTop, kTextRight, kBarArea.top - 2.0F);
@@ -999,6 +999,20 @@ Preview* preview_of(HWND window) {
   return reinterpret_cast<Preview*>(GetWindowLongPtrW(window, GWLP_USERDATA));
 }
 
+// A change that affects what is cast applies at once: if the Chromecast output is
+// playing, its stream is started again where it is (a seek to the same place), and
+// the new stream follows the new settings. A moment of silence, then sound - and
+// picture - again. Does nothing unless `affects_cast`.
+void restart_cast_stream(bool affects_cast) {
+  if (!affects_cast || !chromecast_output_selected()) {
+    return;
+  }
+  const playback_control::ptr playback = playback_control::get();
+  if (playback->is_playing() && playback->playback_can_seek()) {
+    playback->playback_seek(playback->playback_get_position());
+  }
+}
+
 void show_menu(HWND window, Preview& preview, POINT at) {
   constexpr std::size_t kSendPicture = 98;
   constexpr std::size_t kAsCast = 99;
@@ -1022,7 +1036,7 @@ void show_menu(HWND window, Preview& preview, POINT at) {
   AppendMenuW(menu, MF_STRING | (preview.as_cast() ? MF_CHECKED : MF_UNCHECKED), kAsCast,
               L"Draw the visualiser as the cast will (private copy)");
   AppendMenuW(menu, MF_STRING | (video_settings::send_picture() ? MF_CHECKED : MF_UNCHECKED), kSendPicture,
-              L"Send the visualiser's picture to the Chromecast (experimental; from the next stream)");
+              L"Send the visualiser's picture to the Chromecast (experimental)");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   const std::vector<ElementChoice> visualisers = list_visualisers();
   AppendMenuW(menu, MF_STRING | (preview.chosen() == pfc::guid_null ? MF_CHECKED : MF_UNCHECKED),
@@ -1034,12 +1048,16 @@ void show_menu(HWND window, Preview& preview, POINT at) {
   const auto chosen = static_cast<std::size_t>(
       TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, window, nullptr));
   DestroyMenu(menu);
+  const bool was_sent = video_settings::send_picture();
   if (chosen > kFirstVisualiser && chosen - kFirstVisualiser - 1 < visualisers.size()) {
     preview.choose(visualisers.at(chosen - kFirstVisualiser - 1).id);
+    restart_cast_stream(was_sent);
   } else if (chosen == kFirstVisualiser) {
     preview.choose(pfc::guid_null);
+    restart_cast_stream(was_sent);
   } else if (chosen == kSendPicture) {
-    video_settings::set_send_picture(!video_settings::send_picture());
+    video_settings::set_send_picture(!was_sent);
+    restart_cast_stream(true);
   } else if (chosen == kAsCast) {
     preview.set_as_cast(!preview.as_cast());
   } else if (chosen > 0 && chosen <= kSizes.size()) {

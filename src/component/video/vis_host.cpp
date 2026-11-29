@@ -55,6 +55,7 @@ class Story {
       sound_->restart(time);
     } else if (std::abs(time - sound_->end()) > kGapSeconds) {
       sound_->restart(time);  // a jump in the stream: what was held is from elsewhere
+      last_told_ = time;      // and the clock may start again from there
     }
     sound_->append(interleaved);
     if (clock_follows_sound_) {
@@ -64,15 +65,34 @@ class Story {
   }
 
   // From here on the clock is whoever calls this's to set.
-  void set_clock(double time) FOC_EXCLUDES(mutex_) {
+  void set_clock(double time, double speed) FOC_EXCLUDES(mutex_) {
+    constexpr double kOneFrame = 1.0 / 60.0;
     const MutexLock lock(mutex_);
+    const double was = clock_ + (std::chrono::duration<double>(Clock::now() - clock_set_).count() * speed_);
+    if (!clock_follows_sound_ && time - was > kOneFrame) {
+      ++clock_figures_.jumps;
+    }
     clock_follows_sound_ = false;
     clock_ = time;
+    speed_ = speed;
     clock_set_ = Clock::now();
+  }
+  [[nodiscard]] ClockFigures clock_figures() const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return clock_figures_;
   }
   void let_clock_follow_sound() FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
     clock_follows_sound_ = true;
+    speed_ = 1.0;
+    last_told_ = 0.0;
+  }
+  // A new stream starts at time 0: the clock may start again.
+  void restart_clock(double time) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    last_told_ = time;
+    clock_ = time;
+    clock_set_ = Clock::now();
   }
 
   void set_position(double track_seconds) FOC_EXCLUDES(mutex_) {
@@ -82,9 +102,22 @@ class Story {
   }
 
   // The time in the stream, and in the track, as the copy is to believe them.
-  [[nodiscard]] double now() const FOC_EXCLUDES(mutex_) {
+  // What the visualiser is told the time is: never earlier than the last answer.
+  [[nodiscard]] double now() FOC_EXCLUDES(mutex_) {
+    constexpr double kMicrosPerSecond = 1e6;
     const MutexLock lock(mutex_);
-    return clock_ + std::chrono::duration<double>(Clock::now() - clock_set_).count();
+    double time = clock_ + (std::chrono::duration<double>(Clock::now() - clock_set_).count() * speed_);
+    ++clock_figures_.reads;
+    if (time < last_told_) {
+      ++clock_figures_.held_back;
+      time = last_told_;
+    }
+    if (clock_figures_.reads > 1) {
+      clock_figures_.largest_step_us = std::max(
+          clock_figures_.largest_step_us, static_cast<std::uint32_t>((time - last_told_) * kMicrosPerSecond));
+    }
+    last_told_ = time;
+    return time;
   }
   [[nodiscard]] double position() const FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
@@ -165,6 +198,9 @@ class Story {
   mutable Mutex mutex_;
   std::unique_ptr<video::AudioWindow> sound_ FOC_GUARDED_BY(mutex_);
   double clock_ FOC_GUARDED_BY(mutex_) = 0.0;
+  double speed_ FOC_GUARDED_BY(mutex_) = 1.0;
+  double last_told_ FOC_GUARDED_BY(mutex_) = 0.0;
+  ClockFigures clock_figures_ FOC_GUARDED_BY(mutex_);
   bool clock_follows_sound_ FOC_GUARDED_BY(mutex_) = true;
   Clock::time_point clock_set_ FOC_GUARDED_BY(mutex_) = Clock::now();
   double position_ FOC_GUARDED_BY(mutex_) = 0.0;
@@ -899,7 +935,8 @@ class VisualiserHost::Session : public OnCopyThread, public std::enable_shared_f
         Clock::now() < next_picture_) {
       return;
     }
-    next_picture_ = Clock::now() + picture_every_;
+    const Clock::time_point started = Clock::now();
+    next_picture_ = started + picture_every_;
     if (PrintWindow(window_, memory_, kWholeContent) == 0) {
       return;
     }
@@ -910,6 +947,20 @@ class VisualiserHost::Session : public OnCopyThread, public std::enable_shared_f
     frame_.pixels.resize(count);
     std::memcpy(frame_.pixels.data(), bits_, count * sizeof(std::uint32_t));
     ++frame_.number;
+    // Whether the visualiser drew anything new since the last read: a checksum over a
+    // sample of the pixels (every seventh, shifted along each row).
+    constexpr std::size_t kSampleEvery = 7;
+    constexpr std::uint32_t kMix = 31;
+    std::uint32_t sum = 0;
+    for (std::size_t index = 0; index < count; index += kSampleEvery) {
+      sum = (sum * kMix) + frame_.pixels[index];
+    }
+    if (sum != last_sum_) {
+      last_sum_ = sum;
+      ++frame_.distinct;
+    }
+    frame_.read_micros = static_cast<std::uint32_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count());
   }
 
   // On the copy's thread: takes everything down.
@@ -990,6 +1041,7 @@ class VisualiserHost::Session : public OnCopyThread, public std::enable_shared_f
   mutable Mutex mutex_;
   std::string problem_ FOC_GUARDED_BY(mutex_);
   HostedFrame frame_ FOC_GUARDED_BY(mutex_);
+  std::uint32_t last_sum_ FOC_GUARDED_BY(mutex_) = 0;
   // The copy's thread only:
   HWND window_ = nullptr;
   Receiver receiver_;
@@ -1070,9 +1122,19 @@ void VisualiserHost::set_track(const metadb_handle_ptr& track) {
   });
 }
 
-void VisualiserHost::set_clock(double time) {
+void VisualiserHost::set_clock(double time, double speed) {
   if (session_ != nullptr) {
-    session_->copy()->story().set_clock(time);
+    session_->copy()->story().set_clock(time, speed);
+  }
+}
+
+ClockFigures VisualiserHost::clock_figures() const {
+  return session_ == nullptr ? ClockFigures{} : session_->copy()->story().clock_figures();
+}
+
+void VisualiserHost::restart_clock(double time) {
+  if (session_ != nullptr) {
+    session_->copy()->story().restart_clock(time);
   }
 }
 

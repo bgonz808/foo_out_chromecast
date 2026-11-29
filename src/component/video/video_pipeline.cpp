@@ -17,9 +17,12 @@
 #include "core/attributes.h"
 #include "core/log.h"
 #include "core/sync.h"
+#include "core/trace.h"
+#include "core/video/encode/frame_kind.h"
 #include "core/video/encode/h264_encoder.h"
 #include "core/video/encode/nv12.h"
 #include "core/video/stream/video_frames.h"
+#include "video_board.h"
 #include "vis_host.h"
 
 namespace foc {
@@ -28,8 +31,6 @@ namespace {
 // How long the thread sleeps when it has nothing to do: short enough that a frame
 // is never late by much, long enough to cost nothing.
 constexpr std::chrono::milliseconds kIdleWait{4};
-// Frames made before the thread looks at what has arrived again.
-constexpr std::uint64_t kMostFramesAtOnce = 8;
 // The output is given its sound in bursts (a quarter of a second at a time, say), so
 // the sound's head moves in steps. Frames are made at a steady pace instead, this far
 // behind the head: far enough that the next burst has always arrived.
@@ -42,12 +43,21 @@ constexpr double kCatchUpSeconds = 1.5;
 constexpr double kPull = 0.1;
 constexpr double kSlowest = 0.9;
 constexpr double kFastest = 1.1;
-// Frames that may be owed after the thread was held up: more would come out as a burst.
-constexpr double kMostCredit = 4.0;
 // Frames a stream's queue keeps when nobody is taking them.
 constexpr std::size_t kQueuedSeconds = 8;
 constexpr std::uint32_t kMiddleEffort = 50;
 constexpr std::uint32_t kKeyframeSeconds = 2;
+// Figures are published this often; the histograms start a new generation every
+// few minutes, so that they show what it has been like lately.
+constexpr std::chrono::seconds kPublishEvery{1};
+constexpr std::uint64_t kRotateEverySeconds = 300;
+using Clock = std::chrono::steady_clock;
+
+std::uint32_t micros_since(Clock::time_point start) noexcept {
+  return static_cast<std::uint32_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count());
+}
+
 // "No picture" in NV12: black.
 constexpr std::byte kBlackLuma{16};
 constexpr std::byte kNoColour{128};
@@ -147,6 +157,11 @@ class VideoPipeline::Worker {
     }
     failed_.store(true);
     log(LogLevel::Info, "picture: {}", why);
+    trace::picture_failed(why);
+    status_.state = "failed";
+    status_.problem = why;
+    VideoBoard::instance().add_event("Picture failed: " + why);
+    VideoBoard::instance().publish(status_);
     if (active_.frames != nullptr) {
       active_.frames->end();  // whoever sends the stream stops waiting for frames
     }
@@ -159,6 +174,10 @@ class VideoPipeline::Worker {
       fail(std::string("The picture stopped: ") + error.what());
     }
     host_.stop();
+    if (!failed_.load()) {
+      status_.state = "stopped";
+      VideoBoard::instance().publish(status_);
+    }
   }
 
   void work() {
@@ -170,13 +189,32 @@ class VideoPipeline::Worker {
     encoding.settings.kbps = setup_.kbps;
     encoding.settings.effort = kMiddleEffort;
     encoding.settings.keyframe_seconds = kKeyframeSeconds;
+    pfc::string8 visualiser;
+    if (!ui_element::g_get_name(visualiser, setup_.visualiser)) {
+      visualiser = "(not installed)";
+    }
+    status_.visualiser = visualiser.c_str();
+    status_.width = setup_.width;
+    status_.height = setup_.height;
+    status_.frames_per_second = setup_.frames_per_second;
+    status_.kbps = setup_.kbps;
+    status_.stats = video::VideoStats(setup_.frames_per_second, setup_.width, setup_.height);
+    status_.state = "starting";
     if (!encoder.start(encoding)) {
       fail(encoder.problem());
     } else {
       log(LogLevel::Info, "picture: {}x{} at {} frames a second, {} kbit/s, encoder \"{}\" ({})",
           setup_.width, setup_.height, setup_.frames_per_second, setup_.kbps, encoder.name(),
           encoder.hardware() ? "hardware" : "software");
+      status_.encoder = encoder.name();
+      status_.hardware = encoder.hardware();
+      status_.state = "running";
+      trace::picture_start(status_.visualiser, encoder.name(), encoder.hardware(), setup_.width,
+                           setup_.height, setup_.frames_per_second, setup_.kbps);
+      VideoBoard::instance().add_event("Picture started: " + status_.visualiser + ", " + encoder.name());
     }
+    VideoBoard::instance().publish(status_);
+    second_started_ = Clock::now();
     blank();
     host_.start(setup_.visualiser, static_cast<int>(setup_.width), static_cast<int>(setup_.height),
                 static_cast<int>(setup_.frames_per_second));
@@ -211,6 +249,9 @@ class VideoPipeline::Worker {
         host_failure_told_ = true;
         fail(host_.problem());
       }
+      if (Clock::now() - second_started_ >= kPublishEvery) {
+        publish_second();
+      }
     }
     if (active_.frames != nullptr) {
       active_.frames->end();
@@ -227,7 +268,13 @@ class VideoPipeline::Worker {
           make_frames(encoder, frames_due());
         }
         active_.frames->end();
+        trace::picture_stream(active_.stream, false);
       }
+      if (piece.stream != 0) {
+        trace::picture_stream(piece.stream, true);
+        ++status_.streams;
+      }
+      last_sent_ = video::SendFigures{};
       active_ = Piece{.stream = piece.stream,
                       .frames = piece.frames,
                       .sample_rate = piece.sample_rate,
@@ -237,8 +284,10 @@ class VideoPipeline::Worker {
       frames_made_ = 0;
       stream_base_ = encoder_fed_;
       key_wanted_ = true;
-      credit_ = 0.0;
-      paced_at_ = std::chrono::steady_clock::now();
+      clock_anchor_ = Clock::now();
+      clock_position_ = 0.0;
+      clock_speed_ = 1.0;
+      host_.restart_clock(0.0);
       if (failed_.load() && active_.frames != nullptr) {
         active_.frames->end();
       }
@@ -256,29 +305,48 @@ class VideoPipeline::Worker {
     return active_.sample_rate == 0 ? 0 : (sound_frames_ * setup_.frames_per_second) / active_.sample_rate;
   }
 
-  // The frame number frames may be made up to right now: a steady pace, a little
-  // behind the sound's head.
+  // The frame number frames may be made up to right now.
+  //
+  // The picture runs on its own smooth clock: a position in the stream that moves at
+  // a steady speed, close to real time, about half a second behind the sound that
+  // has arrived. The speed is nudged (0.9 to 1.1 of real time) to hold that distance,
+  // and the visualiser's clock is set to the same position and speed, so that what
+  // it draws and when frames are taken agree, and its clock never jumps. Frame n is
+  // made when the clock passes n / rate. Only when the picture is far behind (a
+  // stream's start, while the device's buffer is filled faster than real time) does
+  // the clock jump ahead; the frames passed over repeat the picture.
   [[nodiscard]] std::uint64_t frames_allowed() {
-    const auto now = std::chrono::steady_clock::now();
-    const double elapsed = std::chrono::duration<double>(now - std::exchange(paced_at_, now)).count();
-    const std::uint64_t due = frames_due();
-    if (due <= frames_made_) {
-      credit_ = 0.0;
-      return frames_made_;
-    }
+    const auto now = Clock::now();
     const double rate = setup_.frames_per_second;
-    const double behind = static_cast<double>(due - frames_made_) / rate;
-    if (behind > kCatchUpSeconds) {
-      credit_ = 0.0;
-      return std::min(due, frames_made_ + kMostFramesAtOnce);
+    const double head = static_cast<double>(frames_due()) / rate;
+    double position = video_clock(now);
+    const double behind = head - position;
+    catching_up_ = behind > kCatchUpSeconds;
+    if (catching_up_) {
+      position = head - kHoldBackSeconds;
+      anchor(now, position, 1.0);
+    } else {
+      const double speed = std::clamp(1.0 + (kPull * (behind - kHoldBackSeconds)), kSlowest, kFastest);
+      constexpr double kSpeedStep = 0.005;  // smaller changes are not worth a new anchor
+      if (std::abs(speed - clock_speed_) >= kSpeedStep) {
+        anchor(now, position, speed);
+      }
     }
-    // Close to the head: slower than real time when nearer than the hold-back,
-    // faster when further, so that the distance settles there.
-    const double pace = std::clamp(1.0 + (kPull * (behind - kHoldBackSeconds)), kSlowest, kFastest);
-    credit_ = std::min(credit_ + (elapsed * rate * pace), kMostCredit);
-    const auto whole = static_cast<std::uint64_t>(credit_);
-    credit_ -= static_cast<double>(whole);
-    return std::min(due, frames_made_ + whole);
+    const auto reached = static_cast<std::uint64_t>(std::max(position, 0.0) * rate);
+    return std::min(frames_due(), std::max(reached, frames_made_));
+  }
+
+  // The picture's clock at `now`.
+  [[nodiscard]] double video_clock(Clock::time_point now) const {
+    return clock_position_ + (std::chrono::duration<double>(now - clock_anchor_).count() * clock_speed_);
+  }
+
+  // The clock continues from `position` at `speed`; the visualiser's with it.
+  void anchor(Clock::time_point now, double position, double speed) {
+    clock_anchor_ = now;
+    clock_position_ = position;
+    clock_speed_ = speed;
+    host_.set_clock(position, speed);
   }
 
   // Encodes the frames before number `until`, each showing the visualiser's latest
@@ -288,28 +356,111 @@ class VideoPipeline::Worker {
       return;
     }
     while (frames_made_ < until) {
-      host_.set_clock(static_cast<double>(frames_made_) / setup_.frames_per_second);
+      const Clock::time_point converting = Clock::now();
       if (host_.latest(picture_.number, picture_) && std::cmp_equal(picture_.width, setup_.width) &&
           std::cmp_equal(picture_.height, setup_.height)) {
         video::bgra_to_nv12(picture_.pixels, setup_.width, setup_.height, nv12_);
+        const std::uint32_t convert = micros_since(converting);
+        status_.convert_micros.record(convert);
+        status_.read_micros.record(picture_.read_micros);
+        second_.longest_convert_us = std::max(second_.longest_convert_us, convert);
+        second_.longest_read_us = std::max(second_.longest_read_us, picture_.read_micros);
+        ++second_.pictures;
+        second_.distinct += static_cast<std::uint32_t>(picture_.distinct - last_distinct_);
+        last_distinct_ = picture_.distinct;
+      } else {
+        ++second_.repeats;
       }
       encoded_.clear();
-      if (!encoder.encode(nv12_, std::exchange(key_wanted_, false), encoded_)) {
+      const bool key = std::exchange(key_wanted_, false);
+      const Clock::time_point encoding = Clock::now();
+      if (!encoder.encode(nv12_, key, encoded_)) {
         fail(encoder.problem());
         return;
       }
+      const std::uint32_t encode = micros_since(encoding);
+      second_.longest_encode_us = std::max(second_.longest_encode_us, encode);
       ++encoder_fed_;
       ++frames_made_;
+      ++second_.frames;
+      second_.catch_up += catching_up_ ? 1 : 0;
       for (video::EncodedFrame& frame : encoded_) {
         // The encoder numbers every picture it was ever given; a stream's frames
         // are numbered from its own start. A frame from before this stream began
         // belongs to one that has ended.
         if (frame.number >= stream_base_) {
           frame.number -= stream_base_;
+          record(frame, encode);
           active_.frames->push(std::move(frame));
         }
       }
     }
+  }
+
+  // The encoder's output, for the figures: what kind of frame it is (read from the
+  // frame itself), its size, and what it cost.
+  void record(const video::EncodedFrame& frame, std::uint32_t encode_micros) {
+    video::FrameRecord record;
+    record.kind = video::classify_frame(video::Codec::H264, frame.bytes);
+    if (frame.key) {
+      record.reason = frame.number == 0 ? video::KeyframeReason::Start : video::KeyframeReason::Interval;
+    }
+    record.bytes = static_cast<std::uint32_t>(frame.bytes.size());
+    record.quantiser = frame.quantiser;
+    record.encode_micros = encode_micros;
+    record.draw_micros = picture_.read_micros;
+    status_.stats.add(record);
+    second_.video_bytes += record.bytes;
+  }
+
+  // Once a second: the second's figures into the histories, the board and the trace.
+  void publish_second() {
+    constexpr std::uint32_t kMillisecondsPerSecond = 1000;
+    second_started_ = Clock::now();
+    video::SendFigures sent;
+    if (active_.frames != nullptr) {
+      sent = active_.frames->send_figures();
+      status_.dropped = active_.frames->dropped();
+      status_.queued = active_.frames->queued();
+    }
+    if (sent.audio_bytes >= last_sent_.audio_bytes) {
+      status_.stats.add_audio(static_cast<std::uint32_t>(sent.audio_bytes - last_sent_.audio_bytes));
+    }
+    const std::uint64_t waited =
+        sent.waited_ms >= last_sent_.waited_ms ? sent.waited_ms - last_sent_.waited_ms : 0;
+    last_sent_ = sent;
+    status_.sent = sent;
+    const std::uint64_t due = frames_due();
+    second_.behind_ms = due > frames_made_
+                            ? static_cast<std::uint32_t>(((due - frames_made_) * kMillisecondsPerSecond) /
+                                                         setup_.frames_per_second)
+                            : 0;
+    second_.waited_ms = static_cast<std::uint32_t>(sent.waited_ms);
+    second_.queued = static_cast<std::uint32_t>(status_.queued);
+    second_.dropped = static_cast<std::uint32_t>(status_.dropped);
+    second_.fragments_without_video = static_cast<std::uint32_t>(sent.fragments_without_video);
+    const ClockFigures clock = host_.clock_figures();
+    second_.clock_held_back = static_cast<std::uint32_t>(clock.held_back);
+    second_.clock_jumps = static_cast<std::uint32_t>(clock.jumps);
+    second_.largest_clock_step_us = clock.largest_step_us;
+    status_.clock = clock;
+    status_.distinct.push(second_.distinct);
+    status_.frames.push(second_.frames);
+    status_.pictures.push(second_.pictures);
+    status_.repeats.push(second_.repeats);
+    status_.behind_ms.push(second_.behind_ms);
+    status_.waited_ms.push(static_cast<std::uint32_t>(waited));
+    status_.frames_total += second_.frames;
+    status_.repeats_total += second_.repeats;
+    status_.catch_up_total += second_.catch_up;
+    if (++seconds_published_ % kRotateEverySeconds == 0) {
+      status_.stats.rotate();
+      status_.read_micros.rotate();
+      status_.convert_micros.rotate();
+    }
+    trace::picture_second(second_);
+    VideoBoard::instance().publish(status_);
+    second_ = trace::PictureSecond{};
   }
 
   void blank() {
@@ -343,9 +494,20 @@ class VideoPipeline::Worker {
   std::uint64_t encoder_fed_ = 0;   // pictures given to the encoder, ever
   std::uint64_t stream_base_ = 0;   // the encoder's number for that stream's first frame
   bool key_wanted_ = true;
-  double credit_ = 0.0;  // frames the pace has allowed and that are not yet made
-  std::chrono::steady_clock::time_point paced_at_ = std::chrono::steady_clock::now();
+  // The picture's clock: at clock_anchor_ it was at clock_position_ in the stream,
+  // and it runs at clock_speed_ times real time.
+  Clock::time_point clock_anchor_ = Clock::now();
+  double clock_position_ = 0.0;
+  double clock_speed_ = 1.0;
   bool host_failure_told_ = false;
+  bool catching_up_ = false;
+  // Figures, published once a second.
+  VideoStatus status_;
+  trace::PictureSecond second_;
+  Clock::time_point second_started_ = Clock::now();
+  video::SendFigures last_sent_;  // the active stream's figures at the last publish
+  std::uint64_t last_distinct_ = 0;
+  std::uint64_t seconds_published_ = 0;
   std::thread thread_;  // last: it uses everything above
 };
 

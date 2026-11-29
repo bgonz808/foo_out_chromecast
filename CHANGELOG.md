@@ -2,6 +2,32 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.40
+
+- Added: Preferences > Playback > Output > Chromecast > Video. A live page for the
+  cast picture: frames made, read, different and repeated each second; distance
+  behind the sound; the sound's waits for the picture; the visualiser's clock as it
+  saw it; read-back, colour conversion and encode times; bitrate (video and audio);
+  frame types, sizes and quantiser; keyframe intervals (also as heat maps over
+  time); what was sent; and recent decisions and failures.
+- Fixed: the Chromecast page clipped its lower half once events appeared. Both
+  pages now scroll (wheel or scroll bar).
+- Fixed: after the picture failed, turning the switch on again could still give no
+  picture: the failed pipeline was reused. It is now replaced.
+- Fixed: the sound's wait for the picture was counted as network delay, which
+  deepened the device buffer lead (to 60 s in one run) and slowed the picture
+  further.
+- Changed: turning the picture on or off, or choosing another visualiser, applies at
+  once (the stream restarts where it is) instead of at the next stream.
+- Changed: the visualiser's clock runs smoothly (a steady speed, never backwards)
+  instead of being set frame by frame; the preview and cast picture use the theme's
+  highlight colour instead of a fixed blue.
+- Added: trace events PictureDecision, PictureStart, PictureFailed, PictureStream and
+  PictureSecond (once a second while a picture is made).
+- Known: reading each picture from the visualiser's window takes about 16 ms, so
+  about half the frames repeat the one before; to be replaced by capture on the
+  graphics card. Format (1080p60 H.264, 8 Mbit/s) cannot be changed yet.
+
 ## 0.0.39
 
 - Fixed: the cast picture moved in jerks ("staccato" bars). foobar2000 hands the

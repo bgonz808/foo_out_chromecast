@@ -85,4 +85,38 @@ void stream_health(const StreamHealth& health) noexcept;
 // The stream connection ended after `total_bytes` of audio.
 void stream_end(std::uint64_t total_bytes) noexcept;
 
+// ---- the cast picture
+
+// What the output decided about the picture for a stream it is starting on `device`:
+// "sent", or why not ("switched off", "no visualiser chosen", ...).
+void picture_decision(std::string_view device, std::string_view decision) noexcept;
+// A picture pipeline started: its visualiser, encoder and format.
+void picture_start(std::string_view visualiser, std::string_view encoder, bool hardware, std::uint32_t width,
+                   std::uint32_t height, std::uint32_t frames_per_second, std::uint32_t kbps) noexcept;
+// It cannot go on: why.
+void picture_failed(std::string_view reason) noexcept;
+// A stream's picture begins (or ends): its number in this pipeline.
+void picture_stream(std::uint64_t stream, bool begins) noexcept;
+// Once a second while it runs: what the pipeline did in that second.
+struct PictureSecond {
+  std::uint32_t frames = 0;     // encoded
+  std::uint32_t pictures = 0;   // pictures read from the visualiser and used
+  std::uint32_t distinct = 0;   // of those, ones that differed from the one before
+  std::uint32_t repeats = 0;    // frames that showed the same picture as the one before
+  std::uint32_t catch_up = 0;   // frames made as fast as possible (far behind the sound)
+  std::uint32_t behind_ms = 0;  // how far behind the sound's head frames were, at the end
+  std::uint32_t longest_read_us = 0;
+  std::uint32_t longest_convert_us = 0;
+  std::uint32_t longest_encode_us = 0;
+  std::uint32_t video_bytes = 0;              // encoded
+  std::uint32_t queued = 0;                   // frames waiting for the sender
+  std::uint32_t dropped = 0;                  // frames the queue had to drop, in all
+  std::uint32_t fragments_without_video = 0;  // in all
+  std::uint32_t waited_ms = 0;                // the sound's wait for the picture, in all
+  std::uint32_t clock_held_back = 0;          // in all: answers held because the clock was set back
+  std::uint32_t clock_jumps = 0;              // in all: the clock set forward by more than a frame
+  std::uint32_t largest_clock_step_us = 0;    // ever, between two answers in a row
+};
+void picture_second(const PictureSecond& second) noexcept;
+
 }  // namespace foc::trace

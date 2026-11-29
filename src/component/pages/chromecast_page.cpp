@@ -21,11 +21,10 @@
 #include "charts.h"
 #include "core/attributes.h"
 #include "live_page.h"
+#include "page_ids.h"
 
 namespace foc {
 namespace {
-
-constexpr GUID kPageGuid = {0x6f0c3a52, 0x1b7e, 0x4d0a, {0x9c, 0x41, 0x5e, 0x2f, 0x86, 0x0b, 0x7d, 0x13}};
 
 int draw(HDC dc, const RECT& client) {
   const Theme theme = current_theme();
@@ -95,7 +94,7 @@ int draw(HDC dc, const RECT& client) {
 class StatusPage : public preferences_page_v3 {
  public:
   const char* get_name() override { return "Chromecast"; }
-  GUID get_guid() override { return kPageGuid; }
+  GUID get_guid() override { return pages::kChromecastPage; }
   GUID get_parent_guid() override { return preferences_page::guid_output; }
   preferences_page_instance::ptr instantiate(fb2k::hwnd_t parent,
                                              preferences_page_callback::ptr /*callback*/) override {
