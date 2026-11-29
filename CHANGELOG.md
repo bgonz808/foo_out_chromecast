@@ -2,6 +2,23 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.54
+
+- Cast picture: the conversion to the encoder's format (NV12) is drawn by the graphics
+  card's 3D engine - a small shader, compiled when the component is built - instead of
+  its video processor, which held the picture thread ~0.7 ms a frame on Intel. Sandbox:
+  the conversion 0.3 -> 0.02 ms of the thread's time a frame, the picture thread's cycles
+  -22%; the card's picture is now exactly the in-memory conversion's. The video
+  processor stays where the shader cannot be used.
+- Cast picture with the layout: the visualizer's picture is set into the layout by that
+  conversion instead of being drawn there by Direct2D; a frame where only the visualizer
+  changed needs no Direct2D work at all (~60 us less a frame).
+- Video page: the encoder hand-over in its steps (wrapping, waiting, giving, taking).
+  Measured with it: nearly all of it is the encoder's own ProcessInput (~1 M cycles a
+  frame on Intel), unchanged by anything tried.
+- Video page: histogram axes in the smaller font, and a label that would run into the
+  one before is left out (the sync axis was unreadable).
+
 ## 0.0.53
 
 - Cast picture: foobar2000's built-in visualizers that draw with Direct2D (Spectrum,
