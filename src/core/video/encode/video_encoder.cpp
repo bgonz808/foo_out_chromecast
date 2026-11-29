@@ -241,6 +241,15 @@ constexpr std::size_t kTextureRing = 8;
 
 class VideoEncoder::Impl {
  public:
+  Impl() = default;
+  // An encoder made by ActivateObject lives until ShutdownObject: without close(), every
+  // encoder (with its graphics device and surfaces) outlived its owner.
+  ~Impl() { close(); }
+  Impl(const Impl&) = delete;
+  Impl& operator=(const Impl&) = delete;
+  Impl(Impl&&) = delete;
+  Impl& operator=(Impl&&) = delete;
+
   [[nodiscard]] bool start(const Setup& setup) {
     problem_.clear();
     setup_ = setup;

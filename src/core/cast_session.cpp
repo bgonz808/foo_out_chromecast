@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <exception>
 #include <iterator>
@@ -20,6 +21,9 @@
 #include "timing/start_timeline.h"
 #include "tls_client.h"
 #include "trace.h"
+
+// After Winsock and Windows (net.h): network change notifications.
+#include <iphlpapi.h>
 
 namespace foc {
 namespace {
@@ -193,6 +197,9 @@ class CastSession::Worker {
   void run() {
     name_this_thread(L"foo_out_chromecast: cast session");
     prefer_efficiency_for_this_thread();  // control messages and timeouts only
+    // Told when a network interface comes, goes or changes (a VPN, another network).
+    HANDLE interface_changes = nullptr;
+    (void)NotifyIpInterfaceChange(AF_UNSPEC, &Worker::on_interface_change, this, FALSE, &interface_changes);
     try {
       while (true) {
         if (connect()) {
@@ -211,7 +218,58 @@ class CastSession::Worker {
     } catch (...) {
       report_internal_error("unknown exception");
     }
+    if (interface_changes != nullptr) {
+      (void)CancelMibChangeNotify2(interface_changes);  // waits for a call under way
+    }
     socket_.reset();
+  }
+
+  // On a system thread: only a flag and a wake.
+  static void WINAPI on_interface_change(void* context, MIB_IPINTERFACE_ROW* /*row*/,
+                                         MIB_NOTIFICATION_TYPE /*type*/) {
+    auto* worker = static_cast<Worker*>(context);
+    worker->network_changed_.store(true);
+    worker->shared_->wake.set();
+  }
+
+  // After a network change: if this computer would now reach the device from another
+  // address, the connection (and the address the device fetches streams from) is
+  // stale - reconnect, and rejoin. False if the connection is to be made again.
+  bool check_route() {
+    const std::optional<SocketAddress> now = local_address_toward(peer_address_);
+    if (!now || now->url_host() == local_address_.url_host()) {
+      return true;  // no route at all (the connection will tell), or nothing changed
+    }
+    log(LogLevel::Info, "{}: the network changed: this computer is {} toward the device now (was {})",
+        endpoint_.host, now->url_host(), local_address_.url_host());
+    return lost("the network changed");
+  }
+
+  // Recoveries of a failed stream in the last while (see cast::worth_recovering).
+  [[nodiscard]] std::size_t recent_recoveries() const {
+    const Clock::time_point now = Clock::now();
+    return static_cast<std::size_t>(std::ranges::count_if(recovery_times_, [now](Clock::time_point at) {
+      return at != Clock::time_point{} && now - at <= kReconnectBudget;
+    }));
+  }
+
+  // The stream failed on the device after it had played (or could not be loaded again
+  // after that): load it again, from this computer's address as the routes are now.
+  // The device resumes where our side has got to (the stream takes the new reader).
+  void recover(std::string_view why) {
+    std::ranges::rotate(recovery_times_, recovery_times_.begin() + 1);
+    recovery_times_.back() = Clock::now();
+    const std::optional<SocketAddress> now = local_address_toward(peer_address_);
+    if (now && now->url_host() != local_address_.url_host()) {
+      log(LogLevel::Info, "{}: this computer is {} toward the device now (was {})", endpoint_.host,
+          now->url_host(), local_address_.url_host());
+      local_address_ = *now;
+    }
+    log(LogLevel::Info, "{}: {}; loading it again ({} of {})", endpoint_.host, why, recent_recoveries(),
+        cast::kMostRecoveries);
+    recovering_ = true;
+    played_current_ = false;
+    reload_current();
   }
 
   void report_internal_error(const char* what) noexcept {
@@ -379,6 +437,10 @@ class CastSession::Worker {
     if (getsockname(socket_.get(), local_address_.mutable_data(), &length) == 0) {
       local_address_.set_length(length);
     }
+    length = SocketAddress::capacity();
+    if (getpeername(socket_.get(), peer_address_.mutable_data(), &length) == 0) {
+      peer_address_.set_length(length);
+    }
 
     if (!tls_.start(to_wide(endpoint_.host), out_)) {
       return lost(tls_.error());
@@ -397,6 +459,9 @@ class CastSession::Worker {
     const std::array<HANDLE, 3> handles{socket_event_.get(), shared_->wake.get(), idle_timer_.get()};
     const DWORD handle_count = tolerant ? 3 : 2;
     while (!stop_requested()) {
+      if (network_changed_.exchange(false) && !check_route()) {
+        return;
+      }
       if (!service_timers()) {
         return;
       }
@@ -452,6 +517,9 @@ class CastSession::Worker {
       }
       if (stop_at_) {
         next = std::min(next, *stop_at_);
+      }
+      if (retry_load_at_) {
+        next = std::min(next, *retry_load_at_);
       }
     }
     const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(next - now).count() + 1;
@@ -607,6 +675,10 @@ class CastSession::Worker {
 
   [[nodiscard]] bool service_timers() {
     const Clock::time_point now = Clock::now();
+    if (retry_load_at_ && now >= *retry_load_at_) {
+      retry_load_at_.reset();
+      recover("the stream could not be loaded again yet");
+    }
     if (tls_.state() != TlsClient::State::Established) {
       return now < deadline_ ? true : lost("timed out during the TLS handshake");
     }
@@ -823,6 +895,7 @@ class CastSession::Worker {
     local_.media.load_id = next->request.load_id;
     local_.media.acknowledged = true;
     loaded_ = std::move(next->request);
+    played_current_ = false;
     upcoming_.erase(upcoming_.begin(), std::next(next));
     return true;
   }
@@ -847,6 +920,7 @@ class CastSession::Worker {
     start_timeline::loaded();
     watch_closely();
     loaded_ = request;
+    played_current_ = false;
     current_item_id_.reset();
 
     // From here on, status for any earlier media session is stale.
@@ -1067,6 +1141,14 @@ class CastSession::Worker {
         // got to it. The newer load goes out next.
         return;
       }
+      if (recovering_ && recent_recoveries() < cast::kMostRecoveries) {
+        // The network may still be settling (a VPN coming or going): again shortly.
+        constexpr std::chrono::seconds kRetryAfter{2};
+        log(LogLevel::Info, "{}: the device could not load the stream yet; again in {} s", endpoint_.host,
+            kRetryAfter.count());
+        retry_load_at_ = Clock::now() + kRetryAfter;
+        return;
+      }
       log(LogLevel::Error, "{}: the device could not load the stream", endpoint_.host);
       local_.media.load_failed = true;
     }
@@ -1186,6 +1268,14 @@ class CastSession::Worker {
     }
     if (reported == PlayerState::Playing) {
       jump_pending_ = false;  // the new item plays: an "interrupted" from now on is real
+      played_current_ = true;
+      recovering_ = false;
+    }
+    if (cast::worth_recovering(played_current_, reported,
+                               parse_idle_reason(entry.string_at("idleReason").value_or("")),
+                               recent_recoveries())) {
+      recover("the stream failed on the device while playing (the network changed or dropped?)");
+      return;
     }
     media.player_state = reported;
     if (media.player_state != previous_state) {
@@ -1270,6 +1360,7 @@ class CastSession::Worker {
   Event socket_event_{Event::Reset::Auto};
   Socket socket_;
   SocketAddress local_address_;
+  SocketAddress peer_address_;  // the device, as connected to
   TlsClient tls_;
   CastFrameAssembler assembler_;
   ByteBuffer out_;  // ciphertext waiting for the socket
@@ -1292,6 +1383,9 @@ class CastSession::Worker {
   std::optional<Clock::time_point> stop_at_;
   // When the connection was lost, while reconnecting.
   std::optional<Clock::time_point> lost_at_;
+  // When the last few failed streams were loaded again (see recover), oldest first.
+  std::array<Clock::time_point, cast::kMostRecoveries> recovery_times_{};
+  std::optional<Clock::time_point> retry_load_at_;  // a recovery's load failed: again then
   // Streams to append to the device's queue once it has a media session, and those
   // already appended that it has not started playing yet.
   struct Upcoming {
@@ -1308,9 +1402,12 @@ class CastSession::Worker {
   bool ever_ready_ = false;
   bool rejoining_ = false;
   bool adopt_on_status_ = false;
+  bool played_current_ = false;               // the loaded stream has played
+  bool recovering_ = false;                   // it is being loaded again after it failed
+  std::atomic<bool> network_changed_{false};  // set by on_interface_change
   std::optional<bool> applied_paused_;
-  std::optional<double> applied_volume_;
   std::optional<bool> applied_muted_;
+  std::optional<double> applied_volume_;
 
   Clock::time_point deadline_;  // handshake, then launch
   Clock::time_point last_receive_;

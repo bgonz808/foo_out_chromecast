@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -262,6 +263,20 @@ FOC_TEST(stream_server_stops_with_a_connection_open) {
     // The stream never ends; destroying the server must still return promptly.
   }
   FOC_CHECK(std::chrono::steady_clock::now() - started < 3s);
+}
+
+// This computer's address toward a peer, as the routes are: toward loopback, loopback.
+// (A network change is noticed by this address changing.)
+FOC_TEST(net_local_address_toward_a_peer) {
+  const foc::WinsockSession winsock;
+  const std::vector<foc::SocketAddress> loopback = foc::resolve_host("127.0.0.1", 8009);
+  FOC_CHECK(!loopback.empty());
+  if (loopback.empty()) {
+    return;
+  }
+  const std::optional<foc::SocketAddress> local = foc::local_address_toward(loopback.front());
+  FOC_CHECK(local.has_value() && local->url_host() == "127.0.0.1");
+  FOC_CHECK(!foc::local_address_toward(foc::SocketAddress{}).has_value());
 }
 
 }  // namespace

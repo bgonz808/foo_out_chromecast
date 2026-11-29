@@ -81,6 +81,12 @@ bool ended_by_our_jump(bool jump_pending, PlayerState state, IdleReason reason) 
   return jump_pending && state == PlayerState::Idle && reason == IdleReason::Interrupted;
 }
 
+bool worth_recovering(bool had_played, PlayerState state, IdleReason reason,
+                      std::size_t recent_recoveries) noexcept {
+  return had_played && state == PlayerState::Idle && reason == IdleReason::Error &&
+         recent_recoveries < kMostRecoveries;
+}
+
 json::Value queue_play_now_message(const LoadRequest& request, std::string_view base, std::int64_t request_id,
                                    std::int64_t media_session) {
   json::Array items;

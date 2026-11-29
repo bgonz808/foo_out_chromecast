@@ -278,6 +278,14 @@ class OutputChromecast : public output_impl {
     adapt_pacing(*current->stream, media);
     check_stream_was_fetched(*current->stream);
     if (media.load_failed || media.idle_reason == IdleReason::Error) {
+      if (current->stream->has_had_reader()) {
+        // It had fetched the stream: the network between them changed or dropped, and
+        // loading it again (cast_session) did not bring it back.
+        throw pfc::exception(("Chromecast \"" + device_name_ +
+                              "\" lost the stream and could not get it back (did the network change?). "
+                              "Play again to restart it.")
+                                 .c_str());
+      }
       throw pfc::exception(("Chromecast \"" + device_name_ +
                             "\" could not play the stream. Check that Windows Firewall lets the device reach "
                             "foobar2000 on TCP port " +

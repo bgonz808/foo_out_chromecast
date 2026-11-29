@@ -4,9 +4,15 @@
 // keyframes' parameter sets are compared byte for byte, and the frames' sizes and
 // quantisers say whether the change took effect. Printed for every codec this PC
 // encodes in hardware.
+#include <Windows.h>
+
+// After Windows.h: process memory figures.
+#include <Psapi.h>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -201,10 +207,41 @@ void measure(Codec codec, const Pictures& pictures) {
   }
 }
 
+// This process's private memory, in MB.
+double private_megabytes() {
+  constexpr double kMegabyte = 1024.0 * 1024.0;
+  PROCESS_MEMORY_COUNTERS_EX counters{};
+  counters.cb = sizeof(counters);
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the API takes the base struct
+  (void)GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+                             sizeof(counters));
+  return static_cast<double>(counters.PrivateUsage) / kMegabyte;
+}
+
 FOC_TEST(encoder_retune_measured) {
   const Pictures pictures = pictures_to_encode();
+  const double at_start = private_megabytes();
+  // The first encoder of each codec loads the drivers, which stay: not counted.
+  for (const Codec codec : {Codec::H264, Codec::Hevc}) {
+    VideoEncoder warm_up;
+    VideoParameters unused;
+    if (start_encoder(warm_up, codec, base())) {
+      (void)run(warm_up, codec, pictures, kFramesEachSide, unused);
+    }
+  }
+  const double before = private_megabytes();
+  std::cout << "  private memory " << at_start << " MB at the start, " << before
+            << " MB after one encoder of each codec" << '\n';
   measure(Codec::H264, pictures);
   measure(Codec::Hevc, pictures);
+  // Every encoder above is gone: what they held must be too. Before encoders were shut
+  // down on destruction, 28 kept 1756 MB (about 63 MB each, which also ran a 32-bit
+  // process out of room); since, the heap and driver pools level off (Intel: +83 MB,
+  // flat from encoder to encoder).
+  constexpr double kMostGrowthMb = 256.0;
+  const double after = private_megabytes();
+  std::cout << "  private memory " << before << " -> " << after << " MB over 28 more encoders" << '\n';
+  FOC_CHECK(after - before < kMostGrowthMb);
 }
 
 }  // namespace

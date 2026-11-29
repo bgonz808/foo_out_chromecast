@@ -169,6 +169,10 @@ class SocketAddress {
 
 [[nodiscard]] bool set_non_blocking(SOCKET socket, bool enabled) noexcept;
 
+// This computer's address toward `peer` as the routes are now (what a new connection
+// to it would come from). Nothing is sent. None if there is no route.
+[[nodiscard]] std::optional<SocketAddress> local_address_toward(const SocketAddress& peer);
+
 // Human-readable text for a Winsock / Win32 error code.
 [[nodiscard]] std::string system_error_text(int code);
 [[nodiscard]] std::string last_socket_error_text();

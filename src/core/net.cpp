@@ -196,6 +196,25 @@ std::vector<SocketAddress> resolve_host(const std::string& host, std::uint16_t p
   return addresses;
 }
 
+std::optional<SocketAddress> local_address_toward(const SocketAddress& peer) {
+  if (peer.empty()) {
+    return std::nullopt;
+  }
+  // A datagram socket "connected" to the peer: Windows picks the route and the source
+  // address, and sends nothing.
+  const Socket probe(socket(peer.family(), SOCK_DGRAM, IPPROTO_UDP));
+  if (!probe.valid() || connect(probe.get(), peer.data(), peer.length()) != 0) {
+    return std::nullopt;
+  }
+  SocketAddress local;
+  int length = SocketAddress::capacity();
+  if (getsockname(probe.get(), local.mutable_data(), &length) != 0) {
+    return std::nullopt;
+  }
+  local.set_length(length);
+  return local;
+}
+
 bool set_non_blocking(SOCKET socket, bool enabled) noexcept {
   u_long mode = enabled ? 1UL : 0UL;
   // FIONBIO expands to a C-style cast over a signed constant inside <WinSock2.h>.

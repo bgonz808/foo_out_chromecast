@@ -2,8 +2,18 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
-## 0.0.51 (not yet released)
+## 0.0.51
 
+- Fixed: memory leaked whenever the cast picture stopped. The video encoder was never
+  shut down, so each one kept its graphics device and surfaces: about 63 MB every time
+  a picture ended (after 15 s without a stream, a change of format or visualizer, a
+  failure). Measured over 28 encoders: 1756 MB kept before, none growing now.
+- Network changes: a stream the device had been playing that fails (a VPN coming or
+  going, another network) is loaded again from this computer's address as it is now,
+  up to three times in two minutes, instead of stopping playback; the device resumes
+  after the seconds it had buffered. When this computer's address toward the device
+  changes, the connection to the device is made again. The firewall message is now
+  only for a stream the device never fetched.
 - New page: Playback > Output > Chromecast > Codec. The cast picture's codec (H.264 or
   HEVC), size, frames a second, layout and zero copy move there from Advanced (values
   kept), with the encoder's tunables: rate control (constant bitrate, variable bitrate,

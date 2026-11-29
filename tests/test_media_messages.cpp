@@ -63,6 +63,22 @@ FOC_TEST(media_messages_our_jump_is_not_an_interruption) {
   FOC_CHECK(!foc::cast::ended_by_our_jump(true, PlayerState::Playing, IdleReason::None));
 }
 
+// A stream that failed after it had played is loaded again (the network changed or
+// dropped), a few times; one that never played is a real failure (a firewall).
+FOC_TEST(media_messages_a_stream_that_played_and_failed_is_recovered) {
+  using foc::IdleReason;
+  using foc::PlayerState;
+  FOC_CHECK(foc::cast::worth_recovering(true, PlayerState::Idle, IdleReason::Error, 0));
+  FOC_CHECK(foc::cast::worth_recovering(true, PlayerState::Idle, IdleReason::Error,
+                                        foc::cast::kMostRecoveries - 1));
+  FOC_CHECK(
+      !foc::cast::worth_recovering(true, PlayerState::Idle, IdleReason::Error, foc::cast::kMostRecoveries));
+  FOC_CHECK(!foc::cast::worth_recovering(false, PlayerState::Idle, IdleReason::Error, 0));
+  FOC_CHECK(!foc::cast::worth_recovering(true, PlayerState::Idle, IdleReason::Finished, 0));
+  FOC_CHECK(!foc::cast::worth_recovering(true, PlayerState::Idle, IdleReason::Interrupted, 0));
+  FOC_CHECK(!foc::cast::worth_recovering(true, PlayerState::Playing, IdleReason::None, 0));
+}
+
 FOC_TEST(media_messages_load_waits_paused_when_asked) {
   const json::Value message = foc::cast::load_message(request("audio/flac"), kBase, 3, "app-1", true);
   FOC_CHECK(message.string_at("type") == "LOAD");
