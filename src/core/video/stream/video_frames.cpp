@@ -77,6 +77,38 @@ void VideoFrames::take_before(std::uint64_t end, std::chrono::milliseconds timeo
   }
 }
 
+void VideoFrames::note_fragment(std::uint64_t written, std::uint64_t left_out, std::uint64_t audio_bytes,
+                                std::uint64_t video_bytes, std::uint32_t waited_ms) {
+  constexpr std::uint32_t kWaitedAtAll = 1;
+  const MutexLock lock(mutex_);
+  ++sent_.fragments;
+  sent_.fragments_without_video += written == 0 ? 1 : 0;
+  sent_.frames_written += written;
+  sent_.frames_left_out += left_out;
+  sent_.audio_bytes += audio_bytes;
+  sent_.video_bytes += video_bytes;
+  if (waited_ms >= kWaitedAtAll) {
+    ++sent_.waits;
+    sent_.waited_ms += waited_ms;
+    sent_.longest_wait_ms = std::max(sent_.longest_wait_ms, waited_ms);
+  }
+}
+
+SendFigures VideoFrames::send_figures() const {
+  const MutexLock lock(mutex_);
+  return sent_;
+}
+
+std::size_t VideoFrames::queued() const {
+  const MutexLock lock(mutex_);
+  return frames_.size();
+}
+
+std::uint64_t VideoFrames::next_number() const {
+  const MutexLock lock(mutex_);
+  return next_number_;
+}
+
 std::uint64_t VideoFrames::pushed() const {
   const MutexLock lock(mutex_);
   return pushed_;

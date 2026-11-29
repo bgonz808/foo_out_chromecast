@@ -97,7 +97,12 @@ void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std
   // from before it and are not for this stream.
   const std::uint64_t origin_frame = ((first_frame_ * fps) + (rate - 1)) / rate;
   taken_.clear();
+  const std::uint64_t written_before = video_written_;
+  const std::uint64_t skipped_before = video_skipped_;
+  const auto wait_started = std::chrono::steady_clock::now();
   video_->take_before(end_frame, patience, taken_);
+  const auto waited =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - wait_started);
   pictures_.clear();
   picture_samples_.clear();
   std::uint64_t first_written = 0;
@@ -141,6 +146,8 @@ void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std
   runs.at(count++) =
       TrackRun{.track = kAudioTrackId, .decode_time = fragment_starts_, .samples = blocks_, .data = sound_};
   fmp4_fragment(out, ++sequence_, std::span<const TrackRun>(runs).first(count));
+  video_->note_fragment(video_written_ - written_before, video_skipped_ - skipped_before, sound_.size(),
+                        pictures_.size(), static_cast<std::uint32_t>(waited.count()));
   fragment_starts_ = audio_frames_;
   blocks_.clear();
   sound_.clear();

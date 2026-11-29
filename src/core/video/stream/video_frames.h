@@ -23,6 +23,19 @@
 
 namespace foc::video {
 
+// What the sending side did with the frames, counted since the queue was made.
+struct SendFigures {
+  std::uint64_t fragments = 0;
+  std::uint64_t fragments_without_video = 0;  // the sound went out with no picture beside it
+  std::uint64_t frames_written = 0;
+  std::uint64_t frames_left_out = 0;  // came after a gap and before the next keyframe, or too early
+  std::uint64_t audio_bytes = 0;      // FLAC, as sent
+  std::uint64_t video_bytes = 0;
+  std::uint64_t waits = 0;      // fragments that had to wait for their frames
+  std::uint64_t waited_ms = 0;  // the sound's time spent waiting for the picture, in all
+  std::uint32_t longest_wait_ms = 0;
+};
+
 class VideoFrames {
  public:
   // `most` frames are kept at most.
@@ -50,6 +63,15 @@ class VideoFrames {
   void take_before(std::uint64_t end, std::chrono::milliseconds timeout, std::vector<EncodedFrame>& out)
       FOC_EXCLUDES(mutex_);
 
+  // The sending side reports each fragment it wrote: how many of its frames were
+  // written and left out, its bytes, and how long the sound waited for the picture.
+  void note_fragment(std::uint64_t written, std::uint64_t left_out, std::uint64_t audio_bytes,
+                     std::uint64_t video_bytes, std::uint32_t waited_ms) FOC_EXCLUDES(mutex_);
+  [[nodiscard]] SendFigures send_figures() const FOC_EXCLUDES(mutex_);
+  // Frames waiting to be taken, and the number of the newest one pushed (plus one).
+  [[nodiscard]] std::size_t queued() const FOC_EXCLUDES(mutex_);
+  [[nodiscard]] std::uint64_t next_number() const FOC_EXCLUDES(mutex_);
+
   // For figures: frames pushed, and frames dropped because nobody took them.
   [[nodiscard]] std::uint64_t pushed() const FOC_EXCLUDES(mutex_);
   [[nodiscard]] std::uint64_t dropped() const FOC_EXCLUDES(mutex_);
@@ -68,6 +90,7 @@ class VideoFrames {
   std::uint64_t pushed_ FOC_GUARDED_BY(mutex_) = 0;
   std::uint64_t dropped_ FOC_GUARDED_BY(mutex_) = 0;
   bool ended_ FOC_GUARDED_BY(mutex_) = false;
+  SendFigures sent_ FOC_GUARDED_BY(mutex_);
 };
 
 }  // namespace foc::video

@@ -667,6 +667,33 @@ std::vector<std::byte> begin_stream(const PcmStream& stream, std::optional<Strea
   return stream.header();
 }
 
+// Encodes what peek() showed, if the stream is encoded, and releases it: the stream
+// gets that space back before the (possibly slow) send. Nothing if it is sent as is.
+std::optional<std::span<const std::byte>> encode_view(PcmStream& stream, std::uint64_t token,
+                                                      const PcmStream::View& view,
+                                                      std::optional<StreamEncoder>& encoder) {
+  if (!encoder) {
+    return std::nullopt;
+  }
+  const std::span<const std::byte> encoded = encoder->encode(view.first, view.second);
+  stream.consume(token, view.bytes());
+  return encoded;
+}
+
+// Sends what peek() showed: the encoded bytes, or the stream's own bytes, which are
+// then released.
+template <typename KeepGoing>
+bool deliver(SOCKET client, PcmStream& stream, std::uint64_t token, const PcmStream::View& view,
+             const std::optional<std::span<const std::byte>>& encoded, const KeepGoing& keep_going) {
+  if (encoded) {
+    return send_all(client, *encoded, keep_going);
+  }
+  const bool delivered =
+      send_all(client, view.first, keep_going) && send_all(client, view.second, keep_going);
+  stream.consume(token, view.bytes());
+  return delivered;
+}
+
 // The encoder's last, partial block, if the stream is encoded.
 template <typename KeepGoing>
 void send_encoder_tail(SOCKET client, std::optional<StreamEncoder>& encoder, const KeepGoing& keep_going) {
@@ -721,22 +748,14 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
     stats.observe();
     switch (view.status) {
       case PcmStream::ReadStatus::Data: {
+        // Encoding copies the audio out of the stream's buffer, so the stream can have
+        // that space back before the (possibly slow) send. It happens before the send
+        // is timed: with a picture it can wait for frames, and that is not the network.
+        const std::optional<std::span<const std::byte>> encoded = encode_view(stream, token, view, encoder);
         const std::optional<TcpSendInfo> before = query_tcp_send_info(client);
         const auto send_started = std::chrono::steady_clock::now();
-        std::size_t sent_bytes = view.bytes();
-        bool delivered = false;
-        if (encoder) {
-          // Encoding copies the audio out of the stream's buffer, so the stream can
-          // have that space back before the (possibly slow) send.
-          const std::span<const std::byte> encoded = encoder->encode(view.first, view.second);
-          stream.consume(token, view.bytes());
-          sent_bytes = encoded.size();
-          delivered = send_all(client, encoded, keep_going);
-        } else {
-          delivered = send_all(client, view.first, keep_going) && send_all(client, view.second, keep_going);
-          stream.consume(token, view.bytes());
-        }
-        if (!delivered) {
+        const std::size_t sent_bytes = encoded ? encoded->size() : view.bytes();
+        if (!deliver(client, stream, token, view, encoded, keep_going)) {
           log(LogLevel::Debug, "stream server: device closed the stream connection");
           return;
         }
