@@ -52,10 +52,14 @@ struct GraphicsFigures {
   std::uint64_t cloak_questions = 0;    // "is it cloaked?"
   std::uint64_t iconic_questions = 0;   // "is it minimized?"
   std::uint64_t visible_questions = 0;  // "is it visible?"
+  std::uint64_t top_questions = 0;      // "which window is on top?" (answered: none)
   std::uint64_t answers_changed = 0;    // of those, ones whose true answer was "not shown"
-  std::uint64_t swap_chains = 0;        // made by copies, and watched
+  std::uint64_t swap_chains = 0;        // made by copies, and watched (and Direct2D window targets)
+  std::uint64_t unreadable = 0;         // finished pictures that could not be read
   std::uint64_t presents = 0;           // of watched swap chains
   std::uint64_t occlusion_hidden = 0;   // presents that said "occluded", passed on as done
+  std::uint64_t present_failures = 0;   // presents that failed (device removed, reset, ...)
+  std::uint32_t last_failure = 0;       // the last such result (an HRESULT)
   std::uint64_t captured = 0;           // pictures handed to a sink
   std::uint64_t unmatched = 0;          // presents of a size no hosted window has
   std::uint32_t longest_capture_us = 0;

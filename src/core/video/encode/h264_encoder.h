@@ -28,6 +28,7 @@ struct EncodedFrame {
   std::uint64_t number = 0;      // which picture this is, counting from 0
   bool key = false;              // a decoder can start here
   std::uint32_t quantiser = 0;   // how hard it was squeezed (0 if the encoder does not say)
+  bool after_loss = false;       // frames before it were lost on the way (see VideoFrames)
 };
 
 class H264Encoder {
@@ -59,6 +60,10 @@ class H264Encoder {
   // possibly several, each for an earlier picture or this one. False if the encoder
   // failed; it must then be started again.
   [[nodiscard]] bool encode(std::span<const std::byte> nv12, bool key, std::vector<EncodedFrame>& out);
+
+  // Frames the encoder has finished since, without waiting and without a new picture;
+  // appended to `out`.
+  void collect(std::vector<EncodedFrame>& out);
 
   // Has the encoder finish the pictures it still holds; they are appended to `out`.
   void finish(std::vector<EncodedFrame>& out);

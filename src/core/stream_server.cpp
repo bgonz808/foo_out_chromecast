@@ -581,7 +581,7 @@ namespace {
 // How long a stream with a picture waits for the picture's first keyframe before it
 // gives up, and how long a fragment waits for its frames before going out without.
 constexpr std::chrono::milliseconds kVideoStartPatience{5000};
-constexpr std::chrono::milliseconds kVideoPatience{400};
+constexpr std::chrono::milliseconds kVideoPatience{0};  // the sound never waits for the picture
 // At the end of a stream the picture gets longer to catch up: nothing follows that
 // could carry frames that come late.
 constexpr std::chrono::milliseconds kVideoEndPatience{3000};

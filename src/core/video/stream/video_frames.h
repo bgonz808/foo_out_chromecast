@@ -2,6 +2,11 @@
 // the stream: a queue of frames in order, each with its number (frame n belongs at
 // n / rate seconds).
 //
+// Not every number has a frame: a picture that did not change is not encoded again,
+// and the frame before it simply stays on screen longer. So the encoding side also
+// says how far it has decided (decided()): a number below that with no frame is such
+// a hold, while one above it may still be on its way.
+//
 // The thread that encodes pushes; the thread that sends takes "everything before
 // frame N", waiting a moment if the encoder has not got that far. If nobody takes,
 // the oldest frames are dropped, so memory stays bounded; the taker sees the hole in
@@ -48,6 +53,9 @@ class VideoFrames {
   // ---- the encoding side
 
   void push(EncodedFrame frame) FOC_EXCLUDES(mutex_);
+  // Every frame numbered below `end` has been pushed or is a hold.
+  void decided(std::uint64_t end) FOC_EXCLUDES(mutex_);
+  [[nodiscard]] std::uint64_t decided_through() const FOC_EXCLUDES(mutex_);
   // No more frames will come: takers stop waiting.
   void end() FOC_EXCLUDES(mutex_);
 
@@ -59,9 +67,10 @@ class VideoFrames {
       FOC_EXCLUDES(mutex_);
 
   // Moves every queued frame numbered below `end` to `out`, in order. Waits up to
-  // `timeout` for the last of them (number `end` - 1) to arrive.
-  void take_before(std::uint64_t end, std::chrono::milliseconds timeout, std::vector<EncodedFrame>& out)
-      FOC_EXCLUDES(mutex_);
+  // `timeout` for everything below `end` to be decided. Returns how far frames were
+  // decided at that moment: up to there, a number without a frame is a hold.
+  std::uint64_t take_before(std::uint64_t end, std::chrono::milliseconds timeout,
+                            std::vector<EncodedFrame>& out) FOC_EXCLUDES(mutex_);
 
   // The sending side reports each fragment it wrote: how many of its frames were
   // written and left out, its bytes, and how long the sound waited for the picture.
@@ -87,6 +96,7 @@ class VideoFrames {
   std::deque<EncodedFrame> frames_ FOC_GUARDED_BY(mutex_);
   H264Parameters parameters_ FOC_GUARDED_BY(mutex_);
   std::uint64_t next_number_ FOC_GUARDED_BY(mutex_) = 0;  // one past the newest frame pushed
+  std::uint64_t decided_ FOC_GUARDED_BY(mutex_) = 0;      // everything below it pushed or held
   std::uint64_t pushed_ FOC_GUARDED_BY(mutex_) = 0;
   std::uint64_t dropped_ FOC_GUARDED_BY(mutex_) = 0;
   bool ended_ FOC_GUARDED_BY(mutex_) = false;

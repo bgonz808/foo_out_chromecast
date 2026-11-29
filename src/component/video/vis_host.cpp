@@ -4,6 +4,8 @@
 #include <SDK/configStore.h>
 
 #include <dwmapi.h>
+#include <processthreadsapi.h>
+#include <timeapi.h>
 
 #include <algorithm>
 #include <atomic>
@@ -32,6 +34,41 @@
 namespace foc {
 namespace {
 
+// Our hidden windows: never in the taskbar or Alt+Tab, never activated, and passed over
+// by anything checking what covers what.
+constexpr DWORD kHostedStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+
+// While a visualizer is hosted, foobar2000 runs at full speed. Windows slows down a
+// process whose windows are all covered or minimized and that plays no sound of its
+// own (it plays to the TV): efficiency cores, a lower clock, and coarse 15.6 ms timers
+// whatever it asks for. The cast is watched on the TV, so none of that applies.
+std::atomic<int> g_full_speed_users{0};
+
+class FullSpeed {
+ public:
+  static void begin() {
+    if (g_full_speed_users.fetch_add(1) != 0) {
+      return;
+    }
+    PROCESS_POWER_THROTTLING_STATE state{.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                                         .ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED |
+                                                        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+                                         .StateMask = 0};
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
+    timeBeginPeriod(1);
+  }
+  static void end() {
+    if (g_full_speed_users.fetch_sub(1) != 1) {
+      return;
+    }
+    timeEndPeriod(1);
+    // Back to Windows' own judgement.
+    PROCESS_POWER_THROTTLING_STATE state{
+        .Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION, .ControlMask = 0, .StateMask = 0};
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
+  }
+};
+
 using Clock = std::chrono::steady_clock;
 
 constexpr const wchar_t* kHostWindowClass = L"foo_out_chromecast.vis_host";
@@ -57,8 +94,10 @@ class Story {
     } else if (std::abs(time - sound_->end()) > kGapSeconds) {
       sound_->restart(time);  // a jump in the stream: what was held is from elsewhere
       last_told_ = time;      // and the clock may start again from there
+      ++clock_figures_.sound_restarts;
     }
     sound_->append(interleaved);
+    ++clock_figures_.feeds;
     if (clock_follows_sound_) {
       clock_ = sound_->end() - kClockLagSeconds;
       clock_set_ = Clock::now();
@@ -80,8 +119,13 @@ class Story {
   }
   [[nodiscard]] ClockFigures clock_figures() const FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
-    return clock_figures_;
+    ClockFigures figures = clock_figures_;
+    figures.sessions = sessions_.load();
+    return figures;
   }
+  // Our elements living in the copy this story is told to: more than one share it.
+  void session_opened() noexcept { ++sessions_; }
+  void session_closed() noexcept { --sessions_; }
   void let_clock_follow_sound() FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
     clock_follows_sound_ = true;
@@ -118,6 +162,7 @@ class Story {
           clock_figures_.largest_step_us, static_cast<std::uint32_t>((time - last_told_) * kMicrosPerSecond));
     }
     last_told_ = time;
+    clock_figures_.last_time = time;
     return time;
   }
   [[nodiscard]] double position() const FOC_EXCLUDES(mutex_) {
@@ -202,6 +247,7 @@ class Story {
   double speed_ FOC_GUARDED_BY(mutex_) = 1.0;
   double last_told_ FOC_GUARDED_BY(mutex_) = 0.0;
   ClockFigures clock_figures_ FOC_GUARDED_BY(mutex_);
+  std::atomic<std::uint32_t> sessions_{0};
   bool clock_follows_sound_ FOC_GUARDED_BY(mutex_) = true;
   Clock::time_point clock_set_ FOC_GUARDED_BY(mutex_) = Clock::now();
   double position_ FOC_GUARDED_BY(mutex_) = 0.0;
@@ -783,8 +829,8 @@ class LoadedCopy {
     // The copy's main window: what it believes is foobar2000's. Hidden like the
     // hosted windows, and never minimized, whatever foobar2000's own window does.
     register_host_window_class();
-    main_window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kHostWindowClass, L"", WS_POPUP, 0, 0,
-                                   1, 1, nullptr, nullptr, core_api::get_my_instance(), nullptr);
+    main_window_ = CreateWindowExW(kHostedStyle, kHostWindowClass, L"", WS_POPUP, 0, 0, 1, 1, nullptr,
+                                   nullptr, core_api::get_my_instance(), nullptr);
     if (main_window_ != nullptr) {
       BOOL cloak = TRUE;
       DwmSetWindowAttribute(main_window_, DWMWA_CLOAK, &cloak, sizeof(cloak));
@@ -966,9 +1012,11 @@ class VisualiserHost::Session : public OnCopyThread,
         return;
       }
       register_host_window_class();
-      window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kHostWindowClass, L"",
-                                WS_POPUP | WS_CLIPCHILDREN, 0, 0, width_, height_, nullptr, nullptr,
-                                core_api::get_my_instance(), nullptr);
+      // Transparent: a visualizer that checks whether other windows cover its own (the
+      // Spectrum Analyzer does) passes over such windows, so our hosted windows never
+      // cover one another.
+      window_ = CreateWindowExW(kHostedStyle, kHostWindowClass, L"", WS_POPUP | WS_CLIPCHILDREN, 0, 0, width_,
+                                height_, nullptr, nullptr, core_api::get_my_instance(), nullptr);
       if (window_ == nullptr) {
         fail("The hidden window for the visualizer could not be made.");
         return;
@@ -1026,6 +1074,9 @@ class VisualiserHost::Session : public OnCopyThread,
     if (PrintWindow(window_, memory_, kWholeContent) == 0) {
       return;
     }
+    // A slow read (it can take 100 ms and more) must not take all of the copy's time:
+    // the next one waits at least as long as this one took.
+    next_picture_ = std::max(next_picture_, Clock::now() + (Clock::now() - started));
     store(static_cast<const std::byte*>(bits_), static_cast<std::uint32_t>(width_) * sizeof(std::uint32_t),
           static_cast<std::uint32_t>(width_), static_cast<std::uint32_t>(height_), false, started);
   }
@@ -1192,7 +1243,9 @@ void VisualiserHost::start(const GUID& which, int width, int height, int picture
     settings.assign(bytes.begin(), bytes.end());
   }
   copy->story().let_clock_follow_sound();
+  FullSpeed::begin();
   session_ = std::make_shared<Session>(copy, which, width, height, pictures_per_second, std::move(settings));
+  copy->story().session_opened();
   copy->post([session = session_] {
     session->open();
     session->copy()->add(session);
@@ -1203,11 +1256,13 @@ void VisualiserHost::stop() {
   if (session_ == nullptr) {
     return;
   }
+  session_->copy()->story().session_closed();
   session_->copy()->post([session = session_] {
     session->close();
     session->copy()->remove(session);
   });
   session_.reset();
+  FullSpeed::end();
 }
 
 VisualiserHost::State VisualiserHost::state() const {

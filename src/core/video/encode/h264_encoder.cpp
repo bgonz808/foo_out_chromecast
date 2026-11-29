@@ -183,6 +183,18 @@ class H264Encoder::Impl {
     return encoder_ != nullptr;
   }
 
+  void collect(std::vector<EncodedFrame>& out) {
+    if (encoder_ == nullptr) {
+      return;
+    }
+    if (events_ != nullptr) {
+      for (Pumped result = pump(false, out); result == Pumped::Something; result = pump(false, out)) {
+      }
+    } else {
+      take_all(out);
+    }
+  }
+
   void finish(std::vector<EncodedFrame>& out) {
     // An encoder that never finishes must not hang the stream: it gets this many
     // answers to do so.
@@ -467,6 +479,9 @@ bool H264Encoder::hardware() const noexcept {
 }
 bool H264Encoder::encode(std::span<const std::byte> nv12, bool key, std::vector<EncodedFrame>& out) {
   return impl_->encode(nv12, key, out);
+}
+void H264Encoder::collect(std::vector<EncodedFrame>& out) {
+  impl_->collect(out);
 }
 void H264Encoder::finish(std::vector<EncodedFrame>& out) {
   impl_->finish(out);

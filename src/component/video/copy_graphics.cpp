@@ -2,6 +2,7 @@
 
 #include <SDK/foobar2000.h>
 
+#include <d2d1_1.h>
 #include <d3d11.h>
 #include <dwmapi.h>
 #include <dxgi1_3.h>
@@ -14,6 +15,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "core/attributes.h"
@@ -34,6 +36,12 @@ constexpr std::size_t kCreateSwapChainForHwnd = 15;
 constexpr std::size_t kCreateSwapChainForComposition = 24;
 constexpr std::size_t kPresent = 8;
 constexpr std::size_t kPresent1 = 22;
+// (ID2D1Factory, ID2D1HwndRenderTarget)
+constexpr std::size_t kCreateHwndRenderTarget = 14;
+constexpr std::size_t kCreateDCRenderTarget = 16;
+constexpr std::size_t kFlush = 42;
+constexpr std::size_t kEndDraw = 49;
+constexpr std::size_t kCheckWindowState = 57;
 // Staging textures per swap chain: a picture is read back two presents after it was
 // copied, when the graphics card has long finished the copy.
 constexpr std::size_t kStagingSlots = 3;
@@ -43,10 +51,16 @@ struct Sink {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   PictureSink* sink = nullptr;
+  // When a picture last came from the graphics card (a present, a Direct2D target):
+  // painting with GDI meanwhile is not the picture.
+  std::chrono::steady_clock::time_point last_drawn;
 };
+// How long a picture from the graphics card counts as the window's picture.
+constexpr std::chrono::milliseconds kDrawnLasts{250};
 
 struct Chain {
   void** original = nullptr;  // the object's own table of functions
+  void** table = nullptr;     // the private one it was given
   HWND window = nullptr;      // null for a swap chain made for composition
   ComPtr<ID3D11DeviceContext> context;
   std::array<ComPtr<ID3D11Texture2D>, kStagingSlots> staging;
@@ -55,6 +69,82 @@ struct Chain {
   UINT width = 0;
   UINT height = 0;
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+  // For a Direct2D target: bitmaps the processor can read, filled on the graphics card.
+  std::array<ComPtr<ID2D1Bitmap1>, kStagingSlots> readable;
+};
+
+// Where a hosted window's painting goes instead of the screen: a memory device context
+// over a bitmap of ours, kept from one paint to the next (a paint may redraw only part).
+class Canvas {
+ public:
+  Canvas() = default;
+  Canvas(const Canvas&) = delete;
+  Canvas& operator=(const Canvas&) = delete;
+  Canvas(Canvas&&) = delete;
+  Canvas& operator=(Canvas&&) = delete;
+  ~Canvas() { release(); }
+
+  // Ready for a window client area this size; false if it could not be made.
+  bool fit(int width, int height) {
+    if (memory_ != nullptr && width == width_ && height == height_) {
+      return true;
+    }
+    release();
+    BITMAPINFO format{};
+    format.bmiHeader.biSize = sizeof(format.bmiHeader);
+    format.bmiHeader.biWidth = width;
+    format.bmiHeader.biHeight = -height;  // top row first
+    format.bmiHeader.biPlanes = 1;
+    format.bmiHeader.biBitCount = kBitsPerPixel;
+    format.bmiHeader.biCompression = BI_RGB;
+    bitmap_ = CreateDIBSection(nullptr, &format, DIB_RGB_COLORS, &bits_, nullptr, 0);
+    memory_ = CreateCompatibleDC(nullptr);
+    if (bitmap_ == nullptr || memory_ == nullptr || bits_ == nullptr) {
+      release();
+      return false;
+    }
+    previous_ = SelectObject(memory_, bitmap_);
+    width_ = width;
+    height_ = height;
+    return true;
+  }
+
+  [[nodiscard]] HDC memory() const noexcept { return memory_; }
+  [[nodiscard]] const std::byte* bits() const noexcept { return static_cast<const std::byte*>(bits_); }
+  [[nodiscard]] int width() const noexcept { return width_; }
+  [[nodiscard]] int height() const noexcept { return height_; }
+  // The device context the paint was given, while it lasts.
+  [[nodiscard]] HDC real() const noexcept { return real_; }
+  void set_real(HDC real) noexcept { real_ = real; }
+
+ private:
+  static constexpr WORD kBitsPerPixel = 32;
+
+  void release() noexcept {
+    if (memory_ != nullptr) {
+      if (previous_ != nullptr) {
+        SelectObject(memory_, previous_);
+      }
+      DeleteDC(memory_);
+    }
+    if (bitmap_ != nullptr) {
+      DeleteObject(bitmap_);
+    }
+    memory_ = nullptr;
+    bitmap_ = nullptr;
+    previous_ = nullptr;
+    bits_ = nullptr;
+    width_ = 0;
+    height_ = 0;
+  }
+
+  HDC real_ = nullptr;
+  HDC memory_ = nullptr;
+  HBITMAP bitmap_ = nullptr;
+  HGDIOBJ previous_ = nullptr;
+  void* bits_ = nullptr;
+  int width_ = 0;
+  int height_ = 0;
 };
 
 class Registry {
@@ -64,14 +154,26 @@ class Registry {
     return registry;
   }
 
+  // Held while a picture is handed to a sink (and while a sink is removed), never
+  // while anything else is called; taken before `mutex` when both are.
+  Mutex taking;
+  // Held only briefly, for the tables below: never while Direct2D, Direct3D or the
+  // visualizer is called (their own locks may be held by a thread that asks us
+  // something, which takes this one).
   Mutex mutex;
   std::map<HWND, Sink> sinks FOC_GUARDED_BY(mutex);
   std::map<const void*, std::unique_ptr<Chain>> chains FOC_GUARDED_BY(mutex);
-  std::map<const void*, void**> factories FOC_GUARDED_BY(mutex);
+  // A factory's own table of functions, and the private one it was given.
+  struct Factory {
+    void** original = nullptr;
+    void** table = nullptr;
+  };
+  std::map<const void*, Factory> factories FOC_GUARDED_BY(mutex);
   // The private tables, kept for as long as foobar2000 runs: the objects using them
   // may live that long.
   std::vector<std::unique_ptr<std::array<void*, kTableEntries>>> tables FOC_GUARDED_BY(mutex);
   GraphicsFigures figures FOC_GUARDED_BY(mutex);
+  std::map<HWND, std::unique_ptr<Canvas>> canvases FOC_GUARDED_BY(mutex);  // per painting window
   HWND main_window FOC_GUARDED_BY(mutex) = nullptr;
 };
 
@@ -113,26 +215,75 @@ void** private_table(Registry& registry, void* object) FOC_REQUIRES(registry.mut
   return original;
 }
 
-// Copies the back buffer into the staging ring, and hands the picture copied two
-// presents ago to the window's sink.
-void capture(Registry& registry, IDXGISwapChain& chain, Chain& state) FOC_REQUIRES(registry.mutex) {
-  constexpr std::uint32_t kMicrosPerSecond = 1000000;
-  const Clock::time_point started = Clock::now();
-  ComPtr<ID3D11Texture2D> back;
-  if (chain.GetBuffer(0, IID_ID3D11Texture2D, reinterpret_cast<void**>(back.GetAddressOf())) < 0 ||
-      back == nullptr) {
-    return;  // not Direct3D 11
+// Where a picture of `window` (or, for one without a window, of this size) goes;
+// null if nowhere. `drawn`: it comes from the graphics card.
+PictureSink* sink_for(Registry& registry, HWND window, UINT width, UINT height, bool drawn)
+    FOC_REQUIRES(registry.mutex) {
+  Sink* sink = window != nullptr ? sink_of(registry, window) : sink_of_size(registry, width, height);
+  if (sink == nullptr || sink->sink == nullptr) {
+    return nullptr;
   }
+  if (drawn) {
+    sink->last_drawn = Clock::now();
+  }
+  return sink->sink;
+}
+
+bool has_sink(Registry& registry, HWND window, UINT width, UINT height) FOC_EXCLUDES(registry.mutex) {
+  const MutexLock lock(registry.mutex);
+  if (sink_for(registry, window, width, height, false) != nullptr) {
+    return true;
+  }
+  ++registry.figures.unmatched;
+  return false;
+}
+
+struct Finished {
+  HWND window = nullptr;
+  const std::byte* pixels = nullptr;
+  std::uint32_t pitch = 0;
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  bool red_first = false;
+  bool drawn = true;  // from the graphics card (not GDI painting)
+  Clock::time_point started;
+};
+
+// Hands a finished picture to its window's sink.
+void hand_over(Registry& registry, const Finished& picture) FOC_EXCLUDES(registry.mutex, registry.taking) {
+  constexpr std::uint32_t kMicrosPerSecond = 1000000;
+  const MutexLock taking(registry.taking);
+  PictureSink* sink = nullptr;
+  {
+    const MutexLock lock(registry.mutex);
+    sink = sink_for(registry, picture.window, picture.width, picture.height, picture.drawn);
+    if (sink == nullptr) {
+      ++registry.figures.unmatched;
+      return;
+    }
+  }
+  sink->take(picture.pixels, picture.pitch, picture.width, picture.height, picture.red_first);
+  const MutexLock lock(registry.mutex);
+  ++registry.figures.captured;
+  registry.figures.longest_capture_us = std::max(
+      registry.figures.longest_capture_us,
+      static_cast<std::uint32_t>(std::min<long long>(
+          std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - picture.started).count(),
+          kMicrosPerSecond)));
+}
+
+// Copies the finished picture into the staging ring, and hands the picture copied two
+// presents ago to the window's sink. On the presenting thread; no lock held.
+void capture(Registry& registry, const ComPtr<ID3D11Texture2D>& back, Chain& state)
+    FOC_EXCLUDES(registry.mutex) {
+  const Clock::time_point started = Clock::now();
   D3D11_TEXTURE2D_DESC description{};
   back->GetDesc(&description);
   const bool red_first = description.Format == DXGI_FORMAT_R8G8B8A8_UNORM;
   if (description.SampleDesc.Count != 1 || (description.Format != DXGI_FORMAT_B8G8R8A8_UNORM && !red_first)) {
     return;
   }
-  const Sink* sink = state.window != nullptr ? sink_of(registry, state.window)
-                                             : sink_of_size(registry, description.Width, description.Height);
-  if (sink == nullptr || sink->sink == nullptr) {
-    ++registry.figures.unmatched;
+  if (!has_sink(registry, state.window, description.Width, description.Height)) {
     return;
   }
   if (state.context == nullptr || state.width != description.Width || state.height != description.Height ||
@@ -170,32 +321,46 @@ void capture(Registry& registry, IDXGISwapChain& chain, Chain& state) FOC_REQUIR
   if (state.context->Map(state.staging.at(oldest).Get(), 0, D3D11_MAP_READ, 0, &mapped) < 0) {
     return;
   }
-  sink->sink->take(static_cast<const std::byte*>(mapped.pData), mapped.RowPitch, state.width, state.height,
-                   red_first);
+  hand_over(registry, Finished{.window = state.window,
+                               .pixels = static_cast<const std::byte*>(mapped.pData),
+                               .pitch = mapped.RowPitch,
+                               .width = state.width,
+                               .height = state.height,
+                               .red_first = red_first,
+                               .drawn = true,
+                               .started = started});
   state.context->Unmap(state.staging.at(oldest).Get(), 0);
   state.pending.at(oldest) = false;
-  ++registry.figures.captured;
-  registry.figures.longest_capture_us =
-      std::max(registry.figures.longest_capture_us,
-               static_cast<std::uint32_t>(std::min<long long>(
-                   std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count(),
-                   kMicrosPerSecond)));
+}
+
+// The state of a watched object, counting one more picture; null if not watched. The
+// state lives as long as the object (it goes only when a new object is watched at the
+// same address).
+Chain* watched(Registry& registry FOC_LIFETIMEBOUND, const void* object) FOC_EXCLUDES(registry.mutex) {
+  const MutexLock lock(registry.mutex);
+  const auto found = registry.chains.find(object);
+  if (found == registry.chains.end()) {
+    return nullptr;
+  }
+  ++registry.figures.presents;
+  return found->second.get();
 }
 
 // Before a watched swap chain shows a picture: take it (unless the call only tests
 // whether presenting would work). Returns the original Present to call.
 void* const* before_present(IDXGISwapChain* chain, UINT flags) {
   Registry& registry = Registry::instance();
-  const MutexLock lock(registry.mutex);
-  const auto found = registry.chains.find(chain);
-  if (found == registry.chains.end()) {
+  Chain* state = watched(registry, chain);
+  if (state == nullptr) {
     return nullptr;
   }
-  ++registry.figures.presents;
-  if ((flags & kPresentTestOnly) == 0) {
-    capture(registry, *chain, *found->second);
+  ComPtr<ID3D11Texture2D> back;
+  if ((flags & kPresentTestOnly) == 0 &&
+      chain->GetBuffer(0, IID_ID3D11Texture2D, reinterpret_cast<void**>(back.GetAddressOf())) >= 0 &&
+      back != nullptr) {
+    capture(registry, back, *state);
   }
-  return found->second->original;
+  return state->original;
 }
 
 // "Occluded" means "nobody can see this window": true for a cloaked one, and a
@@ -206,6 +371,12 @@ HRESULT after_present(HRESULT result) {
     const MutexLock lock(registry.mutex);
     ++registry.figures.occlusion_hidden;
     return S_OK;
+  }
+  if (result < 0) {
+    Registry& registry = Registry::instance();
+    const MutexLock lock(registry.mutex);
+    ++registry.figures.present_failures;
+    registry.figures.last_failure = static_cast<std::uint32_t>(result);
   }
   return result;
 }
@@ -232,28 +403,162 @@ HRESULT STDMETHODCALLTYPE present1(IDXGISwapChain1* chain, UINT interval, UINT f
       reinterpret_cast<Present1Function>(original[kPresent1])(chain, interval, flags, parameters));
 }
 
-// A swap chain made by a copy: watched from now on.
-void watch_chain(IDXGISwapChain1* chain, HWND window) {
+struct Replacement {
+  std::size_t entry = 0;
+  void* function = nullptr;
+};
+
+// Something a copy draws to (a swap chain, a Direct2D window target): watched from now
+// on, through the functions given.
+void watch(void* object, HWND window, std::span<const Replacement> replacements) {
   Registry& registry = Registry::instance();
   const MutexLock lock(registry.mutex);
-  if (registry.chains.contains(chain)) {
-    return;
+  const auto found = registry.chains.find(object);
+  if (found != registry.chains.end()) {
+    if (*static_cast<void***>(object) == found->second->table) {
+      return;  // watched already
+    }
+    // A new one where an old one used to be (a visualizer that made it again): the
+    // old one's state goes.
+    registry.chains.erase(found);
   }
   auto state = std::make_unique<Chain>();
   state->window = window;
-  state->original = private_table(registry, chain);
-  void** table = *reinterpret_cast<void***>(chain);
-  table[kPresent] = reinterpret_cast<void*>(&present);
-  table[kPresent1] = reinterpret_cast<void*>(&present1);
-  registry.chains.emplace(chain, std::move(state));
+  state->original = private_table(registry, object);
+  void** table = *static_cast<void***>(object);
+  state->table = table;
+  for (const Replacement& replacement : replacements) {
+    table[replacement.entry] = replacement.function;
+  }
+  registry.chains.emplace(object, std::move(state));
   ++registry.figures.swap_chains;
+}
+
+void watch_chain(IDXGISwapChain1* chain, HWND window) {
+  const std::array<Replacement, 2> replacements{
+      Replacement{.entry = kPresent, .function = reinterpret_cast<void*>(&present)},
+      Replacement{.entry = kPresent1, .function = reinterpret_cast<void*>(&present1)}};
+  watch(chain, window, replacements);
+}
+
+// ---- Direct2D window targets (the built-in visualizations draw through them)
+
+// Why a Direct2D target's picture could not be read (kept in last_failure):
+enum class Unreadable : std::uint8_t { NoContext = 1, NoBitmap = 2, NoCopy = 3, NoMap = 4, NoSink = 5 };
+
+void give_up(Registry& registry, Unreadable why) FOC_EXCLUDES(registry.mutex) {
+  const MutexLock lock(registry.mutex);
+  ++registry.figures.unreadable;
+  registry.figures.last_failure = static_cast<std::uint32_t>(why);
+}
+
+// Copies what a Direct2D target has drawn into the next readable bitmap (on the
+// graphics card), and hands the one copied two pictures ago to the window's sink.
+void capture_target(Registry& registry, ID2D1RenderTarget* target, Chain& state)
+    FOC_EXCLUDES(registry.mutex) {
+  constexpr float kPlainDpi = 96.0F;
+  const Clock::time_point started = Clock::now();
+  const D2D1_SIZE_U size = target->GetPixelSize();
+  const D2D1_PIXEL_FORMAT format = target->GetPixelFormat();
+  // A target drawing into a device context has no window of its own: matched by size.
+  if (!has_sink(registry, state.window, size.width, size.height)) {
+    give_up(registry, Unreadable::NoSink);
+    return;
+  }
+  const ComPtr<ID2D1RenderTarget> held(target);
+  ComPtr<ID2D1DeviceContext> context;
+  if (held.As(&context) < 0) {
+    give_up(registry, Unreadable::NoContext);
+    return;
+  }
+  if (state.readable.at(0) == nullptr || state.width != size.width || state.height != size.height ||
+      state.format != format.format) {
+    const D2D1_BITMAP_PROPERTIES1 properties{
+        .pixelFormat = format,
+        .dpiX = kPlainDpi,
+        .dpiY = kPlainDpi,
+        .bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        .colorContext = nullptr};
+    for (std::size_t slot = 0; slot < kStagingSlots; ++slot) {
+      state.readable.at(slot).Reset();
+      state.pending.at(slot) = false;
+      if (context->CreateBitmap(size, nullptr, 0, &properties, state.readable.at(slot).GetAddressOf()) < 0) {
+        state.readable.at(0).Reset();
+        give_up(registry, Unreadable::NoBitmap);
+        return;
+      }
+    }
+    state.width = size.width;
+    state.height = size.height;
+    state.format = format.format;
+  }
+  if (state.readable.at(state.next)->CopyFromRenderTarget(nullptr, target, nullptr) < 0) {
+    give_up(registry, Unreadable::NoCopy);
+    return;
+  }
+  state.pending.at(state.next) = true;
+  const std::size_t oldest = (state.next + 1) % kStagingSlots;
+  state.next = oldest;
+  if (!state.pending.at(oldest)) {
+    return;
+  }
+  D2D1_MAPPED_RECT mapped{};
+  if (state.readable.at(oldest)->Map(D2D1_MAP_OPTIONS_READ, &mapped) < 0) {
+    give_up(registry, Unreadable::NoMap);
+    return;
+  }
+  hand_over(registry, Finished{.window = state.window,
+                               .pixels = reinterpret_cast<const std::byte*>(mapped.bits),
+                               .pitch = mapped.pitch,
+                               .width = state.width,
+                               .height = state.height,
+                               .red_first = format.format == DXGI_FORMAT_R8G8B8A8_UNORM,
+                               .drawn = true,
+                               .started = started});
+  state.readable.at(oldest)->Unmap();
+  state.pending.at(oldest) = false;
+}
+
+using DrawEndFunction = HRESULT(STDMETHODCALLTYPE*)(ID2D1RenderTarget*, D2D1_TAG*, D2D1_TAG*);
+
+// A watched Direct2D target finishes a picture: what it drew is carried out first,
+// then taken. Returns the original EndDraw to call.
+void* const* before_end_draw(ID2D1RenderTarget* target) {
+  Registry& registry = Registry::instance();
+  Chain* state = watched(registry, target);
+  if (state == nullptr) {
+    return nullptr;
+  }
+  void* const* original = state->original;
+  if (reinterpret_cast<DrawEndFunction>(original[kFlush])(target, nullptr, nullptr) < 0) {
+    return original;
+  }
+  capture_target(registry, target, *state);
+  return original;
+}
+
+HRESULT STDMETHODCALLTYPE end_draw(ID2D1RenderTarget* target, D2D1_TAG* first, D2D1_TAG* second) {
+  void* const* original = before_end_draw(target);
+  if (original == nullptr) {
+    return E_UNEXPECTED;
+  }
+  return after_present(reinterpret_cast<DrawEndFunction>(original[kEndDraw])(target, first, second));
+}
+
+// Never "occluded": that is a reason to stop drawing, and nobody sees these windows
+// but the TV.
+D2D1_WINDOW_STATE STDMETHODCALLTYPE check_window_state(ID2D1HwndRenderTarget* /*target*/) {
+  Registry& registry = Registry::instance();
+  const MutexLock lock(registry.mutex);
+  ++registry.figures.visible_questions;
+  return D2D1_WINDOW_STATE_NONE;
 }
 
 void* const* factory_original(const void* factory) {
   Registry& registry = Registry::instance();
   const MutexLock lock(registry.mutex);
   const auto found = registry.factories.find(factory);
-  return found == registry.factories.end() ? nullptr : found->second;
+  return found == registry.factories.end() ? nullptr : found->second.original;
 }
 
 using ForHwndFunction = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory2*, IUnknown*, HWND,
@@ -295,6 +600,84 @@ HRESULT STDMETHODCALLTYPE for_composition(IDXGIFactory2* factory, IUnknown* devi
   return result;
 }
 
+using HwndTargetFunction = HRESULT(STDMETHODCALLTYPE*)(ID2D1Factory*, const D2D1_RENDER_TARGET_PROPERTIES*,
+                                                       const D2D1_HWND_RENDER_TARGET_PROPERTIES*,
+                                                       ID2D1HwndRenderTarget**);
+
+HRESULT STDMETHODCALLTYPE create_hwnd_target(ID2D1Factory* factory,
+                                             const D2D1_RENDER_TARGET_PROPERTIES* properties,
+                                             const D2D1_HWND_RENDER_TARGET_PROPERTIES* window_properties,
+                                             ID2D1HwndRenderTarget** target) {
+  void* const* original = factory_original(factory);
+  if (original == nullptr) {
+    return E_UNEXPECTED;
+  }
+  const HRESULT result = reinterpret_cast<HwndTargetFunction>(original[kCreateHwndRenderTarget])(
+      factory, properties, window_properties, target);
+  if (result >= 0 && target != nullptr && *target != nullptr && window_properties != nullptr) {
+    const std::array<Replacement, 2> replacements{
+        Replacement{.entry = kEndDraw, .function = reinterpret_cast<void*>(&end_draw)},
+        Replacement{.entry = kCheckWindowState, .function = reinterpret_cast<void*>(&check_window_state)}};
+    watch(*target, window_properties->hwnd, replacements);
+  }
+  return result;
+}
+
+using DcTargetFunction = HRESULT(STDMETHODCALLTYPE*)(ID2D1Factory*, const D2D1_RENDER_TARGET_PROPERTIES*,
+                                                     ID2D1DCRenderTarget**);
+
+// A target that draws into a device context (a bitmap the visualizer then copies to
+// its window): watched like a window target, matched to a hosted window by size.
+HRESULT STDMETHODCALLTYPE create_dc_target(ID2D1Factory* factory,
+                                           const D2D1_RENDER_TARGET_PROPERTIES* properties,
+                                           ID2D1DCRenderTarget** target) {
+  void* const* original = factory_original(factory);
+  if (original == nullptr) {
+    return E_UNEXPECTED;
+  }
+  const HRESULT result =
+      reinterpret_cast<DcTargetFunction>(original[kCreateDCRenderTarget])(factory, properties, target);
+  if (result >= 0 && target != nullptr && *target != nullptr) {
+    const std::array<Replacement, 1> replacements{
+        Replacement{.entry = kEndDraw, .function = reinterpret_cast<void*>(&end_draw)}};
+    watch(*target, nullptr, replacements);
+  }
+  return result;
+}
+
+// A factory (of either kind) gets a private table with the given replacements, unless
+// it has one already.
+void watch_factory(void* factory, std::span<const Replacement> replacements) {
+  Registry& registry = Registry::instance();
+  const MutexLock lock(registry.mutex);
+  // A factory at an address seen before may be a new one (the old one was let go):
+  // it is ours only if it still has the private table.
+  const auto found = registry.factories.find(factory);
+  if (found != registry.factories.end() && *static_cast<void***>(factory) == found->second.table) {
+    return;
+  }
+  void** original = private_table(registry, factory);
+  void** table = *static_cast<void***>(factory);
+  for (const Replacement& replacement : replacements) {
+    table[replacement.entry] = replacement.function;
+  }
+  registry.factories.insert_or_assign(factory, Registry::Factory{.original = original, .table = table});
+}
+
+// The copy's D2D1CreateFactory: the real one, and the factory gets a private table.
+HRESULT WINAPI create_d2d_factory(D2D1_FACTORY_TYPE type, REFIID interface_id,
+                                  const D2D1_FACTORY_OPTIONS* options, void** factory) {
+  const HRESULT result = D2D1CreateFactory(type, interface_id, options, factory);
+  if (result < 0 || factory == nullptr || *factory == nullptr) {
+    return result;
+  }
+  const std::array<Replacement, 2> replacements{
+      Replacement{.entry = kCreateHwndRenderTarget, .function = reinterpret_cast<void*>(&create_hwnd_target)},
+      Replacement{.entry = kCreateDCRenderTarget, .function = reinterpret_cast<void*>(&create_dc_target)}};
+  watch_factory(*factory, replacements);
+  return result;
+}
+
 // The copy's CreateDXGIFactory2: the real one, and the factory gets a private table.
 HRESULT WINAPI create_factory2(UINT flags, REFIID interface_id, void** factory) {
   const HRESULT result = CreateDXGIFactory2(flags, interface_id, factory);
@@ -306,15 +689,11 @@ HRESULT WINAPI create_factory2(UINT flags, REFIID interface_id, void** factory) 
                                                        reinterpret_cast<void**>(second.GetAddressOf())) < 0) {
     return result;  // too old a factory to make these swap chains
   }
-  Registry& registry = Registry::instance();
-  const MutexLock lock(registry.mutex);
-  if (!registry.factories.contains(second.Get())) {
-    void** original = private_table(registry, second.Get());
-    void** table = *reinterpret_cast<void***>(second.Get());
-    table[kCreateSwapChainForHwnd] = reinterpret_cast<void*>(&for_hwnd);
-    table[kCreateSwapChainForComposition] = reinterpret_cast<void*>(&for_composition);
-    registry.factories.emplace(second.Get(), original);
-  }
+  const std::array<Replacement, 2> replacements{
+      Replacement{.entry = kCreateSwapChainForHwnd, .function = reinterpret_cast<void*>(&for_hwnd)},
+      Replacement{.entry = kCreateSwapChainForComposition,
+                  .function = reinterpret_cast<void*>(&for_composition)}};
+  watch_factory(second.Get(), replacements);
   return result;
 }
 
@@ -369,6 +748,119 @@ BOOL WINAPI is_window_visible(HWND window) {
   return TRUE;
 }
 
+// The copy's WindowFromPoint: at a point inside a hosted window, the window there is
+// the hosted one's (its deepest child at that point), whatever covers that point on
+// this screen. A visualizer may ask it to learn whether it can be seen (the built-in
+// ones do); the cast is seen on the TV.
+HWND WINAPI window_from_point(POINT point) {
+  HWND root = nullptr;
+  {
+    Registry& registry = Registry::instance();
+    const MutexLock lock(registry.mutex);
+    for (const auto& [window, sink] : registry.sinks) {
+      RECT area{};
+      if (GetWindowRect(window, &area) != 0 && PtInRect(&area, point) != 0) {
+        root = window;
+        ++registry.figures.top_questions;
+        break;
+      }
+    }
+  }
+  if (root == nullptr) {
+    return WindowFromPoint(point);
+  }
+  constexpr int kDeepest = 16;
+  HWND at = root;
+  for (int depth = 0; depth < kDeepest; ++depth) {
+    POINT inside = point;
+    ScreenToClient(at, &inside);
+    HWND child = ChildWindowFromPointEx(at, inside, CWP_SKIPINVISIBLE);
+    if (child == nullptr || child == at) {
+      break;
+    }
+    at = child;
+  }
+  return at;
+}
+
+// The copy's BeginPaint: a hosted window paints into a canvas of ours instead of the
+// screen (nobody sees it there anyway), and the picture is taken when it is done.
+HDC WINAPI begin_paint(HWND window, PAINTSTRUCT* paint) {
+  HDC real = BeginPaint(window, paint);
+  if (real == nullptr || paint == nullptr) {
+    return real;
+  }
+  Registry& registry = Registry::instance();
+  const MutexLock lock(registry.mutex);
+  if (sink_of(registry, window) == nullptr) {
+    return real;
+  }
+  RECT client{};
+  GetClientRect(window, &client);
+  std::unique_ptr<Canvas>& canvas = registry.canvases[window];
+  if (canvas == nullptr) {
+    canvas = std::make_unique<Canvas>();
+  }
+  if (!canvas->fit(client.right - client.left, client.bottom - client.top)) {
+    return real;
+  }
+  canvas->set_real(real);
+  paint->hdc = canvas->memory();
+  return canvas->memory();
+}
+
+// The copy's EndPaint: a paint into one of our canvases is finished - its picture
+// goes to the window's sink - and the real paint is ended.
+BOOL WINAPI end_paint(HWND window, const PAINTSTRUCT* paint) {
+  if (paint == nullptr) {
+    return EndPaint(window, paint);
+  }
+  Registry& registry = Registry::instance();
+  PAINTSTRUCT real = *paint;
+  const Canvas* canvas = nullptr;
+  {
+    const MutexLock lock(registry.mutex);
+    const auto found = registry.canvases.find(window);
+    if (found != registry.canvases.end() && found->second->memory() == paint->hdc) {
+      real.hdc = found->second->real();
+      found->second->set_real(nullptr);
+      const Sink* sink = sink_of(registry, window);
+      // While the graphics card gives the window's pictures, its painting is not one.
+      if (sink != nullptr && sink->sink != nullptr && Clock::now() - sink->last_drawn >= kDrawnLasts) {
+        canvas = found->second.get();
+        ++registry.figures.presents;
+      }
+    }
+  }
+  if (canvas != nullptr) {
+    GdiFlush();
+    hand_over(registry, Finished{.window = window,
+                                 .pixels = canvas->bits(),
+                                 .pitch = static_cast<std::uint32_t>(canvas->width()) *
+                                          static_cast<std::uint32_t>(sizeof(std::uint32_t)),
+                                 .width = static_cast<std::uint32_t>(canvas->width()),
+                                 .height = static_cast<std::uint32_t>(canvas->height()),
+                                 .red_first = false,
+                                 .drawn = false,
+                                 .started = Clock::now()});
+  }
+  return EndPaint(window, &real);
+}
+
+// The copy's GetTopWindow: asked about the whole desktop, there is nothing on top. A
+// visualizer may walk down from the top window to its own and stop drawing while
+// what it passes covers it (the Spectrum Analyzer does); the cast is watched on the
+// TV, whatever covers this screen.
+HWND WINAPI top_window(HWND parent) {
+  if (parent != nullptr) {
+    return GetTopWindow(parent);
+  }
+  Registry& registry = Registry::instance();
+  const MutexLock lock(registry.mutex);
+  ++registry.figures.top_questions;
+  return nullptr;
+}
+
 // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-pro-bounds-pointer-arithmetic,cppcoreguidelines-owning-memory)
 
 }  // namespace
@@ -381,16 +873,32 @@ void watch_copy_graphics(HMODULE copy, HWND main_window) {
   }
   // The functions' addresses, as an import table holds them.
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
-  const std::array<video::ImportRedirect, 4> redirects{
+  const std::array<video::ImportRedirect, 9> redirects{
       video::ImportRedirect{.library = "USER32.dll",
                             .function = "IsIconic",
                             .replacement = reinterpret_cast<void*>(&is_iconic)},
       video::ImportRedirect{.library = "USER32.dll",
                             .function = "IsWindowVisible",
                             .replacement = reinterpret_cast<void*>(&is_window_visible)},
+      video::ImportRedirect{.library = "USER32.dll",
+                            .function = "GetTopWindow",
+                            .replacement = reinterpret_cast<void*>(&top_window)},
+      video::ImportRedirect{.library = "USER32.dll",
+                            .function = "WindowFromPoint",
+                            .replacement = reinterpret_cast<void*>(&window_from_point)},
+      video::ImportRedirect{.library = "USER32.dll",
+                            .function = "BeginPaint",
+                            .replacement = reinterpret_cast<void*>(&begin_paint)},
+      video::ImportRedirect{.library = "USER32.dll",
+                            .function = "EndPaint",
+                            .replacement = reinterpret_cast<void*>(&end_paint)},
       video::ImportRedirect{.library = "dxgi.dll",
                             .function = "CreateDXGIFactory2",
                             .replacement = reinterpret_cast<void*>(&create_factory2)},
+      // D2D1CreateFactory, which modules import by number.
+      video::ImportRedirect{.library = "d2d1.dll",
+                            .function = "#1",
+                            .replacement = reinterpret_cast<void*>(&create_d2d_factory)},
       video::ImportRedirect{.library = "dwmapi.dll",
                             .function = "DwmGetWindowAttribute",
                             .replacement = reinterpret_cast<void*>(&window_attribute)}};
@@ -400,11 +908,16 @@ void watch_copy_graphics(HMODULE copy, HWND main_window) {
 
 void set_picture_sink(HWND window, std::uint32_t width, std::uint32_t height, PictureSink* sink) {
   Registry& registry = Registry::instance();
+  const MutexLock taking(registry.taking);  // no picture is being handed over meanwhile
   const MutexLock lock(registry.mutex);
   if (sink == nullptr) {
     registry.sinks.erase(window);
+    std::erase_if(registry.canvases, [window](const auto& entry) {
+      return entry.first == window || IsChild(window, entry.first) != 0 || IsWindow(entry.first) == 0;
+    });
   } else {
-    registry.sinks.insert_or_assign(window, Sink{.width = width, .height = height, .sink = sink});
+    registry.sinks.insert_or_assign(window,
+                                    Sink{.width = width, .height = height, .sink = sink, .last_drawn = {}});
   }
 }
 

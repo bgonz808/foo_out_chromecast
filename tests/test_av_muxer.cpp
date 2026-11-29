@@ -117,17 +117,21 @@ FOC_TEST(av_muxer_never_lets_the_picture_hold_up_the_sound) {
   FOC_CHECK(muxer.fragments() == 1 && muxer.video_frames_written() == 1);
   FOC_CHECK(count_of(out, "traf") == 2);
 
-  // Frames 1..61 never came. 62..69 follow a hole and are no keyframes: left out.
-  // 70 is a keyframe: from there on the picture is back.
+  // Frames lost on the way (a queue that had to drop them): what follows the loss is
+  // left out until the next keyframe. Here the queue keeps 10 frames: 1..189 arrive, all
+  // but the last 10 are dropped, and 180 is marked as following a loss.
   out.clear();
-  push_frames(video, 62, 70, 1000);
-  video.push(frame(70, true));
-  push_frames(video, 71, 200, 1000);
-  muxer.add(silence(kBlock * kBlocksPerFragment), milliseconds(0), out);
-  FOC_CHECK(muxer.fragments() == 2);
-  FOC_CHECK(muxer.video_frames_skipped() == 8);
-  // The second fragment's sound ends at 90112 frames = 2.043 s: frames up to 122.
-  FOC_CHECK(muxer.video_frames_written() == 1 + (123 - 70));
+  VideoFrames small(1920, 1080, 60, 10);
+  small.push(frame(0, true));
+  AvMuxer lossy(kCd, small, 0);
+  lossy.add(silence(kBlock * kBlocksPerFragment), milliseconds(0), out);
+  push_frames(small, 1, 186, 1000);
+  small.push(frame(186, true));
+  push_frames(small, 187, 190, 1000);
+  out.clear();
+  lossy.add(silence(kBlock * kBlocksPerFragment * 3), milliseconds(0), out);
+  FOC_CHECK(lossy.video_frames_skipped() == 6);      // 180..185: after the loss, before the keyframe
+  FOC_CHECK(lossy.video_frames_written() == 1 + 4);  // 0, then 186..189
 
   // A fragment with no usable picture at all still carries its sound.
   VideoFrames none(1920, 1080, 60, 600);
@@ -141,6 +145,29 @@ FOC_TEST(av_muxer_never_lets_the_picture_hold_up_the_sound) {
 
 // A connection that starts part-way through the audio starts its picture at the
 // first keyframe from there on.
+// A picture that did not change is not sent again: the frame before stays on screen
+// through the holds, and up to the end of the fragment once everything is decided.
+FOC_TEST(av_muxer_stretches_the_picture_over_holds) {
+  VideoFrames video(1920, 1080, 60, 600);
+  video.push(frame(0, true));
+  video.push(frame(10, false));
+  video.push(frame(40, false));
+  video.decided(200);  // everything up to 200 is decided: the rest are holds
+  AvMuxer muxer(kCd, video, 0);
+  std::vector<std::byte> out;
+  muxer.add(silence(kBlock * kBlocksPerFragment), milliseconds(0), out);
+  // Three pictures for frames 0..61: 0 lasts 10 frames, 10 lasts 30, 40 lasts to the end.
+  FOC_CHECK(muxer.video_frames_written() == 3 && muxer.video_frames_skipped() == 0);
+  const std::size_t run = count_of(out, "trun");
+  FOC_CHECK(run == 2);
+  // The next fragment has no new picture of its own until frame 90: it starts with the
+  // picture at 90 shown from frame 62 on, so that the picture has no gap.
+  video.push(frame(90, false));
+  out.clear();
+  muxer.add(silence(kBlock * kBlocksPerFragment), milliseconds(0), out);
+  FOC_CHECK(muxer.video_frames_written() == 4);
+}
+
 FOC_TEST(av_muxer_starts_part_way_at_a_keyframe) {
   VideoFrames video(1920, 1080, 60, 600);
   push_frames(video, 0, 400, 120);   // keyframes at 0, 120, 240, 360

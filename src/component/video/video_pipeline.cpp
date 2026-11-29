@@ -51,6 +51,9 @@ constexpr std::uint32_t kKeyframeSeconds = 2;
 // Figures are published this often; the histograms start a new generation every
 // few minutes, so that they show what it has been like lately.
 constexpr std::chrono::seconds kPublishEvery{1};
+// A picture that did not change is not encoded again - the frame before it stays on
+// screen - except this often, so that every fragment of the stream carries one.
+constexpr std::uint64_t kRefreshFrames = 30;
 constexpr std::uint64_t kRotateEverySeconds = 300;
 using Clock = std::chrono::steady_clock;
 
@@ -190,6 +193,9 @@ class VideoPipeline::Worker {
     encoding.settings.kbps = setup_.kbps;
     encoding.settings.effort = kMiddleEffort;
     encoding.settings.keyframe_seconds = kKeyframeSeconds;
+    // Each frame out as soon as it is made: a picture that changes rarely must not
+    // wait inside the encoder for the next one.
+    encoding.settings.low_latency = true;
     pfc::string8 visualiser;
     if (!ui_element::g_get_name(visualiser, setup_.visualiser)) {
       visualiser = "(not installed)";
@@ -245,6 +251,9 @@ class VideoPipeline::Worker {
       taken.clear();
       if (!failed_.load()) {
         make_frames(encoder, frames_allowed());
+        encoded_.clear();
+        encoder.collect(encoded_);
+        deliver(0);
       }
       if (!host_failure_told_ && host_.state() == VisualiserHost::State::Failed) {
         host_failure_told_ = true;
@@ -283,7 +292,7 @@ class VideoPipeline::Worker {
                       .samples = {}};
       sound_frames_ = 0;
       frames_made_ = 0;
-      stream_base_ = encoder_fed_;
+      last_encoded_ = 0;
       key_wanted_ = true;
       clock_anchor_ = Clock::now();
       clock_position_ = 0.0;
@@ -357,45 +366,97 @@ class VideoPipeline::Worker {
       return;
     }
     while (frames_made_ < until) {
+      // Behind: the slots whose time has passed are given up - held, not encoded - and
+      // only the newest gets the latest picture.
+      if (frames_made_ + 1 < until) {
+        hold();
+        continue;
+      }
       const Clock::time_point converting = Clock::now();
+      bool changed = false;
       if (host_.latest(picture_.number, picture_) && std::cmp_equal(picture_.width, setup_.width) &&
           std::cmp_equal(picture_.height, setup_.height)) {
-        video::bgra_to_nv12(picture_.pixels, setup_.width, setup_.height, nv12_);
-        const std::uint32_t convert = micros_since(converting);
-        status_.convert_micros.record(convert);
-        status_.read_micros.record(picture_.read_micros);
-        second_.longest_convert_us = std::max(second_.longest_convert_us, convert);
-        second_.longest_read_us = std::max(second_.longest_read_us, picture_.read_micros);
         ++second_.pictures;
+        status_.read_micros.record(picture_.read_micros);
+        second_.longest_read_us = std::max(second_.longest_read_us, picture_.read_micros);
+        changed = picture_.distinct != last_distinct_;
         second_.distinct += static_cast<std::uint32_t>(picture_.distinct - last_distinct_);
         last_distinct_ = picture_.distinct;
-      } else {
-        ++second_.repeats;
+        if (changed) {
+          video::bgra_to_nv12(picture_.pixels, setup_.width, setup_.height, nv12_);
+          const std::uint32_t convert = micros_since(converting);
+          status_.convert_micros.record(convert);
+          second_.longest_convert_us = std::max(second_.longest_convert_us, convert);
+        }
       }
+      const bool refresh = frames_made_ - last_encoded_ >= kRefreshFrames;
+      if (!changed && !key_wanted_ && !refresh) {
+        hold();
+        continue;
+      }
+      const std::uint64_t number = frames_made_++;
+      ++second_.frames;
+      second_.catch_up += catching_up_ ? 1 : 0;
       encoded_.clear();
       const bool key = std::exchange(key_wanted_, false);
       const Clock::time_point encoding = Clock::now();
+      pending_.push_back(Pending{.stream = active_.stream, .number = number});
       if (!encoder.encode(nv12_, key, encoded_)) {
         fail(encoder.problem());
         return;
       }
+      last_encoded_ = number;
       const std::uint32_t encode = micros_since(encoding);
       second_.longest_encode_us = std::max(second_.longest_encode_us, encode);
       ++encoder_fed_;
-      ++frames_made_;
-      ++second_.frames;
-      second_.catch_up += catching_up_ ? 1 : 0;
-      for (video::EncodedFrame& frame : encoded_) {
-        // The encoder numbers every picture it was ever given; a stream's frames
-        // are numbered from its own start. A frame from before this stream began
-        // belongs to one that has ended.
-        if (frame.number >= stream_base_) {
-          frame.number -= stream_base_;
-          record(frame, encode);
-          active_.frames->push(std::move(frame));
-        }
+      deliver(encode);
+    }
+  }
+
+  // Frames that came out of the encoder (in encoded_) go to their stream. They come
+  // out in the order pictures went in: the oldest picture still waiting says which
+  // stream frame each is. One for a stream that has ended is not wanted any more.
+  void deliver(std::uint32_t encode_micros) {
+    for (video::EncodedFrame& frame : encoded_) {
+      if (pending_.empty()) {
+        continue;
+      }
+      const Pending given = pending_.front();
+      pending_.pop_front();
+      if (given.stream != active_.stream || active_.frames == nullptr) {
+        continue;
+      }
+      frame.number = given.number;
+      record(frame, encode_micros);
+      active_.frames->push(std::move(frame));
+    }
+    encoded_.clear();
+    announce_decided();
+  }
+
+  // A slot that is not encoded: the frame before stays on screen. No bytes.
+  void hold() {
+    ++frames_made_;
+    ++second_.frames;
+    ++second_.repeats;
+    status_.stats.hold();
+    announce_decided();
+  }
+
+  // Tells the stream's queue how far its frames are decided: up to the oldest picture
+  // still inside the encoder.
+  void announce_decided() {
+    if (active_.frames == nullptr) {
+      return;
+    }
+    std::uint64_t through = frames_made_;
+    for (const Pending& waiting : pending_) {
+      if (waiting.stream == active_.stream) {
+        through = std::min(through, waiting.number);
+        break;
       }
     }
+    active_.frames->decided(through);
   }
 
   // The encoder's output, for the figures: what kind of frame it is (read from the
@@ -451,8 +512,16 @@ class VideoPipeline::Worker {
     second_.unmatched = static_cast<std::uint32_t>(status_.graphics.unmatched);
     second_.shown_questions =
         static_cast<std::uint32_t>(status_.graphics.cloak_questions + status_.graphics.iconic_questions +
-                                   status_.graphics.visible_questions);
+                                   status_.graphics.visible_questions + status_.graphics.top_questions);
     second_.answers_changed = static_cast<std::uint32_t>(status_.graphics.answers_changed);
+    second_.present_failures = static_cast<std::uint32_t>(status_.graphics.present_failures);
+    second_.last_failure = status_.graphics.last_failure;
+    constexpr double kMillisecondsInSecond = 1000.0;
+    second_.clock_reads = static_cast<std::uint32_t>(clock.reads);
+    second_.clock_ms = static_cast<std::uint32_t>(std::max(clock.last_time, 0.0) * kMillisecondsInSecond);
+    second_.sound_restarts = static_cast<std::uint32_t>(clock.sound_restarts);
+    second_.feeds = static_cast<std::uint32_t>(clock.feeds);
+    second_.sessions = clock.sessions;
     status_.distinct.push(second_.distinct);
     status_.frames.push(second_.frames);
     status_.pictures.push(second_.pictures);
@@ -501,7 +570,14 @@ class VideoPipeline::Worker {
   std::uint64_t sound_frames_ = 0;  // of that stream's sound taken so far
   std::uint64_t frames_made_ = 0;   // for that stream
   std::uint64_t encoder_fed_ = 0;   // pictures given to the encoder, ever
-  std::uint64_t stream_base_ = 0;   // the encoder's number for that stream's first frame
+  std::uint64_t last_encoded_ = 0;  // the last frame of that stream that was encoded
+  // Pictures given to the encoder whose frames have not come out yet: which stream
+  // and frame each one is.
+  struct Pending {
+    std::uint64_t stream = 0;
+    std::uint64_t number = 0;
+  };
+  std::deque<Pending> pending_;
   bool key_wanted_ = true;
   // The picture's clock: at clock_anchor_ it was at clock_position_ in the stream,
   // and it runs at clock_speed_ times real time.

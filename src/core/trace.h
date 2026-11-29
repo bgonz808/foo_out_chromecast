@@ -123,6 +123,13 @@ struct PictureSecond {
   std::uint32_t unmatched = 0;
   std::uint32_t shown_questions = 0;
   std::uint32_t answers_changed = 0;
+  std::uint32_t present_failures = 0;  // in all
+  std::uint32_t last_failure = 0;      // HRESULT
+  std::uint32_t clock_reads = 0;       // in all: times the visualizer asked the time
+  std::uint32_t clock_ms = 0;          // the last time it was told, ms into the stream
+  std::uint32_t sound_restarts = 0;    // in all
+  std::uint32_t feeds = 0;             // in all
+  std::uint32_t sessions = 0;          // our elements in that copy now
 };
 void picture_second(const PictureSecond& second) noexcept;
 

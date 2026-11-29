@@ -41,7 +41,7 @@ add_library(foo_out_chromecast SHARED
 
 target_include_directories(foo_out_chromecast PRIVATE "${FOC_GENERATED_DIR}")
 # d2d1, dwrite, windowscodecs: the preview is drawn with Direct2D, as the cast picture will be.
-target_link_libraries(foo_out_chromecast PRIVATE foc_core fb2k::client fb2k::sdk fb2k::pfc d2d1 dwrite windowscodecs dwmapi uxtheme d3d11 dxgi dxguid)
+target_link_libraries(foo_out_chromecast PRIVATE foc_core fb2k::client fb2k::sdk fb2k::pfc d2d1 dwrite windowscodecs dwmapi uxtheme d3d11 dxgi dxguid winmm)
 if(FOC_COMPILER_IS_CLANG_CL)
   # foobar2000 services are reference-counted and destroyed through the SDK's own
   # most-derived wrapper (service_impl_t), never through a base pointer, so their

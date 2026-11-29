@@ -44,6 +44,10 @@ struct ClockFigures {
   std::uint64_t held_back = 0;        // answers held at the last one, because the clock was set back
   std::uint32_t largest_step_us = 0;  // the largest step between two answers in a row
   std::uint64_t jumps = 0;            // times it was set forward by more than a frame
+  double last_time = 0.0;             // the last time it was told
+  std::uint64_t sound_restarts = 0;   // times its sound began again elsewhere in the stream
+  std::uint64_t feeds = 0;            // pieces of sound given to it
+  std::uint32_t sessions = 0;         // our elements now living in that copy
 };
 
 class VisualiserHost {

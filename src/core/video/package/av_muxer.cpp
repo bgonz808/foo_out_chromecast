@@ -86,6 +86,53 @@ void AvMuxer::finish(std::chrono::milliseconds patience, std::vector<std::byte>&
   }
 }
 
+// One frame taken from the queue: into this fragment's picture, or left out.
+void AvMuxer::place(const EncodedFrame& frame, std::uint64_t origin_frame) {
+  if (frame.number < origin_frame) {
+    ++video_skipped_;  // from before this connection's start
+    return;
+  }
+  if (frame.number < next_video_) {
+    // Too late: its time has gone out already. Frames after it may refer to it, so
+    // the picture waits for the next keyframe.
+    ++video_skipped_;
+    waiting_for_key_ = true;
+    return;
+  }
+  // After frames were lost on the way, and at the very start, the picture can only
+  // (re)start on a keyframe.
+  waiting_for_key_ = waiting_for_key_ || frame.after_loss || !video_started_;
+  if (waiting_for_key_ && !frame.key) {
+    ++video_skipped_;
+    return;
+  }
+  const std::size_t bytes = h264_frame_for_mp4(frame.bytes, pictures_, nullptr);
+  if (bytes == 0) {
+    ++video_skipped_;
+    waiting_for_key_ = true;
+    return;
+  }
+  // The frames between the one before and this one were holds: the one before stays
+  // on screen through them. If the one before went out in an earlier fragment, this
+  // one starts early instead, so that the picture has no gap.
+  std::uint64_t starts = frame.number;
+  if (picture_samples_.empty()) {
+    run_start_ = video_started_ ? next_video_ : frame.number;
+    starts = run_start_;
+  } else {
+    picture_samples_.back().duration +=
+        static_cast<std::uint32_t>((frame.number - next_video_) * kUnitsPerFrame);
+  }
+  picture_samples_.push_back(
+      FragmentSample{.bytes = static_cast<std::uint32_t>(bytes),
+                     .duration = static_cast<std::uint32_t>((frame.number + 1 - starts) * kUnitsPerFrame),
+                     .key = frame.key});
+  video_started_ = true;
+  waiting_for_key_ = false;
+  next_video_ = frame.number + 1;
+  ++video_written_;
+}
+
 void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std::byte>& out) {
   const std::uint64_t rate = format_.sample_rate;
   const std::uint64_t fps = video_->frames_per_second();
@@ -100,46 +147,26 @@ void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std
   const std::uint64_t written_before = video_written_;
   const std::uint64_t skipped_before = video_skipped_;
   const auto wait_started = std::chrono::steady_clock::now();
-  video_->take_before(end_frame, patience, taken_);
+  const std::uint64_t decided = video_->take_before(end_frame, patience, taken_);
   const auto waited =
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - wait_started);
   pictures_.clear();
   picture_samples_.clear();
-  std::uint64_t first_written = 0;
   for (const EncodedFrame& frame : taken_) {
-    // A stream can only start, or pick up after a hole, on a keyframe.
-    const bool hole = frame.number != next_video_;
-    if (frame.number < origin_frame || ((!video_started_ || hole) && !frame.key)) {
-      video_started_ = video_started_ && !hole;
-      ++video_skipped_;
-      next_video_ = frame.number + 1;
-      continue;
-    }
-    if (!picture_samples_.empty() && hole) {
-      // The frame before this one stays on screen across the hole.
-      picture_samples_.back().duration +=
-          static_cast<std::uint32_t>((frame.number - next_video_) * kUnitsPerFrame);
-    }
-    const std::size_t bytes = h264_frame_for_mp4(frame.bytes, pictures_, nullptr);
-    if (bytes == 0) {
-      ++video_skipped_;
-      continue;
-    }
-    if (picture_samples_.empty()) {
-      first_written = frame.number;
-    }
-    picture_samples_.push_back(FragmentSample{
-        .bytes = static_cast<std::uint32_t>(bytes), .duration = kUnitsPerFrame, .key = frame.key});
-    video_started_ = true;
-    next_video_ = frame.number + 1;
-    ++video_written_;
+    place(frame, origin_frame);
+  }
+  // Holds up to the end of this fragment: the last picture stays on screen until then.
+  if (!picture_samples_.empty() && decided >= end_frame && end_frame > next_video_) {
+    picture_samples_.back().duration +=
+        static_cast<std::uint32_t>((end_frame - next_video_) * kUnitsPerFrame);
+    next_video_ = end_frame;
   }
 
   std::array<TrackRun, 2> runs;
   std::size_t count = 0;
   if (!picture_samples_.empty()) {
     runs.at(count++) = TrackRun{.track = kVideoTrackId,
-                                .decode_time = (first_written - origin_frame) * kUnitsPerFrame,
+                                .decode_time = (run_start_ - origin_frame) * kUnitsPerFrame,
                                 .samples = picture_samples_,
                                 .data = pictures_};
   }

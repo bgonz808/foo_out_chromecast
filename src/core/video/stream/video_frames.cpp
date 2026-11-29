@@ -28,15 +28,37 @@ void VideoFrames::push(EncodedFrame frame) {
         parameters_ = std::move(found);
       }
     }
-    next_number_ = frame.number + 1;
+    next_number_ = std::max(next_number_, frame.number + 1);
+    decided_ = std::max(decided_, next_number_);
     ++pushed_;
     frames_.push_back(std::move(frame));
+    bool lost = false;
     while (frames_.size() > most_) {
       frames_.pop_front();
       ++dropped_;
+      lost = true;
+    }
+    if (lost) {
+      frames_.front().after_loss = true;  // what came before it will never be sent
     }
   }
   changed_.notify_all();
+}
+
+void VideoFrames::decided(std::uint64_t end) {
+  {
+    const MutexLock lock(mutex_);
+    if (end <= decided_) {
+      return;
+    }
+    decided_ = end;
+  }
+  changed_.notify_all();
+}
+
+std::uint64_t VideoFrames::decided_through() const {
+  const MutexLock lock(mutex_);
+  return decided_;
 }
 
 void VideoFrames::end() {
@@ -62,11 +84,11 @@ bool VideoFrames::parameters(std::chrono::milliseconds timeout, H264Parameters& 
   return true;
 }
 
-void VideoFrames::take_before(std::uint64_t end, std::chrono::milliseconds timeout,
-                              std::vector<EncodedFrame>& out) {
+std::uint64_t VideoFrames::take_before(std::uint64_t end, std::chrono::milliseconds timeout,
+                                       std::vector<EncodedFrame>& out) {
   const auto deadline = std::chrono::steady_clock::now() + timeout;
   MutexLock lock(mutex_);
-  while (next_number_ < end && !ended_) {
+  while (decided_ < end && !ended_) {
     if (!changed_.wait_until(lock, deadline)) {
       break;
     }
@@ -75,6 +97,7 @@ void VideoFrames::take_before(std::uint64_t end, std::chrono::milliseconds timeo
     out.push_back(std::move(frames_.front()));
     frames_.pop_front();
   }
+  return decided_;
 }
 
 void VideoFrames::note_fragment(std::uint64_t written, std::uint64_t left_out, std::uint64_t audio_bytes,

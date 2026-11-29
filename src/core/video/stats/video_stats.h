@@ -137,6 +137,19 @@ class VideoStats {
     kind_bytes_.add(static_cast<std::size_t>(frame.kind), frame.bytes);
     kind_frames_.add(static_cast<std::size_t>(frame.kind), 1);
     second_bits_ += std::uint64_t{frame.bytes} * kBitsPerByte;
+    next_frame();
+  }
+
+  // A frame that was not encoded: the picture before it stayed on screen. It costs no
+  // bytes, but it is time.
+  void hold() noexcept {
+    ++held_;
+    next_frame();
+  }
+  [[nodiscard]] std::uint64_t held() const noexcept { return held_; }
+
+ private:
+  void next_frame() noexcept {
     ++frames_;
     if (frames_ % frames_per_second_ == 0) {
       // A second of video is complete: every chart over time moves on one step.
@@ -153,6 +166,7 @@ class VideoStats {
     }
   }
 
+ public:
   // Audio sent alongside: counted into the second of video being filled, so that the
   // two bitrates share a time axis.
   void add_audio(std::uint32_t bytes) noexcept {
@@ -291,6 +305,7 @@ class VideoStats {
   std::uint64_t audio_bytes_ = 0;
   std::uint64_t near_empty_ = 0;
   std::uint64_t keyframe_count_ = 0;
+  std::uint64_t held_ = 0;
   std::uint64_t last_keyframe_ = 0;
   bool seen_keyframe_ = false;
 };

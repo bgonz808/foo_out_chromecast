@@ -2,6 +2,32 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.43
+
+- Fixed: the cast picture froze while other windows covered foobar2000. The Spectrum
+  Analyzer stops drawing while it believes its window is covered, and it counted our
+  own hidden windows as covering it. The hosted copy now hears that nothing is on top
+  (GetTopWindow) and our hidden windows are passed over (transparent); the built-in
+  visualizations' WindowFromPoint check is answered the same way. Measured with the
+  hidden window pushed under other windows: 60 new pictures a second throughout.
+- Fixed: foobar2000 was slowed down by Windows while casting (no local sound and a
+  covered window mean efficiency cores and 15.6 ms timers). While a visualizer is
+  hosted, foobar2000 opts out of power throttling and asks for 1 ms timers.
+- Changed: the built-in visualizations are captured where they draw instead of by
+  reading the window. Direct2D ones (Spectrum, with Display > Visualisations >
+  hardware acceleration on) at EndDraw; GDI ones (Spectrogram) at EndPaint. Measured,
+  Spectrogram: about 1 ms a picture (was 33-100 ms, up to 5.8 s), 60 new pictures a
+  second (was stalling).
+- Changed: a picture that did not change is not encoded again; the frame before stays
+  on screen (one refresh every half second). The sound never waits for the picture,
+  and frames that are late are given up before encoding, not after.
+- Changed: the encoder runs in low-latency mode and its frames are collected on every
+  pass, so a rarely changing picture never waits inside it.
+- Fixed: a swap chain or factory re-created at an address used before was no longer
+  captured.
+- Video page: shorter capture lines; unreadable pictures, failures, and the "on top"
+  questions shown.
+
 ## 0.0.42
 
 - Fixed: the cast picture froze for good once foobar2000's window was minimized (the
@@ -25,7 +51,7 @@ Versions follow [Semantic Versioning](https://semver.org).
   second, 1790 of 1796 frames new, frame timing exactly 1/60 s.
 - Added: Playback > Chromecast picture test. Makes the cast stream from whatever is
   playing, through any output, for 30 s, into
-  %TEMP%oo_out_chromecast-picture-test.mp4. No device needed.
+  %TEMP%\foo_out_chromecast-picture-test.mp4. No device needed.
 - Video page: picture capture figures (presented, taken, longest take, cloak
   questions, occlusion hidden); frame types labeled IDR / I (non-IDR) / P / B;
   axis labels no longer overlap; US spelling.

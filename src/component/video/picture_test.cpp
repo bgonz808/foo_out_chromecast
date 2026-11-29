@@ -39,7 +39,7 @@ constexpr std::chrono::seconds kTestLength{30};
 constexpr std::chrono::milliseconds kTick{20};
 // The packaging runs this far behind the sound that has arrived, like the server.
 constexpr double kSendBehindSeconds = 1.0;
-constexpr std::chrono::milliseconds kVideoPatience{400};
+constexpr std::chrono::milliseconds kVideoPatience{0};
 constexpr std::chrono::milliseconds kEndPatience{3000};
 constexpr unsigned kBitsPerSample = 16;
 constexpr std::uint16_t kMostChannels = 2;
@@ -56,6 +56,21 @@ void write_out(std::ofstream& file, std::span<const std::byte> bytes) {
   // A stream writes chars; std::byte and char may alias.
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
   file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+}
+
+// The stream's header goes first, once the first keyframe has come; until then the
+// sound waits (the pipeline is fed meanwhile, so the keyframe can come). Never blocks.
+bool header_written(video::AvMuxer& muxer, std::uint64_t& written, std::ofstream& file) {
+  if (written != 0) {
+    return true;
+  }
+  const std::vector<std::byte> header = muxer.header(kVideoPatience);
+  if (header.empty()) {
+    return false;
+  }
+  written += header.size();
+  write_out(file, header);
+  return true;
 }
 
 // The test itself, on a thread of its own.
@@ -132,21 +147,18 @@ void run_test(GUID visualiser) {
     // Package what is more than a second old, as the server would send it.
     const auto keep =
         static_cast<std::size_t>(kSendBehindSeconds * format.sample_rate) * format.bytes_per_frame();
-    if (waiting.size() > keep) {
+    if (waiting.size() > keep && header_written(*muxer, written, file)) {
       const std::size_t take =
           ((waiting.size() - keep) / format.bytes_per_frame()) * format.bytes_per_frame();
       chunk_bytes.assign(waiting.begin(), waiting.begin() + static_cast<std::ptrdiff_t>(take));
       waiting.erase(waiting.begin(), waiting.begin() + static_cast<std::ptrdiff_t>(take));
-      if (written == 0) {
-        out = muxer->header(kEndPatience);
-      }
       muxer->add(chunk_bytes, kVideoPatience, out);
       written += out.size();
       write_out(file, out);
       out.clear();
     }
   }
-  if (muxer != nullptr) {
+  if (muxer != nullptr && header_written(*muxer, written, file)) {
     chunk_bytes.assign(waiting.begin(), waiting.end());
     muxer->add(chunk_bytes, kVideoPatience, out);
     muxer->finish(kEndPatience, out);
