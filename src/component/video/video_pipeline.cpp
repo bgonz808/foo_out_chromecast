@@ -8,6 +8,7 @@
 #include <deque>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <thread>
@@ -24,6 +25,7 @@
 #include "core/video/encode/h264_encoder.h"
 #include "core/video/encode/nv12.h"
 #include "core/video/package/fmp4.h"
+#include "core/video/stream/frames_in_flight.h"
 #include "core/video/stream/picture_clock.h"
 #include "core/video/stream/video_frames.h"
 #include "video_board.h"
@@ -384,7 +386,7 @@ class VideoPipeline::Worker {
       encoded_.clear();
       const bool key = std::exchange(key_wanted_, false);
       const Clock::time_point encoding = Clock::now();
-      pending_.push_back(Pending{.stream = active_.stream, .number = number});
+      in_flight_.given(active_.stream, number);
       if (!encoder.encode(nv12_, key, encoded_)) {
         fail(encoder.problem());
         return;
@@ -405,18 +407,17 @@ class VideoPipeline::Worker {
   // stream frame each is. One for a stream that has ended is not wanted any more.
   void deliver(std::uint32_t encode_micros) {
     for (video::EncodedFrame& frame : encoded_) {
-      if (pending_.empty()) {
-        continue;
+      const std::optional<video::FramesInFlight::Picture> given = in_flight_.came_out();
+      if (!given) {
+        continue;  // a frame of the encoder's own: not ours to place
       }
-      const Pending given = pending_.front();
-      pending_.pop_front();
       if (frame.key) {
         learn_parameters(frame);
       }
-      if (given.stream != active_.stream || active_.frames == nullptr) {
+      if (given->stream != active_.stream || active_.frames == nullptr) {
         continue;
       }
-      frame.number = given.number;
+      frame.number = given->number;
       if (frame.key) {
         last_key_ = frame.number;
       }
@@ -454,7 +455,7 @@ class VideoPipeline::Worker {
 
   // Before any stream: one blank keyframe, only for its parameter sets.
   void learn_parameters_first(video::H264Encoder& encoder) {
-    pending_.push_back(Pending{.stream = 0, .number = 0});
+    in_flight_.given(0, 0);
     encoded_.clear();
     if (!encoder.encode(nv12_, true, encoded_)) {
       fail(encoder.problem());
@@ -479,14 +480,7 @@ class VideoPipeline::Worker {
     if (active_.frames == nullptr) {
       return;
     }
-    std::uint64_t through = frames_made_;
-    for (const Pending& waiting : pending_) {
-      if (waiting.stream == active_.stream) {
-        through = std::min(through, waiting.number);
-        break;
-      }
-    }
-    active_.frames->decided(through);
+    active_.frames->decided(in_flight_.decided(active_.stream, frames_made_));
   }
 
   // The encoder's output, for the figures: what kind of frame it is (read from the
@@ -597,19 +591,13 @@ class VideoPipeline::Worker {
   HostedFrame picture_;          // the visualiser's latest picture
   std::vector<std::byte> nv12_;  // the same, as the encoder takes it
   std::vector<video::EncodedFrame> encoded_;
-  Piece active_;                    // the stream frames are being made for (its samples unused)
-  std::uint64_t sound_frames_ = 0;  // of that stream's sound taken so far
-  std::uint64_t frames_made_ = 0;   // for that stream
-  std::uint64_t encoder_fed_ = 0;   // pictures given to the encoder, ever
-  std::uint64_t last_encoded_ = 0;  // the last frame of that stream that was encoded
-  std::uint64_t last_key_ = 0;      // the last keyframe of that stream
-  // Pictures given to the encoder whose frames have not come out yet: which stream
-  // and frame each one is.
-  struct Pending {
-    std::uint64_t stream = 0;
-    std::uint64_t number = 0;
-  };
-  std::deque<Pending> pending_;
+  Piece active_;                     // the stream frames are being made for (its samples unused)
+  std::uint64_t sound_frames_ = 0;   // of that stream's sound taken so far
+  std::uint64_t frames_made_ = 0;    // for that stream
+  std::uint64_t encoder_fed_ = 0;    // pictures given to the encoder, ever
+  std::uint64_t last_encoded_ = 0;   // the last frame of that stream that was encoded
+  std::uint64_t last_key_ = 0;       // the last keyframe of that stream
+  video::FramesInFlight in_flight_;  // pictures inside the encoder (see frames_in_flight.h)
   bool key_wanted_ = true;
   bool seen_picture_ = false;                            // the visualizer's first picture has come
   video::PictureClock clock_{setup_.frames_per_second};  // see picture_clock.h

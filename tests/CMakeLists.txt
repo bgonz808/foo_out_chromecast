@@ -4,6 +4,8 @@ add_executable(foc_tests
   test_discovery.cpp
   test_encoder_catalog.cpp
   test_fmp4.cpp
+  test_start_timeline.cpp
+  test_frames_in_flight.cpp
   test_picture_clock.cpp
   test_frame_kind.cpp
   test_image_type.cpp

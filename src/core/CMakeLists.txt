@@ -50,6 +50,7 @@ add_library(foc_core STATIC
   video/encode/nv12.cpp
   video/encode/nv12.h
   video/stats/video_stats.h
+  video/stream/frames_in_flight.h
   video/stream/picture_clock.cpp
   video/stream/picture_clock.h
   video/stream/video_frames.cpp
