@@ -26,6 +26,11 @@ namespace foc::cast {
                                        std::int64_t request_id, std::string_view app_session, bool paused);
 
 // QUEUE_INSERT with the new item made current at once: played within `media_session`.
+// While a play-now insert of ours is under way (`jump_pending`), the item it replaces
+// ends "interrupted": that is the hand-over we asked for, not somebody stopping
+// playback on the device. True when a status is that.
+[[nodiscard]] bool ended_by_our_jump(bool jump_pending, PlayerState state, IdleReason reason) noexcept;
+
 [[nodiscard]] json::Value queue_play_now_message(const LoadRequest& request, std::string_view base,
                                                  std::int64_t request_id, std::int64_t media_session);
 

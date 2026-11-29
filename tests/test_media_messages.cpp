@@ -51,6 +51,18 @@ FOC_TEST(media_messages_queue_play_now_makes_the_new_item_current) {
   }
 }
 
+// A queued skip: the replaced item's "interrupted" end is ours while the jump is pending;
+// any other end, or one after the new item plays, is real.
+FOC_TEST(media_messages_our_jump_is_not_an_interruption) {
+  using foc::IdleReason;
+  using foc::PlayerState;
+  FOC_CHECK(foc::cast::ended_by_our_jump(true, PlayerState::Idle, IdleReason::Interrupted));
+  FOC_CHECK(!foc::cast::ended_by_our_jump(false, PlayerState::Idle, IdleReason::Interrupted));
+  FOC_CHECK(!foc::cast::ended_by_our_jump(true, PlayerState::Idle, IdleReason::Error));
+  FOC_CHECK(!foc::cast::ended_by_our_jump(true, PlayerState::Idle, IdleReason::Cancelled));
+  FOC_CHECK(!foc::cast::ended_by_our_jump(true, PlayerState::Playing, IdleReason::None));
+}
+
 FOC_TEST(media_messages_load_waits_paused_when_asked) {
   const json::Value message = foc::cast::load_message(request("audio/flac"), kBase, 3, "app-1", true);
   FOC_CHECK(message.string_at("type") == "LOAD");

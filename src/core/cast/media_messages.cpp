@@ -77,6 +77,10 @@ json::Value load_message(const LoadRequest& request, std::string_view base, std:
       .build();
 }
 
+bool ended_by_our_jump(bool jump_pending, PlayerState state, IdleReason reason) noexcept {
+  return jump_pending && state == PlayerState::Idle && reason == IdleReason::Interrupted;
+}
+
 json::Value queue_play_now_message(const LoadRequest& request, std::string_view base, std::int64_t request_id,
                                    std::int64_t media_session) {
   json::Array items;

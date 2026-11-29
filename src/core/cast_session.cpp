@@ -638,6 +638,7 @@ class CastSession::Worker {
     if (awaiting_ack_ && now - load_sent_ > kLoadAckTimeout) {
       log(LogLevel::Error, "{}: the device did not acknowledge the stream", endpoint_.host);
       awaiting_ack_ = false;
+      jump_pending_ = false;
       local_.media.load_failed = true;
     }
     return local_.phase != SessionPhase::Failed;
@@ -834,8 +835,10 @@ class CastSession::Worker {
       send_json(kNamespaceMedia, transport_id_,
                 cast::queue_play_now_message(request, base_url(request), request_id, *media_session_id_));
       log(LogLevel::Info, "{}: playing in the queue {}", endpoint_.host, request.path);
-      paused = false;  // it plays at once
+      paused = false;        // it plays at once
+      jump_pending_ = true;  // the item it replaces will end "interrupted": ours, not a stop
     } else {
+      jump_pending_ = false;
       send_json(kNamespaceMedia, transport_id_,
                 cast::load_message(request, base_url(request), request_id, app_session_id_, paused));
       log(LogLevel::Info, "{}: loading {}", endpoint_.host, request.path);
@@ -1171,7 +1174,20 @@ class CastSession::Worker {
     MediaSnapshot& media = local_.media;
     const std::string_view state_text = entry.string_at("playerState").value_or("");
     const PlayerState previous_state = media.player_state;
-    media.player_state = parse_player_state(state_text);
+    const PlayerState reported = parse_player_state(state_text);
+    if (cast::ended_by_our_jump(jump_pending_, reported,
+                                parse_idle_reason(entry.string_at("idleReason").value_or("")))) {
+      // The item our play-now insert replaces has ended: the new one is on its way.
+      log(LogLevel::Info, "{}: the queued stream takes over", endpoint_.host);
+      media.player_state = PlayerState::Buffering;
+      media.idle_reason = IdleReason::None;
+      media.position_time = Clock::now();
+      return;
+    }
+    if (reported == PlayerState::Playing) {
+      jump_pending_ = false;  // the new item plays: an "interrupted" from now on is real
+    }
+    media.player_state = reported;
     if (media.player_state != previous_state) {
       watch_closely();
     }
@@ -1287,6 +1303,7 @@ class CastSession::Worker {
   std::optional<std::int64_t> load_request_id_;
   bool awaiting_ack_ = false;
   bool abandon_on_ack_ = false;
+  bool jump_pending_ = false;  // a play-now queue insert of ours, until its item plays
   // Reconnection: whether the session has ever been up, and where rejoining has got to.
   bool ever_ready_ = false;
   bool rejoining_ = false;
