@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <deque>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <span>
@@ -216,6 +218,15 @@ class VideoPipeline::Worker {
     }
     VideoBoard::instance().publish(status_);
     second_started_ = Clock::now();
+    if (setup_.write_seconds) {
+      std::wstring folder(MAX_PATH + 1, L'\0');
+      folder.resize(GetTempPathW(static_cast<DWORD>(folder.size()), folder.data()));
+      seconds_file_ =
+          std::make_unique<std::ofstream>(std::filesystem::path(folder) / L"foo_out_chromecast-seconds.csv");
+      *seconds_file_
+          << "second,frames,pictures,new,held,catchup,behind_ms,fed,longest_encode_us,speed,made,due,"
+             "queued,written,left_out\n";
+    }
     blank();
     if (!failed_.load()) {
       learn_parameters_first(encoder);
@@ -546,6 +557,14 @@ class VideoPipeline::Worker {
     second_.sound_restarts = static_cast<std::uint32_t>(clock.sound_restarts);
     second_.feeds = static_cast<std::uint32_t>(clock.feeds);
     second_.sessions = clock.sessions;
+    if (seconds_file_) {
+      *seconds_file_ << seconds_published_ << ',' << second_.frames << ',' << second_.pictures << ','
+                     << second_.distinct << ',' << second_.repeats << ',' << second_.catch_up << ','
+                     << second_.behind_ms << ',' << encoder_fed_ << ',' << second_.longest_encode_us << ','
+                     << clock_.speed() << ',' << frames_made_ << ',' << frames_due() << ',' << status_.queued
+                     << ',' << sent.frames_written << ',' << sent.frames_left_out << '\n';
+      seconds_file_->flush();
+    }
     status_.distinct.push(second_.distinct);
     status_.frames.push(second_.frames);
     status_.pictures.push(second_.pictures);
@@ -591,16 +610,17 @@ class VideoPipeline::Worker {
   HostedFrame picture_;          // the visualiser's latest picture
   std::vector<std::byte> nv12_;  // the same, as the encoder takes it
   std::vector<video::EncodedFrame> encoded_;
-  Piece active_;                     // the stream frames are being made for (its samples unused)
-  std::uint64_t sound_frames_ = 0;   // of that stream's sound taken so far
-  std::uint64_t frames_made_ = 0;    // for that stream
-  std::uint64_t encoder_fed_ = 0;    // pictures given to the encoder, ever
-  std::uint64_t last_encoded_ = 0;   // the last frame of that stream that was encoded
-  std::uint64_t last_key_ = 0;       // the last keyframe of that stream
-  video::FramesInFlight in_flight_;  // pictures inside the encoder (see frames_in_flight.h)
-  bool key_wanted_ = true;
-  bool seen_picture_ = false;                            // the visualizer's first picture has come
+  Piece active_;                                 // the stream frames are being made for (its samples unused)
+  std::uint64_t sound_frames_ = 0;               // of that stream's sound taken so far
+  std::uint64_t frames_made_ = 0;                // for that stream
+  std::uint64_t encoder_fed_ = 0;                // pictures given to the encoder, ever
+  std::uint64_t last_encoded_ = 0;               // the last frame of that stream that was encoded
+  std::uint64_t last_key_ = 0;                   // the last keyframe of that stream
+  std::unique_ptr<std::ofstream> seconds_file_;  // the test aid's figures, when asked for
+  video::FramesInFlight in_flight_;              // pictures inside the encoder (see frames_in_flight.h)
   video::PictureClock clock_{setup_.frames_per_second};  // see picture_clock.h
+  bool key_wanted_ = true;
+  bool seen_picture_ = false;  // the visualizer's first picture has come
   bool host_failure_told_ = false;
   bool catching_up_ = false;
   // Figures, published once a second.

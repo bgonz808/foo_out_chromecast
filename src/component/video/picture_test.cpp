@@ -23,6 +23,7 @@
 #include <thread>
 #include <vector>
 
+#include "core/attributes.h"
 #include "core/pcm_stream.h"
 #include "core/video/package/av_muxer.h"
 #include "core/video/stream/video_frames.h"
@@ -42,6 +43,8 @@ constexpr std::int64_t kTestSeconds = 30;
 constexpr std::int64_t kShortestTest = 10;
 constexpr std::int64_t kLongestTest = 900;
 constexpr const char* kTestSecondsKey = "foo_out_chromecast.video.picture_test_seconds";
+// A test aid: sound given as at a cast's cold start (see Burst).
+constexpr const char* kBurstKey = "foo_out_chromecast.video.picture_test_burst";
 constexpr std::chrono::milliseconds kTick{20};
 // The packaging runs this far behind the sound that has arrived, like the server.
 constexpr double kSendBehindSeconds = 1.0;
@@ -64,6 +67,61 @@ void write_out(std::ofstream& file, std::span<const std::byte> bytes) {
   file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
 }
 
+// Gives the pipeline its sound the way the output does at a cast's cold start: the
+// first seconds are collected (the output fills its buffer), then 2 s go at once, 3 s
+// more over the next second (the lead being built), then real time. Off: as it comes.
+class Burst {
+ public:
+  explicit Burst(bool on) : on_(on) {}
+
+  // Sound that has just arrived in, what the pipeline gets now out (possibly none).
+  // How much of what was given is held back before it is packaged: a second, as the
+  // server sends behind what has been written; with the burst nothing (the server
+  // sends what the output gives it at once).
+  [[nodiscard]] std::size_t keep(const PcmFormat& format) const noexcept {
+    return on_ ? 0
+               : static_cast<std::size_t>(kSendBehindSeconds * format.sample_rate) * format.bytes_per_frame();
+  }
+
+  [[nodiscard]] std::span<const audio_sample> pass(std::span<const audio_sample> arrived FOC_LIFETIMEBOUND,
+                                                   unsigned channels, unsigned rate,
+                                                   Clock::time_point now) FOC_LIFETIMEBOUND {
+    if (!on_) {
+      return arrived;
+    }
+    constexpr double kCollect = 5.0;
+    constexpr double kAtOnce = 2.0;
+    constexpr double kQuickly = 3.0;
+    constexpr double kQuicklyOver = 1.0;
+    if (!started_) {
+      started_ = true;
+      first_ = now;
+    }
+    held_.insert(held_.end(), arrived.begin(), arrived.end());
+    const double since = std::chrono::duration<double>(now - first_).count();
+    double seconds = 0.0;
+    if (since >= kCollect) {
+      const double after = since - kCollect;
+      seconds = after < kQuicklyOver ? kAtOnce + (kQuickly * after / kQuicklyOver)
+                                     : kAtOnce + kQuickly + (after - kQuicklyOver);
+    }
+    const auto due = static_cast<std::size_t>(seconds * rate) * channels;
+    const std::size_t take = due > given_ ? std::min(due - given_, held_.size()) : 0;
+    given_ += take;
+    out_.assign(held_.begin(), held_.begin() + static_cast<std::ptrdiff_t>(take));
+    held_.erase(held_.begin(), held_.begin() + static_cast<std::ptrdiff_t>(take));
+    return out_;
+  }
+
+ private:
+  bool on_;
+  bool started_ = false;
+  Clock::time_point first_;
+  std::deque<audio_sample> held_;
+  std::vector<audio_sample> out_;
+  std::size_t given_ = 0;  // samples given in all
+};
+
 // The stream's header goes first, once the first keyframe has come; until then the
 // sound waits (the pipeline is fed meanwhile, so the keyframe can come). Never blocks.
 bool header_written(video::AvMuxer& muxer, std::uint64_t& written, std::ofstream& file) {
@@ -80,7 +138,7 @@ bool header_written(video::AvMuxer& muxer, std::uint64_t& written, std::ofstream
 }
 
 // The test itself, on a thread of its own.
-void run_test(GUID visualiser, const metadb_handle_ptr& playing) {
+void run_test(GUID visualiser, const metadb_handle_ptr& playing, bool burst_on) {
   VideoBoard& board = VideoBoard::instance();
   visualisation_stream::ptr feed;
   try {
@@ -109,6 +167,7 @@ void run_test(GUID visualiser, const metadb_handle_ptr& playing) {
   std::vector<std::byte> out;
   std::vector<std::byte> chunk_bytes;
   audio_chunk_impl chunk;
+  Burst burst(burst_on);
   double fed_until = -1.0;
   std::uint64_t written = 0;
   const std::chrono::seconds length{std::clamp<std::int64_t>(
@@ -140,7 +199,8 @@ void run_test(GUID visualiser, const metadb_handle_ptr& playing) {
                                .width = video_settings::kWidth,
                                .height = video_settings::kHeight,
                                .frames_per_second = video_settings::kFramesPerSecond,
-                               .kbps = video_settings::kKbps});
+                               .kbps = video_settings::kKbps,
+                               .write_seconds = burst_on});
       frames = pipeline->begin_stream(format.sample_rate, format.channels);
       pipeline->set_track(playing);  // as the output does: what the visualizer may show
       muxer = std::make_unique<video::AvMuxer>(format, *frames, 0);
@@ -149,14 +209,16 @@ void run_test(GUID visualiser, const metadb_handle_ptr& playing) {
     if (chunk.get_channels() != format.channels || chunk.get_srate() != format.sample_rate) {
       break;  // a change of format: the test ends there
     }
-    const std::span<const audio_sample> samples(chunk.get_data(), chunk.get_used_size());
+    const std::span<const audio_sample> samples =
+        burst.pass(std::span<const audio_sample>(chunk.get_data(), chunk.get_used_size()), format.channels,
+                   format.sample_rate, Clock::now());
     pipeline->sound(samples);
     converted.clear();
     convert_float_to_pcm(samples, kBitsPerSample, converted);
     waiting.insert(waiting.end(), converted.begin(), converted.end());
-    // Package what is more than a second old, as the server would send it.
-    const auto keep =
-        static_cast<std::size_t>(kSendBehindSeconds * format.sample_rate) * format.bytes_per_frame();
+    // Package what is more than a second old, as the server would send it (with the
+    // burst: at once, as the server sends what the output gives it).
+    const std::size_t keep = burst.keep(format);
     if (waiting.size() > keep && header_written(*muxer, written, file)) {
       const std::size_t take =
           ((waiting.size() - keep) / format.bytes_per_frame()) * format.bytes_per_frame();
@@ -210,7 +272,8 @@ class PictureTestCommand : public mainmenu_commands {
     }
     metadb_handle_ptr playing;
     (void)playback_control::get()->get_now_playing(playing);
-    std::thread(run_test, visualiser, playing).detach();
+    const bool burst = fb2k::configStore::get()->getConfigInt(kBurstKey, 0) != 0;
+    std::thread(run_test, visualiser, playing, burst).detach();
   }
 };
 

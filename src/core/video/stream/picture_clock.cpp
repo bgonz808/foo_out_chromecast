@@ -18,9 +18,14 @@ struct Following {
   double catch_up;  // further behind than this, it jumps
   double fastest;   // in between, at most this much faster than real time
 };
-// The first stream of a cast: the device plays almost as soon as data arrives, so the
-// picture stays close behind the sound (the device waits for both).
-constexpr Following kStarting{.comfort = 0.5, .catch_up = 1.5, .fastest = 1.1};
+// The first stream of a cast (or after a skip): the device plays almost as soon as data
+// arrives, so the picture gets close behind the sound quickly - by running fast (up to
+// 4 times real time), never by jumping: a jump holds one picture over the slots it
+// passes, which made the first seconds a slideshow (one picture a second, measured).
+// Running fast, every frame shows the visualizer at its own moment.
+constexpr Following kStarting{.comfort = 0.5, .catch_up = 1.0e9, .fastest = 1.5};
+// How strongly a cold start's pace is pulled: 1 s behind already means 2x real time.
+constexpr double kStartingPull = 1.0;
 // A stream that follows another (the next song): its sound arrives in a burst, but
 // the device plays it only once the song before has ended, seconds later. So the
 // picture may trail the burst; no jumping, no running fast; 2% faster is not visible.
@@ -55,9 +60,18 @@ void PictureClock::anchor(double now, double position, double speed) noexcept {
 PictureClock::Step PictureClock::step(double now, std::uint64_t head_frames, std::uint64_t made) noexcept {
   const double head = static_cast<double>(head_frames) / rate_;
   double at = position(now);
+  Step result;
+  if (at > head) {
+    // Never ahead of the sound that has arrived (before a stream's first sound, it
+    // waits at the start): the visualizer, asked for a moment without its sound,
+    // draws the same empty picture (measured: no new picture for the first 5 s).
+    const bool moved = at - head > 1.0 / rate_;
+    at = head;
+    anchor(now, at, speed_);
+    result.retold = moved;
+  }
   const double behind = head - at;
   const Following& follow = follows_song_ ? kFollowing : kStarting;
-  Step result;
   result.catching_up = behind > follow.catch_up;
   if (result.catching_up) {
     at = head - kHoldBackSeconds;
@@ -68,7 +82,8 @@ PictureClock::Step PictureClock::step(double now, std::uint64_t head_frames, std
     if (behind < kHoldBackSeconds) {
       speed = std::clamp(1.0 + (kPull * (behind - kHoldBackSeconds)), kSlowest, 1.0);
     } else if (behind > follow.comfort) {
-      speed = std::clamp(1.0 + (kPull * (behind - follow.comfort)), 1.0, follow.fastest);
+      const double pull = follows_song_ ? kPull : kStartingPull;
+      speed = std::clamp(1.0 + (pull * (behind - follow.comfort)), 1.0, follow.fastest);
     }
     if (std::abs(speed - speed_) >= kSpeedStep) {
       anchor(now, at, speed);

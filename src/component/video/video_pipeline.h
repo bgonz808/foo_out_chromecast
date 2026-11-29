@@ -36,6 +36,8 @@ class VideoPipeline {
     std::uint32_t height = 0;
     std::uint32_t frames_per_second = 0;
     std::uint32_t kbps = 0;
+    // A test aid: each second's figures also go to %TEMP%\foo_out_chromecast-seconds.csv.
+    bool write_seconds = false;
   };
 
   // Starts the pipeline's thread, which starts the visualiser and the encoder.

@@ -73,7 +73,12 @@ using Clock = std::chrono::steady_clock;
 
 constexpr const wchar_t* kHostWindowClass = L"foo_out_chromecast.vis_host";
 constexpr DWORD kLoopWaitMs = 4;
-constexpr double kSoundKeptSeconds = 4.0;
+// The sound the visualizer can read, behind the newest that has arrived. At a cast's
+// cold start the output delivers 5 s ahead at once (and deepens its lead after network
+// stalls), while the picture's clock is still at the start: with less kept, the
+// visualizer read silence there and drew the same empty picture for seconds (measured:
+// one new picture a second for the first 6 s). The clock never trails more than 6 s.
+constexpr double kSoundKeptSeconds = 12.0;
 // The copy's clock runs this far behind the end of the sound it has been given, so
 // that what it asks for around "now" has arrived.
 constexpr double kClockLagSeconds = 0.05;

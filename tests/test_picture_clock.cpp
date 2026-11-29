@@ -68,6 +68,22 @@ FOC_TEST(picture_clock_never_makes_frames_ahead_of_the_sound) {
   FOC_CHECK(result.made <= static_cast<std::uint64_t>(3.5 * kRate));
 }
 
+// Before a stream's first sound arrives (seconds after the stream began, at a cast's
+// start), the clock waits at the start: the visualizer must never be asked for a
+// moment whose sound it does not have - it would draw the same empty picture.
+FOC_TEST(picture_clock_waits_for_the_first_sound) {
+  PictureClock clock(kRate);
+  clock.begin(0.0, false);
+  for (int look = 0; look < 500; ++look) {  // 2 s without sound
+    const PictureClock::Step step = clock.step(look * kTick, 0, 0);
+    FOC_CHECK(step.position <= 1.0 / kRate);
+  }
+  FOC_CHECK(clock.position(2.0) <= 1.0 / kRate);
+  // Then the sound comes (2 s at once): the clock starts from the beginning.
+  const PictureClock::Step first = clock.step(2.0, std::uint64_t{2} * kRate, 0);
+  FOC_CHECK(first.position <= 1.0 / kRate);
+}
+
 // The next song: its sound arrives in a burst (2 s at once, then 3 s more over the
 // next second while the output builds its lead), but the picture does not chase it -
 // no jump, no visible speed-up - since the device plays it only later.
@@ -81,15 +97,21 @@ FOC_TEST(picture_clock_does_not_chase_the_next_songs_burst) {
   FOC_CHECK(clock.speed() <= 1.02 + 1e-9);
 }
 
-// A cold start, as of 0.0.45: the first stream chases the start's burst - it jumps
-// once it is more than 1.5 s behind. Recorded so that the change to come (frames on
-// demand: no jump, no frozen picture) shows up here.
-FOC_TEST(picture_clock_cold_start_chases_the_burst) {
+// A cold start: the first stream's sound arrives in a burst, and the device plays
+// almost at once. The picture gets close behind the sound by running fast - never by
+// jumping (a jump holds one picture over the frames it passes: a slideshow) - and is
+// back at real time within a few seconds.
+FOC_TEST(picture_clock_cold_start_runs_fast_without_jumping) {
   PictureClock clock(kRate);
   clock.begin(0.0, false);
   const auto burst = [](double now) { return now < 1.0 ? 2.0 + (3.0 * now) : 5.0 + (now - 1.0); };
-  const auto result = run(clock, 0.0, 20.0, burst);
-  FOC_CHECK(result.catch_ups > 0);
+  const auto start = run(clock, 0.0, 4.0, burst);
+  FOC_CHECK(start.catch_ups == 0);
+  FOC_CHECK(start.largest_step < 0.05);  // at most 4x real time between two looks
+  const auto later = run(clock, 4.0, 20.0, burst, start.made);
+  const double behind = (5.0 + 19.0) - later.last_position;
+  FOC_CHECK(behind < 1.0);           // close behind the sound
+  FOC_CHECK(clock.speed() <= 1.01);  // and at real time again (within 1%)
 }
 
 }  // namespace
