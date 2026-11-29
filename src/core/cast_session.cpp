@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "cast/media_messages.h"
 #include "cast_message.h"
 #include "json.h"
 #include "log.h"
@@ -733,55 +734,12 @@ class CastSession::Worker {
   // The MediaInformation object describing `request`: where the stream is and what
   // to show for it.
   [[nodiscard]] json::Value build_media(const LoadRequest& request) const {
-    const std::string base = "http://" + local_address_.url_host() + ":" + std::to_string(request.http_port);
+    return cast::media_information(request, base_url(request));
+  }
 
-    // What a device with a screen shows while playing. For sound it is told "a music
-    // track" and shows its music screen (title, artist, art). For video it must be
-    // told otherwise: given a music track it keeps that screen up and plays only the
-    // sound (seen on a Chromecast Ultra, 2026-11-28).
-    constexpr int kMetadataTypeGeneric = 0;
-    constexpr int kMetadataTypeMusicTrack = 3;
-    json::ObjectBuilder metadata;
-    metadata.add("metadataType",
-                 request.content_type.starts_with("video/") ? kMetadataTypeGeneric : kMetadataTypeMusicTrack);
-    if (!request.title.empty()) {
-      metadata.add("title", request.title);
-    }
-    if (!request.artist.empty()) {
-      metadata.add("artist", request.artist);
-    }
-    if (!request.album.empty()) {
-      metadata.add("albumName", request.album);
-    }
-    if (!request.album_artist.empty()) {
-      metadata.add("albumArtist", request.album_artist);
-    }
-    if (!request.composer.empty()) {
-      metadata.add("composer", request.composer);
-    }
-    if (!request.release_date.empty()) {
-      metadata.add("releaseDate", request.release_date);
-    }
-    if (request.track_number > 0) {
-      metadata.add("trackNumber", request.track_number);
-    }
-    if (request.disc_number > 0) {
-      metadata.add("discNumber", request.disc_number);
-    }
-    if (!request.image_path.empty()) {
-      json::Array images;
-      images.push_back(json::ObjectBuilder().add("url", base + request.image_path).build());
-      metadata.add("images", json::Value(std::move(images)));
-    }
-    json::ObjectBuilder media;
-    media.add("contentId", base + request.path)
-        .add("contentType", request.content_type)
-        .add("streamType", "BUFFERED")
-        .add("metadata", metadata.build());
-    if (request.duration_seconds > 0.0) {
-      media.add("duration", request.duration_seconds);
-    }
-    return media.build();
+  // Where the device fetches this machine's streams: http://host:port.
+  [[nodiscard]] std::string base_url(const LoadRequest& request) const {
+    return "http://" + local_address_.url_host() + ":" + std::to_string(request.http_port);
   }
 
   // ------------------------------------------------------------------ queue
@@ -868,31 +826,16 @@ class CastSession::Worker {
 
   void send_load(const LoadRequest& request, bool paused) {
     const std::int64_t request_id = next_request_id();
-    if (request.in_queue && media_session_id_ && !awaiting_ack_) {
+    if (media_session_id_ && cast::play_in_queue(request, true, awaiting_ack_)) {
       // Into the playing session's queue, played at once: the device keeps its
       // player. Its reply carries this request id, as a LOAD's does.
-      json::Array items;
-      items.push_back(json::ObjectBuilder().add("media", build_media(request)).add("autoplay", true).build());
       send_json(kNamespaceMedia, transport_id_,
-                json::ObjectBuilder()
-                    .add("type", "QUEUE_INSERT")
-                    .add("mediaSessionId", *media_session_id_)
-                    .add("requestId", request_id)
-                    .add("items", json::Value(std::move(items)))
-                    .add("currentItemIndex", 0)
-                    .build());
+                cast::queue_play_now_message(request, base_url(request), request_id, *media_session_id_));
       log(LogLevel::Info, "{}: playing in the queue {}", endpoint_.host, request.path);
       paused = false;  // it plays at once
     } else {
       send_json(kNamespaceMedia, transport_id_,
-                json::ObjectBuilder()
-                    .add("type", "LOAD")
-                    .add("requestId", request_id)
-                    .add("sessionId", app_session_id_)
-                    .add("media", build_media(request))
-                    .add("autoplay", !paused)
-                    .add("currentTime", 0)
-                    .build());
+                cast::load_message(request, base_url(request), request_id, app_session_id_, paused));
       log(LogLevel::Info, "{}: loading {}", endpoint_.host, request.path);
     }
     trace::load(endpoint_.host, request.path);

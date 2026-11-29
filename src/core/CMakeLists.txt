@@ -4,6 +4,8 @@
 add_library(foc_core STATIC
   cast_message.cpp
   cast_message.h
+  cast/media_messages.cpp
+  cast/media_messages.h
   cast_session.cpp
   cast_session.h
   discovery.cpp

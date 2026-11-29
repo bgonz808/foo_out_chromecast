@@ -1,0 +1,65 @@
+// What starting a stream sends a Cast device (core/cast/media_messages.h): a LOAD, or
+// a skip played within the device's queue - and when each is used.
+#include <cstdint>
+#include <string_view>
+
+#include "core/cast/media_messages.h"
+#include "core/cast_session.h"
+#include "core/json.h"
+#include "testing.h"
+
+namespace {
+
+using foc::LoadRequest;
+namespace json = foc::json;
+
+constexpr std::string_view kBase = "http://192.0.2.10:8080";
+
+LoadRequest request(std::string_view content_type) {
+  LoadRequest made;
+  made.path = "/stream/abc.mp4";
+  made.content_type = std::string(content_type);
+  made.title = "Song";
+  made.image_path = "/art/1.jpg";
+  return made;
+}
+
+FOC_TEST(media_messages_skip_in_queue_only_when_possible) {
+  LoadRequest skip = request("audio/flac");
+  skip.in_queue = true;
+  FOC_CHECK(foc::cast::play_in_queue(skip, true, false));
+  FOC_CHECK(!foc::cast::play_in_queue(skip, false, false));                  // no media session: a LOAD
+  FOC_CHECK(!foc::cast::play_in_queue(skip, true, true));                    // an earlier load unanswered
+  FOC_CHECK(!foc::cast::play_in_queue(request("audio/flac"), true, false));  // not a skip
+}
+
+FOC_TEST(media_messages_queue_play_now_makes_the_new_item_current) {
+  const json::Value message = foc::cast::queue_play_now_message(request("video/mp4"), kBase, 7, 42);
+  FOC_CHECK(message.string_at("type") == "QUEUE_INSERT");
+  FOC_CHECK(message.integer_at("mediaSessionId") == 42 && message.integer_at("requestId") == 7);
+  FOC_CHECK(message.integer_at("currentItemIndex") == 0);
+  const json::Value* items = message.find("items");
+  const json::Array* list = items != nullptr ? items->as_array() : nullptr;
+  FOC_CHECK(list != nullptr && list->size() == 1);
+  if (list != nullptr && list->size() == 1) {
+    const json::Value& item = list->front();
+    FOC_CHECK(item.bool_at("autoplay") == true);
+    const json::Value* media = item.find("media");
+    FOC_CHECK(media != nullptr && media->string_at("contentId") == "http://192.0.2.10:8080/stream/abc.mp4");
+    const json::Value* metadata = media != nullptr ? media->find("metadata") : nullptr;
+    FOC_CHECK(metadata != nullptr && metadata->integer_at("metadataType") == 0);  // video: generic
+  }
+}
+
+FOC_TEST(media_messages_load_waits_paused_when_asked) {
+  const json::Value message = foc::cast::load_message(request("audio/flac"), kBase, 3, "app-1", true);
+  FOC_CHECK(message.string_at("type") == "LOAD");
+  FOC_CHECK(message.string_at("sessionId") == "app-1");
+  FOC_CHECK(message.bool_at("autoplay") == false);
+  FOC_CHECK(message.integer_at("currentTime") == 0);
+  const json::Value* media = message.find("media");
+  const json::Value* metadata = media != nullptr ? media->find("metadata") : nullptr;
+  FOC_CHECK(metadata != nullptr && metadata->integer_at("metadataType") == 3);  // sound: music track
+}
+
+}  // namespace
