@@ -210,17 +210,27 @@ class Canvas {
         }
       }
     }
-    SelectObject(dc_, normal_font);
+    // The axis's labels, in the smaller font too, and only where a label does not run
+    // into the one before: a crowded axis keeps every other one rather than a smear.
+    int axis_free_from = left_ - margin_;
     for (std::size_t index = 0; index < counts.size(); ++index) {
       const int column = left_ + (static_cast<int>(index) * slot);
       const std::wstring label = wide(label_of(edges[index]));
+      if (label.empty()) {
+        continue;
+      }
       SIZE extent{};
       GetTextExtentPoint32W(dc_, label.c_str(), static_cast<int>(label.size()), &extent);
       // The first label is wider than its bar: end it where its bar ends, so it
       // grows into the margin and not over its neighbour.
       const int start = index == 0 ? column + slot - kBarGap - static_cast<int>(extent.cx) : column;
+      if (start < axis_free_from) {
+        continue;
+      }
       TextOutW(dc_, start, y_ + line_ + height + 2, label.c_str(), static_cast<int>(label.size()));
+      axis_free_from = start + static_cast<int>(extent.cx) + kBarGap + kBarGap;
     }
+    SelectObject(dc_, normal_font);
     y_ += (line_ * 2) + height + 2;
     // Below the axis: a tick where each named value falls, with its name and, under
     // that, its value in ms - both in the smaller font, and only where there is room.

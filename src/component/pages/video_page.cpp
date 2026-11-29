@@ -179,8 +179,21 @@ std::string sync_text(std::uint32_t biased) {
   return offset == 0 ? std::string("0")
                      : std::format("{:+.1f}", static_cast<double>(offset) / kMicrosPerMilli);
 }
+// The sync axis: whole ms ("-17", "+33"), a second as "1 s".
 std::string sync_axis_label(std::uint32_t lower_edge) {
-  return lower_edge == 0 ? std::string() : sync_text(lower_edge);
+  constexpr double kMicrosPerMilli = 1000.0;
+  constexpr std::int64_t kSecond = 1000000;
+  if (lower_edge == 0) {
+    return {};
+  }
+  const std::int64_t offset = video::SyncScale::unbiased(lower_edge);
+  if (offset == 0) {
+    return "0";
+  }
+  if (offset == kSecond || offset == -kSecond) {
+    return offset > 0 ? "+1 s" : "-1 s";
+  }
+  return std::format("{:+.0f}", static_cast<double>(offset) / kMicrosPerMilli);
 }
 
 // One timing: its histogram with the exact marks under the axis (the last ~2000
