@@ -2,6 +2,22 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.53
+
+- Cast picture: foobar2000's built-in visualizers that draw with Direct2D (Spectrum,
+  Oscilloscope, Peak Meter, with hardware acceleration) now draw straight onto the
+  encoder's graphics card: their window target is a proxy over a texture there. Before,
+  each picture was read back from the card and uploaded again. Sandbox: foobar2000's CPU
+  20-30% lower with them (Spectrum 6.2 -> 4.4 s over the test, Oscilloscope 8.5 -> 6.8,
+  Peak Meter 4.4 -> 3.1); taking a picture ~1 ms -> 0.2 ms; frames pixel for pixel the
+  same. If the proxy cannot be made, the window target is used as before.
+- Video page: latency and sync. How old a new picture is (since the visualizer finished
+  it) when it is taken, when its frame leaves the encoder, and when it is sent; and how
+  far the time it was drawn for is from the middle of its frame's time on screen.
+  Histograms with min, median, p90, p99, max. Sandbox, 1080p60, medians: taken 6-8 ms,
+  out of the encoder ~20 ms, sent ~0.5 s (frames wait for their one-second fragment),
+  sync +0.4 ms.
+
 ## 0.0.52
 
 - Chromecast preview: paints on the display's refreshes (a precise timer kept to the
