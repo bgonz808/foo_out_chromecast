@@ -40,7 +40,7 @@ FOC_TEST(stage_timing_keeps_the_most_recent_values) {
   for (const std::uint64_t count : timing.counts()) {
     counted += count;
   }
-  FOC_CHECK(counted == 2 * StageTiming::kRecent);
+  FOC_CHECK(counted == std::uint64_t{2} * StageTiming::kRecent);
   FOC_CHECK(timing.largest() == 30000);  // the histogram's window still has it
   // One frame at 60 a second, and two, are edges of their own.
   FOC_CHECK(StageScale::kEdges.at(StageScale::kEdges.size() - 2) == 16667);

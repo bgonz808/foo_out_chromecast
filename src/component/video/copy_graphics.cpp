@@ -1198,6 +1198,50 @@ HDC WINAPI begin_paint(HWND window, PAINTSTRUCT* paint) {
   return memory;
 }
 
+// A hosted window scrolls: what it shows moves on the screen and only the uncovered strip
+// is painted again (a scrolling spectrogram moves one column at a time). Its picture in
+// our canvas moves the same way, or the canvas would hold only the newest strip.
+void scroll_canvas(HWND window, int dx, int dy, const RECT* scroll, const RECT* clip) {
+  Registry& registry = Registry::instance();
+  const MutexLock lock(registry.mutex);
+  HWND root = hosted_root(registry, window);
+  const auto found = root != nullptr ? registry.canvases.find(root) : registry.canvases.end();
+  if (found == registry.canvases.end() || found->second->memory() == nullptr) {
+    return;
+  }
+  RECT client{};
+  GetClientRect(window, &client);
+  const RECT area = scroll != nullptr ? *scroll : client;
+  RECT limit = clip != nullptr ? *clip : client;
+  IntersectRect(&limit, &limit, &client);
+  // What lands inside the clip, taken from where it was.
+  RECT moved = area;
+  OffsetRect(&moved, dx, dy);
+  if (IntersectRect(&moved, &moved, &limit) == 0) {
+    return;
+  }
+  POINT place{};
+  MapWindowPoints(window, root, &place, 1);
+  HDC memory = found->second->memory();
+  const int saved = SaveDC(memory);  // (a paint may be under way: its origin and clip stay)
+  SetViewportOrgEx(memory, 0, 0, nullptr);
+  SelectClipRgn(memory, nullptr);
+  BitBlt(memory, place.x + moved.left, place.y + moved.top, moved.right - moved.left,
+         moved.bottom - moved.top, memory, place.x + moved.left - dx, place.y + moved.top - dy, SRCCOPY);
+  RestoreDC(memory, saved);
+}
+
+int WINAPI scroll_window_ex(HWND window, int dx, int dy, const RECT* scroll, const RECT* clip, HRGN update,
+                            RECT* updated, UINT flags) {
+  scroll_canvas(window, dx, dy, scroll, clip);
+  return ScrollWindowEx(window, dx, dy, scroll, clip, update, updated, flags);
+}
+
+BOOL WINAPI scroll_window(HWND window, int dx, int dy, const RECT* scroll, const RECT* clip) {
+  scroll_canvas(window, dx, dy, scroll, clip);
+  return ScrollWindow(window, dx, dy, scroll, clip);
+}
+
 // The copy's EndPaint: a paint into one of our canvases is finished - its picture
 // goes to the window's sink - and the real paint is ended.
 BOOL WINAPI end_paint(HWND window, const PAINTSTRUCT* paint) {
@@ -1370,7 +1414,7 @@ void watch_copy_graphics(HMODULE copy, HWND main_window) {
   }
   // The functions' addresses, as an import table holds them.
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
-  const std::array<video::ImportRedirect, 23> redirects{
+  const std::array<video::ImportRedirect, 25> redirects{
       video::ImportRedirect{.library = "USER32.dll",
                             .function = "IsIconic",
                             .replacement = reinterpret_cast<void*>(&is_iconic)},
@@ -1389,6 +1433,12 @@ void watch_copy_graphics(HMODULE copy, HWND main_window) {
       video::ImportRedirect{.library = "USER32.dll",
                             .function = "EndPaint",
                             .replacement = reinterpret_cast<void*>(&end_paint)},
+      video::ImportRedirect{.library = "USER32.dll",
+                            .function = "ScrollWindowEx",
+                            .replacement = reinterpret_cast<void*>(&scroll_window_ex)},
+      video::ImportRedirect{.library = "USER32.dll",
+                            .function = "ScrollWindow",
+                            .replacement = reinterpret_cast<void*>(&scroll_window)},
       video::ImportRedirect{.library = "dxgi.dll",
                             .function = "CreateDXGIFactory2",
                             .replacement = reinterpret_cast<void*>(&create_factory2)},
