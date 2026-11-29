@@ -2,6 +2,23 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.49
+
+- Fixed: with "Skips stay in the device's queue" every skip stopped playback with
+  "Output interrupted": the end of the item our skip replaces was taken for somebody
+  stopping playback on the device. (Experimental setting; to be confirmed on the TV.)
+- Nothing of ours wakes for nothing. After casting with nothing playing, our threads
+  woke hundreds of times a second and the hosted visualizer kept drawing at full rate
+  (~1 G cycles a second, measured on a user's PC). Now a visualizer copy's thread sleeps
+  until something is due; with no sound for 3 s the hosted visualizer idles (a couple of
+  pictures a second, released at once when sound returns, no 1 ms timers meanwhile); the
+  picture thread sleeps too. Sandbox: the hosted visualizer 137-175 -> 11 wakes a second,
+  ~200 -> 8 M cycles a second; the picture thread -> 1.5 wakes a second. Casting is
+  unchanged. Our threads are named.
+- Video page: every stage of making a picture is a histogram with exact marks (min, med,
+  p90, p99, max), as the Chromecast page shows delivery delays: between the visualizer's
+  pictures, taking a picture, the layout's steps, conversion, encoder hand-over.
+
 ## 0.0.48
 
 - The cast picture is now the preview's layout: the visualizer above; the cover, the
