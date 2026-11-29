@@ -13,8 +13,8 @@
 #include <vector>
 
 #include "core/pcm_stream.h"
-#include "core/video/encode/h264_encoder.h"
 #include "core/video/encode/nv12.h"
+#include "core/video/encode/video_encoder.h"
 #include "core/video/package/av_muxer.h"
 #include "core/video/stream/video_frames.h"
 
@@ -89,8 +89,8 @@ double av_test_sample(std::uint64_t frame) noexcept {
 
 std::string write_av_test(std::string_view path, const AvTestSpec& spec) {
   constexpr std::size_t kPcmChunkBytes = 16384;
-  video::H264Encoder encoder;
-  video::H264Encoder::Setup setup;
+  video::VideoEncoder encoder;
+  video::VideoEncoder::Setup setup;
   setup.width = spec.width;
   setup.height = spec.height;
   setup.frames_per_second = spec.frames_per_second;

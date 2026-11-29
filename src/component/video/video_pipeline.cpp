@@ -9,6 +9,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -85,6 +86,15 @@ struct Piece {
   double start_seconds = 0.0;  // where in its track the stream starts
 };
 
+// A track that begins at a point of a stream's sound. The output names the track just
+// before it writes the track's first samples, so the sound written so far is where it
+// begins: with tracks joined into one stream (gapless), inside the stream.
+struct TrackMark {
+  std::uint64_t stream = 0;  // the stream being written then; 0: none (it applies at once)
+  std::uint64_t at = 0;      // sample frames into that stream
+  metadb_handle_ptr track;
+};
+
 // A cover read and decoded on a background thread, waiting for the pipeline's.
 struct CoverDrop {
   Mutex mutex;
@@ -128,6 +138,7 @@ class VideoPipeline::Worker {
           setup_.width, setup_.height, setup_.frames_per_second,
           static_cast<std::size_t>(setup_.frames_per_second) * kQueuedSeconds, codec_.load());
       frames->seed_parameters(parameters_);
+      written_ = 0;
       writing_ = Piece{.stream = ++streams_,
                        .frames = frames,
                        .sample_rate = sample_rate,
@@ -153,6 +164,7 @@ class VideoPipeline::Worker {
     for (const audio_sample sample : interleaved) {
       samples.push_back(static_cast<float>(sample));
     }
+    written_ += interleaved.size() / std::max<std::size_t>(writing_.channels, 1);
     arrived_.notify_all();  // an idle thread sleeps until something arrives
   }
 
@@ -160,6 +172,7 @@ class VideoPipeline::Worker {
     {
       const MutexLock lock(mutex_);
       writing_ = Piece{};
+      written_ = 0;
       incoming_.clear();  // what was on its way is not wanted any more
       incoming_.push_back(Piece{});
     }
@@ -169,8 +182,7 @@ class VideoPipeline::Worker {
   void set_track(const metadb_handle_ptr& track) FOC_EXCLUDES(mutex_) {
     {
       const MutexLock lock(mutex_);
-      track_ = track;
-      track_changed_ = true;
+      marks_in_.push_back(TrackMark{.stream = writing_.stream, .at = written_, .track = track});
     }
     arrived_.notify_all();
   }
@@ -321,15 +333,10 @@ class VideoPipeline::Worker {
 
     std::deque<Piece> taken;
     for (;;) {
-      metadb_handle_ptr track;
-      bool new_track = false;
-      if (!next_work(taken, track, new_track)) {
+      if (!next_work(taken)) {
         break;
       }
-      if (new_track) {
-        host_.set_track(track);
-        learn_track(track);
-      }
+      apply_marks();
       take_cover();
       for (Piece& piece : taken) {
         take(piece, encoder);
@@ -358,8 +365,7 @@ class VideoPipeline::Worker {
 
   // Waits for something to do and takes it. False when the thread is to end (stopping,
   // or resting: see kRestAfter).
-  [[nodiscard]] bool next_work(std::deque<Piece>& taken, metadb_handle_ptr& track, bool& new_track)
-      FOC_EXCLUDES(mutex_) {
+  [[nodiscard]] bool next_work(std::deque<Piece>& taken) FOC_EXCLUDES(mutex_) {
     MutexLock lock(mutex_);
     if (incoming_.empty() && !stopping_) {
       // Until the next frame is due (or sound, a stream, a track arrives); idle: rarely.
@@ -374,9 +380,55 @@ class VideoPipeline::Worker {
       return false;
     }
     taken.swap(incoming_);
-    new_track = std::exchange(track_changed_, false);
-    track = track_;
+    std::ranges::move(marks_in_, std::back_inserter(marks_));
+    marks_in_.clear();
     return true;
+  }
+
+  // The first frame whose time is at or after `at` sample frames into the stream.
+  [[nodiscard]] std::uint64_t first_frame_at(std::uint64_t at) const noexcept {
+    const std::uint64_t rate = std::max<std::uint32_t>(active_.sample_rate, 1);
+    return ((at * setup_.frames_per_second) + rate - 1) / rate;
+  }
+
+  // Applies the track changes whose time has come: one in a stream before the one being
+  // made (or in none) at once; one in it at the frame where the track's sound begins,
+  // where its elapsed time starts from 0.
+  void apply_marks() {
+    while (!marks_.empty()) {
+      const TrackMark& mark = marks_.front();
+      if (mark.stream != 0 && mark.stream == active_.stream) {
+        const std::uint64_t frame = first_frame_at(mark.at);
+        if (frame > frames_made_) {
+          return;  // not yet: the frames before it are the previous track's
+        }
+        origin_frame_ = frame;
+        origin_seconds_ = 0.0;
+        told_second_ = -1;
+      } else if (mark.stream > active_.stream) {
+        return;  // a stream this thread has not taken yet
+      }
+      host_.set_track(mark.track);
+      learn_track(mark.track);
+      marks_.pop_front();
+    }
+  }
+
+  // Where in its track the frame being made is.
+  [[nodiscard]] double track_seconds() const noexcept {
+    return origin_seconds_ + (static_cast<double>(frames_made_ - origin_frame_) /
+                              static_cast<double>(setup_.frames_per_second));
+  }
+
+  // The hosted visualizer's track position (a seekbar shows it): told each new second
+  // and when the track's time starts again; between, its own clock moves it on.
+  void tell_position() {
+    const double at = track_seconds();
+    const auto second = static_cast<std::int64_t>(at);
+    if (second != told_second_) {
+      told_second_ = second;
+      host_.set_position(at);
+    }
   }
 
   // One piece of what the output handed over.
@@ -408,11 +460,15 @@ class VideoPipeline::Worker {
                       .start_seconds = piece.start_seconds};
       sound_frames_ = 0;
       frames_made_ = 0;
+      origin_frame_ = 0;
+      origin_seconds_ = piece.start_seconds;
+      told_second_ = -1;
       last_encoded_ = 0;
       last_key_ = 0;
       key_wanted_ = true;
       clock_.begin(seconds(Clock::now()), follows_song);
       host_.restart_clock(0.0);
+      apply_marks();  // tracks named while the stream before was written apply from here
       if (failed_.load() && active_.frames != nullptr) {
         active_.frames->end();
       }
@@ -465,6 +521,7 @@ class VideoPipeline::Worker {
       return;
     }
     while (frames_made_ < until) {
+      apply_marks();
       // Behind: the slots whose time has passed are given up - held, not encoded - and
       // only the newest gets the latest picture.
       if (frames_made_ + 1 < until) {
@@ -472,6 +529,7 @@ class VideoPipeline::Worker {
         continue;
       }
       const Clock::time_point converting = Clock::now();
+      tell_position();
       bool changed = take_latest();
       // The layout's own changes (the elapsed time's second) make a new picture too.
       changed = refresh_times() || changed;
@@ -713,9 +771,8 @@ class VideoPipeline::Worker {
     if (composer_ == nullptr) {
       return false;
     }
-    const double at = active_.start_seconds +
-                      (static_cast<double>(frames_made_) / static_cast<double>(setup_.frames_per_second));
-    const bool changed = layout::set_times(now_, at, track_length_) || std::exchange(layout_changed_, false);
+    const bool changed =
+        layout::set_times(now_, track_seconds(), track_length_) || std::exchange(layout_changed_, false);
     return changed;
   }
 
@@ -941,8 +998,8 @@ class VideoPipeline::Worker {
   Piece writing_ FOC_GUARDED_BY(mutex_);  // the stream the output is writing (its samples unused)
   video::VideoParameters parameters_ FOC_GUARDED_BY(mutex_);  // the encoder's, once known
   std::uint64_t streams_ FOC_GUARDED_BY(mutex_) = 0;
-  metadb_handle_ptr track_ FOC_GUARDED_BY(mutex_);
-  bool track_changed_ FOC_GUARDED_BY(mutex_) = false;
+  std::deque<TrackMark> marks_in_ FOC_GUARDED_BY(mutex_);  // named by the output, not yet taken
+  std::uint64_t written_ FOC_GUARDED_BY(mutex_) = 0;       // sample frames written to writing_
   bool stopping_ FOC_GUARDED_BY(mutex_) = false;
   std::string problem_ FOC_GUARDED_BY(mutex_);
   std::atomic<bool> failed_{false};
@@ -977,9 +1034,15 @@ class VideoPipeline::Worker {
   HostedFrame picture_;          // the visualiser's latest picture
   std::vector<std::byte> nv12_;  // the same, as the encoder takes it
   std::vector<video::EncodedFrame> encoded_;
-  Piece active_;                                 // the stream frames are being made for (its samples unused)
-  std::uint64_t sound_frames_ = 0;               // of that stream's sound taken so far
-  std::uint64_t frames_made_ = 0;                // for that stream
+  Piece active_;                    // the stream frames are being made for (its samples unused)
+  std::uint64_t sound_frames_ = 0;  // of that stream's sound taken so far
+  std::uint64_t frames_made_ = 0;   // for that stream
+  std::deque<TrackMark> marks_;     // taken, not yet applied (this thread only)
+  // The elapsed time is origin_seconds_ at frame origin_frame_: where the stream starts
+  // in its track, or 0 where a track begins inside it.
+  std::uint64_t origin_frame_ = 0;
+  double origin_seconds_ = 0.0;
+  std::int64_t told_second_ = -1;                // the track position last told to the hosted visualizer
   std::uint64_t encoder_fed_ = 0;                // pictures given to the encoder, ever
   std::uint64_t last_encoded_ = 0;               // the last frame of that stream that was encoded
   std::uint64_t last_key_ = 0;                   // the last keyframe of that stream

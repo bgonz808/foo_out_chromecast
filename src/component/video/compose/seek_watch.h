@@ -13,4 +13,8 @@ namespace foc {
 [[nodiscard]] std::optional<double> recent_seek(const metadb_handle_ptr& track,
                                                 std::chrono::milliseconds within);
 
+// The track playback last moved to (empty before any), for a thread that may not ask
+// playback_control (it answers on the main thread only).
+[[nodiscard]] metadb_handle_ptr last_new_track();
+
 }  // namespace foc

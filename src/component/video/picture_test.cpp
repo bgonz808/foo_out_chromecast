@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "component/settings.h"
+#include "compose/seek_watch.h"
 #include "core/attributes.h"
 #include "core/pcm_stream.h"
 #include "core/thread_name.h"
@@ -158,6 +159,16 @@ void idle_tail(VideoBoard& board, VideoPipeline* pipeline) {
   }
 }
 
+// As the output does: a new track is named just before its sound is given (tracks
+// joined into one stream, as with gapless playback).
+void follow_track(VideoPipeline& pipeline, metadb_handle_ptr& playing) {
+  metadb_handle_ptr now = last_new_track();
+  if (now.is_valid() && now != playing) {
+    playing = std::move(now);
+    pipeline.set_track(playing);
+  }
+}
+
 // The pipeline as the output makes it, with the figures written each second when the
 // cast simulator runs.
 std::unique_ptr<VideoPipeline> make_pipeline(const GUID& visualiser, const settings::PictureFormat& format,
@@ -180,7 +191,7 @@ bool in_pause(Clock::time_point started, std::chrono::seconds at, std::chrono::s
   return length.count() > 0 && into >= at && into < at + length;
 }
 
-void run_test(GUID visualiser, const metadb_handle_ptr& playing, bool burst_on,
+void run_test(GUID visualiser, metadb_handle_ptr playing, bool burst_on,
               settings::PictureFormat format_wanted) {
   name_this_thread(L"foo_out_chromecast: picture test");
   VideoBoard& board = VideoBoard::instance();
@@ -256,6 +267,7 @@ void run_test(GUID visualiser, const metadb_handle_ptr& playing, bool burst_on,
     const std::span<const audio_sample> samples =
         burst.pass(std::span<const audio_sample>(chunk.get_data(), chunk.get_used_size()), format.channels,
                    format.sample_rate, Clock::now());
+    follow_track(*pipeline, playing);
     pipeline->sound(samples);
     converted.clear();
     convert_float_to_pcm(samples, kBitsPerSample, converted);

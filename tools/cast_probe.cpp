@@ -49,8 +49,8 @@
 #include "core/stream_server.h"
 #include "core/trace.h"
 #include "core/video/encode/encoder_catalog.h"
-#include "core/video/encode/h264_encoder.h"
 #include "core/video/encode/nv12.h"
+#include "core/video/encode/video_encoder.h"
 #include "core/video/stream/video_frames.h"
 #include "test_video.h"
 
@@ -949,7 +949,7 @@ class AvLive {
         nv12_(foc::video::nv12_bytes(spec.width, spec.height)) {}
 
   [[nodiscard]] bool start() {
-    foc::video::H264Encoder::Setup setup;
+    foc::video::VideoEncoder::Setup setup;
     setup.width = spec_.width;
     setup.height = spec_.height;
     setup.frames_per_second = spec_.frames_per_second;
@@ -1011,7 +1011,7 @@ class AvLive {
 
   foc::tools::AvTestSpec spec_;
   std::shared_ptr<foc::video::VideoFrames> frames_;
-  foc::video::H264Encoder encoder_;
+  foc::video::VideoEncoder encoder_;
   std::vector<std::uint32_t> picture_;
   std::vector<std::byte> nv12_;
   std::vector<foc::video::EncodedFrame> encoded_;

@@ -167,9 +167,9 @@ void package_frame(const BYTE* bytes, DWORD length, foc::video::FrameKind kind) 
   if (key || g_packager.samples.size() >= g_packager.per_fragment) {
     flush_fragment();
   }
-  const std::size_t added = foc::video::h264_frame_for_mp4(
-      std::span<const std::byte>(reinterpret_cast<const std::byte*>(bytes), length), g_packager.data,
-      &g_packager.track.parameters);
+  const std::size_t added = foc::video::frame_for_mp4(
+      foc::video::Codec::H264, std::span<const std::byte>(reinterpret_cast<const std::byte*>(bytes), length),
+      g_packager.data, &g_packager.track.parameters);
   if (!g_packager.started) {
     if (!key || !g_packager.track.parameters.complete()) {
       g_packager.data.clear();  // nothing can be played before the first keyframe
