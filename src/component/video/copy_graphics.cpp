@@ -19,9 +19,11 @@
 #include <map>
 #include <memory>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
+#include "component/video/video_board.h"
 #include "core/attributes.h"
 #include "core/sync.h"
 #include "core/video/gpu/shared_pictures.h"
@@ -960,6 +962,110 @@ HRESULT STDMETHODCALLTYPE end_draw(ID2D1RenderTarget* target, D2D1_TAG* first, D
                        *state);
 }
 
+using QueryFunction = HRESULT(STDMETHODCALLTYPE*)(IUnknown*, REFIID, void**);
+
+// The common interfaces a Direct2D target is asked for, by name.
+std::string interface_name(REFIID asked) {
+  struct Named {
+    GUID id;
+    const char* name;
+  };
+  // From the SDK's headers (DX_DECLARE_INTERFACE).
+  static constexpr std::array<Named, 9> kKnown{
+      Named{.id = GUID{.Data1 = 0x00000000,
+                       .Data2 = 0x0000,
+                       .Data3 = 0x0000,
+                       .Data4 = {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}},
+            .name = "IUnknown"},
+      Named{.id = GUID{.Data1 = 0x2cd90691,
+                       .Data2 = 0x12e2,
+                       .Data3 = 0x11dc,
+                       .Data4 = {0x9f, 0xed, 0x00, 0x11, 0x43, 0xa0, 0x55, 0xf9}},
+            .name = "ID2D1Resource"},
+      Named{.id = GUID{.Data1 = 0x2cd90694,
+                       .Data2 = 0x12e2,
+                       .Data3 = 0x11dc,
+                       .Data4 = {0x9f, 0xed, 0x00, 0x11, 0x43, 0xa0, 0x55, 0xf9}},
+            .name = "ID2D1RenderTarget"},
+      Named{.id = GUID{.Data1 = 0x2cd90698,
+                       .Data2 = 0x12e2,
+                       .Data3 = 0x11dc,
+                       .Data4 = {0x9f, 0xed, 0x00, 0x11, 0x43, 0xa0, 0x55, 0xf9}},
+            .name = "ID2D1HwndRenderTarget"},
+      Named{.id = GUID{.Data1 = 0x1c51bc64,
+                       .Data2 = 0xde61,
+                       .Data3 = 0x46fd,
+                       .Data4 = {0x98, 0x99, 0x63, 0xa5, 0xd8, 0xf0, 0x39, 0x50}},
+            .name = "ID2D1DCRenderTarget"},
+      Named{.id = GUID{.Data1 = 0xe0db51c3,
+                       .Data2 = 0x6f77,
+                       .Data3 = 0x4bae,
+                       .Data4 = {0xb3, 0xd5, 0xe4, 0x75, 0x09, 0xb3, 0x58, 0x38}},
+            .name = "ID2D1GdiInteropRenderTarget"},
+      Named{.id = GUID{.Data1 = 0xe8f7fe7a,
+                       .Data2 = 0x191c,
+                       .Data3 = 0x466d,
+                       .Data4 = {0xad, 0x95, 0x97, 0x56, 0x78, 0xbd, 0xa9, 0x98}},
+            .name = "ID2D1DeviceContext"},
+      Named{.id = GUID{.Data1 = 0xd37f57e4,
+                       .Data2 = 0x6908,
+                       .Data3 = 0x459f,
+                       .Data4 = {0xa1, 0x99, 0xe7, 0x2f, 0x24, 0xf7, 0x99, 0x87}},
+            .name = "ID2D1DeviceContext1"},
+      Named{.id = GUID{.Data1 = 0x394ea6a3,
+                       .Data2 = 0x0c34,
+                       .Data3 = 0x4321,
+                       .Data4 = {0x95, 0x0b, 0x6c, 0xa2, 0x0f, 0x0b, 0xe6, 0xc7}},
+            .name = "ID2D1DeviceContext2"}};
+  for (const Named& known : kKnown) {
+    if (IsEqualGUID(known.id, asked) != 0) {
+      return known.name;
+    }
+  }
+  std::array<wchar_t, 64> text{};
+  const int length = StringFromGUID2(asked, text.data(), static_cast<int>(text.size()));
+  std::string out;
+  for (int index = 0; index + 1 < length; ++index) {
+    out += static_cast<char>(text.at(static_cast<std::size_t>(index)));
+  }
+  return out;
+}
+
+// What a watched Direct2D target is asked for, each kind told once (an event): whether
+// a visualizer needs more than the plain render target decides how its picture can be
+// drawn for us.
+HRESULT STDMETHODCALLTYPE target_query(IUnknown* target, REFIID asked, void** out) {
+  Registry& registry = Registry::instance();
+  void* const* original = nullptr;
+  {
+    const MutexLock lock(registry.mutex);
+    const auto found = registry.chains.find(target);
+    original = found == registry.chains.end() ? nullptr : found->second->original;
+  }
+  if (original == nullptr) {
+    if (out != nullptr) {
+      *out = nullptr;
+    }
+    return E_NOINTERFACE;
+  }
+  const HRESULT result = reinterpret_cast<QueryFunction>(original[0])(target, asked, out);
+  static Mutex told_mutex;
+  static std::vector<GUID> told;
+  bool tell = false;
+  {
+    const MutexLock lock(told_mutex);
+    if (std::ranges::none_of(told, [&asked](const GUID& id) { return IsEqualGUID(id, asked) != 0; })) {
+      told.push_back(asked);
+      tell = true;
+    }
+  }
+  if (tell) {
+    VideoBoard::instance().add_event("Direct2D target asked for " + interface_name(asked) +
+                                     (result >= 0 ? ": given" : ": not given"));
+  }
+  return result;
+}
+
 // Never "occluded": that is a reason to stop drawing, and nobody sees these windows
 // but the TV.
 D2D1_WINDOW_STATE STDMETHODCALLTYPE check_window_state(ID2D1HwndRenderTarget* /*target*/) {
@@ -1030,7 +1136,8 @@ HRESULT STDMETHODCALLTYPE create_hwnd_target(ID2D1Factory* factory,
   const HRESULT result = reinterpret_cast<HwndTargetFunction>(original[kCreateHwndRenderTarget])(
       factory, properties, window_properties, target);
   if (result >= 0 && target != nullptr && *target != nullptr && window_properties != nullptr) {
-    const std::array<Replacement, 2> replacements{
+    const std::array<Replacement, 3> replacements{
+        Replacement{.entry = 0, .function = reinterpret_cast<void*>(&target_query)},
         Replacement{.entry = kEndDraw, .function = reinterpret_cast<void*>(&end_draw)},
         Replacement{.entry = kCheckWindowState, .function = reinterpret_cast<void*>(&check_window_state)}};
     watch(*target, window_properties->hwnd, replacements);
@@ -1053,7 +1160,8 @@ HRESULT STDMETHODCALLTYPE create_dc_target(ID2D1Factory* factory,
   const HRESULT result =
       reinterpret_cast<DcTargetFunction>(original[kCreateDCRenderTarget])(factory, properties, target);
   if (result >= 0 && target != nullptr && *target != nullptr) {
-    const std::array<Replacement, 1> replacements{
+    const std::array<Replacement, 2> replacements{
+        Replacement{.entry = 0, .function = reinterpret_cast<void*>(&target_query)},
         Replacement{.entry = kEndDraw, .function = reinterpret_cast<void*>(&end_draw)}};
     watch(*target, nullptr, replacements);
   }
