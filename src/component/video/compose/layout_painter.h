@@ -102,6 +102,17 @@ class Painter {
   void paint(ID2D1RenderTarget& canvas, const NowPlaying& now,
              const std::function<void(D2D1_RECT_F)>& visualiser, bool own_bar);
 
+  // The parts that change while the rest stays: the visualizer's place, the times line,
+  // the plain progress bar.
+  enum class Part : std::uint8_t { Visualiser, Times, Bar };
+  // Redraws one part of a picture painted whole before (with the plain bar), on a
+  // canvas whose units are `scale` pixels: only its place, widened to whole pixels, is
+  // touched, and there the pixels come out as a whole paint would make them.
+  void paint_part(ID2D1RenderTarget& canvas, float scale, Part part, const NowPlaying& now,
+                  const std::function<void(D2D1_RECT_F)>& visualiser);
+  // How many pixels of the plain bar are filled, at `scale`: a change means redrawing it.
+  [[nodiscard]] static int bar_pixels(const NowPlaying& now, float scale) noexcept;
+
   // One line of text in its place (laid out once per change).
   void label(ID2D1RenderTarget& canvas, std::size_t place, std::size_t format, const std::wstring& what,
              D2D1_RECT_F area, std::uint32_t colour,
@@ -115,6 +126,8 @@ class Painter {
   };
 
   [[nodiscard]] bool brush(ID2D1RenderTarget& canvas);
+  void plain_bar(ID2D1RenderTarget& canvas, const NowPlaying& now, std::uint32_t accent);
+  void times_line(ID2D1RenderTarget& canvas, const NowPlaying& now);
   void draw_cover(ID2D1RenderTarget& canvas, D2D1_RECT_F square, std::uint32_t empty_colour);
 
   Microsoft::WRL::ComPtr<IDWriteFactory> text_factory_;

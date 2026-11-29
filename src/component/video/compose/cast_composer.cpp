@@ -12,9 +12,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
+
+#include "component/video/layout_colours.h"
 
 namespace foc {
 
@@ -93,6 +96,7 @@ bool CastComposer::fail(std::string why) {
 void CastComposer::set_cover(const layout::CoverPixels& cover) {
   if (context_ != nullptr) {
     painter_.set_cover(*context_.Get(), cover);
+    whole_ = true;
   }
 }
 
@@ -224,23 +228,51 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
     }
   }
   ID2D1Bitmap1* visual = visual_;
+  const bool new_visual = visual != drawn_visual_ || taken_number_ != drawn_number_;
   const Clock::time_point acquired = Clock::now();
+  const std::function<void(D2D1_RECT_F)> visualiser = [this, visual](D2D1_RECT_F area) {
+    if (visual != nullptr) {
+      context_->DrawBitmap(visual, area, 1.0F, D2D1_INTERPOLATION_MODE_LINEAR, nullptr);
+    }
+  };
+  // Only what changed is drawn again: the text, the cover and the colours are drawn
+  // once per change, the visualizer's place per picture, the times per second, the bar
+  // when its filled part grows by a pixel.
+  const std::uint32_t accent = as_rgb(layout_accent());
+  const int bar = layout::Painter::bar_pixels(now, scale_);
+  const bool whole =
+      whole_ || now.lines != drawn_lines_ || now.playing != drawn_playing_ || accent != drawn_accent_;
   context_->BeginDraw();
   context_->SetTransform(D2D1::Matrix3x2F::Scale(scale_, scale_));
-  painter_.paint(
-      *context_.Get(), now,
-      [this, visual](D2D1_RECT_F area) {
-        if (visual != nullptr) {
-          context_->DrawBitmap(visual, area, 1.0F, D2D1_INTERPOLATION_MODE_LINEAR, nullptr);
-        }
-      },
-      true);
+  if (whole) {
+    painter_.paint(*context_.Get(), now, visualiser, true);
+  } else {
+    if (new_visual) {
+      painter_.paint_part(*context_.Get(), scale_, layout::Painter::Part::Visualiser, now, visualiser);
+    }
+    if (now.elapsed != drawn_elapsed_ || now.total != drawn_total_) {
+      painter_.paint_part(*context_.Get(), scale_, layout::Painter::Part::Times, now, visualiser);
+    }
+    if (bar != drawn_bar_) {
+      painter_.paint_part(*context_.Get(), scale_, layout::Painter::Part::Bar, now, visualiser);
+    }
+  }
+  whole_ = false;
+  drawn_lines_ = now.lines;
+  drawn_playing_ = now.playing;
+  drawn_accent_ = accent;
+  drawn_elapsed_ = now.elapsed;
+  drawn_total_ = now.total;
+  drawn_bar_ = bar;
+  drawn_visual_ = visual;
+  drawn_number_ = taken_number_;
   const Clock::time_point painted = Clock::now();
   const HRESULT drawn = context_->EndDraw();
   timing_ = Timing{.acquire_us = micros(started, acquired),
                    .paint_us = micros(acquired, painted),
                    .end_draw_us = micros(painted, Clock::now())};
   if (drawn < 0) {
+    whole_ = true;  // what the picture holds is not known any more
     (void)fail("The cast picture could not be drawn.");
     return nullptr;
   }

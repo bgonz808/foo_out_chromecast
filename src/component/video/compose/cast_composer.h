@@ -91,6 +91,17 @@ class CastComposer {
   std::string problem_;
   float scale_ = 1.0F;  // canvas units to pixels
   Timing timing_;
+  // What the picture shows now: the next compose() draws only what differs (the
+  // picture is kept from one to the next). `whole_`: everything is to be drawn.
+  bool whole_ = true;
+  std::array<std::wstring, layout::kScripts.size()> drawn_lines_;
+  std::wstring drawn_elapsed_;
+  std::wstring drawn_total_;
+  std::uint32_t drawn_accent_ = 0;
+  int drawn_bar_ = -1;
+  ID2D1Bitmap1* drawn_visual_ = nullptr;  // (compared only, never used)
+  std::uint64_t drawn_number_ = 0;
+  bool drawn_playing_ = false;
 };
 
 }  // namespace foc

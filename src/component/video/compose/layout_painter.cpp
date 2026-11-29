@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -27,6 +28,30 @@ namespace foc::layout {
 using Microsoft::WRL::ComPtr;
 
 namespace {
+
+// The layout, on the 1920x1080 canvas.
+constexpr std::uint32_t kBackground = 0x0E0F13;
+constexpr std::uint32_t kPanel = 0x16181F;
+constexpr std::uint32_t kBright = 0xF2F4F8;
+constexpr std::uint32_t kText = 0xC9CED8;
+constexpr std::uint32_t kDim = 0x8A91A0;
+constexpr std::uint32_t kTrack = 0x2A2E39;
+constexpr float kMargin = 60.0F;
+constexpr float kBandTop = 740.0F;
+constexpr float kCoverSize = 240.0F;
+constexpr float kTextLeft = kMargin + kCoverSize + 40.0F;
+constexpr float kTextRight = kCanvasWidth - kMargin;
+constexpr float kCoverTop = kBandTop + 30.0F;
+constexpr float kFirstLineDown = 22.0F;
+constexpr float kTimesTop = 986.0F;
+constexpr float kPlainBarHeight = 10.0F;
+constexpr D2D1_RECT_F kTimesArea{
+    .left = kTextLeft, .top = kTimesTop, .right = kTextRight, .bottom = kBarArea.top - 2.0F};
+constexpr float kBarMiddle = (kBarArea.top + kBarArea.bottom) / 2;
+constexpr D2D1_RECT_F kPlainBar{.left = kBarArea.left,
+                                .top = kBarMiddle - (kPlainBarHeight / 2),
+                                .right = kBarArea.right,
+                                .bottom = kBarMiddle + (kPlainBarHeight / 2)};
 
 // IDWriteFactory's identifier. Its header offers it only through a compiler extension.
 constexpr GUID kTextFactoryId = {
@@ -235,20 +260,7 @@ void Painter::draw_cover(ID2D1RenderTarget& canvas, D2D1_RECT_F square, std::uin
 
 void Painter::paint(ID2D1RenderTarget& canvas, const NowPlaying& now,
                     const std::function<void(D2D1_RECT_F)>& visualiser, bool own_bar) {
-  constexpr std::uint32_t kBackground = 0x0E0F13;
-  constexpr std::uint32_t kPanel = 0x16181F;
-  constexpr std::uint32_t kBright = 0xF2F4F8;
-  constexpr std::uint32_t kText = 0xC9CED8;
-  constexpr std::uint32_t kDim = 0x8A91A0;
   const std::uint32_t accent = as_rgb(layout_accent());
-  constexpr std::uint32_t kTrack = 0x2A2E39;
-  constexpr float kMargin = 60.0F;
-  constexpr float kBandTop = 740.0F;
-  constexpr float kCoverSize = 240.0F;
-  constexpr float kTextLeft = kMargin + kCoverSize + 40.0F;
-  constexpr float kTextRight = kCanvasWidth - kMargin;
-  constexpr float kCoverTop = kBandTop + 30.0F;
-  constexpr float kFirstLineDown = 22.0F;
   // Line heights: title, artist, album, the small lines.
   constexpr std::array<float, 4> kRowHeights{66.0F, 48.0F, 40.0F, 34.0F};
   fill(canvas, D2D1::RectF(0, 0, kCanvasWidth, kBandTop), kBackground);
@@ -279,23 +291,68 @@ void Painter::paint(ID2D1RenderTarget& canvas, const NowPlaying& now,
   }
 
   // Progress: the times and the format, then the bar (the waveform minibar when hosted).
-  constexpr float kPlainBarHeight = 10.0F;
-  constexpr float kTimesTop = 986.0F;
   if (own_bar) {
-    const float middle = (kBarArea.top + kBarArea.bottom) / 2;
-    const D2D1_RECT_F bar = D2D1::RectF(kBarArea.left, middle - (kPlainBarHeight / 2), kBarArea.right,
-                                        middle + (kPlainBarHeight / 2));
-    fill(canvas, bar, kTrack);
-    if (now.length > 0.0) {
-      const auto share = static_cast<float>(std::clamp(now.position / now.length, 0.0, 1.0));
-      fill(canvas, D2D1::RectF(bar.left, bar.top, bar.left + ((bar.right - bar.left) * share), bar.bottom),
-           accent);
-    }
+    plain_bar(canvas, now, accent);
   }
-  const D2D1_RECT_F times = D2D1::RectF(kTextLeft, kTimesTop, kTextRight, kBarArea.top - 2.0F);
-  label(canvas, kElapsedPlace, kSmallest, now.elapsed, times, kText);
-  label(canvas, kTotalPlace, kSmallest, now.total, times, kText, DWRITE_TEXT_ALIGNMENT_TRAILING);
-  label(canvas, kAudioLine, kSmallest, now.lines.at(kAudioLine), times, kDim, DWRITE_TEXT_ALIGNMENT_CENTER);
+  times_line(canvas, now);
+}
+
+void Painter::plain_bar(ID2D1RenderTarget& canvas, const NowPlaying& now, std::uint32_t accent) {
+  fill(canvas, kPlainBar, kTrack);
+  if (now.length > 0.0) {
+    const auto share = static_cast<float>(std::clamp(now.position / now.length, 0.0, 1.0));
+    fill(canvas,
+         D2D1::RectF(kPlainBar.left, kPlainBar.top,
+                     kPlainBar.left + ((kPlainBar.right - kPlainBar.left) * share), kPlainBar.bottom),
+         accent);
+  }
+}
+
+void Painter::times_line(ID2D1RenderTarget& canvas, const NowPlaying& now) {
+  label(canvas, kElapsedPlace, kSmallest, now.elapsed, kTimesArea, kText);
+  label(canvas, kTotalPlace, kSmallest, now.total, kTimesArea, kText, DWRITE_TEXT_ALIGNMENT_TRAILING);
+  label(canvas, kAudioLine, kSmallest, now.lines.at(kAudioLine), kTimesArea, kDim,
+        DWRITE_TEXT_ALIGNMENT_CENTER);
+}
+
+int Painter::bar_pixels(const NowPlaying& now, float scale) noexcept {
+  if (now.length <= 0.0) {
+    return 0;
+  }
+  const double share = std::clamp(now.position / now.length, 0.0, 1.0);
+  return static_cast<int>(share * static_cast<double>((kPlainBar.right - kPlainBar.left) * scale));
+}
+
+void Painter::paint_part(ID2D1RenderTarget& canvas, float scale, Part part, const NowPlaying& now,
+                         const std::function<void(D2D1_RECT_F)>& visualiser) {
+  D2D1_RECT_F place = kVisualiserArea;
+  std::uint32_t ground = kBackground;
+  if (part == Part::Times) {
+    place = kTimesArea;
+    ground = kPanel;
+  } else if (part == Part::Bar) {
+    place = kPlainBar;
+    ground = kPanel;
+  }
+  // Widened to whole pixels: inside, everything is drawn again from the ground up (edges
+  // blended as a whole paint blends them); outside, nothing is touched.
+  const auto out = [scale](float units) { return std::floor(units * scale) / scale; };
+  const auto in = [scale](float units) { return std::ceil(units * scale) / scale; };
+  const D2D1_RECT_F whole = D2D1::RectF(out(place.left), out(place.top), in(place.right), in(place.bottom));
+  canvas.PushAxisAlignedClip(whole, D2D1_ANTIALIAS_MODE_ALIASED);
+  fill(canvas, whole, ground);
+  switch (part) {
+    case Part::Visualiser:
+      visualiser(kVisualiserArea);
+      break;
+    case Part::Times:
+      times_line(canvas, now);
+      break;
+    case Part::Bar:
+      plain_bar(canvas, now, as_rgb(layout_accent()));
+      break;
+  }
+  canvas.PopAxisAlignedClip();
 }
 
 }  // namespace foc::layout
