@@ -333,6 +333,7 @@ class VideoPipeline::Worker {
         encoder.collect(encoded_);
         deliver(0);
       }
+      next_wait_ = until_next_frame();
       if (!host_failure_told_ && host_.state() == VisualiserHost::State::Failed) {
         host_failure_told_ = true;
         fail(host_.problem());
@@ -352,7 +353,8 @@ class VideoPipeline::Worker {
       FOC_EXCLUDES(mutex_) {
     MutexLock lock(mutex_);
     if (incoming_.empty() && !stopping_) {
-      (void)arrived_.wait_for(lock, idle_ ? kIdleTick : kIdleWait);
+      // Until the next frame is due (or sound, a stream, a track arrives); idle: rarely.
+      (void)arrived_.wait_for(lock, idle_ ? kIdleTick : next_wait_);
     }
     if (stopping_) {
       return false;
@@ -680,6 +682,22 @@ class VideoPipeline::Worker {
     layout_changed_ = true;
   }
 
+  // How long the thread may sleep: until the clock reaches the next frame's time (then it
+  // is made), at least a millisecond, at most a second (the figures are published).
+  [[nodiscard]] std::chrono::milliseconds until_next_frame() const {
+    constexpr std::chrono::milliseconds kShortest{1};
+    if (active_.frames == nullptr) {
+      return kIdleTick;
+    }
+    const double due = clock_.when(static_cast<double>(frames_made_ + 1) / setup_.frames_per_second);
+    const double left = due - seconds(Clock::now());
+    if (!(left < std::chrono::duration<double>(kIdleTick).count())) {  // also infinity: no sound yet
+      return kIdleTick;
+    }
+    return std::max(kShortest,
+                    std::chrono::ceil<std::chrono::milliseconds>(std::chrono::duration<double>(left)));
+  }
+
   // The elapsed time at the frame being made: where the stream started in its track,
   // plus the frame's time. True if the picture must be drawn again for it.
   [[nodiscard]] bool refresh_times() {
@@ -912,8 +930,9 @@ class VideoPipeline::Worker {
   double track_length_ = 0.0;
   Clock::time_point last_picture_at_;  // when the visualizer's last new picture came
   Clock::time_point last_sound_ = Clock::now();
-  Clock::time_point resumed_at_;          // sound came back after idling; no picture since
-  CastComposer::Timing compose_longest_;  // this second's longest, by step
+  Clock::time_point resumed_at_;                    // sound came back after idling; no picture since
+  std::chrono::milliseconds next_wait_{kIdleWait};  // until the next frame is due (until_next_frame)
+  CastComposer::Timing compose_longest_;            // this second's longest, by step
   std::uint32_t vp_longest_us_ = 0;
   SIZE hosted_{};
   bool layout_changed_ = false;

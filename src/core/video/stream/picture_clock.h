@@ -34,6 +34,9 @@ class PictureClock {
   [[nodiscard]] Step step(double now, std::uint64_t head_frames, std::uint64_t made) noexcept;
 
   [[nodiscard]] double position(double now) const noexcept;
+  // When (in `now`'s seconds) the clock reaches `position` at its present speed; infinity
+  // while it stands still. Already past: the moment it was re-anchored.
+  [[nodiscard]] double when(double position) const noexcept;
   [[nodiscard]] double speed() const noexcept { return speed_; }
 
  private:
@@ -41,6 +44,7 @@ class PictureClock {
 
   double rate_;
   bool follows_song_ = false;
+  bool still_ = true;  // no sound yet: it stands at the start
   bool told_ = false;  // the visualizer has been told this stream's clock
   // At anchor_ (seconds) the clock was at position_, and it runs at speed_.
   double anchor_ = 0.0;

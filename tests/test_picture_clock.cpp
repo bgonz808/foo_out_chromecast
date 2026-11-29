@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 #include "core/video/stream/picture_clock.h"
 #include "testing.h"
@@ -47,6 +48,19 @@ Run run(PictureClock& clock, double from, double to, HeadAt head_at, std::uint64
 
 // Sound arriving at real time: the picture follows half a second behind it, at real
 // time, without ever jumping.
+// When a frame will be due: at the clock's speed from its anchor; never while it stands
+// still (before the first sound).
+FOC_TEST(picture_clock_says_when_a_frame_is_due) {
+  PictureClock clock(60);
+  clock.begin(100.0, false);
+  (void)clock.step(100.0, 0, 0);  // no sound yet: it stands still
+  FOC_CHECK(std::isinf(clock.when(1.0)));
+  (void)clock.step(100.0, 600, 0);  // ten seconds of sound: it runs
+  const double due = clock.when(clock.position(100.0) + 0.5);
+  FOC_CHECK(due > 100.0 && due <= 100.5 + 1e-9);  // half a second of stream at speed >= 1
+  FOC_CHECK(clock.when(clock.position(100.0) - 1.0) <= 100.0 + 1e-9);  // already passed
+}
+
 FOC_TEST(picture_clock_follows_steady_sound_at_real_time) {
   PictureClock clock(kRate);
   clock.begin(0.0, false);

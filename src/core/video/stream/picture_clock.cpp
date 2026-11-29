@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 namespace foc::video {
 namespace {
@@ -43,9 +44,17 @@ PictureClock::PictureClock(std::uint32_t frames_per_second) noexcept
 void PictureClock::begin(double now, bool follows_song) noexcept {
   follows_song_ = follows_song;
   told_ = false;
+  still_ = true;
   anchor_ = now;
   position_ = 0.0;
   speed_ = 1.0;
+}
+
+double PictureClock::when(double position) const noexcept {
+  if (still_ || speed_ <= 0.0) {
+    return std::numeric_limits<double>::infinity();
+  }
+  return anchor_ + (std::max(position - position_, 0.0) / speed_);
 }
 
 double PictureClock::position(double now) const noexcept {
@@ -67,10 +76,12 @@ PictureClock::Step PictureClock::step(double now, std::uint64_t head_frames, std
     // (stopped there when the stream began). Retold, it would start running ahead of
     // sound it does not have.
     anchor(now, 0.0, speed_);
+    still_ = true;
     result.position = 0.0;
     result.speed = 0.0;
     return result;
   }
+  still_ = false;
   if (at > head) {
     // Never ahead of the sound that has arrived (before a stream's first sound, it
     // waits at the start): the visualizer, asked for a moment without its sound,
