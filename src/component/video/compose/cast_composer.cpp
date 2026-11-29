@@ -9,6 +9,7 @@
 #include <dxgi.h>
 #include <wrl/client.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -23,7 +24,7 @@ namespace {
 
 constexpr UINT kFree = 0;  // shared_pictures.h's keys
 constexpr UINT kFilled = 1;
-constexpr DWORD kWriterWaitMs = 4;
+constexpr DWORD kNoWait = 0;
 constexpr float kPlainDpi = 96.0F;
 // ID2D1Factory1's identifier. Its header offers it only through a compiler extension.
 constexpr GUID kFactory1Id = {0xbb12d362, 0xdaee, 0x4b9a, {0xaa, 0x1d, 0x14, 0xba, 0x40, 0x1c, 0xfa, 0x1f}};
@@ -95,36 +96,78 @@ void CastComposer::set_cover(const layout::CoverPixels& cover) {
   }
 }
 
-ID2D1Bitmap1* CastComposer::shared_bitmap(const video::SharedPicture& picture, IDXGIKeyedMutex*& lock) {
+// The texture a shared picture is copied into: the ring's size and format.
+bool CastComposer::keep_like(const video::SharedRing& ring) {
+  if (kept_texture_ != nullptr) {
+    D3D11_TEXTURE2D_DESC held{};
+    kept_texture_->GetDesc(&held);
+    if (held.Width == ring.width && held.Height == ring.height && held.Format == ring.format) {
+      return true;
+    }
+  }
+  kept_.Reset();
+  kept_texture_.Reset();
+  if (visual_ != uploaded_.Get()) {
+    visual_ = nullptr;
+  }
+  D3D11_TEXTURE2D_DESC description{};
+  description.Width = ring.width;
+  description.Height = ring.height;
+  description.MipLevels = 1;
+  description.ArraySize = 1;
+  description.Format = ring.format;
+  description.SampleDesc.Count = 1;
+  description.Usage = D3D11_USAGE_DEFAULT;
+  description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  const D2D1_BITMAP_PROPERTIES1 properties{
+      .pixelFormat = D2D1::PixelFormat(ring.format, D2D1_ALPHA_MODE_IGNORE),
+      .dpiX = kPlainDpi,
+      .dpiY = kPlainDpi,
+      .bitmapOptions = D2D1_BITMAP_OPTIONS_NONE,
+      .colorContext = nullptr};
+  ComPtr<IDXGISurface> surface;
+  if (device_->CreateTexture2D(&description, nullptr, kept_texture_.GetAddressOf()) < 0 ||
+      kept_texture_.As(&surface) < 0 ||
+      context_->CreateBitmapFromDxgiSurface(surface.Get(), &properties, &kept_) < 0) {
+    kept_.Reset();
+    kept_texture_.Reset();
+    return fail("The visualizer's picture could not be kept on the encoder's graphics card.");
+  }
+  return true;
+}
+
+bool CastComposer::take_shared(const video::SharedPicture& picture) {
   if (picture.ring != ring_) {
     opened_ = {};
     ring_ = picture.ring;
   }
+  if (!keep_like(*ring_)) {
+    return false;
+  }
   Opened& opened = opened_.at(picture.slot);
-  if (opened.bitmap == nullptr) {
+  if (opened.texture == nullptr) {
     ComPtr<ID3D11Device1> device;
-    ComPtr<ID3D11Texture2D> texture;
-    ComPtr<IDXGISurface> surface;
-    const D2D1_BITMAP_PROPERTIES1 properties{
-        .pixelFormat = D2D1::PixelFormat(ring_->format, D2D1_ALPHA_MODE_IGNORE),
-        .dpiX = kPlainDpi,
-        .dpiY = kPlainDpi,
-        .bitmapOptions = D2D1_BITMAP_OPTIONS_NONE,
-        .colorContext = nullptr};
     // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
-    void** const out = reinterpret_cast<void**>(texture.GetAddressOf());
+    void** const out = reinterpret_cast<void**>(opened.texture.GetAddressOf());
     // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
     if (device_.As(&device) < 0 ||
         device->OpenSharedResource1(ring_->handles.at(picture.slot), IID_ID3D11Texture2D, out) < 0 ||
-        texture.As(&opened.lock) < 0 || texture.As(&surface) < 0 ||
-        context_->CreateBitmapFromDxgiSurface(surface.Get(), &properties, &opened.bitmap) < 0) {
+        opened.texture.As(&opened.lock) < 0) {
       opened = {};
-      (void)fail("The visualizer's picture could not be opened on the encoder's graphics card.");
-      return nullptr;
+      return fail("The visualizer's picture could not be opened on the encoder's graphics card.");
     }
   }
-  lock = opened.lock.Get();
-  return opened.bitmap.Get();
+  // Being replaced by a newer one just then: the picture before stays, and the newer
+  // one comes with the next frame.
+  if (opened.lock->AcquireSync(kFilled, kNoWait) != S_OK) {
+    return false;
+  }
+  ComPtr<ID3D11DeviceContext> immediate;
+  device_->GetImmediateContext(immediate.GetAddressOf());
+  immediate->CopyResource(kept_texture_.Get(), opened.texture.Get());
+  opened.lock->ReleaseSync(kFree);
+  visual_ = kept_.Get();
+  return true;
 }
 
 ID2D1Bitmap1* CastComposer::uploaded_bitmap(const HostedFrame& picture) {
@@ -162,17 +205,26 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
   if (!ready()) {
     return nullptr;
   }
-  IDXGIKeyedMutex* lock = nullptr;
-  ID2D1Bitmap1* visual = nullptr;
-  if (picture.shared) {
-    visual = shared_bitmap(*picture.shared, lock);
-    if (lock != nullptr && lock->AcquireSync(kFilled, kWriterWaitMs) != S_OK) {
-      visual = nullptr;  // being replaced just then: the place is left as it was drawn last
-      lock = nullptr;
+  using Clock = std::chrono::steady_clock;
+  const auto micros = [](Clock::time_point from, Clock::time_point to) {
+    return static_cast<std::uint32_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(to - from).count());
+  };
+  const Clock::time_point started = Clock::now();
+  // A new picture of the visualizer's is taken; otherwise (the layout alone changed) the
+  // one taken last is drawn again.
+  if (picture.number != 0 && picture.number != taken_number_) {
+    if (picture.shared) {
+      if (take_shared(*picture.shared)) {
+        taken_number_ = picture.number;
+      }
+    } else if (ID2D1Bitmap1* uploaded = uploaded_bitmap(picture); uploaded != nullptr) {
+      visual_ = uploaded;
+      taken_number_ = picture.number;
     }
-  } else if (picture.number != 0) {
-    visual = uploaded_bitmap(picture);
   }
+  ID2D1Bitmap1* visual = visual_;
+  const Clock::time_point acquired = Clock::now();
   context_->BeginDraw();
   context_->SetTransform(D2D1::Matrix3x2F::Scale(scale_, scale_));
   painter_.paint(
@@ -183,10 +235,11 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
         }
       },
       true);
+  const Clock::time_point painted = Clock::now();
   const HRESULT drawn = context_->EndDraw();
-  if (lock != nullptr) {
-    lock->ReleaseSync(kFree);
-  }
+  timing_ = Timing{.acquire_us = micros(started, acquired),
+                   .paint_us = micros(acquired, painted),
+                   .end_draw_us = micros(painted, Clock::now())};
   if (drawn < 0) {
     (void)fail("The cast picture could not be drawn.");
     return nullptr;

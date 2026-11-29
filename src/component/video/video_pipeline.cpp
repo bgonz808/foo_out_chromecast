@@ -255,7 +255,7 @@ class VideoPipeline::Worker {
       *seconds_file_
           << "second,frames,pictures,new,held,catchup,behind_ms,fed,longest_encode_us,speed,made,due,"
              "queued,written,left_out,vis_time,vis_reads,held_back,jumps,feeds,gpu,on_card,read_us,"
-             "convert_us,share_refused\n";
+             "convert_us,share_refused,acquire_us,paint_us,end_draw_us,vp_us\n";
     }
     blank();
     if (!failed_.load()) {
@@ -462,7 +462,13 @@ class VideoPipeline::Worker {
   [[nodiscard]] bool convert_picture() {
     if (composer_ != nullptr) {
       ID3D11Texture2D* composed = composer_->compose(now_, picture_);
+      const Clock::time_point converting = Clock::now();
       ID3D11Texture2D* converted = composed != nullptr ? on_card_->convert(*composed) : nullptr;
+      const CastComposer::Timing timing = composer_->timing();
+      compose_longest_.acquire_us = std::max(compose_longest_.acquire_us, timing.acquire_us);
+      compose_longest_.paint_us = std::max(compose_longest_.paint_us, timing.paint_us);
+      compose_longest_.end_draw_us = std::max(compose_longest_.end_draw_us, timing.end_draw_us);
+      vp_longest_us_ = std::max(vp_longest_us_, micros_since(converting));
       if (converted == nullptr) {
         return false;
       }
@@ -741,8 +747,11 @@ class VideoPipeline::Worker {
                      << clock.feeds << ',' << (status_.gpu ? 1 : 0) << ',' << second_.on_card << ','
                      << second_.longest_read_us << ',' << second_.longest_convert_us << ','
                      << status_.graphics.share_refused << ":0x" << std::hex << status_.graphics.share_result
-                     << std::dec << '\n';
+                     << std::dec << ',' << compose_longest_.acquire_us << ',' << compose_longest_.paint_us
+                     << ',' << compose_longest_.end_draw_us << ',' << vp_longest_us_ << '\n';
       seconds_file_->flush();
+      compose_longest_ = CastComposer::Timing{};
+      vp_longest_us_ = 0;
     }
     status_.distinct.push(second_.distinct);
     status_.frames.push(second_.frames);
@@ -799,6 +808,8 @@ class VideoPipeline::Worker {
   double track_length_ = 0.0;
   SIZE hosted_{};
   bool layout_changed_ = false;
+  CastComposer::Timing compose_longest_;  // this second's longest, by step
+  std::uint32_t vp_longest_us_ = 0;
   HostedFrame picture_;          // the visualiser's latest picture
   std::vector<std::byte> nv12_;  // the same, as the encoder takes it
   std::vector<video::EncodedFrame> encoded_;

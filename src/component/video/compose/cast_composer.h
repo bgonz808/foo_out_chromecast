@@ -12,6 +12,7 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -43,20 +44,31 @@ class CastComposer {
 
   void set_cover(const layout::CoverPixels& cover);
 
+  // How long the last compose() took, by step (microseconds).
+  struct Timing {
+    std::uint32_t acquire_us = 0;   // waiting for the visualizer's shared picture
+    std::uint32_t paint_us = 0;     // the drawing calls
+    std::uint32_t end_draw_us = 0;  // Direct2D carrying them out
+  };
+  [[nodiscard]] Timing timing() const noexcept { return timing_; }
+
   // The picture with `now` and the visualizer's `picture` (none yet: number 0); null if
   // it could not be drawn (problem() says why).
   [[nodiscard]] ID3D11Texture2D* compose(const layout::NowPlaying& now, const HostedFrame& picture);
 
  private:
   struct Opened {
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
     Microsoft::WRL::ComPtr<IDXGIKeyedMutex> lock;
-    Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
   };
 
   [[nodiscard]] bool fail(std::string why);
-  // The visualizer's picture as a bitmap of this device: opened (shared) or uploaded.
-  [[nodiscard]] ID2D1Bitmap1* shared_bitmap(const video::SharedPicture& picture, IDXGIKeyedMutex*& lock);
+  // A new picture of the visualizer's, kept on this device for as long as it is the
+  // latest: copied from the card (shared; false if its texture was not free just then)
+  // or uploaded from memory.
+  [[nodiscard]] bool take_shared(const video::SharedPicture& picture);
   [[nodiscard]] ID2D1Bitmap1* uploaded_bitmap(const HostedFrame& picture);
+  [[nodiscard]] bool keep_like(const video::SharedRing& ring);
 
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
   Microsoft::WRL::ComPtr<ID2D1Factory1> factory_;
@@ -70,8 +82,15 @@ class CastComposer {
   std::array<Opened, video::kSharedSlots> opened_;
   Microsoft::WRL::ComPtr<ID2D1Bitmap1> uploaded_;
   std::uint64_t uploaded_number_ = 0;
+  // The latest shared picture, copied (so that its texture goes back to the visualizer
+  // at once, and the layout can be drawn again without it).
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> kept_texture_;
+  Microsoft::WRL::ComPtr<ID2D1Bitmap1> kept_;
+  ID2D1Bitmap1* visual_ = nullptr;  // what goes in the visualizer's place (kept_ or uploaded_)
+  std::uint64_t taken_number_ = 0;  // the picture it shows
   std::string problem_;
   float scale_ = 1.0F;  // canvas units to pixels
+  Timing timing_;
 };
 
 }  // namespace foc
