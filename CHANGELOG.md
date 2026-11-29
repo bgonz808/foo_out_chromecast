@@ -2,6 +2,21 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.45
+
+- Fixed: the first seconds of every song stuttered (the picture jumped, then ran 10%
+  fast for 5-10 s). A new song's sound arrives in a burst, and the picture chased it.
+  For a song that follows another, the picture now runs at real time and may trail the
+  burst by up to 3 s (the device plays it only after the song before has ended); at
+  most 2% faster beyond that, a jump only beyond 6 s. The first song of a cast still
+  stays close to the sound, since the device plays it almost at once. Measured on a
+  TV, three songs back to back, twice: no stalls.
+- Video page: how the last cast started, in ms after the LOAD: the device's request,
+  header sent, first sound, first picture, first frame the visualizer drew, playing;
+  and each time the device stopped to wait for data after it played (also in the
+  console). Measured: playing about 0.7-0.9 s after LOAD without a picture, 1.1-1.5 s
+  with one; the visualizer's own picture is on its way within 50-500 ms.
+
 ## 0.0.44
 
 - Faster: the picture's color conversion (to the encoder's NV12) uses AVX2 where the

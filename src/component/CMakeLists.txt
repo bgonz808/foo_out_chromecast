@@ -35,6 +35,7 @@ add_library(foo_out_chromecast SHARED
   video/video_pipeline.h
   video/video_preview.cpp
   video/video_settings.h
+  video/start_report.cpp
   video/vis_host.cpp
   video/vis_host.h
   "${FOC_GENERATED_DIR}/version.rc")

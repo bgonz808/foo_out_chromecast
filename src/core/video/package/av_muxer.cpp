@@ -1,5 +1,7 @@
 #include "av_muxer.h"
 
+#include "core/timing/start_timeline.h"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -174,6 +176,7 @@ void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std
   std::array<TrackRun, 2> runs;
   std::size_t count = 0;
   if (!picture_samples_.empty()) {
+    start_timeline::reached(start_timeline::Stage::Picture);
     runs.at(count++) = TrackRun{.track = kVideoTrackId,
                                 .decode_time = (run_start_ - origin_frame) * kUnitsPerFrame,
                                 .samples = picture_samples_,

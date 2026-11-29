@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "log.h"
+#include "timing/start_timeline.h"
 #include "trace.h"
 
 namespace foc {
@@ -686,11 +687,18 @@ template <typename KeepGoing>
 bool deliver(SOCKET client, PcmStream& stream, std::uint64_t token, const PcmStream::View& view,
              const std::optional<std::span<const std::byte>>& encoded, const KeepGoing& keep_going) {
   if (encoded) {
-    return send_all(client, *encoded, keep_going);
+    const bool sent = send_all(client, *encoded, keep_going);
+    if (sent && !encoded->empty()) {
+      start_timeline::reached(start_timeline::Stage::Sound);
+    }
+    return sent;
   }
   const bool delivered =
       send_all(client, view.first, keep_going) && send_all(client, view.second, keep_going);
   stream.consume(token, view.bytes());
+  if (delivered && view.bytes() != 0) {
+    start_timeline::reached(start_timeline::Stage::Sound);
+  }
   return delivered;
 }
 
@@ -711,10 +719,12 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
     return !stop_requested_.load() && stream.reader_active(token);
   };
   std::optional<StreamEncoder> encoder;
+  start_timeline::reached(start_timeline::Stage::Request);
   const std::vector<std::byte> header = begin_stream(stream, encoder);
   if (header.empty() || !send_all(client, header, keep_going)) {
     return;  // (an empty header: the stream's picture never started)
   }
+  start_timeline::reached(start_timeline::Stage::Header);
   const PcmFormat& format = stream.format();
   trace::stream_start(format.sample_rate, format.channels, format.bits_per_sample);
   log(LogLevel::Debug, "stream server: audio marked as media traffic: {}",

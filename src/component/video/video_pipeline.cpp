@@ -18,6 +18,7 @@
 #include "core/attributes.h"
 #include "core/log.h"
 #include "core/sync.h"
+#include "core/timing/start_timeline.h"
 #include "core/trace.h"
 #include "core/video/encode/frame_kind.h"
 #include "core/video/encode/h264_encoder.h"
@@ -37,14 +38,24 @@ constexpr std::chrono::milliseconds kIdleWait{4};
 // the sound's head moves in steps. Frames are made at a steady pace instead, this far
 // behind the head: far enough that the next burst has always arrived.
 constexpr double kHoldBackSeconds = 0.5;
-// Further behind than this (the start of a stream, when the device's buffer is being
-// filled much faster than real time), frames are made as fast as they can be.
-constexpr double kCatchUpSeconds = 1.5;
-// How strongly the pace is pulled towards the hold-back, and how far it may differ
-// from real time.
+// How the clock follows the sound, by kind of start.
+struct Following {
+  double comfort;   // up to this far behind the arrived sound, exactly real time
+  double catch_up;  // further behind than this, it jumps
+  double fastest;   // in between, at most this much faster than real time
+};
+// The first stream of a cast: the device plays almost as soon as data arrives, so the
+// picture stays close behind the sound (the device waits for both).
+constexpr Following kStarting{.comfort = 0.5, .catch_up = 1.5, .fastest = 1.1};
+// A stream that follows another (the next song): its sound arrives in a burst (the
+// output's buffer is filled faster than real time), but the device plays it only once
+// the song before has ended, seconds later. So the picture may trail the burst; no
+// jumping, no running fast (that made the first 10 s of every song stutter); 2%
+// faster is not visible.
+constexpr Following kFollowing{.comfort = 3.0, .catch_up = 6.0, .fastest = 1.02};
+// How strongly the pace is pulled back into range.
 constexpr double kPull = 0.1;
 constexpr double kSlowest = 0.9;
-constexpr double kFastest = 1.1;
 // Frames a stream's queue keeps when nobody is taking them.
 constexpr std::size_t kQueuedSeconds = 8;
 constexpr std::uint32_t kMiddleEffort = 50;
@@ -290,6 +301,7 @@ class VideoPipeline::Worker {
         ++status_.streams;
       }
       last_sent_ = video::SendFigures{};
+      follows_song_ = active_.stream != 0 && piece.stream != 0;
       active_ = Piece{.stream = piece.stream,
                       .frames = piece.frames,
                       .sample_rate = piece.sample_rate,
@@ -337,12 +349,18 @@ class VideoPipeline::Worker {
     const double head = static_cast<double>(frames_due()) / rate;
     double position = video_clock(now);
     const double behind = head - position;
-    catching_up_ = behind > kCatchUpSeconds;
+    const Following& follow = follows_song_ ? kFollowing : kStarting;
+    catching_up_ = behind > follow.catch_up;
     if (catching_up_) {
       position = head - kHoldBackSeconds;
       anchor(now, position, 1.0);
     } else {
-      const double speed = std::clamp(1.0 + (kPull * (behind - kHoldBackSeconds)), kSlowest, kFastest);
+      double speed = 1.0;
+      if (behind < kHoldBackSeconds) {
+        speed = std::clamp(1.0 + (kPull * (behind - kHoldBackSeconds)), kSlowest, 1.0);
+      } else if (behind > follow.comfort) {
+        speed = std::clamp(1.0 + (kPull * (behind - follow.comfort)), 1.0, follow.fastest);
+      }
       constexpr double kSpeedStep = 0.005;  // smaller changes are not worth a new anchor
       if (std::abs(speed - clock_speed_) >= kSpeedStep) {
         anchor(now, position, speed);
@@ -422,6 +440,9 @@ class VideoPipeline::Worker {
         return;
       }
       last_encoded_ = number;
+      if (changed) {
+        start_timeline::reached(start_timeline::Stage::Drawn);
+      }
       const std::uint32_t encode = micros_since(encoding);
       second_.longest_encode_us = std::max(second_.longest_encode_us, encode);
       ++encoder_fed_;
@@ -640,7 +661,9 @@ class VideoPipeline::Worker {
   };
   std::deque<Pending> pending_;
   bool key_wanted_ = true;
-  bool seen_picture_ = false;  // the visualizer's first picture has come
+  bool seen_picture_ = false;
+  bool follows_song_ =
+      false;  // the active stream follows another (the next song)  // the visualizer's first picture has come
   // The picture's clock: at clock_anchor_ it was at clock_position_ in the stream,
   // and it runs at clock_speed_ times real time.
   Clock::time_point clock_anchor_ = Clock::now();

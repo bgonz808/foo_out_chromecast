@@ -15,6 +15,7 @@
 
 #include "../video/video_board.h"
 #include "charts.h"
+#include "core/timing/start_timeline.h"
 #include "core/video/encode/frame_kind.h"
 #include "core/video/stats/video_stats.h"
 #include "live_page.h"
@@ -265,6 +266,19 @@ int draw(HDC dc, const RECT& client) {
                           short_name(status.encoder), status.hardware ? "hw" : "sw", status.width,
                           status.height, status.frames_per_second, status.kbps),
               true);
+  const start_timeline::Snapshot start = start_timeline::snapshot();
+  if (start.started) {
+    const auto at = [&start](start_timeline::Stage stage) {
+      const std::int32_t ms = start.ms.at(static_cast<std::size_t>(stage));
+      return ms < 0 ? std::string("-") : std::to_string(ms);
+    };
+    canvas.heading("Start (ms after LOAD)");
+    canvas.text(std::format("request {}  header {}  sound {}  picture {}  drawn {}  playing {}",
+                            at(start_timeline::Stage::Request), at(start_timeline::Stage::Header),
+                            at(start_timeline::Stage::Sound), at(start_timeline::Stage::Picture),
+                            at(start_timeline::Stage::Drawn), at(start_timeline::Stage::Playing)),
+                true);
+  }
   canvas.heading("Recent events");
   if (status.events.empty()) {
     canvas.text("none", true);

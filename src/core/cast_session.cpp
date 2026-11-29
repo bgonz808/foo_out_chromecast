@@ -15,6 +15,7 @@
 #include "log.h"
 #include "net.h"
 #include "sync.h"
+#include "timing/start_timeline.h"
 #include "tls_client.h"
 #include "trace.h"
 
@@ -878,6 +879,7 @@ class CastSession::Worker {
                   .build());
     log(LogLevel::Info, "{}: loading {}", endpoint_.host, request.path);
     trace::load(endpoint_.host, request.path);
+    start_timeline::loaded();
     watch_closely();
     loaded_ = request;
     current_item_id_.reset();
@@ -1227,6 +1229,11 @@ class CastSession::Worker {
     }
     media.position_time = now;
     trace::media_status(endpoint_.host, state_text, position.value_or(media.position_seconds));
+    if (media.player_state == PlayerState::Playing) {
+      start_timeline::reached(start_timeline::Stage::Playing);
+    } else if (media.player_state == PlayerState::Buffering && previous_state == PlayerState::Playing) {
+      start_timeline::stalled();
+    }
     if (const json::Value* info = entry.find("media"); info != nullptr) {
       media.duration_seconds = info->number_at("duration").value_or(media.duration_seconds);
     }

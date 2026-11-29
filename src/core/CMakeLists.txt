@@ -30,6 +30,8 @@ add_library(foc_core STATIC
   tls_client.h
   trace.cpp
   trace.h
+  timing/start_timeline.cpp
+  timing/start_timeline.h
   video/encode/encoder_catalog.cpp
   video/encode/encoder_catalog.h
   video/package/av_muxer.cpp
