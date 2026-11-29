@@ -808,16 +808,19 @@ class OutputChromecast : public output_impl {
       return nullptr;
     }
     // A pipeline that failed is never given another stream: it is replaced.
-    const bool fresh = picture_ == nullptr || picture_->failed() || picture_visualiser_ != visualiser;
+    const settings::PictureFormat format = settings::picture_format();
+    const bool fresh = picture_ == nullptr || picture_->failed() || picture_visualiser_ != visualiser ||
+                       !(picture_format_ == format);
     if (fresh) {
       picture_.reset();  // the old one first: its thread ends before the new one starts
-      picture_ = std::make_unique<VideoPipeline>(
-          VideoPipeline::Setup{.visualiser = visualiser,
-                               .width = video_settings::kWidth,
-                               .height = video_settings::kHeight,
-                               .frames_per_second = video_settings::kFramesPerSecond,
-                               .kbps = video_settings::kKbps});
+      picture_ =
+          std::make_unique<VideoPipeline>(VideoPipeline::Setup{.visualiser = visualiser,
+                                                               .width = format.width,
+                                                               .height = format.height,
+                                                               .frames_per_second = format.frames_per_second,
+                                                               .kbps = format.kbps});
       picture_visualiser_ = visualiser;
+      picture_format_ = format;
       picture_failure_told_ = false;
       picture_->set_track(track_);
     }
@@ -908,7 +911,8 @@ class OutputChromecast : public output_impl {
   bool boundary_pending_ = false;
 
   bool paused_ = false;
-  bool skipped_ = false;  // a flush happened: the next stream replaces what was playing
+  settings::PictureFormat picture_format_;  // the running pipeline's (see Advanced)
+  bool skipped_ = false;                    // a flush happened: the next stream replaces what was playing
   // Set while a fresh stream is held paused on the device (see release_start_hold).
   std::optional<std::chrono::steady_clock::time_point> start_hold_;
   // Digital volume (stays 1.0 when the device's own volume is being controlled).

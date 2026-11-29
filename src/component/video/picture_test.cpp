@@ -23,6 +23,7 @@
 #include <thread>
 #include <vector>
 
+#include "component/settings.h"
 #include "core/attributes.h"
 #include "core/pcm_stream.h"
 #include "core/video/package/av_muxer.h"
@@ -138,7 +139,8 @@ bool header_written(video::AvMuxer& muxer, std::uint64_t& written, std::ofstream
 }
 
 // The test itself, on a thread of its own.
-void run_test(GUID visualiser, const metadb_handle_ptr& playing, bool burst_on) {
+void run_test(GUID visualiser, const metadb_handle_ptr& playing, bool burst_on,
+              settings::PictureFormat format_wanted) {
   VideoBoard& board = VideoBoard::instance();
   visualisation_stream::ptr feed;
   try {
@@ -196,10 +198,10 @@ void run_test(GUID visualiser, const metadb_handle_ptr& playing, bool burst_on) 
           .bits_per_sample = kBitsPerSample};
       pipeline = std::make_unique<VideoPipeline>(
           VideoPipeline::Setup{.visualiser = visualiser,
-                               .width = video_settings::kWidth,
-                               .height = video_settings::kHeight,
-                               .frames_per_second = video_settings::kFramesPerSecond,
-                               .kbps = video_settings::kKbps,
+                               .width = format_wanted.width,
+                               .height = format_wanted.height,
+                               .frames_per_second = format_wanted.frames_per_second,
+                               .kbps = format_wanted.kbps,
                                .write_seconds = burst_on});
       frames = pipeline->begin_stream(format.sample_rate, format.channels);
       pipeline->set_track(playing);  // as the output does: what the visualizer may show
@@ -273,7 +275,7 @@ class PictureTestCommand : public mainmenu_commands {
     metadb_handle_ptr playing;
     (void)playback_control::get()->get_now_playing(playing);
     const bool burst = fb2k::configStore::get()->getConfigInt(kBurstKey, 0) != 0;
-    std::thread(run_test, visualiser, playing, burst).detach();
+    std::thread(run_test, visualiser, playing, burst, settings::picture_format()).detach();
   }
 };
 

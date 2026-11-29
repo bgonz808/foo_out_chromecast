@@ -42,6 +42,12 @@ constexpr GUID kStopAppGuid = {0x274faa45, 0x253d, 0x4fb4, {0x92, 0xfd, 0x44, 0x
 constexpr GUID kDebugGuid = {0xdd043e9b, 0xc61d, 0x450d, {0x8a, 0x1b, 0x17, 0xd2, 0x1b, 0xf8, 0xce, 0xcf}};
 constexpr GUID kSkipInQueueGuid = {
     0x95398a9e, 0x57fa, 0x4537, {0x82, 0x74, 0xe3, 0x78, 0x1e, 0x65, 0x2b, 0xdc}};
+constexpr GUID kPictureHeightGuid = {
+    0x3c0e8a51, 0x6f2d, 0x4b87, {0x9a, 0x14, 0x52, 0xd8, 0x6e, 0x1f, 0x7b, 0x30}};
+constexpr GUID kPictureRateGuid = {
+    0x8b47d2e6, 0x1a93, 0x4c05, {0xb6, 0x2e, 0x0d, 0x7f, 0x91, 0xa3, 0x58, 0xc4}};
+constexpr GUID kPictureKbpsGuid = {
+    0x5e91c3a8, 0x7d24, 0x4f6b, {0x83, 0x0a, 0xe7, 0x4b, 0x2c, 0x69, 0xd1, 0x15}};
 
 constexpr std::uint64_t kMaxPort = std::numeric_limits<std::uint16_t>::max();
 // Deep by default: it is what carries playback through network drops and restarts.
@@ -79,6 +85,18 @@ constexpr double kPriorityAdaptiveLead = 2.2;
 constexpr double kPriorityAppId = 11;
 constexpr double kPriorityDebug = 12;
 constexpr double kPrioritySkipInQueue = 10.5;
+constexpr double kPriorityPictureHeight = 10.6;
+constexpr double kPriorityPictureRate = 10.7;
+constexpr double kPriorityPictureKbps = 10.8;
+// The cast picture's format: defaults and limits.
+constexpr std::uint64_t kPictureHeight = 1080;
+constexpr std::uint64_t kLowestPicture = 360;
+constexpr std::uint64_t kHighestPicture = 2160;
+constexpr std::uint64_t kPictureRate = 60;
+constexpr std::uint64_t kSlowestPicture = 24;
+constexpr std::uint64_t kPictureKbps = 8000;
+constexpr std::uint64_t kLeastPictureKbps = 1000;
+constexpr std::uint64_t kMostPictureKbps = 40000;
 
 // guid_branch_playback is a constant-initialised GUID in the SDK, so reading it
 // during static initialisation has no ordering hazard.
@@ -141,6 +159,17 @@ advconfig_string_factory g_app_id("Receiver app ID (default CC1AD845)", "foo_out
 advconfig_checkbox_factory g_skip_in_queue("Skips stay in the device's queue (faster start; experimental)",
                                            "foo_out_chromecast.skip_in_queue", kSkipInQueueGuid, kBranchGuid,
                                            kPrioritySkipInQueue, false);
+advconfig_integer_factory g_picture_height("Cast picture: height (720, 1080, 1440 or 2160; width 16:9)",
+                                           "foo_out_chromecast.picture_height", kPictureHeightGuid,
+                                           kBranchGuid, kPriorityPictureHeight, kPictureHeight,
+                                           kLowestPicture, kHighestPicture);
+advconfig_integer_factory g_picture_rate("Cast picture: frames a second (24-60)",
+                                         "foo_out_chromecast.picture_rate", kPictureRateGuid, kBranchGuid,
+                                         kPriorityPictureRate, kPictureRate, kSlowestPicture, kPictureRate);
+advconfig_integer_factory g_picture_kbps("Cast picture: bitrate (kbit/s, 1000-40000)",
+                                         "foo_out_chromecast.picture_kbps", kPictureKbpsGuid, kBranchGuid,
+                                         kPriorityPictureKbps, kPictureKbps, kLeastPictureKbps,
+                                         kMostPictureKbps);
 advconfig_checkbox_factory g_debug("Log protocol details to console", "foo_out_chromecast.debug", kDebugGuid,
                                    kBranchGuid, kPriorityDebug, false);
 
@@ -241,6 +270,19 @@ bool debug_logging() {
 
 bool skip_in_queue() {
   return g_skip_in_queue.get();
+}
+
+PictureFormat picture_format() {
+  constexpr std::uint64_t kWide = 16;
+  constexpr std::uint64_t kHigh = 9;
+  const auto height = static_cast<std::uint32_t>(g_picture_height.get() & ~std::uint64_t{1});
+  // 16:9, rounded to an even number of pixels (720 -> 1280, 1080 -> 1920, 2160 -> 3840).
+  const auto width =
+      static_cast<std::uint32_t>((((std::uint64_t{height} * kWide) / kHigh) + 1) & ~std::uint64_t{1});
+  return PictureFormat{.width = width,
+                       .height = height,
+                       .frames_per_second = static_cast<std::uint32_t>(g_picture_rate.get()),
+                       .kbps = static_cast<std::uint32_t>(g_picture_kbps.get())};
 }
 
 }  // namespace foc::settings

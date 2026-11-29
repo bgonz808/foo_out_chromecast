@@ -56,4 +56,14 @@ namespace foc::settings {
 // instead of loading it afresh: the device keeps its player, and starts sooner.
 [[nodiscard]] bool skip_in_queue();
 
+// The cast picture's format, as set in Advanced (H.264).
+struct PictureFormat {
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  std::uint32_t frames_per_second = 0;
+  std::uint32_t kbps = 0;
+  bool operator==(const PictureFormat&) const = default;
+};
+[[nodiscard]] PictureFormat picture_format();
+
 }  // namespace foc::settings
