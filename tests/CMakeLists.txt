@@ -21,7 +21,7 @@ add_executable(foc_tests
   test_rolling_series.cpp
   test_video_stats.cpp
   testing.h)
-target_link_libraries(foc_tests PRIVATE foc_core)
+target_link_libraries(foc_tests PRIVATE foc_core winmm)
 target_compile_definitions(foc_tests PRIVATE WIN32_LEAN_AND_MEAN)
 foc_first_party(foc_tests)
 foc_reproducible_pdb(foc_tests)

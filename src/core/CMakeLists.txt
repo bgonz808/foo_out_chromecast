@@ -64,7 +64,7 @@ set_source_files_properties(pcm_stream.cpp flac/encoder.cpp video/encode/nv12.cp
 
 target_include_directories(foc_core PUBLIC "${CMAKE_SOURCE_DIR}/src")
 # mfplat, mfuuid, ole32: Media Foundation, for the video encoders (video/).
-target_link_libraries(foc_core PUBLIC ws2_32 dnsapi secur32 bcrypt advapi32 qwave mfplat mfuuid ole32)
+target_link_libraries(foc_core PUBLIC ws2_32 dnsapi secur32 bcrypt advapi32 qwave mfplat mfuuid ole32 d3d11 dxgi dxguid)
 # Trim <Windows.h>; PRIVATE because the component needs the full header for the SDK.
 target_compile_definitions(foc_core PRIVATE WIN32_LEAN_AND_MEAN)
 foc_first_party(foc_core)

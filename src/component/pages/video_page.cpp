@@ -262,10 +262,15 @@ int draw(HDC dc, const RECT& client) {
     SelectObject(dc, old_font);
     return canvas.height(client);
   }
-  canvas.text(std::format("{}  >  {} ({})    {}x{}  {} fps  {} kbit/s", status.visualiser,
-                          short_name(status.encoder), status.hardware ? "hw" : "sw", status.width,
-                          status.height, status.frames_per_second, status.kbps),
-              true);
+  // Hardware encoders take pictures as textures (GPU) or from memory.
+  const char* kind = "sw";
+  if (status.hardware) {
+    kind = status.gpu ? "hw, GPU" : "hw";
+  }
+  canvas.text(
+      std::format("{}  >  {} ({})    {}x{}  {} fps  {} kbit/s", status.visualiser, short_name(status.encoder),
+                  kind, status.width, status.height, status.frames_per_second, status.kbps),
+      true);
   const start_timeline::Snapshot start = start_timeline::snapshot();
   if (start.started) {
     const auto at = [&start](start_timeline::Stage stage) {

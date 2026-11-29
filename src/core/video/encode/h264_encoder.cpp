@@ -8,6 +8,8 @@
 
 #include <Mferror.h>
 #include <codecapi.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
 #include <icodecapi.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -17,6 +19,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -73,6 +76,86 @@ std::string name_of(IMFActivate& candidate) {
   return result;
 }
 
+using Activations = std::vector<ComPtr<IMFActivate>>;
+
+// Keeps what an enumeration found (ours to release) and frees its array.
+void keep_found(IMFActivate** found, UINT32 count, Activations& into) {
+  if (found == nullptr) {
+    return;
+  }
+  for (IMFActivate* one : std::span<IMFActivate*>(found, count)) {
+    if (one != nullptr) {
+      ComPtr<IMFActivate> held;
+      held.Attach(one);
+      into.push_back(std::move(held));
+    }
+  }
+  CoTaskMemFree(static_cast<void*>(found));
+}
+
+// MFTEnum2 (Windows 10 1703 and later), looked up so that older Windows still loads us.
+using EnumerateTwo = HRESULT(WINAPI*)(GUID, UINT32, const MFT_REGISTER_TYPE_INFO*,
+                                      const MFT_REGISTER_TYPE_INFO*, IMFAttributes*, IMFActivate***, UINT32*);
+EnumerateTwo enumerate_two() {
+  const HMODULE platform = GetModuleHandleW(L"mfplat.dll");
+  if (platform == nullptr) {
+    return nullptr;
+  }
+  // GetProcAddress's untyped result, as copy_graphics.cpp does it.
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
+  void* const found = reinterpret_cast<void*>(GetProcAddress(platform, "MFTEnum2"));
+  return reinterpret_cast<EnumerateTwo>(found);
+  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+}
+
+// The H.264 encoders of one kind, in Windows' order of preference. Hardware ones are
+// found card by card, so that each says which card it runs on (MFT_ENUM_ADAPTER_LUID),
+// as Chromium does; without MFTEnum2 they do not say.
+Activations encoders_found(bool hardware) {
+  const MFT_REGISTER_TYPE_INFO output{.guidMajorType = MFMediaType_Video, .guidSubtype = MFVideoFormat_H264};
+  const UINT32 flags =
+      (hardware ? static_cast<UINT32>(MFT_ENUM_FLAG_HARDWARE) : static_cast<UINT32>(MFT_ENUM_FLAG_SYNCMFT)) |
+      static_cast<UINT32>(MFT_ENUM_FLAG_SORTANDFILTER);
+  Activations found;
+  auto* const per_card = hardware ? enumerate_two() : nullptr;
+  ComPtr<IDXGIFactory1> factory;
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
+  void** const factory_out = reinterpret_cast<void**>(factory.GetAddressOf());
+  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+  if (per_card != nullptr && CreateDXGIFactory1(IID_IDXGIFactory1, factory_out) >= 0) {
+    ComPtr<IDXGIAdapter1> card;
+    for (UINT index = 0; factory->EnumAdapters1(index, card.ReleaseAndGetAddressOf()) >= 0; ++index) {
+      DXGI_ADAPTER_DESC1 description{};
+      ComPtr<IMFAttributes> filter;
+      // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): a blob of bytes
+      const auto* luid = reinterpret_cast<const UINT8*>(&description.AdapterLuid);
+      // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+      if (card->GetDesc1(&description) < 0 || MFCreateAttributes(&filter, 1) < 0 ||
+          filter->SetBlob(MFT_ENUM_ADAPTER_LUID, luid, sizeof(LUID)) < 0) {
+        continue;
+      }
+      IMFActivate** list = nullptr;
+      UINT32 count = 0;
+      const std::size_t before = found.size();
+      if (per_card(MFT_CATEGORY_VIDEO_ENCODER, flags, nullptr, &output, filter.Get(), &list, &count) >= 0) {
+        keep_found(list, count, found);
+      }
+      for (std::size_t added = before; added < found.size(); ++added) {
+        (void)found.at(added)->SetBlob(MFT_ENUM_ADAPTER_LUID, luid, sizeof(LUID));  // so that it says
+      }
+    }
+    if (!found.empty()) {
+      return found;
+    }
+  }
+  IMFActivate** list = nullptr;
+  UINT32 count = 0;
+  if (MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, nullptr, &output, &list, &count) >= 0) {
+    keep_found(list, count, found);
+  }
+  return found;
+}
+
 // A picture format: `subtype` at this size and rate.
 ComPtr<IMFMediaType> picture_type(const GUID& subtype, const H264Encoder::Setup& setup) {
   ComPtr<IMFMediaType> type;
@@ -114,6 +197,10 @@ void set_flag(ICodecAPI* api, const GUID& which, bool value) {
 
 }  // namespace
 
+// Textures pictures are uploaded into, used in turn: the encoder (low latency) is done
+// with one long before it comes round again.
+constexpr std::size_t kTextureRing = 8;
+
 class H264Encoder::Impl {
  public:
   [[nodiscard]] bool start(const Setup& setup) {
@@ -142,12 +229,14 @@ class H264Encoder::Impl {
   [[nodiscard]] const std::string& problem() const noexcept FOC_LIFETIMEBOUND { return problem_; }
   [[nodiscard]] const std::string& name() const noexcept FOC_LIFETIMEBOUND { return name_; }
   [[nodiscard]] bool hardware() const noexcept { return hardware_; }
+  [[nodiscard]] bool gpu() const noexcept { return gpu_; }
+  [[nodiscard]] const std::string& gpu_note() const noexcept FOC_LIFETIMEBOUND { return gpu_note_; }
 
   [[nodiscard]] bool encode(std::span<const std::byte> nv12, bool key, std::vector<EncodedFrame>& out) {
     if (encoder_ == nullptr) {
       return false;
     }
-    const ComPtr<IMFSample> picture = sample_of(nv12);
+    const ComPtr<IMFSample> picture = gpu_ ? texture_sample_of(nv12) : sample_of(nv12);
     if (picture == nullptr) {
       return fail("A picture could not be handed to the encoder.");
     }
@@ -158,7 +247,8 @@ class H264Encoder::Impl {
       // An encoder of this kind says when it wants a picture: wait for that.
       while (wanted_ == 0) {
         if (pump(true, out) != Pumped::Something) {
-          return fail("The encoder stopped answering.");
+          return fail("The encoder stopped answering (0x" +
+                      hex_of(static_cast<std::uint32_t>(last_failure_)) + ").");
         }
       }
       --wanted_;
@@ -238,45 +328,38 @@ class H264Encoder::Impl {
       activation_->ShutdownObject();
       activation_.Reset();
     }
+    // The encoder is gone: its device and textures with it.
+    for (ComPtr<ID3D11Texture2D>& texture : textures_) {
+      texture.Reset();
+    }
+    next_texture_ = 0;
+    manager_.Reset();
+    context_.Reset();
+    device_.Reset();
+    gpu_ = false;
   }
 
   // Tries the hardware encoders, or the software ones, in Windows' order of
   // preference, until one starts and takes our settings.
   [[nodiscard]] bool open(bool hardware) {
-    const MFT_REGISTER_TYPE_INFO output{.guidMajorType = MFMediaType_Video,
-                                        .guidSubtype = MFVideoFormat_H264};
-    const UINT32 kind =
-        hardware ? static_cast<UINT32>(MFT_ENUM_FLAG_HARDWARE) : static_cast<UINT32>(MFT_ENUM_FLAG_SYNCMFT);
-    IMFActivate** found = nullptr;
-    UINT32 count = 0;
-    if (MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, kind | static_cast<UINT32>(MFT_ENUM_FLAG_SORTANDFILTER),
-                  nullptr, &output, &found, &count) < 0 ||
-        found == nullptr) {
-      return false;
-    }
-    bool opened = false;
-    for (IMFActivate* candidate : std::span<IMFActivate*>(found, count)) {
-      if (candidate == nullptr) {
+    for (const ComPtr<IMFActivate>& candidate : encoders_found(hardware)) {
+      void* created = nullptr;
+      if (candidate->ActivateObject(IID_IMFTransform, &created) < 0 || created == nullptr) {
         continue;
       }
-      if (!opened) {
-        void* created = nullptr;
-        if (candidate->ActivateObject(IID_IMFTransform, &created) >= 0 && created != nullptr) {
-          encoder_.Attach(static_cast<IMFTransform*>(created));
-          activation_ = candidate;
-          if (configure()) {
-            name_ = name_of(*candidate);
-            hardware_ = hardware;
-            opened = true;
-          } else {
-            close();
-          }
-        }
+      encoder_.Attach(static_cast<IMFTransform*>(created));
+      activation_ = candidate;
+      if (setup_.on_gpu && hardware) {
+        make_device(*candidate.Get());
       }
-      candidate->Release();
+      if (configure()) {
+        name_ = name_of(*candidate.Get());
+        hardware_ = hardware;
+        return true;
+      }
+      close();
     }
-    CoTaskMemFree(static_cast<void*>(found));
-    return opened;
+    return false;
   }
 
   // Settings first, then the output format, then the input format: the order the
@@ -288,6 +371,19 @@ class H264Encoder::Impl {
     if (encoder_->GetAttributes(&attributes) >= 0 && attributes != nullptr &&
         attributes->GetUINT32(MF_TRANSFORM_ASYNC, &asynchronous) >= 0 && asynchronous != 0) {
       attributes->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, 1);
+    }
+    // The graphics device first, before any setting or format (as Chromium does).
+    gpu_ = false;
+    if (manager_ != nullptr) {
+      // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): the message carries a pointer
+      const auto manager = reinterpret_cast<ULONG_PTR>(manager_.Get());
+      // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+      const HRESULT taken = encoder_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager);
+      gpu_ = taken >= 0;
+      note_gpu(gpu_ ? "the encoder took the device" : "the encoder refused the device", taken);
+      if (!gpu_) {
+        (void)encoder_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);  // back to memory input
+      }
     }
     (void)encoder_.As(&api_);
     const std::uint32_t bits = setup_.settings.kbps * kBitsPerKilobit;
@@ -315,6 +411,124 @@ class H264Encoder::Impl {
     encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
     return true;
+  }
+
+  // Windows hands out its objects and blobs through untyped pointers.
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
+  // The encoder's own graphics device: on the adapter the encoder runs on (it says
+  // which), shared with it through a DXGI device manager. Without it: memory input.
+  void make_device(IMFActivate& encoder) {
+    manager_.Reset();
+    device_.Reset();
+    gpu_note_.clear();
+    // Only on the card the encoder says it runs on (Chromium: "don't rely on MFT
+    // rejecting the device manager"); one that does not say gets pictures in memory.
+    LUID adapter_id{};
+    if (const HRESULT read = encoder.GetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<UINT8*>(&adapter_id),
+                                             sizeof(adapter_id), nullptr);
+        read < 0) {
+      note_gpu("the encoder does not say which graphics card it runs on", read);
+      return;
+    }
+    ComPtr<IDXGIFactory1> factory;
+    if (const HRESULT made =
+            CreateDXGIFactory1(IID_IDXGIFactory1, reinterpret_cast<void**>(factory.GetAddressOf()));
+        made < 0) {
+      note_gpu("the graphics cards could not be listed", made);
+      return;
+    }
+    ComPtr<IDXGIAdapter1> adapter;
+    for (UINT index = 0; factory->EnumAdapters1(index, adapter.ReleaseAndGetAddressOf()) >= 0; ++index) {
+      DXGI_ADAPTER_DESC1 description{};
+      adapter->GetDesc1(&description);
+      if (description.AdapterLuid.LowPart == adapter_id.LowPart &&
+          description.AdapterLuid.HighPart == adapter_id.HighPart) {
+        break;
+      }
+    }
+    if (adapter == nullptr) {
+      note_gpu("no graphics card matches the encoder's", 0);
+      return;
+    }
+    const UINT flags = static_cast<UINT>(D3D11_CREATE_DEVICE_VIDEO_SUPPORT) |
+                       static_cast<UINT>(D3D11_CREATE_DEVICE_BGRA_SUPPORT);
+    if (const HRESULT made =
+            D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, nullptr, 0,
+                              D3D11_SDK_VERSION, device_.GetAddressOf(), nullptr, context_.GetAddressOf());
+        made < 0) {
+      note_gpu("the graphics device could not be made", made);
+      return;
+    }
+    ComPtr<ID3D10Multithread> threads;
+    if (device_.As(&threads) >= 0) {
+      threads->SetMultithreadProtected(TRUE);  // the encoder uses it from its own threads
+    }
+    UINT token = 0;
+    if (MFCreateDXGIDeviceManager(&token, manager_.GetAddressOf()) < 0 ||
+        manager_->ResetDevice(device_.Get(), token) < 0) {
+      note_gpu("the device manager could not be made", 0);
+      manager_.Reset();
+      device_.Reset();
+      context_.Reset();
+    }
+  }
+
+  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+
+  // A picture from memory, uploaded into the next texture of the ring and stamped with
+  // its time.
+  [[nodiscard]] ComPtr<IMFSample> texture_sample_of(std::span<const std::byte> nv12) {
+    ComPtr<ID3D11Texture2D>& texture = textures_.at(next_texture_);
+    next_texture_ = (next_texture_ + 1) % kTextureRing;
+    if (texture == nullptr) {
+      D3D11_TEXTURE2D_DESC description{};
+      description.Width = setup_.width;
+      description.Height = setup_.height;
+      description.MipLevels = 1;
+      description.ArraySize = 1;
+      description.Format = DXGI_FORMAT_NV12;
+      description.SampleDesc.Count = 1;
+      description.Usage = D3D11_USAGE_DEFAULT;
+      if (device_->CreateTexture2D(&description, nullptr, texture.GetAddressOf()) < 0) {
+        return nullptr;
+      }
+    }
+    // Both planes, one after the other, rows `width` bytes apart (as NV12 is laid out).
+    context_->UpdateSubresource(texture.Get(), 0, nullptr, nv12.data(), setup_.width, 0);
+    ComPtr<IMFMediaBuffer> buffer;
+    ComPtr<IMFSample> sample;
+    if (MFCreateDXGISurfaceBuffer(IID_ID3D11Texture2D, texture.Get(), 0, FALSE, &buffer) < 0 ||
+        MFCreateSample(&sample) < 0 || sample->AddBuffer(buffer.Get()) < 0) {
+      return nullptr;
+    }
+    DWORD length = 0;
+    if (buffer->GetMaxLength(&length) >= 0) {
+      buffer->SetCurrentLength(length);  // some encoders want it said
+    }
+    const LONGLONG rate = setup_.frames_per_second;
+    sample->SetSampleTime((static_cast<LONGLONG>(fed_) * kTicksPerSecond) / rate);
+    sample->SetSampleDuration(kTicksPerSecond / rate);
+    return sample;
+  }
+
+  void note_gpu(std::string_view what, HRESULT result) {
+    gpu_note_ = std::string(what);
+    if (result != 0) {
+      gpu_note_ += " (0x" + hex_of(static_cast<std::uint32_t>(result)) + ")";
+    }
+  }
+
+  [[nodiscard]] static std::string hex_of(std::uint32_t value) {
+    constexpr std::array<char, 16> kDigits{'0', '1', '2', '3', '4', '5', '6', '7',
+                                           '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
+    constexpr unsigned kNibble = 4;
+    constexpr std::uint32_t kLow = 0xF;
+    std::string text(8, '0');
+    for (std::size_t index = text.size(); index > 0; --index) {
+      text.at(index - 1) = kDigits.at(value & kLow);
+      value >>= kNibble;
+    }
+    return text;
   }
 
   // The picture as Media Foundation carries one, stamped with its time.
@@ -349,6 +563,12 @@ class H264Encoder::Impl {
     }
     MediaEventType type = MEUnknown;
     if (got < 0 || event == nullptr || event->GetType(&type) < 0) {
+      last_failure_ = got;
+      return Pumped::Failed;
+    }
+    HRESULT status = S_OK;
+    if (event->GetStatus(&status) >= 0 && status < 0) {
+      last_failure_ = status;  // an error event (MEError and the like)
       return Pumped::Failed;
     }
     if (type == METransformNeedInput) {
@@ -406,18 +626,24 @@ class H264Encoder::Impl {
       return Taken::NoMore;
     }
     if (result == MF_E_TRANSFORM_STREAM_CHANGE) {
-      // It has settled the details of its output format: accept them and ask again.
+      // It has settled the details of its output format: accept them (as Chromium does,
+      // whatever it answers). An encoder that says when output is ready says so again;
+      // one that is simply asked, is asked again.
       ComPtr<IMFMediaType> settled;
-      if (encoder_->GetOutputAvailableType(0, 0, &settled) < 0 ||
-          encoder_->SetOutputType(0, settled.Get(), 0) < 0) {
-        return Taken::Failed;
+      if (encoder_->GetOutputAvailableType(0, 0, &settled) >= 0) {
+        (void)encoder_->SetOutputType(0, settled.Get(), 0);
       }
-      return Taken::Again;
+      return events_ != nullptr ? Taken::NoMore : Taken::Again;
     }
     if (result < 0 || frame == nullptr) {
+      last_failure_ = result < 0 ? result : E_POINTER;
       return Taken::Failed;
     }
-    return read(*frame.Get(), out) ? Taken::Frame : Taken::Failed;
+    if (!read(*frame.Get(), out)) {
+      last_failure_ = E_NOT_VALID_STATE;  // the frame's bytes could not be read
+      return Taken::Failed;
+    }
+    return Taken::Frame;
   }
 
   [[nodiscard]] bool read(IMFSample& sample, std::vector<EncodedFrame>& out) const {
@@ -454,11 +680,21 @@ class H264Encoder::Impl {
   ComPtr<IMFTransform> encoder_;
   ComPtr<IMFMediaEventGenerator> events_;  // only for an encoder that says when it wants pictures
   ComPtr<ICodecAPI> api_;
+  // Direct3D input (Setup::on_gpu): the encoder's graphics device, the manager it was
+  // given, and a ring of NV12 textures pictures from memory are uploaded into.
+  ComPtr<ID3D11Device> device_;
+  ComPtr<ID3D11DeviceContext> context_;
+  ComPtr<IMFDXGIDeviceManager> manager_;
+  std::array<ComPtr<ID3D11Texture2D>, kTextureRing> textures_;
+  std::size_t next_texture_ = 0;
   std::string problem_;
   std::string name_;
   std::uint64_t fed_ = 0;  // pictures given so far
   unsigned wanted_ = 0;    // pictures the encoder has asked for and not yet been given
   bool hardware_ = false;
+  bool gpu_ = false;
+  HRESULT last_failure_ = S_OK;  // why the encoder last stopped answering
+  std::string gpu_note_;         // how setting up the graphics device went
   bool drained_ = false;
 };
 
@@ -476,6 +712,12 @@ const std::string& H264Encoder::name() const noexcept {
 }
 bool H264Encoder::hardware() const noexcept {
   return impl_->hardware();
+}
+bool H264Encoder::gpu() const noexcept {
+  return impl_->gpu();
+}
+const std::string& H264Encoder::gpu_note() const noexcept {
+  return impl_->gpu_note();
 }
 bool H264Encoder::encode(std::span<const std::byte> nv12, bool key, std::vector<EncodedFrame>& out) {
   return impl_->encode(nv12, key, out);

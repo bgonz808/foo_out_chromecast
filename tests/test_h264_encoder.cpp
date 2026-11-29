@@ -1,3 +1,7 @@
+#include <Windows.h>
+#include <timeapi.h>
+
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -110,6 +114,109 @@ FOC_TEST(nv12_fast_matches_plain) {
   FOC_CHECK(fast == plain && middle == plain);
   std::cout << "  1080p to NV12: best " << fast_ms << " ms, SSE4.1 " << sse41_ms << " ms, plain " << plain_ms
             << " ms\n";
+}
+
+// With Direct3D input (the hardware encoder on its own graphics device), pictures from
+// memory still become frames: uploaded into textures first.
+FOC_TEST(h264_encoder_takes_pictures_as_textures) {
+  constexpr std::uint32_t kWidth = 1280;
+  constexpr std::uint32_t kHeight = 720;
+  H264Encoder encoder;
+  H264Encoder::Setup setup;
+  setup.width = kWidth;
+  setup.height = kHeight;
+  setup.frames_per_second = 30;
+  setup.settings.kbps = 2000;
+  setup.settings.effort = 50;  // as the picture pipeline sets it
+  setup.settings.keyframe_seconds = 2;
+  setup.settings.low_latency = true;
+  setup.on_gpu = true;
+  if (!encoder.start(setup) || !encoder.hardware()) {
+    std::cout << "  (no hardware encoder here: skipped)\n";
+    return;
+  }
+  std::cout << "  " << encoder.name() << (encoder.gpu() ? ": textures" : ": memory") << " - "
+            << encoder.gpu_note() << '\n';
+  std::vector<std::byte> nv12(nv12_bytes(kWidth, kHeight), std::byte{128});
+  std::vector<EncodedFrame> out;
+  bool encoded = true;
+  int frame = 0;
+  for (; frame < 30 && encoded; ++frame) {
+    encoded = encoder.encode(nv12, frame == 0, out);
+  }
+  if (!encoded) {
+    std::cout << "  failed at picture " << (frame - 1) << ": " << encoder.problem() << '\n';
+  }
+  FOC_CHECK(encoded);
+  encoder.finish(out);
+  FOC_CHECK(out.size() >= 25 && !out.empty() && out.front().key);
+}
+
+// Memory input against texture input at the cast size: CPU time per picture handed
+// over (measured, printed; both must turn every picture into a frame).
+FOC_TEST(h264_encoder_memory_and_textures_measured) {
+  constexpr std::uint32_t kWidth = 1920;
+  constexpr std::uint32_t kHeight = 1080;
+  constexpr int kPictures = 120;
+  std::vector<std::byte> nv12(nv12_bytes(kWidth, kHeight), std::byte{128});
+  // As while hosting a visualizer (FullSpeed): full speed and 1 ms timers, which the
+  // encoder's events wait on (Windows ignores the request from a windowless process
+  // unless it opts out of throttling).
+  PROCESS_POWER_THROTTLING_STATE full{.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                                      .ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED |
+                                                     PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+                                      .StateMask = 0};
+  SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &full, sizeof(full));
+  timeBeginPeriod(1);
+  const auto cpu_ms = [] {
+    FILETIME created{};
+    FILETIME ended{};
+    FILETIME kernel{};
+    FILETIME user{};
+    GetProcessTimes(GetCurrentProcess(), &created, &ended, &kernel, &user);
+    const auto value = [](const FILETIME& time) {
+      return (static_cast<std::uint64_t>(time.dwHighDateTime) << 32U) | time.dwLowDateTime;
+    };
+    constexpr double kTicksPerMs = 10000.0;
+    return static_cast<double>(value(kernel) + value(user)) / kTicksPerMs;
+  };
+  for (const bool textures : {false, true}) {
+    H264Encoder encoder;
+    H264Encoder::Setup setup;
+    setup.width = kWidth;
+    setup.height = kHeight;
+    setup.frames_per_second = 60;
+    setup.settings.kbps = 8000;
+    setup.settings.effort = 50;
+    setup.settings.keyframe_seconds = 2;
+    setup.settings.low_latency = true;
+    setup.on_gpu = textures;
+    if (!encoder.start(setup) || !encoder.hardware()) {
+      std::cout << "  (no hardware encoder here: skipped)\n";
+      return;
+    }
+    std::vector<EncodedFrame> out;
+    const auto started = std::chrono::steady_clock::now();
+    const double cpu_started = cpu_ms();
+    for (int picture = 0; picture < kPictures; ++picture) {
+      // A moving band, so that every picture differs.
+      const std::size_t row = static_cast<std::size_t>(picture) * 8 % kHeight;
+      std::fill_n(nv12.begin() + static_cast<std::ptrdiff_t>(row * kWidth), kWidth,
+                  std::byte{static_cast<unsigned char>(picture)});
+      FOC_CHECK(encoder.encode(nv12, picture == 0, out));
+      encoder.collect(out);
+    }
+    const double ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    const double cpu = cpu_ms() - cpu_started;
+    const bool took_textures = encoder.gpu();  // finish() closes the encoder
+    FOC_CHECK(took_textures == textures);
+    encoder.finish(out);
+    FOC_CHECK(out.size() == static_cast<std::size_t>(kPictures));
+    std::cout << "  1080p60 " << (took_textures ? "textures" : "memory") << ": " << (ms / kPictures)
+              << " ms a picture (wall), " << (cpu / kPictures) << " ms CPU, " << out.size() << " frames\n";
+  }
+  timeEndPeriod(1);
 }
 
 FOC_TEST(h264_encoder_turns_pictures_into_frames) {

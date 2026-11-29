@@ -39,6 +39,9 @@ class H264Encoder {
     std::uint32_t frames_per_second = 0;
     EncoderSettings settings;    // ConstantBitrate with kbps; effort; keyframe_seconds; low_latency
     bool allow_hardware = true;  // false: the software encoder only
+    // A hardware encoder takes its pictures as textures on its own graphics device
+    // (see gpu()), so that pictures on the graphics card need not come back to memory.
+    bool on_gpu = false;
   };
 
   H264Encoder();
@@ -54,6 +57,11 @@ class H264Encoder {
   // The encoder in use, as Windows names it, and whether it is a hardware one.
   [[nodiscard]] const std::string& name() const noexcept FOC_LIFETIMEBOUND;
   [[nodiscard]] bool hardware() const noexcept;
+  // Pictures go to the encoder as textures on its graphics device (asked for, and the
+  // encoder took the device).
+  [[nodiscard]] bool gpu() const noexcept;
+  // How setting up the graphics device went (for the Video page and tests).
+  [[nodiscard]] const std::string& gpu_note() const noexcept FOC_LIFETIMEBOUND;
 
   // Gives the encoder the next picture (NV12, nv12_bytes() long). `key` asks for this
   // one to be a keyframe. Frames that are ready are appended to `out`: possibly none,

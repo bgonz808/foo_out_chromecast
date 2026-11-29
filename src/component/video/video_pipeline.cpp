@@ -180,6 +180,25 @@ class VideoPipeline::Worker {
     }
   }
 
+  // The encoder is running: said in the log, the trace, the status and the events.
+  void started(const video::H264Encoder& encoder) {
+    log(LogLevel::Info, "picture: {}x{} at {} frames a second, {} kbit/s, encoder \"{}\" ({})", setup_.width,
+        setup_.height, setup_.frames_per_second, setup_.kbps, encoder.name(),
+        encoder.hardware() ? "hardware" : "software");
+    status_.encoder = encoder.name();
+    status_.hardware = encoder.hardware();
+    status_.gpu = encoder.gpu();
+    status_.gpu_note = encoder.gpu_note();
+    if (encoder.hardware()) {
+      log(LogLevel::Info, "picture: encoder input {} ({})", encoder.gpu() ? "textures" : "memory",
+          encoder.gpu_note());
+    }
+    status_.state = "running";
+    trace::picture_start(status_.visualiser, encoder.name(), encoder.hardware(), setup_.width, setup_.height,
+                         setup_.frames_per_second, setup_.kbps);
+    VideoBoard::instance().add_event("Picture started: " + status_.visualiser + ", " + encoder.name());
+  }
+
   void work() {
     video::H264Encoder encoder;
     video::H264Encoder::Setup encoding;
@@ -192,6 +211,8 @@ class VideoPipeline::Worker {
     // Each frame out as soon as it is made: a picture that changes rarely must not
     // wait inside the encoder for the next one.
     encoding.settings.low_latency = true;
+    // Pictures go to a hardware encoder as textures on its own graphics card.
+    encoding.on_gpu = true;
     pfc::string8 visualiser;
     if (!ui_element::g_get_name(visualiser, setup_.visualiser)) {
       visualiser = "(not installed)";
@@ -206,15 +227,7 @@ class VideoPipeline::Worker {
     if (!encoder.start(encoding)) {
       fail(encoder.problem());
     } else {
-      log(LogLevel::Info, "picture: {}x{} at {} frames a second, {} kbit/s, encoder \"{}\" ({})",
-          setup_.width, setup_.height, setup_.frames_per_second, setup_.kbps, encoder.name(),
-          encoder.hardware() ? "hardware" : "software");
-      status_.encoder = encoder.name();
-      status_.hardware = encoder.hardware();
-      status_.state = "running";
-      trace::picture_start(status_.visualiser, encoder.name(), encoder.hardware(), setup_.width,
-                           setup_.height, setup_.frames_per_second, setup_.kbps);
-      VideoBoard::instance().add_event("Picture started: " + status_.visualiser + ", " + encoder.name());
+      started(encoder);
     }
     VideoBoard::instance().publish(status_);
     second_started_ = Clock::now();
@@ -225,7 +238,7 @@ class VideoPipeline::Worker {
           std::make_unique<std::ofstream>(std::filesystem::path(folder) / L"foo_out_chromecast-seconds.csv");
       *seconds_file_
           << "second,frames,pictures,new,held,catchup,behind_ms,fed,longest_encode_us,speed,made,due,"
-             "queued,written,left_out,vis_time,vis_reads,held_back,jumps,feeds\n";
+             "queued,written,left_out,vis_time,vis_reads,held_back,jumps,feeds,gpu\n";
     }
     blank();
     if (!failed_.load()) {
@@ -564,7 +577,7 @@ class VideoPipeline::Worker {
                      << clock_.speed() << ',' << frames_made_ << ',' << frames_due() << ',' << status_.queued
                      << ',' << sent.frames_written << ',' << sent.frames_left_out << ',' << clock.last_time
                      << ',' << clock.reads << ',' << clock.held_back << ',' << clock.jumps << ','
-                     << clock.feeds << '\n';
+                     << clock.feeds << ',' << (status_.gpu ? 1 : 0) << '\n';
       seconds_file_->flush();
     }
     status_.distinct.push(second_.distinct);

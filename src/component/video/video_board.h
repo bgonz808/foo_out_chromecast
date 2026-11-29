@@ -31,6 +31,8 @@ struct VideoStatus {
   std::string visualiser;
   std::string encoder;
   bool hardware = false;
+  bool gpu = false;      // pictures reach the encoder as textures on its graphics card
+  std::string gpu_note;  // how setting that up went
   std::uint32_t width = video_settings::kWidth;
   std::uint32_t height = video_settings::kHeight;
   std::uint32_t frames_per_second = video_settings::kFramesPerSecond;
