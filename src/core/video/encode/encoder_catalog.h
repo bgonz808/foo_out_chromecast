@@ -21,6 +21,7 @@ namespace foc::video {
 
 enum class RateControl : std::uint8_t {
   ConstantBitrate,  // aim for a bitrate
+  VariableBitrate,  // a bitrate on average, up to twice it where the picture needs it
   Quality           // aim for a picture quality and let the bitrate follow
 };
 
@@ -44,6 +45,7 @@ struct EncoderSettings {
   // 67-100).
   std::uint32_t effort = 0;
   std::uint32_t keyframe_seconds = 0;
+  std::uint32_t references = 0;  // frames a frame may refer to; 0: the encoder's choice
   bool low_latency = false;
 };
 

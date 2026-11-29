@@ -173,16 +173,9 @@ void follow_track(VideoPipeline& pipeline, metadb_handle_ptr& playing) {
 // cast simulator runs.
 std::unique_ptr<VideoPipeline> make_pipeline(const GUID& visualiser, const settings::PictureFormat& format,
                                              bool write_seconds) {
-  return std::make_unique<VideoPipeline>(
-      VideoPipeline::Setup{.visualiser = visualiser,
-                           .width = format.width,
-                           .height = format.height,
-                           .frames_per_second = format.frames_per_second,
-                           .kbps = format.kbps,
-                           .write_seconds = write_seconds,
-                           .zero_copy = format.zero_copy,
-                           .layout = format.layout,
-                           .codec = format.hevc ? video::Codec::Hevc : video::Codec::H264});
+  VideoPipeline::Setup setup = VideoPipeline::from(visualiser, format);
+  setup.write_seconds = write_seconds;
+  return std::make_unique<VideoPipeline>(setup);
 }
 
 // Whether the test's sound is paused now (picture_test_pause_at / _seconds).

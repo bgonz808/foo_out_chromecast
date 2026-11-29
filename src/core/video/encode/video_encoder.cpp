@@ -50,6 +50,22 @@ constexpr GUID kAVEncCommonMeanBitRate = {.Data1 = 0xf7222374,
                                           .Data2 = 0x2144,
                                           .Data3 = 0x4815,
                                           .Data4 = {0xb5, 0x50, 0xa3, 0x7f, 0x8e, 0x12, 0xee, 0x52}};
+constexpr GUID kAVEncCommonQuality = {.Data1 = 0xfcbf57a3,
+                                      .Data2 = 0x7ea5,
+                                      .Data3 = 0x4b0c,
+                                      .Data4 = {0x96, 0x44, 0x69, 0xb4, 0x0c, 0x39, 0xc3, 0x91}};
+constexpr GUID kAVEncCommonMaxBitRate = {.Data1 = 0x9651eae4,
+                                         .Data2 = 0x39b9,
+                                         .Data3 = 0x4ebf,
+                                         .Data4 = {0x85, 0xef, 0xd7, 0xf4, 0x44, 0xec, 0x74, 0x65}};
+constexpr GUID kAVEncVideoMaxNumRefFrame = {.Data1 = 0x964829ed,
+                                            .Data2 = 0x94f9,
+                                            .Data3 = 0x43b4,
+                                            .Data4 = {0xb7, 0x4d, 0xef, 0x40, 0x94, 0x4b, 0x69, 0xa0}};
+constexpr GUID kAVEncMPVDefaultBPictureCount = {.Data1 = 0x8d390aac,
+                                                .Data2 = 0xdc5c,
+                                                .Data3 = 0x4200,
+                                                .Data4 = {0xb5, 0x7f, 0x81, 0x4d, 0x04, 0xba, 0xba, 0xb2}};
 constexpr GUID kAVEncMPVGOPSize = {.Data1 = 0x95f31b26,
                                    .Data2 = 0x95a4,
                                    .Data3 = 0x41aa,
@@ -258,6 +274,48 @@ class VideoEncoder::Impl {
     return notes_;
   }
 
+  [[nodiscard]] bool retune(const EncoderSettings& settings) {
+    if (encoder_ == nullptr || api_ == nullptr) {
+      return false;
+    }
+    constexpr std::uint32_t kPeakTimes = 2;
+    // Only what changed is sent: a rate-control mode written again mid-stream can make
+    // an encoder start its rate control afresh, or ignore what follows.
+    EncoderSettings& now = setup_.settings;
+    const std::uint32_t bits = settings.kbps * kBitsPerKilobit;
+    notes_.clear();
+    note_ids_.clear();
+    if (settings.rate_control != now.rate_control) {
+      apply("rate control (constant 0, variable 1, quality 3)", kAVEncCommonRateControlMode,
+            mode_of(settings.rate_control));
+    }
+    if (settings.rate_control != RateControl::Quality &&
+        (settings.kbps != now.kbps || settings.rate_control != now.rate_control)) {
+      apply("bitrate", kAVEncCommonMeanBitRate, bits);
+      if (settings.rate_control == RateControl::VariableBitrate) {
+        apply("peak bitrate", kAVEncCommonMaxBitRate, bits * kPeakTimes);
+      }
+    }
+    if (settings.rate_control == RateControl::Quality &&
+        (settings.quality != now.quality || settings.rate_control != now.rate_control)) {
+      apply("quality", kAVEncCommonQuality, settings.quality);
+    }
+    if (settings.keyframe_seconds != now.keyframe_seconds) {
+      apply("keyframe interval (frames)", kAVEncMPVGOPSize,
+            setup_.frames_per_second * std::max<std::uint32_t>(settings.keyframe_seconds, 1));
+    }
+    if (settings.effort != now.effort) {
+      apply("quality vs speed", kAVEncCommonQualityVsSpeed, settings.effort);
+    }
+    now.rate_control = settings.rate_control;
+    now.kbps = settings.kbps;
+    now.quality = settings.quality;
+    now.effort = settings.effort;
+    now.keyframe_seconds = settings.keyframe_seconds;
+    read_back();
+    return std::ranges::all_of(notes_, [](const SettingNote& note) { return note.accepted; });
+  }
+
   [[nodiscard]] bool encode(std::span<const std::byte> nv12, bool key, std::vector<EncodedFrame>& out) {
     if (encoder_ == nullptr) {
       return false;
@@ -433,12 +491,16 @@ class VideoEncoder::Impl {
     const std::uint32_t bits = setup_.settings.kbps * kBitsPerKilobit;
     notes_.clear();
     note_ids_.clear();
-    apply("rate control (CBR 0)", kAVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR);
-    apply("bitrate", kAVEncCommonMeanBitRate, bits);
+    apply_rate(bits);
     apply("keyframe interval (frames)", kAVEncMPVGOPSize,
           setup_.frames_per_second * std::max<std::uint32_t>(setup_.settings.keyframe_seconds, 1));
     apply("quality vs speed", kAVEncCommonQualityVsSpeed, setup_.settings.effort);
     apply("low latency", kAVLowLatencyMode, setup_.settings.low_latency ? 1U : 0U, true);
+    if (setup_.settings.references > 0) {
+      apply("reference frames", kAVEncVideoMaxNumRefFrame, setup_.settings.references);
+    }
+    // Frames leave in the order pictures went in: the stream carries no reordering.
+    apply("B-frames", kAVEncMPVDefaultBPictureCount, 0);
 
     const bool hevc = setup_.codec == Codec::Hevc;
     const ComPtr<IMFMediaType> output = picture_type(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264, setup_);
@@ -459,6 +521,40 @@ class VideoEncoder::Impl {
     encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
     return true;
+  }
+
+  // How the bits are spent: a constant bitrate; a variable one (the bitrate on average,
+  // up to twice it); or a quality (0-100) with the bitrate following.
+  [[nodiscard]] static std::uint32_t mode_of(RateControl rate) noexcept {
+    switch (rate) {
+      case RateControl::ConstantBitrate:
+        return eAVEncCommonRateControlMode_CBR;
+      case RateControl::VariableBitrate:
+        return eAVEncCommonRateControlMode_PeakConstrainedVBR;
+      case RateControl::Quality:
+        return eAVEncCommonRateControlMode_Quality;
+    }
+    return eAVEncCommonRateControlMode_CBR;
+  }
+
+  void apply_rate(std::uint32_t bits) {
+    constexpr std::uint32_t kPeakTimes = 2;
+    switch (setup_.settings.rate_control) {
+      case RateControl::ConstantBitrate:
+        apply("rate control (constant 0)", kAVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR);
+        apply("bitrate", kAVEncCommonMeanBitRate, bits);
+        break;
+      case RateControl::VariableBitrate:
+        apply("rate control (variable 1)", kAVEncCommonRateControlMode,
+              eAVEncCommonRateControlMode_PeakConstrainedVBR);
+        apply("bitrate", kAVEncCommonMeanBitRate, bits);
+        apply("peak bitrate", kAVEncCommonMaxBitRate, bits * kPeakTimes);
+        break;
+      case RateControl::Quality:
+        apply("rate control (quality 3)", kAVEncCommonRateControlMode, eAVEncCommonRateControlMode_Quality);
+        apply("quality", kAVEncCommonQuality, setup_.settings.quality);
+        break;
+    }
   }
 
   // Gives the encoder one setting and notes whether it took it.
@@ -799,6 +895,9 @@ bool VideoEncoder::hardware() const noexcept {
 }
 bool VideoEncoder::gpu() const noexcept {
   return impl_->gpu();
+}
+bool VideoEncoder::retune(const EncoderSettings& settings) {
+  return impl_->retune(settings);
 }
 std::span<const SettingNote> VideoEncoder::settings_taken() const noexcept {
   return impl_->settings_taken();

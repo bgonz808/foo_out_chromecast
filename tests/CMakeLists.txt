@@ -19,6 +19,7 @@ add_executable(foc_tests
   test_gpu_pictures.cpp
   test_hevc.cpp
   test_codec_ab.cpp
+  test_encoder_retune.cpp
   test_stage_timing.cpp
   test_video_encoder.cpp
   test_import_redirect.cpp

@@ -29,6 +29,8 @@ add_library(foo_out_chromecast SHARED
   video/safety/visualizer_guard.h
   video/layout_colours.h
   pages/chromecast_page.cpp
+  pages/codec_page.cpp
+  pages/controls.h
   pages/live_page.cpp
   pages/live_page.h
   pages/page_ids.h

@@ -3,6 +3,7 @@
 #include <SDK/foobar2000.h>
 
 #include <SDK/advconfig_impl.h>
+#include <SDK/configStore.h>
 
 #include <algorithm>
 #include <limits>
@@ -42,18 +43,6 @@ constexpr GUID kStopAppGuid = {0x274faa45, 0x253d, 0x4fb4, {0x92, 0xfd, 0x44, 0x
 constexpr GUID kDebugGuid = {0xdd043e9b, 0xc61d, 0x450d, {0x8a, 0x1b, 0x17, 0xd2, 0x1b, 0xf8, 0xce, 0xcf}};
 constexpr GUID kSkipInQueueGuid = {
     0x95398a9e, 0x57fa, 0x4537, {0x82, 0x74, 0xe3, 0x78, 0x1e, 0x65, 0x2b, 0xdc}};
-constexpr GUID kPictureHeightGuid = {
-    0x3c0e8a51, 0x6f2d, 0x4b87, {0x9a, 0x14, 0x52, 0xd8, 0x6e, 0x1f, 0x7b, 0x30}};
-constexpr GUID kPictureRateGuid = {
-    0x8b47d2e6, 0x1a93, 0x4c05, {0xb6, 0x2e, 0x0d, 0x7f, 0x91, 0xa3, 0x58, 0xc4}};
-constexpr GUID kPictureKbpsGuid = {
-    0x5e91c3a8, 0x7d24, 0x4f6b, {0x83, 0x0a, 0xe7, 0x4b, 0x2c, 0x69, 0xd1, 0x15}};
-constexpr GUID kPictureZeroCopyGuid = {
-    0xbd69fb75, 0xc041, 0x4748, {0xba, 0x7f, 0xe7, 0x17, 0xd7, 0x89, 0x99, 0x58}};
-constexpr GUID kPictureHevcGuid = {
-    0xade893ce, 0x082b, 0x4e38, {0x90, 0x4f, 0x5a, 0x8a, 0x5b, 0xa5, 0xea, 0x6b}};
-constexpr GUID kPictureLayoutGuid = {
-    0xe689286f, 0x317b, 0x4b19, {0x88, 0x71, 0x16, 0x9c, 0x1e, 0x5e, 0xe9, 0xa7}};
 
 constexpr std::uint64_t kMaxPort = std::numeric_limits<std::uint16_t>::max();
 // Deep by default: it is what carries playback through network drops and restarts.
@@ -91,21 +80,6 @@ constexpr double kPriorityAdaptiveLead = 2.2;
 constexpr double kPriorityAppId = 11;
 constexpr double kPriorityDebug = 12;
 constexpr double kPrioritySkipInQueue = 10.5;
-constexpr double kPriorityPictureHeight = 10.6;
-constexpr double kPriorityPictureRate = 10.7;
-constexpr double kPriorityPictureKbps = 10.8;
-constexpr double kPriorityPictureZeroCopy = 10.9;
-constexpr double kPriorityPictureLayout = 10.55;
-constexpr double kPriorityPictureHevc = 10.58;
-// The cast picture's format: defaults and limits.
-constexpr std::uint64_t kPictureHeight = 1080;
-constexpr std::uint64_t kLowestPicture = 360;
-constexpr std::uint64_t kHighestPicture = 2160;
-constexpr std::uint64_t kPictureRate = 60;
-constexpr std::uint64_t kSlowestPicture = 24;
-constexpr std::uint64_t kPictureKbps = 8000;
-constexpr std::uint64_t kLeastPictureKbps = 1000;
-constexpr std::uint64_t kMostPictureKbps = 40000;
 
 // guid_branch_playback is a constant-initialised GUID in the SDK, so reading it
 // during static initialisation has no ordering hazard.
@@ -168,34 +142,6 @@ advconfig_string_factory g_app_id("Receiver app ID (default CC1AD845)", "foo_out
 advconfig_checkbox_factory g_skip_in_queue("Skips stay in the device's queue (faster start; experimental)",
                                            "foo_out_chromecast.skip_in_queue", kSkipInQueueGuid, kBranchGuid,
                                            kPrioritySkipInQueue, false);
-advconfig_integer_factory g_picture_height("Cast picture: height (720, 1080, 1440 or 2160; width 16:9)",
-                                           "foo_out_chromecast.picture_height", kPictureHeightGuid,
-                                           kBranchGuid, kPriorityPictureHeight, kPictureHeight,
-                                           kLowestPicture, kHighestPicture);
-advconfig_integer_factory g_picture_rate("Cast picture: frames a second (24-60)",
-                                         "foo_out_chromecast.picture_rate", kPictureRateGuid, kBranchGuid,
-                                         kPriorityPictureRate, kPictureRate, kSlowestPicture, kPictureRate);
-advconfig_integer_factory g_picture_kbps("Cast picture: bitrate (kbit/s, 1000-40000)",
-                                         "foo_out_chromecast.picture_kbps", kPictureKbpsGuid, kBranchGuid,
-                                         kPriorityPictureKbps, kPictureKbps, kLeastPictureKbps,
-                                         kMostPictureKbps);
-// On: pictures stay on the graphics card from the visualizer to the encoder where they
-// can. Off: every picture comes back to memory (as before 0.0.47), should a graphics
-// driver not cope.
-advconfig_checkbox_factory g_picture_zero_copy("Cast picture: keep on the graphics card (zero copy)",
-                                               "foo_out_chromecast.picture_zero_copy", kPictureZeroCopyGuid,
-                                               kBranchGuid, kPriorityPictureZeroCopy, true);
-// On: the cast picture is the preview's layout (the visualizer above; cover, text, times
-// and progress below). Off: the visualizer alone, full size.
-advconfig_checkbox_factory g_picture_layout("Cast picture: cover, text and progress",
-                                            "foo_out_chromecast.picture_layout", kPictureLayoutGuid,
-                                            kBranchGuid, kPriorityPictureLayout, true);
-// HEVC: about half H.264's bitrate for the same picture, on devices that decode it
-// (Chromecast Ultra, Chromecast with Google TV, TVs with Cast built in) and with a
-// hardware HEVC encoder in this PC.
-advconfig_checkbox_factory g_picture_hevc("Cast picture: HEVC (devices that play it, e.g. Chromecast Ultra)",
-                                          "foo_out_chromecast.picture_hevc", kPictureHevcGuid, kBranchGuid,
-                                          kPriorityPictureHevc, false);
 advconfig_checkbox_factory g_debug("Log protocol details to console", "foo_out_chromecast.debug", kDebugGuid,
                                    kBranchGuid, kPriorityDebug, false);
 
@@ -298,20 +244,109 @@ bool skip_in_queue() {
   return g_skip_in_queue.get();
 }
 
-PictureFormat picture_format() {
+// The picture's settings, under the names Advanced kept them by (0.0.50 and before).
+namespace picture_keys {
+constexpr const char* kHeight = "foo_out_chromecast.picture_height";
+constexpr const char* kRate = "foo_out_chromecast.picture_rate";
+constexpr const char* kKbps = "foo_out_chromecast.picture_kbps";
+constexpr const char* kZeroCopy = "foo_out_chromecast.picture_zero_copy";
+constexpr const char* kLayout = "foo_out_chromecast.picture_layout";
+constexpr const char* kHevc = "foo_out_chromecast.picture_hevc";
+constexpr const char* kRateControl = "foo_out_chromecast.picture_rate_control";
+constexpr const char* kSpeed = "foo_out_chromecast.picture_speed";
+constexpr const char* kQuality = "foo_out_chromecast.picture_quality";
+constexpr const char* kKeyframeSeconds = "foo_out_chromecast.picture_keyframe_seconds";
+constexpr const char* kReferences = "foo_out_chromecast.picture_references";
+}  // namespace picture_keys
+
+std::uint32_t width_for(std::uint32_t height) noexcept {
   constexpr std::uint64_t kWide = 16;
   constexpr std::uint64_t kHigh = 9;
-  const auto height = static_cast<std::uint32_t>(g_picture_height.get() & ~std::uint64_t{1});
-  // 16:9, rounded to an even number of pixels (720 -> 1280, 1080 -> 1920, 2160 -> 3840).
-  const auto width =
-      static_cast<std::uint32_t>((((std::uint64_t{height} * kWide) / kHigh) + 1) & ~std::uint64_t{1});
-  return PictureFormat{.width = width,
-                       .height = height,
-                       .frames_per_second = static_cast<std::uint32_t>(g_picture_rate.get()),
-                       .kbps = static_cast<std::uint32_t>(g_picture_kbps.get()),
-                       .zero_copy = g_picture_zero_copy.get(),
-                       .layout = g_picture_layout.get(),
-                       .hevc = g_picture_hevc.get()};
+  return static_cast<std::uint32_t>((((std::uint64_t{height} * kWide) / kHigh) + 1) & ~std::uint64_t{1});
+}
+
+std::uint32_t effort_of(PictureSpeed speed) noexcept {
+  // The encoders' three levels: 0-32, 33-66, 67-100.
+  constexpr std::uint32_t kBalanced = 50;
+  constexpr std::uint32_t kBetter = 100;
+  switch (speed) {
+    case PictureSpeed::Faster:
+      return 0;
+    case PictureSpeed::Balanced:
+      return kBalanced;
+    case PictureSpeed::Better:
+      return kBetter;
+  }
+  return kBalanced;
+}
+
+PictureFormat default_picture_format() {
+  constexpr std::uint32_t kHeight = 1080;
+  constexpr std::uint32_t kRate = 60;
+  constexpr std::uint32_t kKbps = 8000;
+  constexpr std::uint32_t kQuality = 80;
+  constexpr std::uint32_t kKeyframeSeconds = 2;
+  return PictureFormat{.width = width_for(kHeight),
+                       .height = kHeight,
+                       .frames_per_second = kRate,
+                       .kbps = kKbps,
+                       .zero_copy = true,
+                       .layout = true,
+                       .hevc = false,
+                       .rate = PictureRate::Constant,
+                       .speed = PictureSpeed::Balanced,
+                       .quality = kQuality,
+                       .keyframe_seconds = kKeyframeSeconds,
+                       .references = 0};
+}
+
+PictureFormat picture_format() {
+  constexpr std::int64_t kLowestPicture = 360;
+  constexpr std::int64_t kHighestPicture = 2160;
+  constexpr std::int64_t kSlowest = 24;
+  constexpr std::int64_t kFastest = 60;
+  constexpr std::int64_t kMostKeyframeSeconds = 10;
+  const PictureFormat shipped = default_picture_format();
+  auto& store = *fb2k::configStore::get();
+  const auto number = [&store](const char* key, std::uint32_t otherwise, std::int64_t least,
+                               std::int64_t most) {
+    return static_cast<std::uint32_t>(
+        std::clamp<std::int64_t>(store.getConfigInt(key, otherwise), least, most));
+  };
+  PictureFormat format;
+  format.height = number(picture_keys::kHeight, shipped.height, kLowestPicture, kHighestPicture) & ~1U;
+  format.width = width_for(format.height);
+  format.frames_per_second = number(picture_keys::kRate, shipped.frames_per_second, kSlowest, kFastest);
+  format.kbps = number(picture_keys::kKbps, shipped.kbps, kLeastPictureKbps, kMostPictureKbps);
+  format.zero_copy = store.getConfigBool(picture_keys::kZeroCopy, shipped.zero_copy);
+  format.layout = store.getConfigBool(picture_keys::kLayout, shipped.layout);
+  format.hevc = store.getConfigBool(picture_keys::kHevc, shipped.hevc);
+  format.rate =
+      static_cast<PictureRate>(number(picture_keys::kRateControl, static_cast<std::uint32_t>(shipped.rate), 0,
+                                      static_cast<std::int64_t>(PictureRate::Quality)));
+  format.speed =
+      static_cast<PictureSpeed>(number(picture_keys::kSpeed, static_cast<std::uint32_t>(shipped.speed), 0,
+                                       static_cast<std::int64_t>(PictureSpeed::Better)));
+  format.quality = number(picture_keys::kQuality, shipped.quality, kLeastQuality, kMostQuality);
+  format.keyframe_seconds =
+      number(picture_keys::kKeyframeSeconds, shipped.keyframe_seconds, 1, kMostKeyframeSeconds);
+  format.references = number(picture_keys::kReferences, shipped.references, 0, kMostReferences);
+  return format;
+}
+
+void save_picture_format(const PictureFormat& format) {
+  auto& store = *fb2k::configStore::get();
+  store.setConfigInt(picture_keys::kHeight, format.height);
+  store.setConfigInt(picture_keys::kRate, format.frames_per_second);
+  store.setConfigInt(picture_keys::kKbps, format.kbps);
+  store.setConfigBool(picture_keys::kZeroCopy, format.zero_copy);
+  store.setConfigBool(picture_keys::kLayout, format.layout);
+  store.setConfigBool(picture_keys::kHevc, format.hevc);
+  store.setConfigInt(picture_keys::kRateControl, static_cast<std::int64_t>(format.rate));
+  store.setConfigInt(picture_keys::kSpeed, static_cast<std::int64_t>(format.speed));
+  store.setConfigInt(picture_keys::kQuality, format.quality);
+  store.setConfigInt(picture_keys::kKeyframeSeconds, format.keyframe_seconds);
+  store.setConfigInt(picture_keys::kReferences, format.references);
 }
 
 }  // namespace foc::settings

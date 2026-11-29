@@ -3,6 +3,7 @@
 // objects, so the component needs no dialog resources or UI code of its own.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 
@@ -56,7 +57,16 @@ namespace foc::settings {
 // instead of loading it afresh: the device keeps its player, and starts sooner.
 [[nodiscard]] bool skip_in_queue();
 
-// The cast picture's format, as set in Advanced (H.264).
+// How the encoder spends its bits.
+enum class PictureRate : std::uint8_t {
+  Constant,  // the bitrate, steadily
+  Variable,  // the bitrate on average, up to twice it where the picture needs it
+  Quality    // a quality (quality), the bitrate following
+};
+// Speed against quality: the three levels encoders really have.
+enum class PictureSpeed : std::uint8_t { Faster, Balanced, Better };
+
+// The cast picture's format and the encoder's tunables (the Codec page).
 struct PictureFormat {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
@@ -65,8 +75,30 @@ struct PictureFormat {
   bool zero_copy = true;  // kept on the graphics card where it can be
   bool layout = true;     // cover, text and progress around the visualizer
   bool hevc = false;      // HEVC instead of H.264 (a device that plays it)
+  PictureRate rate = PictureRate::Constant;
+  PictureSpeed speed = PictureSpeed::Balanced;
+  std::uint32_t quality = 0;           // 1-100, for PictureRate::Quality
+  std::uint32_t keyframe_seconds = 0;  // a keyframe at least this often
+  std::uint32_t references = 0;        // frames a frame may refer to; 0: the encoder's choice
   bool operator==(const PictureFormat&) const = default;
 };
-[[nodiscard]] PictureFormat picture_format();
+
+// The choices the Codec page offers, and the limits of what is kept.
+inline constexpr std::array<std::uint32_t, 4> kPictureHeights{720, 1080, 1440, 2160};
+inline constexpr std::array<std::uint32_t, 5> kPictureRates{24, 25, 30, 50, 60};
+inline constexpr std::uint32_t kLeastPictureKbps = 1000;
+inline constexpr std::uint32_t kMostPictureKbps = 40000;
+inline constexpr std::uint32_t kLeastQuality = 1;
+inline constexpr std::uint32_t kMostQuality = 100;
+inline constexpr std::array<std::uint32_t, 4> kKeyframeChoices{1, 2, 4, 8};
+inline constexpr std::uint32_t kMostReferences = 4;
+
+[[nodiscard]] PictureFormat picture_format();          // as kept
+[[nodiscard]] PictureFormat default_picture_format();  // as shipped
+void save_picture_format(const PictureFormat& format);
+// The 16:9 width for a height, even (720 -> 1280, 1080 -> 1920, 2160 -> 3840).
+[[nodiscard]] std::uint32_t width_for(std::uint32_t height) noexcept;
+// The encoder's quality-against-speed value (0-100) for a speed.
+[[nodiscard]] std::uint32_t effort_of(PictureSpeed speed) noexcept;
 
 }  // namespace foc::settings

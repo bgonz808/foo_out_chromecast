@@ -293,6 +293,16 @@ class Canvas {
     return label;
   }
 
+  // For drawing other things in the same rows (controls.h): the device context and
+  // colours, a line's height, the row's left and right edges, where the next row goes.
+  [[nodiscard]] HDC dc() const noexcept { return dc_; }
+  [[nodiscard]] const Theme& theme() const noexcept { return theme_; }
+  [[nodiscard]] int line() const noexcept { return line_; }
+  [[nodiscard]] int left() const noexcept { return left_; }
+  [[nodiscard]] int right() const noexcept { return right_; }
+  [[nodiscard]] int top() const noexcept { return y_; }
+  void advance(int pixels) noexcept { y_ += pixels; }
+
   // How far down the page the content has gone, margin included, from the top of the
   // area it was given: the content's height.
   [[nodiscard]] int height(const RECT& area) const noexcept {

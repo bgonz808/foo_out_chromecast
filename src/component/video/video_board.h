@@ -14,6 +14,7 @@
 #include "core/rolling_counts.h"
 #include "core/rolling_series.h"
 #include "core/sync.h"
+#include "core/video/encode/video_encoder.h"
 #include "core/video/stats/stage_timing.h"
 #include "core/video/stats/video_stats.h"
 #include "core/video/stream/video_frames.h"
@@ -34,6 +35,8 @@ struct VideoStatus {
   bool hardware = false;
   bool gpu = false;      // pictures reach the encoder as textures on its graphics card
   std::string gpu_note;  // how setting that up went
+  // The settings the encoder was asked for and what became of each (the Codec page).
+  std::vector<video::SettingNote> settings_taken;
   std::uint32_t width = video_settings::kWidth;
   std::uint32_t height = video_settings::kHeight;
   std::uint32_t frames_per_second = video_settings::kFramesPerSecond;

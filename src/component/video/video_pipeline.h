@@ -19,7 +19,9 @@
 
 #include <SDK/foobar2000.h>
 
+#include "component/settings.h"
 #include "core/video/codec.h"
+#include "core/video/encode/encoder_catalog.h"
 
 #include <cstdint>
 #include <memory>
@@ -50,7 +52,16 @@ class VideoPipeline {
     // HEVC needs a device that decodes it (Chromecast Ultra, with Google TV, TVs with
     // Cast built in) and a hardware encoder; H.264 plays everywhere.
     video::Codec codec = video::Codec::H264;
+    // How the encoder spends its bits (the Codec page).
+    video::RateControl rate_control = video::RateControl::ConstantBitrate;
+    std::uint32_t quality = 0;           // 0-100, for RateControl::Quality
+    std::uint32_t effort = 0;            // quality against speed, 0-100
+    std::uint32_t keyframe_seconds = 2;  // a keyframe at least this often
+    std::uint32_t references = 0;        // 0: the encoder's choice
   };
+
+  // The setup for a visualizer and the picture's format as kept (settings.h).
+  [[nodiscard]] static Setup from(const GUID& visualiser, const settings::PictureFormat& format);
 
   // Starts the pipeline's thread, which starts the visualiser and the encoder.
   explicit VideoPipeline(const Setup& setup);

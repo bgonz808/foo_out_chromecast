@@ -85,6 +85,12 @@ class VideoEncoder {
   [[nodiscard]] const std::string& gpu_note() const noexcept FOC_LIFETIMEBOUND;
   // The settings asked for, in the order they were given, and what became of each.
   [[nodiscard]] std::span<const SettingNote> settings_taken() const noexcept FOC_LIFETIMEBOUND;
+
+  // Changes how the running encoder spends its bits: rate control, bitrate, quality,
+  // speed and keyframe interval (the rest of `settings` would change the stream's shape
+  // and is left as it is). Ask for a keyframe with the next picture after this. False if
+  // the encoder refused any of it; settings_taken() then says what.
+  [[nodiscard]] bool retune(const EncoderSettings& settings);
   // The encoder's graphics device and the card it is on (while gpu()): pictures made
   // there can be encoded without leaving it.
   [[nodiscard]] ID3D11Device* device() const noexcept;

@@ -9,11 +9,14 @@
 //   ffmpeg -i cast.mp4 -map 0:v -fps_mode passthrough -pix_fmt nv12 -f rawvideo - |
 //     FOC_CODEC_AB=1920x1080x60x8000:C:/scratch/ab foc_tests codec_ab
 //
-// writes C:/scratch/ab.h264 and C:/scratch/ab.hevc.
+// writes C:/scratch/ab.h264 and C:/scratch/ab.hevc. Optional: FOC_CODEC_AB_RATE (cbr,
+// vbr, or q and a quality 0-100: q70), FOC_CODEC_AB_SPEED (0-100), FOC_CODEC_AB_REFS.
 #include <Windows.h>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
@@ -42,7 +45,39 @@ struct Request {
   std::uint32_t frames_per_second = 0;
   std::uint32_t kbps = 0;
   std::string out;  // the streams' path, without the extension
+  foc::video::RateControl rate = foc::video::RateControl::ConstantBitrate;
+  std::uint32_t quality = 0;
+  std::uint32_t speed = 50;
+  std::uint32_t references = 0;
 };
+
+// An environment variable's text; empty if it is not set.
+std::string environment(const char* name) {
+  constexpr DWORD kLongest = 1024;
+  std::array<char, kLongest> text{};
+  const DWORD length = GetEnvironmentVariableA(name, text.data(), kLongest);
+  return length == 0 || length >= kLongest ? std::string() : std::string(text.data(), length);
+}
+
+std::uint32_t number_in(std::string_view text, std::uint32_t otherwise) {
+  std::uint32_t value = 0;
+  const auto [end, error] =
+      std::from_chars(std::to_address(text.begin()), std::to_address(text.end()), value);
+  return error == std::errc{} && end != std::to_address(text.begin()) ? value : otherwise;
+}
+
+// The optional choices: rate control, speed, references.
+void options(Request& wanted) {
+  const std::string rate = environment("FOC_CODEC_AB_RATE");
+  if (rate == "vbr") {
+    wanted.rate = foc::video::RateControl::VariableBitrate;
+  } else if (!rate.empty() && rate.front() == 'q') {
+    wanted.rate = foc::video::RateControl::Quality;
+    wanted.quality = number_in(std::string_view(rate).substr(1), 0);
+  }
+  wanted.speed = number_in(environment("FOC_CODEC_AB_SPEED"), wanted.speed);
+  wanted.references = number_in(environment("FOC_CODEC_AB_REFS"), 0);
+}
 
 // "WIDTHxHEIGHTxFPSxKBPS:path"; nothing if FOC_CODEC_AB is not set or not in that form.
 bool request(Request& wanted) {
@@ -72,6 +107,7 @@ bool request(Request& wanted) {
     }
   }
   wanted.out = std::string(whole.substr(colon + 1));
+  options(wanted);
   return wanted.width != 0 && wanted.height != 0 && wanted.frames_per_second != 0 && wanted.kbps != 0;
 }
 
@@ -98,6 +134,9 @@ struct Side {
   std::uint64_t bytes = 0;
   std::uint64_t quantiser_sum = 0;
   std::uint64_t quantiser_frames = 0;
+  std::uint64_t out_of_order = 0;  // frames that came out before an earlier picture's
+  std::uint64_t encode_us = 0;     // time spent handing pictures over and taking frames
+  std::uint64_t next_number = 0;
 
   void write() {
     for (const EncodedFrame& frame : out) {
@@ -106,6 +145,8 @@ struct Side {
                  static_cast<std::streamsize>(frame.bytes.size()));
       // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
       ++frames;
+      out_of_order += frame.number < next_number ? 1 : 0;
+      next_number = std::max(next_number, frame.number + 1);
       bytes += frame.bytes.size();
       if (frame.quantiser != 0) {
         quantiser_sum += frame.quantiser;
@@ -119,9 +160,13 @@ struct Side {
 void report(const Side& side, Codec codec, const Request& wanted) {
   const double seconds = static_cast<double>(side.frames) / wanted.frames_per_second;
   std::cout << "  " << foc::video::codec_name(codec) << ": " << side.encoder.name() << '\n'
-            << "    " << side.frames << " frames, " << side.bytes << " bytes, "
-            << (seconds > 0 ? static_cast<double>(side.bytes) * 8 / seconds / 1e6 : 0.0)
-            << " Mbit/s, mean qp "
+            << "    " << side.frames << " frames (" << side.out_of_order << " out of order), " << side.bytes
+            << " bytes, " << (seconds > 0 ? static_cast<double>(side.bytes) * 8 / seconds / 1e6 : 0.0)
+            << " Mbit/s, "
+            << (side.frames > 0
+                    ? static_cast<double>(side.encode_us) / 1000.0 / static_cast<double>(side.frames)
+                    : 0.0)
+            << " ms a frame, mean qp "
             << (side.quantiser_frames > 0
                     ? static_cast<double>(side.quantiser_sum) / static_cast<double>(side.quantiser_frames)
                     : 0.0)
@@ -138,7 +183,6 @@ FOC_TEST(codec_ab_measured) {
     std::cout << "  (FOC_CODEC_AB not set: skipped)\n";
     return;
   }
-  constexpr std::uint32_t kEffort = 50;
   constexpr std::uint32_t kKeyframeSeconds = 2;
   std::array<Side, 2> sides;
   constexpr std::array<Codec, 2> kCodecs{Codec::H264, Codec::Hevc};
@@ -148,7 +192,10 @@ FOC_TEST(codec_ab_measured) {
     setup.height = wanted.height;
     setup.frames_per_second = wanted.frames_per_second;
     setup.settings.kbps = wanted.kbps;
-    setup.settings.effort = kEffort;
+    setup.settings.rate_control = wanted.rate;
+    setup.settings.quality = wanted.quality;
+    setup.settings.references = wanted.references;
+    setup.settings.effort = wanted.speed;
     setup.settings.keyframe_seconds = kKeyframeSeconds;
     setup.settings.low_latency = true;
     setup.codec = kCodecs.at(index);
@@ -161,7 +208,11 @@ FOC_TEST(codec_ab_measured) {
   std::uint64_t pictures = 0;
   while (read_picture(input, picture)) {
     for (Side& side : sides) {
+      const auto handing = std::chrono::steady_clock::now();
       FOC_CHECK(side.encoder.encode(picture, pictures == 0, side.out));
+      side.encode_us += static_cast<std::uint64_t>(
+          std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - handing)
+              .count());
       side.write();
     }
     ++pictures;

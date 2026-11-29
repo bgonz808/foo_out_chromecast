@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.51 (not yet released)
+
+- New page: Playback > Output > Chromecast > Codec. The cast picture's codec (H.264 or
+  HEVC), size, frames a second, layout and zero copy move there from Advanced (values
+  kept), with the encoder's tunables: rate control (constant bitrate, variable bitrate,
+  or quality), bitrate, quality, speed (faster, balanced, better), keyframe interval
+  and reference frames. It shows what this PC's encoder took for the last picture.
+  Changes apply from the next stream.
+- Video page: HEVC's P frames, which Intel codes as B slices referring only to earlier
+  pictures ("GPB"), count as P.
+
 ## 0.0.50
 
 - Fixed: with "Update screen on track change" off (tracks joined into one stream), the

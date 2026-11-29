@@ -1,9 +1,13 @@
 #include "live_page.h"
 
 #include <Uxtheme.h>
+#include <windowsx.h>
 
 #include <algorithm>
 #include <memory>
+#include <utility>
+
+#include "core/attributes.h"
 
 namespace foc {
 namespace {
@@ -16,11 +20,30 @@ constexpr UINT kRefreshMs = 1000;
 constexpr int kStepsPerPage = 8;
 constexpr int kWheelNotch = WHEEL_DELTA;
 
-struct PageState {
-  DrawPage draw = nullptr;
-  int scroll = 0;   // how far the content is scrolled, in pixels
-  int content = 0;  // how tall the content was when last painted
+// A page that only shows: its drawing function.
+class DrawnContent final : public PageContent {
+ public:
+  explicit DrawnContent(DrawPage draw FOC_LIFETIMEBOUND) : draw_(draw) {}
+  int draw(HDC dc, const RECT& area) override { return draw_(dc, area); }
+
+ private:
+  DrawPage draw_;
 };
+
+struct PageState {
+  std::shared_ptr<PageContent> page;
+  preferences_page_callback::ptr callback;  // empty for a page that only shows
+  int scroll = 0;                           // how far the content is scrolled, in pixels
+  int content = 0;                          // how tall the content was when last painted
+};
+
+// An edit: paint again, and tell the dialog (its Apply button follows).
+void edited(HWND window, const PageState& state) {
+  InvalidateRect(window, nullptr, FALSE);
+  if (state.callback.is_valid()) {
+    state.callback->on_state_changed();
+  }
+}
 
 PageState* state_of(HWND window) {
   // The window's own slot.
@@ -69,7 +92,7 @@ void paint(HWND window, PageState& state) {
   HGDIOBJ old_bitmap = SelectObject(memory, bitmap);
   const RECT area{
       .left = client.left, .top = client.top - state.scroll, .right = client.right, .bottom = client.bottom};
-  const int content = state.draw(memory, area);
+  const int content = state.page->draw(memory, area);
   BitBlt(screen, 0, 0, client.right, client.bottom, memory, 0, 0, SRCCOPY);
   SelectObject(memory, old_bitmap);
   DeleteObject(bitmap);
@@ -169,9 +192,33 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
     case WM_MOUSEWHEEL:
       if (state != nullptr) {
         const int notches = GET_WHEEL_DELTA_WPARAM(wparam);
+        POINT where{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)};
+        ScreenToClient(window, &where);
+        if (state->page->wheel(where, notches / kWheelNotch)) {
+          edited(window, *state);
+          return 0;
+        }
         const int step = std::max(visible_height(window) / kStepsPerPage, 1);
         scroll_to(window, *state, state->scroll - ((notches * step) / kWheelNotch));
         return 0;
+      }
+      break;
+    case WM_LBUTTONDOWN:
+      if (state != nullptr) {
+        SetFocus(window);
+        if (state->page->click(POINT{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)})) {
+          edited(window, *state);
+        }
+        return 0;
+      }
+      break;
+    case WM_SETCURSOR:
+      if (state != nullptr && LOWORD(lparam) == HTCLIENT) {
+        POINT where{};
+        GetCursorPos(&where);
+        ScreenToClient(window, &where);
+        SetCursor(LoadCursorW(nullptr, state->page->over_control(where) ? IDC_HAND : IDC_ARROW));
+        return TRUE;
       }
       break;
     default:
@@ -195,17 +242,49 @@ void register_window_class() {
 
 }  // namespace
 
-LivePageInstance::LivePageInstance(HWND parent, DrawPage draw) {
+LivePageInstance::LivePageInstance(HWND parent, DrawPage draw)
+    : content_(std::make_shared<DrawnContent>(draw)) {
+  create(parent);
+}
+
+LivePageInstance::LivePageInstance(HWND parent, std::shared_ptr<PageContent> content,
+                                   preferences_page_callback::ptr callback)
+    : content_(std::move(content)), callback_(std::move(callback)) {
+  create(parent);
+}
+
+void LivePageInstance::create(HWND parent) {
   register_window_class();
   RECT area{};
   GetClientRect(parent, &area);
   auto state = std::make_unique<PageState>();
-  state->draw = draw;
+  state->page = content_;
+  state->callback = callback_;
   window_ =
       CreateWindowExW(WS_EX_CONTROLPARENT, kWindowClass, L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL, 0, 0,
                       area.right, area.bottom, parent, nullptr, core_api::get_my_instance(), state.get());
   if (window_ != nullptr) {
     (void)state.release();  // the window owns it now, until WM_NCDESTROY
+  }
+}
+
+void LivePageInstance::apply() {
+  content_->apply();
+  if (window_ != nullptr) {
+    InvalidateRect(window_, nullptr, FALSE);
+  }
+  if (callback_.is_valid()) {
+    callback_->on_state_changed();
+  }
+}
+
+void LivePageInstance::reset() {
+  content_->restore_defaults();
+  if (window_ != nullptr) {
+    InvalidateRect(window_, nullptr, FALSE);
+  }
+  if (callback_.is_valid()) {
+    callback_->on_state_changed();
   }
 }
 

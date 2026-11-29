@@ -814,15 +814,7 @@ class OutputChromecast : public output_impl {
                        picture_visualiser_ != visualiser || !(picture_format_ == format);
     if (fresh) {
       picture_.reset();  // the old one first: its thread ends before the new one starts
-      picture_ = std::make_unique<VideoPipeline>(
-          VideoPipeline::Setup{.visualiser = visualiser,
-                               .width = format.width,
-                               .height = format.height,
-                               .frames_per_second = format.frames_per_second,
-                               .kbps = format.kbps,
-                               .zero_copy = format.zero_copy,
-                               .layout = format.layout,
-                               .codec = format.hevc ? video::Codec::Hevc : video::Codec::H264});
+      picture_ = std::make_unique<VideoPipeline>(VideoPipeline::from(visualiser, format));
       picture_visualiser_ = visualiser;
       picture_format_ = format;
       picture_failure_told_ = false;
@@ -837,15 +829,7 @@ class OutputChromecast : public output_impl {
     if (frames == nullptr) {
       // It came to rest just now: a fresh one takes the stream.
       picture_.reset();
-      picture_ = std::make_unique<VideoPipeline>(
-          VideoPipeline::Setup{.visualiser = visualiser,
-                               .width = format.width,
-                               .height = format.height,
-                               .frames_per_second = format.frames_per_second,
-                               .kbps = format.kbps,
-                               .zero_copy = format.zero_copy,
-                               .layout = format.layout,
-                               .codec = format.hevc ? video::Codec::Hevc : video::Codec::H264});
+      picture_ = std::make_unique<VideoPipeline>(VideoPipeline::from(visualiser, format));
       picture_->set_track(track_);
       frames = picture_->begin_stream(format_.sample_rate, format_.channels, start);
     }

@@ -55,8 +55,6 @@ constexpr std::chrono::milliseconds kIdleTick{1000};
 constexpr std::chrono::seconds kRestAfter{15};
 // Frames a stream's queue keeps when nobody is taking them.
 constexpr std::size_t kQueuedSeconds = 8;
-constexpr std::uint32_t kMiddleEffort = 50;
-constexpr std::uint32_t kKeyframeSeconds = 2;
 // Figures are published this often; the histograms start a new generation every
 // few minutes, so that they show what it has been like lately.
 constexpr std::chrono::seconds kPublishEvery{1};
@@ -271,6 +269,7 @@ class VideoPipeline::Worker {
     status_.hardware = encoder.hardware();
     status_.gpu = encoder.gpu();
     status_.gpu_note = encoder.gpu_note();
+    status_.settings_taken.assign(encoder.settings_taken().begin(), encoder.settings_taken().end());
     if (encoder.hardware()) {
       log(LogLevel::Info, "picture: encoder input {} ({})", encoder.gpu() ? "textures" : "memory",
           encoder.gpu_note());
@@ -295,8 +294,11 @@ class VideoPipeline::Worker {
     encoding.height = setup_.height;
     encoding.frames_per_second = setup_.frames_per_second;
     encoding.settings.kbps = setup_.kbps;
-    encoding.settings.effort = kMiddleEffort;
-    encoding.settings.keyframe_seconds = kKeyframeSeconds;
+    encoding.settings.rate_control = setup_.rate_control;
+    encoding.settings.quality = setup_.quality;
+    encoding.settings.effort = setup_.effort;
+    encoding.settings.keyframe_seconds = std::max<std::uint32_t>(setup_.keyframe_seconds, 1);
+    encoding.settings.references = setup_.references;
     // Each frame out as soon as it is made: a picture that changes rarely must not
     // wait inside the encoder for the next one.
     encoding.settings.low_latency = true;
@@ -541,7 +543,9 @@ class VideoPipeline::Worker {
       const bool refresh = frames_made_ - last_encoded_ >= kRefreshFrames;
       // A keyframe every few seconds of the stream's time, however many pictures were
       // held meanwhile (the encoder counts only the pictures it is given).
-      const std::uint64_t key_every = static_cast<std::uint64_t>(kKeyframeSeconds) * setup_.frames_per_second;
+      const std::uint64_t key_every =
+          static_cast<std::uint64_t>(std::max<std::uint32_t>(setup_.keyframe_seconds, 1)) *
+          setup_.frames_per_second;
       key_wanted_ =
           key_wanted_ || frames_made_ - last_key_ >= key_every || active_.frames->take_keyframe_request();
       if (!changed && !key_wanted_ && !refresh) {
@@ -886,6 +890,12 @@ class VideoPipeline::Worker {
   void record(const video::EncodedFrame& frame, std::uint32_t encode_micros) {
     video::FrameRecord record;
     record.kind = video::classify_frame(codec_.load(), frame.bytes);
+    // Frames leave the encoder in the order pictures went in (B-frames 0 is asked for;
+    // measured), so an HEVC B slice refers to earlier pictures only: Intel's "GPB", a P
+    // frame in all but name. Counted as one.
+    if (codec_.load() == video::Codec::Hevc && record.kind == video::FrameKind::Bidirectional) {
+      record.kind = video::FrameKind::Predicted;
+    }
     if (frame.key) {
       record.reason = frame.number == 0 ? video::KeyframeReason::Start : video::KeyframeReason::Interval;
     }
@@ -1063,6 +1073,29 @@ class VideoPipeline::Worker {
   std::uint64_t seconds_published_ = 0;
   std::thread thread_;  // last: it uses everything above
 };
+
+VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings::PictureFormat& format) {
+  video::RateControl rate = video::RateControl::ConstantBitrate;
+  if (format.rate == settings::PictureRate::Variable) {
+    rate = video::RateControl::VariableBitrate;
+  } else if (format.rate == settings::PictureRate::Quality) {
+    rate = video::RateControl::Quality;
+  }
+  return Setup{.visualiser = visualiser,
+               .width = format.width,
+               .height = format.height,
+               .frames_per_second = format.frames_per_second,
+               .kbps = format.kbps,
+               .write_seconds = false,
+               .zero_copy = format.zero_copy,
+               .layout = format.layout,
+               .codec = format.hevc ? video::Codec::Hevc : video::Codec::H264,
+               .rate_control = rate,
+               .quality = format.quality,
+               .effort = settings::effort_of(format.speed),
+               .keyframe_seconds = format.keyframe_seconds,
+               .references = format.references};
+}
 
 VideoPipeline::VideoPipeline(const Setup& setup) : worker_(std::make_shared<Worker>(setup)) {}
 VideoPipeline::~VideoPipeline() = default;
