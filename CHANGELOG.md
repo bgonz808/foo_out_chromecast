@@ -2,7 +2,7 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
-## 0.0.47 (in progress)
+## 0.0.47
 
 - Zero copy: a visualizer that draws with Direct3D on the encoder's graphics card (the
   Spectrum Analyzer) hands its pictures over on the card; the card converts them to
