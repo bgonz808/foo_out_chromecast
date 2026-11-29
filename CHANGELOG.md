@@ -15,6 +15,8 @@ Versions follow [Semantic Versioning](https://semver.org).
   picture thread sleeps too. Sandbox: the hosted visualizer 137-175 -> 11 wakes a second,
   ~200 -> 8 M cycles a second; the picture thread -> 1.5 wakes a second. Casting is
   unchanged. Our threads are named.
+- Fixed: the Spectrogram in scrolling mode cast as a single vertical bar of pixels; a
+  visualizer's scrolling now moves its picture as it does on screen.
 - Video page: every stage of making a picture is a histogram with exact marks (min, med,
   p90, p99, max), as the Chromecast page shows delivery delays: between the visualizer's
   pictures, taking a picture, the layout's steps, conversion, encoder hand-over.
