@@ -506,11 +506,24 @@ class StandInMainThreadCallbacks : public main_thread_callback_manager {
 };
 
 // What the copy sees as foobar2000.
+// The module whose code implements `object` (its first word points into that code).
+HMODULE module_of(const void* object) {
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  const void* const code = *reinterpret_cast<const void* const*>(object);
+  HMODULE module = nullptr;
+  if (GetModuleHandleExW(
+          GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+          static_cast<LPCWSTR>(code), &module) == 0) {
+    return nullptr;
+  }
+  return module;
+}
+
 class HostApi : public foobar2000_api {
  public:
   HostApi(foobar2000_api* real FOC_LIFETIMEBOUND, DWORD thread, Story* story,
-          HWND main_window FOC_LIFETIMEBOUND)
-      : real_(real), thread_(thread) {
+          HWND main_window FOC_LIFETIMEBOUND, HMODULE original FOC_LIFETIMEBOUND)
+      : real_(real), thread_(thread), original_(original) {
     manager_ = fb2k::service_new<StandInManager>(story);
     play_callbacks_ = fb2k::service_new<StandInPlayCallbacks>(story);
     playback_ = fb2k::service_new<StandInPlayback>(story);
@@ -532,7 +545,12 @@ class HostApi : public foobar2000_api {
         return &entry;
       }
     }
-    classes_.push_back(Entry{guid, real_->service_enum_find_class(guid), stand_in_for(guid), {}});
+    classes_.push_back(Entry{.guid = guid,
+                             .real = real_->service_enum_find_class(guid),
+                             .stand_in = stand_in_for(guid),
+                             .local = {},
+                             .kept = {},
+                             .filtered = false});
     Entry& entry = classes_.back();
     if (client_ != nullptr) {
       // What the copy itself offers of this kind: its own, not the original's.
@@ -543,6 +561,21 @@ class HostApi : public foobar2000_api {
         }
       }
     }
+    // Of a kind the copy offers itself, foobar2000's list also holds the installed
+    // original's: the copy would see the same service twice (and a component asking
+    // for its one service of a kind fails: "Service duplicated"). Those are left out.
+    if (!entry.local.empty() && original_ != nullptr) {
+      entry.filtered = true;
+      const t_size count = real_->service_enum_get_count(entry.real);
+      for (t_size index = 0; index < count; ++index) {
+        service_ptr_t<service_base> instance;
+        if (real_->service_enum_create(instance, entry.real, index) && instance.is_valid() &&
+            module_of(instance.get_ptr()) == original_) {
+          continue;
+        }
+        entry.kept.push_back(index);
+      }
+    }
     return &entry;
   }
   t_size service_enum_get_count(service_class_ref reference) override {
@@ -550,7 +583,8 @@ class HostApi : public foobar2000_api {
     if (entry.stand_in.is_valid()) {
       return 1;
     }
-    return real_->service_enum_get_count(entry.real) + entry.local.size();
+    const t_size real_count = entry.filtered ? entry.kept.size() : real_->service_enum_get_count(entry.real);
+    return real_count + entry.local.size();
   }
   bool service_enum_create(service_ptr_t<service_base>& out, service_class_ref reference,
                            t_size index) override {
@@ -559,9 +593,9 @@ class HostApi : public foobar2000_api {
       out = entry.stand_in;
       return true;
     }
-    const t_size real_count = real_->service_enum_get_count(entry.real);
+    const t_size real_count = entry.filtered ? entry.kept.size() : real_->service_enum_get_count(entry.real);
     if (index < real_count) {
-      return real_->service_enum_create(out, entry.real, index);
+      return real_->service_enum_create(out, entry.real, entry.filtered ? entry.kept.at(index) : index);
     }
     if (index - real_count < entry.local.size()) {
       entry.local[index - real_count]->instance_create(out);
@@ -588,6 +622,8 @@ class HostApi : public foobar2000_api {
     service_class_ref real;
     service_ptr_t<service_base> stand_in;  // ours, for the kinds we answer
     std::vector<service_factory_base*> local;
+    std::vector<t_size> kept;  // with `filtered`: the indexes in foobar2000's list that count
+    bool filtered = false;
   };
   service_ptr_t<service_base> stand_in_for(const GUID& guid) const {
     if (guid == visualisation_manager::class_guid) {
@@ -616,6 +652,7 @@ class HostApi : public foobar2000_api {
 
   foobar2000_api* real_;
   DWORD thread_;
+  HMODULE original_;  // the installed component the copy was made from
   foobar2000_client* client_ = nullptr;
   Mutex mutex_;
   std::deque<Entry> classes_;  // a deque: entries never move, and their addresses are the references
@@ -846,11 +883,14 @@ class LoadedCopy {
       problem_ = "The visualizer's component is not a foobar2000 component.";
       return;
     }
-    api_ = std::make_unique<HostApi>(g_foobar2000_api, GetCurrentThreadId(), &story_, main_window_);
+    api_ = std::make_unique<HostApi>(g_foobar2000_api, GetCurrentThreadId(), &story_, main_window_,
+                                     GetModuleHandleW(original_.c_str()));
     try {
       foobar2000_client* client = get_interface(api_.get(), module);
       api_->set_client(client);
-      client->set_library_path(utf8(copy).c_str(), "foc-vis-copy");
+      // Where the component is installed, not the copy: what it keeps beside itself
+      // (projectM's presets, for one) is found there.
+      client->set_library_path(utf8(original_).c_str(), "foc-vis-copy");
       client->services_init(true);
       start_up(client);
       client_ = client;
@@ -990,12 +1030,19 @@ class VisualiserHost::Session : public OnCopyThread,
     const MutexLock lock(mutex_);
     return problem_;
   }
-  [[nodiscard]] bool latest(std::uint64_t after, HostedFrame& out) const FOC_EXCLUDES(mutex_) {
+  // Hands over the newest picture if it is newer than `after`. The pixels change hands
+  // (out's old ones are kept for a later picture): nothing is copied.
+  [[nodiscard]] bool latest(std::uint64_t after, HostedFrame& out) FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
     if (frame_.number <= after) {
       return false;
     }
-    out = frame_;
+    std::swap(out.pixels, frame_.pixels);
+    out.width = frame_.width;
+    out.height = frame_.height;
+    out.number = frame_.number;
+    out.read_micros = frame_.read_micros;
+    out.distinct = frame_.distinct;
     return true;
   }
 
@@ -1027,8 +1074,8 @@ class VisualiserHost::Session : public OnCopyThread,
       ShowWindow(window_, SW_SHOWNOACTIVATE);
       // Before the visualizer exists: its first questions about its window are
       // answered as they will be from then on.
-      set_picture_sink(window_, static_cast<std::uint32_t>(width_), static_cast<std::uint32_t>(height_),
-                       this);
+      set_picture_sink(window_, static_cast<std::uint32_t>(width_), static_cast<std::uint32_t>(height_), this,
+                       std::chrono::duration_cast<std::chrono::microseconds>(picture_every_));
       ui_element_config::ptr settings = element->get_default_configuration();
       if (!settings_.empty()) {
         settings = ui_element_config::g_create(which_, settings_.data(), settings_.size());
@@ -1057,11 +1104,22 @@ class VisualiserHost::Session : public OnCopyThread,
     store(pixels, pitch, width, height, red_first, started);
   }
 
+  // Its graphics device is gone: the element is made again (on the copy's thread).
+  void lost() override { remake_wanted_.store(true); }
+
   // On the copy's thread: reads the window's picture - only while the visualiser
   // presents nothing that can be taken where it is finished.
   void picture() override {
     constexpr UINT kWholeContent = 2;  // PW_RENDERFULLCONTENT: also what the graphics card drew
     constexpr std::chrono::milliseconds kPresentsCount{250};
+    constexpr std::chrono::seconds kRemakeAtMost{5};
+    if (remake_wanted_.load() && Clock::now() - last_remade_ >= kRemakeAtMost) {
+      remake_wanted_.store(false);
+      last_remade_ = Clock::now();
+      close();
+      open();
+      return;
+    }
     if (state_.load() != State::Running || memory_ == nullptr || bits_ == nullptr ||
         Clock::now() < next_picture_) {
       return;
@@ -1126,43 +1184,48 @@ class VisualiserHost::Session : public OnCopyThread,
 
   // Keeps a picture as the latest: blue first, top row first; counts it, and whether it
   // differs from the one before (a checksum over a sample of its pixels).
+  // A finished picture: copied into the spare buffer (no lock held meanwhile, so the
+  // pipeline is never kept waiting by the copy), which then becomes the newest.
   void store(const std::byte* pixels, std::uint32_t pitch, std::uint32_t width, std::uint32_t height,
-             bool red_first, Clock::time_point started) FOC_EXCLUDES(mutex_) {
+             bool red_first, Clock::time_point started) FOC_EXCLUDES(mutex_, filling_) {
     constexpr std::size_t kSampleEvery = 7;
     constexpr std::uint32_t kMix = 31;
     constexpr std::uint32_t kRedBlue = 0x00FF00FFU;
     constexpr std::uint32_t kGreenAlpha = 0xFF00FF00U;
     constexpr unsigned kRedToBlue = 16;
     const std::size_t count = static_cast<std::size_t>(width) * height;
-    const MutexLock lock(mutex_);
-    frame_.width = static_cast<int>(width);
-    frame_.height = static_cast<int>(height);
-    frame_.pixels.resize(count);
+    const MutexLock filling(filling_);
+    spare_.resize(count);
     for (std::uint32_t row = 0; row < height; ++row) {
       // Rows lie `pitch` bytes apart.
       // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
       const std::byte* source = pixels + (static_cast<std::size_t>(row) * pitch);
       // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-      std::memcpy(&frame_.pixels.at(static_cast<std::size_t>(row) * width), source,
+      std::memcpy(&spare_.at(static_cast<std::size_t>(row) * width), source,
                   static_cast<std::size_t>(width) * sizeof(std::uint32_t));
     }
     if (red_first) {
-      for (std::uint32_t& pixel : frame_.pixels) {
+      for (std::uint32_t& pixel : spare_) {
         const std::uint32_t swapped = ((pixel & kRedBlue) >> kRedToBlue) | ((pixel << kRedToBlue) & kRedBlue);
         pixel = (pixel & kGreenAlpha) | swapped;
       }
     }
-    ++frame_.number;
     std::uint32_t sum = 0;
     for (std::size_t index = 0; index < count; index += kSampleEvery) {
-      sum = (sum * kMix) + frame_.pixels[index];
+      sum = (sum * kMix) + spare_[index];
     }
+    const auto read_micros = static_cast<std::uint32_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count());
+    const MutexLock lock(mutex_);
+    std::swap(spare_, frame_.pixels);
+    frame_.width = static_cast<int>(width);
+    frame_.height = static_cast<int>(height);
+    ++frame_.number;
     if (sum != last_sum_) {
       last_sum_ = sum;
       ++frame_.distinct;
     }
-    frame_.read_micros = static_cast<std::uint32_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count());
+    frame_.read_micros = read_micros;
   }
 
   void fail(std::string why) FOC_EXCLUDES(mutex_) {
@@ -1203,10 +1266,15 @@ class VisualiserHost::Session : public OnCopyThread,
   mutable Mutex mutex_;
   std::string problem_ FOC_GUARDED_BY(mutex_);
   HostedFrame frame_ FOC_GUARDED_BY(mutex_);
+  // The buffer the next picture is copied into; one picture is copied at a time.
+  Mutex filling_;
+  std::vector<std::uint32_t> spare_ FOC_GUARDED_BY(filling_);
   std::uint32_t last_sum_ FOC_GUARDED_BY(mutex_) = 0;
   // When a presented picture was last taken (steady clock ticks): while they come, the
   // window is not read.
   std::atomic<Clock::rep> last_presented_{0};
+  std::atomic<bool> remake_wanted_{false};
+  Clock::time_point last_remade_;  // the copy's thread only
   // The copy's thread only:
   HWND window_ = nullptr;
   Receiver receiver_;

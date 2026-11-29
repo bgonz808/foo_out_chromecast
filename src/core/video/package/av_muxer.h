@@ -52,7 +52,7 @@ class AvMuxer {
   [[nodiscard]] std::uint64_t video_frames_skipped() const noexcept { return video_skipped_; }
 
  private:
-  void write_fragment(std::chrono::milliseconds patience, std::vector<std::byte>& out);
+  void write_fragment(std::chrono::milliseconds patience, std::vector<std::byte>& out, bool last = false);
   void place(const EncodedFrame& frame, std::uint64_t origin_frame);
 
   PcmFormat format_;
@@ -75,6 +75,7 @@ class AvMuxer {
   std::uint64_t next_video_ = 0;  // where the picture written so far ends (a frame number)
   bool video_started_ = false;    // a keyframe has been written
   bool waiting_for_key_ = false;  // frames were lost: nothing until the next keyframe
+  bool asked_for_key_ = false;    // and one has been asked for
   std::uint64_t run_start_ = 0;   // where this fragment's first picture starts (a frame number)
   std::uint32_t sequence_ = 0;
   std::uint64_t video_written_ = 0;

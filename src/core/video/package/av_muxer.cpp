@@ -82,7 +82,7 @@ void AvMuxer::finish(std::chrono::milliseconds patience, std::vector<std::byte>&
     frames_in_block_ = 0;
   }
   if (!blocks_.empty()) {
-    write_fragment(patience, out);
+    write_fragment(patience, out, true);
   }
 }
 
@@ -94,18 +94,25 @@ void AvMuxer::place(const EncodedFrame& frame, std::uint64_t origin_frame) {
   }
   if (frame.number < next_video_) {
     // Too late: its time has gone out already. Frames after it may refer to it, so
-    // the picture waits for the next keyframe.
+    // the picture waits for a keyframe (asked for at once).
     ++video_skipped_;
     waiting_for_key_ = true;
+    video_->want_keyframe();
+    asked_for_key_ = true;
     return;
   }
   // After frames were lost on the way, and at the very start, the picture can only
-  // (re)start on a keyframe.
+  // (re)start on a keyframe: one is asked for at once.
   waiting_for_key_ = waiting_for_key_ || frame.after_loss || !video_started_;
   if (waiting_for_key_ && !frame.key) {
+    if (!asked_for_key_) {
+      video_->want_keyframe();
+      asked_for_key_ = true;
+    }
     ++video_skipped_;
     return;
   }
+  asked_for_key_ = false;
   const std::size_t bytes = h264_frame_for_mp4(frame.bytes, pictures_, nullptr);
   if (bytes == 0) {
     ++video_skipped_;
@@ -133,7 +140,7 @@ void AvMuxer::place(const EncodedFrame& frame, std::uint64_t origin_frame) {
   ++video_written_;
 }
 
-void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std::byte>& out) {
+void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std::byte>& out, bool last) {
   const std::uint64_t rate = format_.sample_rate;
   const std::uint64_t fps = video_->frames_per_second();
   // The video frames that belong before the end of this fragment's sound: frame n
@@ -156,7 +163,9 @@ void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std
     place(frame, origin_frame);
   }
   // Holds up to the end of this fragment: the last picture stays on screen until then.
-  if (!picture_samples_.empty() && decided >= end_frame && end_frame > next_video_) {
+  // At the very end the frames not made yet never will be: it stays on screen to the
+  // end of the sound.
+  if (!picture_samples_.empty() && (decided >= end_frame || last) && end_frame > next_video_) {
     picture_samples_.back().duration +=
         static_cast<std::uint32_t>((end_frame - next_video_) * kUnitsPerFrame);
     next_video_ = end_frame;

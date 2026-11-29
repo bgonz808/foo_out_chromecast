@@ -2,6 +2,48 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.44
+
+- Faster: the picture's color conversion (to the encoder's NV12) uses AVX2 where the
+  processor has it, else SSE4.1, else plain arithmetic, all with identical output
+  (tested byte for byte). Measured at 1080p: about 0.5 ms a picture in the pipeline
+  (was 8 ms); SSE4.1 about 1.3 ms, plain about 4 ms.
+- Faster: a picture is handed from the visualizer to the encoder by swapping buffers
+  (8 MB less copied per picture), and copied in without holding up the encoder side.
+- Changed: pictures are taken only as often as the cast needs (60 a second), however
+  often the visualizer draws.
+- Fixed: with the display off, the screen locked or the window not composed, a
+  visualizer whose wait for the screen returns at once no longer spins: it is held to
+  two draws per picture (presents, DwmFlush, compositor clock).
+- Changed: the visualizer is never told it cannot be seen (DXGI occlusion status,
+  session and power notifications are accepted and never sent).
+- Fixed: a visualizer whose graphics device was lost (removed, reset, hung) is made
+  again instead of staying frozen.
+- Fixed: components that keep files beside themselves (projectM's presets) find them:
+  the copy reports the installed component's path.
+- Changed: copies that make their DXGI factory with CreateDXGIFactory or
+  CreateDXGIFactory1 are captured too.
+- Fixed: the Waveform minibar crashed foobar2000 when hosted ("Service duplicated"):
+  for a kind of service the copy offers itself, it saw both its own and the installed
+  original's. The original's are now left out of what the copy sees.
+- Fixed: at the end of a stream the sound waited up to 3 s for the last frames of the
+  picture (seen on the Video page as one 3000 ms wait). The last picture now stays on
+  screen to the end of the sound, without waiting.
+- Changed: a keyframe at least every 2 s of the stream's time, however many pictures
+  were held (the encoder alone counted only the pictures it was given: up to 5 s).
+- Fixed: a stream's header no longer waits for that stream's first keyframe: the
+  encoder's parameter sets are learned once (a blank keyframe as the picture starts,
+  ready after about 180 ms) and given to every new stream up front.
+- Changed: a connection that starts part-way, or that lost frames, asks for a
+  keyframe at once instead of waiting up to 2 s for the next one.
+- Fixed: the Waveform minibar's picture was never used: it paints into a child window
+  smaller than the frame. Painting now goes into one frame-sized picture per hosted
+  window, each window at its place. Measured: 35-39 new pictures a second.
+- Video page: when the encoder was ready and when the first picture came.
+- Picture test: the copy is told the playing track, as for a cast.
+- Tested on a desktop that is never shown or composed (as while locked or with the
+  display off): pictures keep coming.
+
 ## 0.0.43
 
 - Fixed: the cast picture froze while other windows covered foobar2000. The Spectrum

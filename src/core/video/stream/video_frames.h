@@ -16,6 +16,7 @@
 // through: a stream's description needs them before its first frame is sent.
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -63,6 +64,13 @@ class VideoFrames {
 
   // The decoder's parameter sets, once a keyframe has passed through. Waits up to
   // `timeout` for the first one. False if there are none (yet).
+  // The encoder's parameter sets, known before this stream's first keyframe (the same
+  // encoder made them for an earlier one): its header need not wait.
+  void seed_parameters(const H264Parameters& known) FOC_EXCLUDES(mutex_);
+  // A connection is waiting for a keyframe (it started part-way, or frames were lost):
+  // the encoding side makes one at its next frame instead of the next scheduled one.
+  void want_keyframe() noexcept { key_wanted_.store(true); }
+  [[nodiscard]] bool take_keyframe_request() noexcept { return key_wanted_.exchange(false); }
   [[nodiscard]] bool parameters(std::chrono::milliseconds timeout, H264Parameters& out) const
       FOC_EXCLUDES(mutex_);
 
@@ -95,6 +103,7 @@ class VideoFrames {
   mutable CondVar changed_;
   std::deque<EncodedFrame> frames_ FOC_GUARDED_BY(mutex_);
   H264Parameters parameters_ FOC_GUARDED_BY(mutex_);
+  std::atomic<bool> key_wanted_{false};
   std::uint64_t next_number_ FOC_GUARDED_BY(mutex_) = 0;  // one past the newest frame pushed
   std::uint64_t decided_ FOC_GUARDED_BY(mutex_) = 0;      // everything below it pushed or held
   std::uint64_t pushed_ FOC_GUARDED_BY(mutex_) = 0;

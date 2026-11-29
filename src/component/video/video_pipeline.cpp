@@ -22,6 +22,7 @@
 #include "core/video/encode/frame_kind.h"
 #include "core/video/encode/h264_encoder.h"
 #include "core/video/encode/nv12.h"
+#include "core/video/package/fmp4.h"
 #include "core/video/stream/video_frames.h"
 #include "video_board.h"
 #include "vis_host.h"
@@ -105,6 +106,7 @@ class VideoPipeline::Worker {
         static_cast<std::size_t>(setup_.frames_per_second) * kQueuedSeconds);
     {
       const MutexLock lock(mutex_);
+      frames->seed_parameters(parameters_);
       writing_ = Piece{.stream = ++streams_,
                        .frames = frames,
                        .sample_rate = sample_rate,
@@ -223,6 +225,9 @@ class VideoPipeline::Worker {
     VideoBoard::instance().publish(status_);
     second_started_ = Clock::now();
     blank();
+    if (!failed_.load()) {
+      learn_parameters_first(encoder);
+    }
     host_.start(setup_.visualiser, static_cast<int>(setup_.width), static_cast<int>(setup_.height),
                 static_cast<int>(setup_.frames_per_second));
 
@@ -293,6 +298,7 @@ class VideoPipeline::Worker {
       sound_frames_ = 0;
       frames_made_ = 0;
       last_encoded_ = 0;
+      last_key_ = 0;
       key_wanted_ = true;
       clock_anchor_ = Clock::now();
       clock_position_ = 0.0;
@@ -377,6 +383,11 @@ class VideoPipeline::Worker {
       if (host_.latest(picture_.number, picture_) && std::cmp_equal(picture_.width, setup_.width) &&
           std::cmp_equal(picture_.height, setup_.height)) {
         ++second_.pictures;
+        if (!seen_picture_) {
+          seen_picture_ = true;
+          VideoBoard::instance().add_event("Picture: first picture after " +
+                                           std::to_string(millis_since(began_)) + " ms");
+        }
         status_.read_micros.record(picture_.read_micros);
         second_.longest_read_us = std::max(second_.longest_read_us, picture_.read_micros);
         changed = picture_.distinct != last_distinct_;
@@ -390,6 +401,11 @@ class VideoPipeline::Worker {
         }
       }
       const bool refresh = frames_made_ - last_encoded_ >= kRefreshFrames;
+      // A keyframe every few seconds of the stream's time, however many pictures were
+      // held meanwhile (the encoder counts only the pictures it is given).
+      const std::uint64_t key_every = static_cast<std::uint64_t>(kKeyframeSeconds) * setup_.frames_per_second;
+      key_wanted_ =
+          key_wanted_ || frames_made_ - last_key_ >= key_every || active_.frames->take_keyframe_request();
       if (!changed && !key_wanted_ && !refresh) {
         hold();
         continue;
@@ -423,15 +439,58 @@ class VideoPipeline::Worker {
       }
       const Pending given = pending_.front();
       pending_.pop_front();
+      if (frame.key) {
+        learn_parameters(frame);
+      }
       if (given.stream != active_.stream || active_.frames == nullptr) {
         continue;
       }
       frame.number = given.number;
+      if (frame.key) {
+        last_key_ = frame.number;
+      }
       record(frame, encode_micros);
       active_.frames->push(std::move(frame));
     }
     encoded_.clear();
     announce_decided();
+  }
+
+  // The parameter sets in a keyframe: the same for every stream this encoder makes, so
+  // a new stream's header can be written before its own first keyframe.
+  void learn_parameters(const video::EncodedFrame& frame) FOC_EXCLUDES(mutex_) {
+    std::vector<std::byte> unused;
+    video::H264Parameters found;
+    (void)video::h264_frame_for_mp4(frame.bytes, unused, &found);
+    if (!found.complete()) {
+      return;
+    }
+    bool first = false;
+    {
+      const MutexLock lock(mutex_);
+      first = !parameters_.complete();
+      parameters_ = std::move(found);
+    }
+    if (first) {
+      VideoBoard::instance().add_event("Picture: encoder ready after " +
+                                       std::to_string(millis_since(began_)) + " ms");
+    }
+  }
+
+  [[nodiscard]] static long long millis_since(Clock::time_point when) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - when).count();
+  }
+
+  // Before any stream: one blank keyframe, only for its parameter sets.
+  void learn_parameters_first(video::H264Encoder& encoder) {
+    pending_.push_back(Pending{.stream = 0, .number = 0});
+    encoded_.clear();
+    if (!encoder.encode(nv12_, true, encoded_)) {
+      fail(encoder.problem());
+      return;
+    }
+    ++encoder_fed_;
+    deliver(0);
   }
 
   // A slot that is not encoded: the frame before stays on screen. No bytes.
@@ -554,6 +613,7 @@ class VideoPipeline::Worker {
   CondVar arrived_;
   std::deque<Piece> incoming_ FOC_GUARDED_BY(mutex_);
   Piece writing_ FOC_GUARDED_BY(mutex_);  // the stream the output is writing (its samples unused)
+  video::H264Parameters parameters_ FOC_GUARDED_BY(mutex_);  // the encoder's, once known
   std::uint64_t streams_ FOC_GUARDED_BY(mutex_) = 0;
   metadb_handle_ptr track_ FOC_GUARDED_BY(mutex_);
   bool track_changed_ FOC_GUARDED_BY(mutex_) = false;
@@ -571,6 +631,7 @@ class VideoPipeline::Worker {
   std::uint64_t frames_made_ = 0;   // for that stream
   std::uint64_t encoder_fed_ = 0;   // pictures given to the encoder, ever
   std::uint64_t last_encoded_ = 0;  // the last frame of that stream that was encoded
+  std::uint64_t last_key_ = 0;      // the last keyframe of that stream
   // Pictures given to the encoder whose frames have not come out yet: which stream
   // and frame each one is.
   struct Pending {
@@ -579,6 +640,7 @@ class VideoPipeline::Worker {
   };
   std::deque<Pending> pending_;
   bool key_wanted_ = true;
+  bool seen_picture_ = false;  // the visualizer's first picture has come
   // The picture's clock: at clock_anchor_ it was at clock_position_ in the stream,
   // and it runs at clock_speed_ times real time.
   Clock::time_point clock_anchor_ = Clock::now();
@@ -590,7 +652,8 @@ class VideoPipeline::Worker {
   VideoStatus status_;
   trace::PictureSecond second_;
   Clock::time_point second_started_ = Clock::now();
-  video::SendFigures last_sent_;  // the active stream's figures at the last publish
+  Clock::time_point began_ = Clock::now();  // when the pipeline was made
+  video::SendFigures last_sent_;            // the active stream's figures at the last publish
   std::uint64_t last_distinct_ = 0;
   std::uint64_t seconds_published_ = 0;
   std::thread thread_;  // last: it uses everything above

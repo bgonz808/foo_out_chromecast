@@ -25,6 +25,7 @@
 
 #include <SDK/foobar2000.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 
@@ -44,6 +45,9 @@ class PictureSink {
   // `red_first`. Called on the visualiser's drawing thread; must be quick.
   virtual void take(const std::byte* pixels, std::uint32_t pitch, std::uint32_t width, std::uint32_t height,
                     bool red_first) = 0;
+  // The visualizer's graphics device was lost (removed, reset, hung): it will not draw
+  // again by itself. Called on its drawing thread; must be quick.
+  virtual void lost() = 0;
 };
 
 // Counted since foobar2000 started, over all hosted visualisers.
@@ -53,6 +57,9 @@ struct GraphicsFigures {
   std::uint64_t iconic_questions = 0;   // "is it minimized?"
   std::uint64_t visible_questions = 0;  // "is it visible?"
   std::uint64_t top_questions = 0;      // "which window is on top?" (answered: none)
+  std::uint64_t muted = 0;              // occlusion/session/power notifications accepted, never sent
+  std::uint64_t paced = 0;              // draws held back (they came faster than two per picture)
+  std::uint64_t device_losses = 0;      // presents that said the graphics device was lost
   std::uint64_t answers_changed = 0;    // of those, ones whose true answer was "not shown"
   std::uint64_t swap_chains = 0;        // made by copies, and watched (and Direct2D window targets)
   std::uint64_t unreadable = 0;         // finished pictures that could not be read
@@ -73,7 +80,13 @@ void watch_copy_graphics(HMODULE copy, HWND main_window);
 // The hosted window `window`, `width` x `height` pixels, whose presented pictures go
 // to `sink`; a null sink stops that. A swap chain made for a window directly is
 // matched by its window; one made for composition (no window of its own) by its size.
-void set_picture_sink(HWND window, std::uint32_t width, std::uint32_t height, PictureSink* sink);
+// A picture's time unless the host says otherwise: 60 a second.
+inline constexpr std::chrono::microseconds kSixtyAsecond{16667};
+
+// `every`: how often a picture is wanted; pictures finished more often than that are
+// not taken, and a visualizer drawing more than twice as often is held back.
+void set_picture_sink(HWND window, std::uint32_t width, std::uint32_t height, PictureSink* sink,
+                      std::chrono::microseconds every = kSixtyAsecond);
 
 [[nodiscard]] GraphicsFigures graphics_figures();
 

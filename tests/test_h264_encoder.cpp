@@ -1,4 +1,5 @@
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -13,9 +14,12 @@
 namespace {
 
 using foc::video::bgra_to_nv12;
+using foc::video::bgra_to_nv12_plain;
+using foc::video::bgra_to_nv12_with;
 using foc::video::EncodedFrame;
 using foc::video::H264Encoder;
 using foc::video::nv12_bytes;
+using foc::video::Nv12Path;
 
 std::uint32_t colour(std::uint32_t red, std::uint32_t green, std::uint32_t blue) {
   return (red << 16U) | (green << 8U) | blue;
@@ -58,6 +62,56 @@ FOC_TEST(nv12_follows_the_hd_standard) {
 // Pictures go in and the same number of frames comes out, in order, the first a
 // keyframe that our own reader recognises, and a later one a keyframe on request.
 // Uses whatever encoder this PC has; without any, there is nothing to check.
+// The fast conversion gives exactly the plain one's bytes: every width from 2 to 66
+// (both sides of the 16-pixel steps), and a whole 1080p picture of noise.
+FOC_TEST(nv12_fast_matches_plain) {
+  std::uint32_t seed = 12345;
+  const auto noise = [&seed] {
+    seed = (seed * 1664525U) + 1013904223U;
+    return seed;
+  };
+  bool same = true;
+  for (std::uint32_t width = 2; width <= 66; width += 2) {
+    std::vector<std::uint32_t> picture(static_cast<std::size_t>(width) * 4);
+    for (std::uint32_t& pixel : picture) {
+      pixel = noise();
+    }
+    std::vector<std::byte> plain(nv12_bytes(width, 4));
+    bgra_to_nv12_plain(picture, width, 4, plain);
+    for (const Nv12Path path : {Nv12Path::Sse41, Nv12Path::Avx2}) {
+      std::vector<std::byte> fast(nv12_bytes(width, 4));
+      bgra_to_nv12_with(path, picture, width, 4, fast);
+      same = same && fast == plain;
+    }
+  }
+  FOC_CHECK(same);
+  constexpr std::uint32_t kWidth = 1920;
+  constexpr std::uint32_t kHeight = 1080;
+  std::vector<std::uint32_t> picture(static_cast<std::size_t>(kWidth) * kHeight);
+  for (std::uint32_t& pixel : picture) {
+    pixel = noise();
+  }
+  std::vector<std::byte> fast(nv12_bytes(kWidth, kHeight));
+  std::vector<std::byte> plain(nv12_bytes(kWidth, kHeight));
+  const auto timed = [&](auto&& run) {
+    constexpr int kRounds = 20;
+    const auto started = std::chrono::steady_clock::now();
+    for (int round = 0; round < kRounds; ++round) {
+      run();
+    }
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count() /
+           kRounds;
+  };
+  const double plain_ms = timed([&] { bgra_to_nv12_plain(picture, kWidth, kHeight, plain); });
+  std::vector<std::byte> middle(nv12_bytes(kWidth, kHeight));
+  const double sse41_ms =
+      timed([&] { bgra_to_nv12_with(Nv12Path::Sse41, picture, kWidth, kHeight, middle); });
+  const double fast_ms = timed([&] { bgra_to_nv12(picture, kWidth, kHeight, fast); });
+  FOC_CHECK(fast == plain && middle == plain);
+  std::cout << "  1080p to NV12: best " << fast_ms << " ms, SSE4.1 " << sse41_ms << " ms, plain " << plain_ms
+            << " ms\n";
+}
+
 FOC_TEST(h264_encoder_turns_pictures_into_frames) {
   constexpr std::uint32_t kWidth = 320;
   constexpr std::uint32_t kHeight = 240;

@@ -8,6 +8,7 @@
 // the stream server sends a stream behind what has been written.
 #include <SDK/foobar2000.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -35,12 +36,17 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr GUID kTestCommand = {0x5e2c8a71, 0x40d3, 0x4b9e, {0x8f, 0x12, 0x6a, 0xd4, 0x37, 0xc0, 0x9b, 0x55}};
-constexpr std::chrono::seconds kTestLength{30};
+// 30 s unless the (unlisted) setting below says otherwise: longer runs are for
+// testing what stops the picture (a locked screen, another desktop, ...).
+constexpr std::int64_t kTestSeconds = 30;
+constexpr std::int64_t kShortestTest = 10;
+constexpr std::int64_t kLongestTest = 900;
+constexpr const char* kTestSecondsKey = "foo_out_chromecast.video.picture_test_seconds";
 constexpr std::chrono::milliseconds kTick{20};
 // The packaging runs this far behind the sound that has arrived, like the server.
 constexpr double kSendBehindSeconds = 1.0;
 constexpr std::chrono::milliseconds kVideoPatience{0};
-constexpr std::chrono::milliseconds kEndPatience{3000};
+constexpr std::chrono::milliseconds kEndPatience{0};
 constexpr unsigned kBitsPerSample = 16;
 constexpr std::uint16_t kMostChannels = 2;
 
@@ -74,7 +80,7 @@ bool header_written(video::AvMuxer& muxer, std::uint64_t& written, std::ofstream
 }
 
 // The test itself, on a thread of its own.
-void run_test(GUID visualiser) {
+void run_test(GUID visualiser, const metadb_handle_ptr& playing) {
   VideoBoard& board = VideoBoard::instance();
   visualisation_stream::ptr feed;
   try {
@@ -105,9 +111,11 @@ void run_test(GUID visualiser) {
   audio_chunk_impl chunk;
   double fed_until = -1.0;
   std::uint64_t written = 0;
+  const std::chrono::seconds length{std::clamp<std::int64_t>(
+      fb2k::configStore::get()->getConfigInt(kTestSecondsKey, kTestSeconds), kShortestTest, kLongestTest)};
   const auto started = Clock::now();
-  board.add_event("Picture test: started, 30 s");
-  while (Clock::now() - started < kTestLength) {
+  board.add_event("Picture test: started, " + std::to_string(length.count()) + " s");
+  while (Clock::now() - started < length) {
     std::this_thread::sleep_for(kTick);
     double now = 0.0;
     if (!feed->get_absolute_time(now)) {
@@ -134,6 +142,7 @@ void run_test(GUID visualiser) {
                                .frames_per_second = video_settings::kFramesPerSecond,
                                .kbps = video_settings::kKbps});
       frames = pipeline->begin_stream(format.sample_rate, format.channels);
+      pipeline->set_track(playing);  // as the output does: what the visualizer may show
       muxer = std::make_unique<video::AvMuxer>(format, *frames, 0);
     }
     if (chunk.get_channels() != format.channels || chunk.get_srate() != format.sample_rate) {
@@ -198,7 +207,9 @@ class PictureTestCommand : public mainmenu_commands {
     if (g_running.exchange(true)) {
       return;  // one at a time
     }
-    std::thread(run_test, visualiser).detach();
+    metadb_handle_ptr playing;
+    (void)playback_control::get()->get_now_playing(playing);
+    std::thread(run_test, visualiser, playing).detach();
   }
 };
 

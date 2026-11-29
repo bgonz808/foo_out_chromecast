@@ -6,8 +6,10 @@
 // range - brightness 16..235, colour 16..240 - which is what a television expects
 // from a video stream that does not say otherwise.
 //
-// This is the plain, in-memory way. The graphics card can do the same without the
-// picture leaving it; that path replaces this one where it is available.
+// This is the in-memory way: AVX2 where the processor has it (16 pixels at a time),
+// else SSE4.1 (8 at a time), else plain arithmetic - all with identical results. The graphics card can do the
+// same without the picture leaving it; that path replaces this one where it is
+// available.
 #pragma once
 
 #include <cstddef>
@@ -25,5 +27,22 @@ namespace foc::video {
 // nv12_bytes(width, height). Does nothing if the sizes do not fit or are odd.
 void bgra_to_nv12(std::span<const std::uint32_t> pixels, std::uint32_t width, std::uint32_t height,
                   std::span<std::byte> out) noexcept;
+
+// Which version does the work. Asking for one the processor does not have gives the
+// best one below it.
+enum class Nv12Path : std::uint8_t { Plain, Sse41, Avx2 };
+
+// The same with a version chosen (for tests and measurements).
+void bgra_to_nv12_with(Nv12Path path, std::span<const std::uint32_t> pixels, std::uint32_t width,
+                       std::uint32_t height, std::span<std::byte> out) noexcept;
+
+// The version bgra_to_nv12 uses on this processor.
+[[nodiscard]] Nv12Path nv12_best_path() noexcept;
+
+// The plain version, whatever the processor: what the others are checked against.
+inline void bgra_to_nv12_plain(std::span<const std::uint32_t> pixels, std::uint32_t width,
+                               std::uint32_t height, std::span<std::byte> out) noexcept {
+  bgra_to_nv12_with(Nv12Path::Plain, pixels, width, height, out);
+}
 
 }  // namespace foc::video

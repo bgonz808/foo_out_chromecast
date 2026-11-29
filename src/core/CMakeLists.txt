@@ -53,7 +53,7 @@ add_library(foc_core STATIC
 
 # The per-sample loops: sample conversion and FLAC encoding. Optimised for speed,
 # unlike everything else (measured: 1.6 to 1.8 times slower at /O1).
-set_source_files_properties(pcm_stream.cpp flac/encoder.cpp PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:/O2>")
+set_source_files_properties(pcm_stream.cpp flac/encoder.cpp video/encode/nv12.cpp PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:/O2>")
 
 target_include_directories(foc_core PUBLIC "${CMAKE_SOURCE_DIR}/src")
 # mfplat, mfuuid, ole32: Media Foundation, for the video encoders (video/).

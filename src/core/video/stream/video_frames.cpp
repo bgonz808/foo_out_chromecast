@@ -69,6 +69,20 @@ void VideoFrames::end() {
   changed_.notify_all();
 }
 
+void VideoFrames::seed_parameters(const H264Parameters& known) {
+  if (!known.complete()) {
+    return;
+  }
+  {
+    const MutexLock lock(mutex_);
+    if (parameters_.complete()) {
+      return;
+    }
+    parameters_ = known;
+  }
+  changed_.notify_all();
+}
+
 bool VideoFrames::parameters(std::chrono::milliseconds timeout, H264Parameters& out) const {
   const auto deadline = std::chrono::steady_clock::now() + timeout;
   MutexLock lock(mutex_);
