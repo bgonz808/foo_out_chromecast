@@ -24,9 +24,9 @@ class PictureClock {
   struct Step {
     std::uint64_t until = 0;   // frames may be made up to (not including) this one
     bool catching_up = false;  // far behind the sound: the clock jumped ahead
-    bool retold = false;       // position or speed changed: tell the visualizer
-    double position = 0.0;     // the clock now, in stream seconds
-    double speed = 1.0;        // its speed, times real time
+    bool retold = false;  // position or speed changed (or the stream's first sound came): tell the visualizer
+    double position = 0.0;  // the clock now, in stream seconds
+    double speed = 1.0;     // its speed, times real time
   };
 
   // At `now`, with the sound's head at `head_frames` (the frame number the sound that
@@ -41,6 +41,7 @@ class PictureClock {
 
   double rate_;
   bool follows_song_ = false;
+  bool told_ = false;  // the visualizer has been told this stream's clock
   // At anchor_ (seconds) the clock was at position_, and it runs at speed_.
   double anchor_ = 0.0;
   double position_ = 0.0;

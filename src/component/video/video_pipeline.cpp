@@ -225,7 +225,7 @@ class VideoPipeline::Worker {
           std::make_unique<std::ofstream>(std::filesystem::path(folder) / L"foo_out_chromecast-seconds.csv");
       *seconds_file_
           << "second,frames,pictures,new,held,catchup,behind_ms,fed,longest_encode_us,speed,made,due,"
-             "queued,written,left_out\n";
+             "queued,written,left_out,vis_time,vis_reads,held_back,jumps,feeds\n";
     }
     blank();
     if (!failed_.load()) {
@@ -562,7 +562,9 @@ class VideoPipeline::Worker {
                      << second_.distinct << ',' << second_.repeats << ',' << second_.catch_up << ','
                      << second_.behind_ms << ',' << encoder_fed_ << ',' << second_.longest_encode_us << ','
                      << clock_.speed() << ',' << frames_made_ << ',' << frames_due() << ',' << status_.queued
-                     << ',' << sent.frames_written << ',' << sent.frames_left_out << '\n';
+                     << ',' << sent.frames_written << ',' << sent.frames_left_out << ',' << clock.last_time
+                     << ',' << clock.reads << ',' << clock.held_back << ',' << clock.jumps << ','
+                     << clock.feeds << '\n';
       seconds_file_->flush();
     }
     status_.distinct.push(second_.distinct);

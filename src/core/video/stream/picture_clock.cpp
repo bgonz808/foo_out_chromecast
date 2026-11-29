@@ -42,6 +42,7 @@ PictureClock::PictureClock(std::uint32_t frames_per_second) noexcept
 
 void PictureClock::begin(double now, bool follows_song) noexcept {
   follows_song_ = follows_song;
+  told_ = false;
   anchor_ = now;
   position_ = 0.0;
   speed_ = 1.0;
@@ -61,6 +62,15 @@ PictureClock::Step PictureClock::step(double now, std::uint64_t head_frames, std
   const double head = static_cast<double>(head_frames) / rate_;
   double at = position(now);
   Step result;
+  if (head_frames == 0) {
+    // No sound yet: the clock stands still at the start, and so does the visualizer's
+    // (stopped there when the stream began). Retold, it would start running ahead of
+    // sound it does not have.
+    anchor(now, 0.0, speed_);
+    result.position = 0.0;
+    result.speed = 0.0;
+    return result;
+  }
   if (at > head) {
     // Never ahead of the sound that has arrived (before a stream's first sound, it
     // waits at the start): the visualizer, asked for a moment without its sound,
@@ -92,6 +102,12 @@ PictureClock::Step PictureClock::step(double now, std::uint64_t head_frames, std
   }
   const auto reached = static_cast<std::uint64_t>(std::max(at, 0.0) * rate_);
   result.until = std::min(head_frames, std::max(reached, made));
+  // Once the stream's first sound has come, the visualizer is told the clock at least
+  // once (its own clock stands still at the start until then).
+  if (!told_ && head_frames > 0) {
+    told_ = true;
+    result.retold = true;
+  }
   result.position = at;
   result.speed = speed_;
   return result;

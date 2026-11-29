@@ -77,11 +77,14 @@ FOC_TEST(picture_clock_waits_for_the_first_sound) {
   for (int look = 0; look < 500; ++look) {  // 2 s without sound
     const PictureClock::Step step = clock.step(look * kTick, 0, 0);
     FOC_CHECK(step.position <= 1.0 / kRate);
+    FOC_CHECK(!step.retold);  // the visualizer's clock is left standing at the start
   }
   FOC_CHECK(clock.position(2.0) <= 1.0 / kRate);
-  // Then the sound comes (2 s at once): the clock starts from the beginning.
+  // Then the sound comes (2 s at once): the clock starts from the beginning, and the
+  // visualizer is told so (its own clock stands still until then).
   const PictureClock::Step first = clock.step(2.0, std::uint64_t{2} * kRate, 0);
   FOC_CHECK(first.position <= 1.0 / kRate);
+  FOC_CHECK(first.retold);
 }
 
 // The next song: its sound arrives in a burst (2 s at once, then 3 s more over the

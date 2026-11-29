@@ -137,11 +137,17 @@ class Story {
     speed_ = 1.0;
     last_told_ = 0.0;
   }
-  // A new stream starts at time 0: the clock may start again.
+  // A new stream starts at `time`: the clock starts again there, stopped, and from now
+  // on only set_clock() moves it. Left following the sound, it would jump to the
+  // newest sound - at a cast's cold start 5 s ahead - and, never going back, hold the
+  // visualizer there until the picture's clock caught up: seconds of the same picture
+  // (measured with every visualizer).
   void restart_clock(double time) FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
+    clock_follows_sound_ = false;
     last_told_ = time;
     clock_ = time;
+    speed_ = 0.0;
     clock_set_ = Clock::now();
   }
 
