@@ -116,6 +116,19 @@ bool GpuNv12::ready_shaders(DXGI_FORMAT input) {
       cover_.Reset();
       return false;
     }
+    const Place none;
+    const D3D11_BUFFER_DESC place{.ByteWidth = sizeof(Place),
+                                  .Usage = D3D11_USAGE_DEFAULT,
+                                  .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
+                                  .CPUAccessFlags = 0,
+                                  .MiscFlags = 0,
+                                  .StructureByteStride = 0};
+    const D3D11_SUBRESOURCE_DATA initial{.pSysMem = &none, .SysMemPitch = 0, .SysMemSlicePitch = 0};
+    if (device->CreateBuffer(&place, &initial, place_buffer_.GetAddressOf()) < 0) {
+      cover_.Reset();
+      return false;
+    }
+    placed_ = none;
   }
   for (Output& output : outputs_) {
     D3D11_RENDER_TARGET_VIEW_DESC1 plane{};
@@ -262,34 +275,77 @@ ID3D11Texture2D* GpuNv12::convert(ID3D11Texture2D& picture) {
     (void)fail("The picture is not the size wanted.");
     return nullptr;
   }
-  if (!ready(description.Format)) {
+  if (!ready(description.Format) || !keep(picture, local_)) {
     return nullptr;
-  }
-  if (local_.texture.Get() != &picture || (local_.view == nullptr && local_.resource == nullptr)) {
-    local_ = {};
-    local_.texture = &picture;
-    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC as_input{};
-    as_input.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
-    const bool made =
-        shaded_ ? device_->CreateShaderResourceView(&picture, nullptr, local_.resource.GetAddressOf()) >= 0
-                : video_->CreateVideoProcessorInputView(&picture, enumerator_.Get(), &as_input,
-                                                        local_.view.GetAddressOf()) >= 0;
-    if (!made) {
-      local_ = {};
-      (void)fail("The picture cannot be read for its conversion.");
-      return nullptr;
-    }
   }
   return blt(local_);
 }
 
+ID3D11Texture2D* GpuNv12::convert(ID3D11Texture2D& layout, ID3D11Texture2D& visual, POINT origin) {
+  D3D11_TEXTURE2D_DESC description{};
+  layout.GetDesc(&description);
+  D3D11_TEXTURE2D_DESC visual_description{};
+  visual.GetDesc(&visual_description);
+  if (description.Width != width_ || description.Height != height_) {
+    (void)fail("The picture is not the size wanted.");
+    return nullptr;
+  }
+  if (!shades(description.Format) || visual_description.Format != description.Format) {
+    (void)fail("The visualizer's picture cannot be set into the layout here.");
+    return nullptr;
+  }
+  if (!keep(layout, local_) || !keep(visual, local_visual_)) {
+    return nullptr;
+  }
+  place(Place{.left = origin.x,
+              .top = origin.y,
+              .width = static_cast<std::int32_t>(visual_description.Width),
+              .height = static_cast<std::int32_t>(visual_description.Height)});
+  return draw(local_, &local_visual_);
+}
+
+bool GpuNv12::shades(DXGI_FORMAT input) {
+  return ready(input) && shaded_;
+}
+
+bool GpuNv12::keep(ID3D11Texture2D& picture, Input& kept) {
+  if (kept.texture.Get() == &picture && (kept.view != nullptr || kept.resource != nullptr)) {
+    return true;
+  }
+  kept = {};
+  kept.texture = &picture;
+  D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC as_input{};
+  as_input.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+  const bool made =
+      shaded_ ? device_->CreateShaderResourceView(&picture, nullptr, kept.resource.GetAddressOf()) >= 0
+              : video_->CreateVideoProcessorInputView(&picture, enumerator_.Get(), &as_input,
+                                                      kept.view.GetAddressOf()) >= 0;
+  if (!made) {
+    kept = {};
+    return fail("The picture cannot be read for its conversion.");
+  }
+  return true;
+}
+
+void GpuNv12::place(const Place& wanted) {
+  if (wanted == placed_) {
+    return;
+  }
+  context_->UpdateSubresource(place_buffer_.Get(), 0, nullptr, &wanted, 0, 0);
+  placed_ = wanted;
+}
+
 ID3D11Texture2D* GpuNv12::blt(const Input& input) {
-  return shaded_ ? draw(input) : process(input);
+  if (!shaded_) {
+    return process(input);
+  }
+  place(Place{});  // the picture alone
+  return draw(input, nullptr);
 }
 
 // The 3D engine: one triangle over each plane. Nothing waits for it here: the encoder,
 // on the same device, takes the texture after it.
-ID3D11Texture2D* GpuNv12::draw(const Input& input) {
+ID3D11Texture2D* GpuNv12::draw(const Input& input, const Input* visual) {
   const Output& output = outputs_.at(next_output_);
   next_output_ = (next_output_ + 1) % kOutputs;
   constexpr UINT kTriangle = 3;
@@ -310,7 +366,10 @@ ID3D11Texture2D* GpuNv12::draw(const Input& input) {
   context_->IASetInputLayout(nullptr);
   context_->VSSetShader(cover_.Get(), nullptr, 0);
   context_->RSSetState(rasterizer_.Get());
-  context_->PSSetShaderResources(0, 1, input.resource.GetAddressOf());
+  const std::array<ID3D11ShaderResourceView*, 2> pictures{
+      input.resource.Get(), visual != nullptr ? visual->resource.Get() : nullptr};
+  context_->PSSetShaderResources(0, static_cast<UINT>(pictures.size()), pictures.data());
+  context_->PSSetConstantBuffers(0, 1, place_buffer_.GetAddressOf());
   context_->OMSetRenderTargets(1, output.brightness.GetAddressOf(), nullptr);
   context_->RSSetViewports(1, &whole);
   context_->PSSetShader(brightness_.Get(), nullptr, 0);
@@ -320,9 +379,9 @@ ID3D11Texture2D* GpuNv12::draw(const Input& input) {
   context_->PSSetShader(colour_.Get(), nullptr, 0);
   context_->Draw(kTriangle, 0);
   // Let go of both: the picture may be written again, the NV12 texture encoded.
-  constexpr std::array<ID3D11ShaderResourceView*, 1> kNone{nullptr};
+  constexpr std::array<ID3D11ShaderResourceView*, 2> kNone{nullptr, nullptr};
   context_->OMSetRenderTargets(0, nullptr, nullptr);
-  context_->PSSetShaderResources(0, 1, kNone.data());
+  context_->PSSetShaderResources(0, static_cast<UINT>(kNone.size()), kNone.data());
   return output.texture.Get();
 }
 

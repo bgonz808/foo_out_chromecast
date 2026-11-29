@@ -696,7 +696,14 @@ class VideoPipeline::Worker {
     if (composer_ != nullptr) {
       ID3D11Texture2D* composed = composer_->compose(now_, picture_);
       const Clock::time_point converting = Clock::now();
-      ID3D11Texture2D* converted = composed != nullptr ? on_card_->convert(*composed) : nullptr;
+      ID3D11Texture2D* converted = nullptr;
+      if (composed != nullptr) {
+        // The visualizer's picture set into the layout by the conversion, when the
+        // composer left it out.
+        ID3D11Texture2D* visual = composer_->folded_visual();
+        converted = visual != nullptr ? on_card_->convert(*composed, *visual, composer_->visualiser_origin())
+                                      : on_card_->convert(*composed);
+      }
       const std::uint32_t vp = micros_since(converting);
       const CastComposer::Timing timing = composer_->timing();
       compose_longest_.acquire_us = std::max(compose_longest_.acquire_us, timing.acquire_us);
@@ -757,6 +764,13 @@ class VideoPipeline::Worker {
       return;
     }
     hosted_ = CastComposer::visualiser_size(setup_.width, setup_.height);
+    // The conversion sets the visualizer's picture into the layout where it can (the 3D
+    // engine converts): Direct2D then draws only the layout's own changes.
+    const bool fold = on_card_->shades(DXGI_FORMAT_B8G8R8A8_UNORM);
+    composer_->fold_visualiser(fold);
+    if (fold) {
+      VideoBoard::instance().add_event("Picture: the conversion sets the visualizer into the layout");
+    }
     for (std::size_t index = 0; index < layout::kScripts.size(); ++index) {
       titleformat_compiler::get()->compile_safe(scripts_.at(index), layout::kScripts.at(index));
     }

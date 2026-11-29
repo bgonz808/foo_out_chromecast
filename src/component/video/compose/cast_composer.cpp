@@ -42,6 +42,11 @@ SIZE CastComposer::visualiser_size(std::uint32_t width, std::uint32_t height) {
               .cy = std::lround((area.bottom - area.top) * scale)};
 }
 
+POINT CastComposer::visualiser_origin() const noexcept {
+  return POINT{.x = std::lround(layout::kVisualiserArea.left * scale_),
+               .y = std::lround(layout::kVisualiserArea.top * scale_)};
+}
+
 CastComposer::CastComposer(ID3D11Device& device, std::uint32_t width, std::uint32_t height)
     : device_(&device), scale_(static_cast<float>(height) / layout::kCanvasHeight) {
   ComPtr<IDXGIDevice> dxgi;
@@ -205,6 +210,22 @@ ID2D1Bitmap1* CastComposer::uploaded_bitmap(const HostedFrame& picture) {
   return uploaded_.Get();
 }
 
+// A new picture of the visualizer's is taken; otherwise (the layout alone changed) the one
+// taken last is drawn again.
+void CastComposer::take_new(const HostedFrame& picture) {
+  if (picture.number == 0 || picture.number == taken_number_) {
+    return;
+  }
+  if (picture.shared) {
+    if (take_shared(*picture.shared)) {
+      taken_number_ = picture.number;
+    }
+  } else if (ID2D1Bitmap1* uploaded = uploaded_bitmap(picture); uploaded != nullptr) {
+    visual_ = uploaded;
+    taken_number_ = picture.number;
+  }
+}
+
 ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const HostedFrame& picture) {
   if (!ready()) {
     return nullptr;
@@ -215,23 +236,15 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
         std::chrono::duration_cast<std::chrono::microseconds>(to - from).count());
   };
   const Clock::time_point started = Clock::now();
-  // A new picture of the visualizer's is taken; otherwise (the layout alone changed) the
-  // one taken last is drawn again.
-  if (picture.number != 0 && picture.number != taken_number_) {
-    if (picture.shared) {
-      if (take_shared(*picture.shared)) {
-        taken_number_ = picture.number;
-      }
-    } else if (ID2D1Bitmap1* uploaded = uploaded_bitmap(picture); uploaded != nullptr) {
-      visual_ = uploaded;
-      taken_number_ = picture.number;
-    }
-  }
+  take_new(picture);
   ID2D1Bitmap1* visual = visual_;
   const bool new_visual = visual != drawn_visual_ || taken_number_ != drawn_number_;
+  // The shared picture kept on the card is set in by the conversion, not drawn here.
+  const bool fold = fold_ && visual != nullptr && visual == kept_.Get();
+  folded_ = fold;
   const Clock::time_point acquired = Clock::now();
-  const std::function<void(D2D1_RECT_F)> visualiser = [this, visual](D2D1_RECT_F area) {
-    if (visual != nullptr) {
+  const std::function<void(D2D1_RECT_F)> visualiser = [this, visual, fold](D2D1_RECT_F area) {
+    if (visual != nullptr && !fold) {
       context_->DrawBitmap(visual, area, 1.0F, D2D1_INTERPOLATION_MODE_LINEAR, nullptr);
     }
   };
@@ -242,18 +255,27 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
   const int bar = layout::Painter::bar_pixels(now, scale_);
   const bool whole =
       whole_ || now.lines != drawn_lines_ || now.playing != drawn_playing_ || accent != drawn_accent_;
+  const bool times = now.elapsed != drawn_elapsed_ || now.total != drawn_total_;
+  const bool bar_moved = bar != drawn_bar_;
+  drawn_visual_ = visual;
+  drawn_number_ = taken_number_;
+  if (!whole && !times && !bar_moved && (fold || !new_visual)) {
+    // Nothing of the layout changed: Direct2D is not asked to do anything.
+    timing_ = Timing{.acquire_us = micros(started, acquired), .paint_us = 0, .end_draw_us = 0};
+    return output_.Get();
+  }
   context_->BeginDraw();
   context_->SetTransform(D2D1::Matrix3x2F::Scale(scale_, scale_));
   if (whole) {
     painter_.paint(*context_.Get(), now, visualiser, true);
   } else {
-    if (new_visual) {
+    if (new_visual && !fold) {
       painter_.paint_part(*context_.Get(), scale_, layout::Painter::Part::Visualiser, now, visualiser);
     }
-    if (now.elapsed != drawn_elapsed_ || now.total != drawn_total_) {
+    if (times) {
       painter_.paint_part(*context_.Get(), scale_, layout::Painter::Part::Times, now, visualiser);
     }
-    if (bar != drawn_bar_) {
+    if (bar_moved) {
       painter_.paint_part(*context_.Get(), scale_, layout::Painter::Part::Bar, now, visualiser);
     }
   }
@@ -264,8 +286,6 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
   drawn_elapsed_ = now.elapsed;
   drawn_total_ = now.total;
   drawn_bar_ = bar;
-  drawn_visual_ = visual;
-  drawn_number_ = taken_number_;
   const Clock::time_point painted = Clock::now();
   const HRESULT drawn = context_->EndDraw();
   timing_ = Timing{.acquire_us = micros(started, acquired),

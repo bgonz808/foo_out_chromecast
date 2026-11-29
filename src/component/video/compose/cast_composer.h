@@ -56,6 +56,19 @@ class CastComposer {
   // it could not be drawn (problem() says why).
   [[nodiscard]] ID3D11Texture2D* compose(const layout::NowPlaying& now, const HostedFrame& picture);
 
+  // The visualizer's picture is left for the conversion to set into the layout
+  // (GpuNv12::convert with a visual) when it came on the graphics card: Direct2D never
+  // draws the visualizer's place, and a frame where only the visualizer changed draws
+  // nothing at all. Off until the converter says it can.
+  void fold_visualiser(bool fold) noexcept { fold_ = fold; }
+  // After compose(): the visualizer's picture to set in, when left out of the layout; null
+  // when the layout holds it (a picture from memory, or none).
+  [[nodiscard]] ID3D11Texture2D* folded_visual() const noexcept {
+    return folded_ ? kept_texture_.Get() : nullptr;
+  }
+  // Where it goes, in pixels: the top left of the visualizer's place.
+  [[nodiscard]] POINT visualiser_origin() const noexcept;
+
  private:
   struct Opened {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
@@ -66,6 +79,7 @@ class CastComposer {
   // A new picture of the visualizer's, kept on this device for as long as it is the
   // latest: copied from the card (shared; false if its texture was not free just then)
   // or uploaded from memory.
+  void take_new(const HostedFrame& picture);
   [[nodiscard]] bool take_shared(const video::SharedPicture& picture);
   [[nodiscard]] ID2D1Bitmap1* uploaded_bitmap(const HostedFrame& picture);
   [[nodiscard]] bool keep_like(const video::SharedRing& ring);
@@ -87,6 +101,8 @@ class CastComposer {
   Microsoft::WRL::ComPtr<ID3D11Texture2D> kept_texture_;
   Microsoft::WRL::ComPtr<ID2D1Bitmap1> kept_;
   ID2D1Bitmap1* visual_ = nullptr;  // what goes in the visualizer's place (kept_ or uploaded_)
+  bool fold_ = false;               // see fold_visualiser
+  bool folded_ = false;             // the last compose() left the visualizer out
   std::uint64_t taken_number_ = 0;  // the picture it shows
   std::string problem_;
   float scale_ = 1.0F;  // canvas units to pixels

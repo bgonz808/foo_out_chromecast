@@ -39,6 +39,13 @@ class GpuNv12 {
   [[nodiscard]] ID3D11Texture2D* convert(const SharedPicture& picture);
   // The same for a picture of this device's own (B8G8R8A8, the size wanted), not shared.
   [[nodiscard]] ID3D11Texture2D* convert(ID3D11Texture2D& picture);
+  // A layout (the size wanted) with the visualizer's picture set into it, as NV12 in one
+  // go: `visual`, its own size, is read where it is at `origin` - not drawn into the
+  // layout first. Only where the 3D engine converts (shades()); null otherwise.
+  [[nodiscard]] ID3D11Texture2D* convert(ID3D11Texture2D& layout, ID3D11Texture2D& visual, POINT origin);
+  // Whether pictures of `input`'s format are converted by the 3D engine (what the call
+  // above needs). Sets the converter up for them.
+  [[nodiscard]] bool shades(DXGI_FORMAT input);
 
   // Which way it converts: the 3D engine (true) or the video processor.
   [[nodiscard]] bool shaded() const noexcept { return shaded_; }
@@ -67,9 +74,21 @@ class GpuNv12 {
   [[nodiscard]] bool ready_shaders(DXGI_FORMAT input);
   [[nodiscard]] bool ready_processor(DXGI_FORMAT input);
   [[nodiscard]] bool open(const SharedPicture& picture);
+  // `picture` as `kept` has it for this device's way of converting (made once per texture).
+  [[nodiscard]] bool keep(ID3D11Texture2D& picture, Input& kept);
+  // Where the visualizer's picture goes (nv12_shaders.hlsl's Place), in pixels; an extent
+  // of 0: none, a plain conversion.
+  struct Place {
+    std::int32_t left = 0;
+    std::int32_t top = 0;
+    std::int32_t width = 0;
+    std::int32_t height = 0;
+    bool operator==(const Place&) const = default;
+  };
+  void place(const Place& wanted);
   // `input` into the next output, the way this device converts; null if it failed.
   [[nodiscard]] ID3D11Texture2D* blt(const Input& input);
-  [[nodiscard]] ID3D11Texture2D* draw(const Input& input);
+  [[nodiscard]] ID3D11Texture2D* draw(const Input& input, const Input* visual);
   [[nodiscard]] ID3D11Texture2D* process(const Input& input);
   void colours();
 
@@ -83,9 +102,12 @@ class GpuNv12 {
   Microsoft::WRL::ComPtr<ID3D11PixelShader> brightness_;
   Microsoft::WRL::ComPtr<ID3D11PixelShader> colour_;
   Microsoft::WRL::ComPtr<ID3D11RasterizerState> rasterizer_;
-  std::shared_ptr<const SharedRing> ring_;  // the ring the inputs were opened from
+  Microsoft::WRL::ComPtr<ID3D11Buffer> place_buffer_;  // the shaders' Place
+  Place placed_;                                       // what place_buffer_ holds
+  std::shared_ptr<const SharedRing> ring_;             // the ring the inputs were opened from
   std::array<Input, kSharedSlots> inputs_;
-  Input local_;  // the last local picture converted
+  Input local_;         // the last local picture converted
+  Input local_visual_;  // the last visualizer's picture set into a layout
   std::array<Output, kOutputs> outputs_;
   std::string problem_;
   std::size_t next_output_ = 0;

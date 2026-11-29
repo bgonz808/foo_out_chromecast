@@ -254,4 +254,98 @@ FOC_TEST(shared_ring_replaces_unread_pictures) {
   FOC_CHECK(ring.put(*source.Get()).has_value());
 }
 
+// The visualizer's picture: a gradient, unlike the layout's blocks.
+std::vector<std::uint32_t> visual_picture(std::uint32_t width, std::uint32_t height) {
+  constexpr std::uint32_t kFull = 255;
+  constexpr std::uint32_t kBlue = 0x40U;
+  constexpr std::uint32_t kRedShift = 16;
+  constexpr std::uint32_t kGreenShift = 8;
+  std::vector<std::uint32_t> picture(static_cast<std::size_t>(width) * height);
+  for (std::uint32_t row = 0; row < height; ++row) {
+    for (std::uint32_t column = 0; column < width; ++column) {
+      picture.at((static_cast<std::size_t>(row) * width) + column) =
+          ((column * kFull / width) << kRedShift) | ((row * kFull / height) << kGreenShift) | kBlue;
+    }
+  }
+  return picture;
+}
+
+FOC_TEST(gpu_layout_with_the_visualizer_set_in_matches_memory) {
+  ComPtr<ID3D11Device> device;
+  if (D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                        static_cast<UINT>(D3D11_CREATE_DEVICE_VIDEO_SUPPORT) |
+                            static_cast<UINT>(D3D11_CREATE_DEVICE_BGRA_SUPPORT),
+                        nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr) < 0) {
+    std::cout << "  (no graphics card here: skipped)\n";
+    return;
+  }
+  GpuNv12 converter(*device.Get(), kWidth, kHeight);
+  if (!converter.shades(DXGI_FORMAT_B8G8R8A8_UNORM)) {
+    std::cout << "  (the 3D engine does not convert here: skipped)\n";
+    return;
+  }
+  constexpr std::uint32_t kVisualWidth = 200;
+  constexpr std::uint32_t kVisualHeight = 120;
+  const std::vector<std::uint32_t> layout = test_picture();
+  const std::vector<std::uint32_t> visual = visual_picture(kVisualWidth, kVisualHeight);
+  D3D11_TEXTURE2D_DESC description = picture_description(DXGI_FORMAT_B8G8R8A8_UNORM);
+  description.BindFlags =
+      static_cast<UINT>(D3D11_BIND_RENDER_TARGET) | static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE);
+  const D3D11_SUBRESOURCE_DATA layout_data{
+      .pSysMem = layout.data(), .SysMemPitch = kWidth * sizeof(std::uint32_t), .SysMemSlicePitch = 0};
+  ComPtr<ID3D11Texture2D> layout_texture;
+  FOC_CHECK(device->CreateTexture2D(&description, &layout_data, layout_texture.GetAddressOf()) >= 0);
+  description.Width = kVisualWidth;
+  description.Height = kVisualHeight;
+  const D3D11_SUBRESOURCE_DATA visual_data{
+      .pSysMem = visual.data(), .SysMemPitch = kVisualWidth * sizeof(std::uint32_t), .SysMemSlicePitch = 0};
+  ComPtr<ID3D11Texture2D> visual_texture;
+  FOC_CHECK(device->CreateTexture2D(&description, &visual_data, visual_texture.GetAddressOf()) >= 0);
+  if (layout_texture == nullptr || visual_texture == nullptr) {
+    return;
+  }
+  // An even place, and an odd one (colour blocks then take pixels of both).
+  constexpr std::array<POINT, 2> kPlaces{POINT{.x = 100, .y = 80}, POINT{.x = 101, .y = 79}};
+  for (const POINT place : kPlaces) {
+    ID3D11Texture2D* nv12 = converter.convert(*layout_texture.Get(), *visual_texture.Get(), place);
+    FOC_CHECK(nv12 != nullptr);
+    if (nv12 == nullptr) {
+      std::cout << "  " << converter.problem() << '\n';
+      return;
+    }
+    const std::vector<std::byte> on_card = read_back(*device.Get(), *nv12);
+    std::vector<std::uint32_t> composite = layout;
+    for (std::uint32_t row = 0; row < kVisualHeight; ++row) {
+      for (std::uint32_t column = 0; column < kVisualWidth; ++column) {
+        composite.at((static_cast<std::size_t>(row + static_cast<std::uint32_t>(place.y)) * kWidth) + column +
+                     static_cast<std::uint32_t>(place.x)) =
+            visual.at((static_cast<std::size_t>(row) * kVisualWidth) + column);
+      }
+    }
+    std::vector<std::byte> in_memory(foc::video::nv12_bytes(kWidth, kHeight));
+    foc::video::bgra_to_nv12(composite, kWidth, kHeight, in_memory);
+    FOC_CHECK(on_card.size() == in_memory.size());
+    if (on_card.size() != in_memory.size()) {
+      return;
+    }
+    const std::size_t plane = static_cast<std::size_t>(kWidth) * kHeight;
+    const Difference brightness = differ(on_card, in_memory, 0, plane);
+    const Difference colour = differ(on_card, in_memory, plane, in_memory.size());
+    std::cout << "  set in at " << place.x << "," << place.y << ": brightness largest " << brightness.largest
+              << ", colour largest " << colour.largest << '\n';
+    FOC_CHECK(brightness.largest <= 1);
+    FOC_CHECK(colour.largest <= 1);
+  }
+  // A plain conversion after it: the place is cleared again.
+  ID3D11Texture2D* plain = converter.convert(*layout_texture.Get());
+  FOC_CHECK(plain != nullptr);
+  if (plain != nullptr) {
+    std::vector<std::byte> in_memory(foc::video::nv12_bytes(kWidth, kHeight));
+    foc::video::bgra_to_nv12(layout, kWidth, kHeight, in_memory);
+    const std::vector<std::byte> on_card = read_back(*device.Get(), *plain);
+    FOC_CHECK(on_card.size() == in_memory.size() &&
+              differ(on_card, in_memory, 0, on_card.size()).largest <= 1);
+  }
+}
+
 }  // namespace
