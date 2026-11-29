@@ -115,6 +115,7 @@ class VisualiserHost {
   std::shared_ptr<Session> session_;
   std::optional<std::uint64_t> shared_card_;
   bool idle_ = false;
+  std::string refused_;  // why the element was not started (it crashed foobar2000 before)
 };
 
 // Takes every hosted element down and ends the copies' threads. Called once, when

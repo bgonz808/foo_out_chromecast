@@ -30,6 +30,7 @@
 #include "core/thread_name.h"
 #include "core/video/host/audio_window.h"
 #include "layout_colours.h"
+#include "safety/visualizer_guard.h"
 #include "video_settings.h"
 
 namespace foc {
@@ -886,6 +887,8 @@ class LoadedCopy {
     const std::wstring copy = folder + L"foc-vis-copy-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
                               std::to_wstring(serial.fetch_add(1)) + L".dll";
     remove_old_copies(folder);
+    // Noted on disk first: if the copy takes foobar2000 down, the next start knows whose it was.
+    visualizer_guard::note_copy(copy, original_);
     if (CopyFileW(original_.c_str(), copy.c_str(), FALSE) == 0) {
       problem_ = "The visualizer's component could not be copied.";
       return;
@@ -1400,7 +1403,15 @@ VisualiserHost::~VisualiserHost() {
 
 void VisualiserHost::start(const GUID& which, int width, int height, int pictures_per_second) {
   stop();
+  refused_.clear();
   const std::wstring component = component_file_of(which);
+  // One that crashed foobar2000 before (at this version of it and of us) is not hosted.
+  if (const std::optional<std::string> why =
+          component.empty() ? std::nullopt : visualizer_guard::blocked(component);
+      why) {
+    refused_ = *why;
+    return;
+  }
   LoadedCopy* copy = component.empty() ? nullptr : Copies::instance().of(component);
   if (copy == nullptr) {
     return;
@@ -1440,11 +1451,14 @@ void VisualiserHost::stop() {
 }
 
 VisualiserHost::State VisualiserHost::state() const {
-  return session_ == nullptr ? State::Idle : session_->state();
+  if (session_ == nullptr) {
+    return refused_.empty() ? State::Idle : State::Failed;
+  }
+  return session_->state();
 }
 
 std::string VisualiserHost::problem() const {
-  return session_ == nullptr ? std::string() : session_->problem();
+  return session_ == nullptr ? refused_ : session_->problem();
 }
 
 void VisualiserHost::feed(std::span<const float> interleaved, std::uint32_t sample_rate,
