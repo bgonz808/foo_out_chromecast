@@ -2,6 +2,29 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.46
+
+- Fixed: the first seconds of a cast (and after a skip) were a slideshow - the
+  picture started 2 s late and showed about one new picture a second for ~6 s. The
+  visualizer's clock ran ahead before the stream's first sound and was then held for
+  seconds. Now it stands still until the sound comes, the picture starts at 0, and a
+  cold start catches up by running at most 1.5x (never jumping). Measured with a cast
+  simulator: 34-55 new pictures a second from the first second (was 1-3), longest
+  held frame 0.07-0.2 s (was 1 s); full rate about 5 s sooner.
+- Changed: while catching up, pictures are taken faster and visualizers that pause
+  briefly between frames are asked to draw as fast as they can (built-in Spectrum:
+  51-55 new pictures per second in the first seconds).
+- Changed: the first fragments of a stream are small (a quarter, then half a
+  second), so the device has something to start on sooner.
+- Added (Advanced, off by default until checked on a device): "Skips stay in the
+  device's queue (faster start; experimental)" - a skip plays as an item of the
+  playing queue instead of a fresh load.
+- The visualizer keeps 12 s of sound (was 4).
+- Tests: the picture clock, frames matched to their pictures, the start timeline, the
+  cast messages and the skip decision (96 tests).
+- Test aids (unlisted settings): a cast simulator in the picture test with per-second
+  figures; a copy of exactly what is sent to the device.
+
 ## 0.0.45
 
 - Fixed: the first seconds of every song stuttered (the picture jumped, then ran 10%
