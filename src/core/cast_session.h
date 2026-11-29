@@ -96,6 +96,9 @@ struct LoadRequest {
   // Length of the stream if known in advance (0 = unknown). Lets the device show a
   // progress bar from the start.
   double duration_seconds = 0.0;
+  // While a media session is open, play this as a new item of its queue, at once,
+  // instead of loading it afresh (the device keeps its player: a quicker start).
+  bool in_queue = false;
   // Further music-track fields; empty / 0 are omitted. Which of them a receiver
   // actually displays is up to the receiver.
   std::string album_artist;

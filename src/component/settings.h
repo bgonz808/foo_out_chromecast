@@ -52,5 +52,8 @@ namespace foc::settings {
 // Return the device to its idle screen when playback stops.
 [[nodiscard]] bool stop_app_on_close();
 [[nodiscard]] bool debug_logging();
+// A skip (or seek) plays the new stream as an item of the device's playing queue
+// instead of loading it afresh: the device keeps its player, and starts sooner.
+[[nodiscard]] bool skip_in_queue();
 
 }  // namespace foc::settings

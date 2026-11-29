@@ -40,6 +40,8 @@ constexpr GUID kPositionCheckGuid = {
     0x743e9012, 0x420a, 0x4bed, {0xb1, 0xa9, 0x00, 0x97, 0x71, 0x61, 0xc1, 0xdb}};
 constexpr GUID kStopAppGuid = {0x274faa45, 0x253d, 0x4fb4, {0x92, 0xfd, 0x44, 0x3d, 0x9b, 0x00, 0x5f, 0xcb}};
 constexpr GUID kDebugGuid = {0xdd043e9b, 0xc61d, 0x450d, {0x8a, 0x1b, 0x17, 0xd2, 0x1b, 0xf8, 0xce, 0xcf}};
+constexpr GUID kSkipInQueueGuid = {
+    0x95398a9e, 0x57fa, 0x4537, {0x82, 0x74, 0xe3, 0x78, 0x1e, 0x65, 0x2b, 0xdc}};
 
 constexpr std::uint64_t kMaxPort = std::numeric_limits<std::uint16_t>::max();
 // Deep by default: it is what carries playback through network drops and restarts.
@@ -76,6 +78,7 @@ constexpr double kPriorityResume = 5.5;
 constexpr double kPriorityAdaptiveLead = 2.2;
 constexpr double kPriorityAppId = 11;
 constexpr double kPriorityDebug = 12;
+constexpr double kPrioritySkipInQueue = 10.5;
 
 // guid_branch_playback is a constant-initialised GUID in the SDK, so reading it
 // during static initialisation has no ordering hazard.
@@ -135,6 +138,9 @@ advconfig_checkbox_factory g_per_track("Update screen on track change (~0.5s sil
                                        kPriorityPerTrack, false);
 advconfig_string_factory g_app_id("Receiver app ID (default CC1AD845)", "foo_out_chromecast.app_id",
                                   kAppIdGuid, kBranchGuid, kPriorityAppId, "CC1AD845");
+advconfig_checkbox_factory g_skip_in_queue("Skips stay in the device's queue (faster start; experimental)",
+                                           "foo_out_chromecast.skip_in_queue", kSkipInQueueGuid, kBranchGuid,
+                                           kPrioritySkipInQueue, false);
 advconfig_checkbox_factory g_debug("Log protocol details to console", "foo_out_chromecast.debug", kDebugGuid,
                                    kBranchGuid, kPriorityDebug, false);
 
@@ -231,6 +237,10 @@ bool stop_app_on_close() {
 
 bool debug_logging() {
   return g_debug.get();
+}
+
+bool skip_in_queue() {
+  return g_skip_in_queue.get();
 }
 
 }  // namespace foc::settings

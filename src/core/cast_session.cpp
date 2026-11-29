@@ -868,16 +868,33 @@ class CastSession::Worker {
 
   void send_load(const LoadRequest& request, bool paused) {
     const std::int64_t request_id = next_request_id();
-    send_json(kNamespaceMedia, transport_id_,
-              json::ObjectBuilder()
-                  .add("type", "LOAD")
-                  .add("requestId", request_id)
-                  .add("sessionId", app_session_id_)
-                  .add("media", build_media(request))
-                  .add("autoplay", !paused)
-                  .add("currentTime", 0)
-                  .build());
-    log(LogLevel::Info, "{}: loading {}", endpoint_.host, request.path);
+    if (request.in_queue && media_session_id_ && !awaiting_ack_) {
+      // Into the playing session's queue, played at once: the device keeps its
+      // player. Its reply carries this request id, as a LOAD's does.
+      json::Array items;
+      items.push_back(json::ObjectBuilder().add("media", build_media(request)).add("autoplay", true).build());
+      send_json(kNamespaceMedia, transport_id_,
+                json::ObjectBuilder()
+                    .add("type", "QUEUE_INSERT")
+                    .add("mediaSessionId", *media_session_id_)
+                    .add("requestId", request_id)
+                    .add("items", json::Value(std::move(items)))
+                    .add("currentItemIndex", 0)
+                    .build());
+      log(LogLevel::Info, "{}: playing in the queue {}", endpoint_.host, request.path);
+      paused = false;  // it plays at once
+    } else {
+      send_json(kNamespaceMedia, transport_id_,
+                json::ObjectBuilder()
+                    .add("type", "LOAD")
+                    .add("requestId", request_id)
+                    .add("sessionId", app_session_id_)
+                    .add("media", build_media(request))
+                    .add("autoplay", !paused)
+                    .add("currentTime", 0)
+                    .build());
+      log(LogLevel::Info, "{}: loading {}", endpoint_.host, request.path);
+    }
     trace::load(endpoint_.host, request.path);
     start_timeline::loaded();
     watch_closely();

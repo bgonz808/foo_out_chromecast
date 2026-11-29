@@ -356,6 +356,7 @@ class OutputChromecast : public output_impl {
   void on_flush() override {
     trace::flush();
     drop_streams();
+    skipped_ = true;  // what comes next replaces what was playing: a skip or a seek
   }
 
   void on_force_play() override {
@@ -695,8 +696,14 @@ class OutputChromecast : public output_impl {
     // track's whole length.
     request.duration_seconds = kind == RequestKind::Enqueue ? track_seconds_ : 0.0;
     segments_.push_back(std::move(segment));
+    const bool skip = std::exchange(skipped_, false);
     if (kind == RequestKind::Enqueue) {
       session_->enqueue(std::move(request));
+    } else if (skip && settings::skip_in_queue()) {
+      // A skip: played as an item of the device's playing queue, at once (the
+      // session falls back to a load if no media session is open).
+      request.in_queue = true;
+      session_->load(std::move(request));
     } else {
       // Loaded paused, and started by release_start_hold() once it has something
       // to play: see there.
@@ -901,6 +908,7 @@ class OutputChromecast : public output_impl {
   bool boundary_pending_ = false;
 
   bool paused_ = false;
+  bool skipped_ = false;  // a flush happened: the next stream replaces what was playing
   // Set while a fresh stream is held paused on the device (see release_start_hold).
   std::optional<std::chrono::steady_clock::time_point> start_hold_;
   // Digital volume (stays 1.0 when the device's own volume is being controlled).
