@@ -22,6 +22,7 @@ add_library(foo_out_chromecast SHARED
   video/compose/seek_watch.h
   video/copy_graphics.cpp
   video/copy_graphics.h
+  video/host/stand_in_playlists.h
   video/layout_colours.cpp
   video/picture_test.cpp
   video/safety/visualizer_guard.cpp

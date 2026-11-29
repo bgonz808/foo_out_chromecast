@@ -29,6 +29,7 @@
 #include "core/sync.h"
 #include "core/thread_name.h"
 #include "core/video/host/audio_window.h"
+#include "host/stand_in_playlists.h"
 #include "layout_colours.h"
 #include "safety/visualizer_guard.h"
 #include "video_settings.h"
@@ -557,6 +558,7 @@ class HostApi : public foobar2000_api {
     playback_ = fb2k::service_new<StandInPlayback>(story);
     library_ = fb2k::service_new<StandInLibrary>();
     dsp_ = fb2k::service_new<StandInDsp>();
+    playlists_ = fb2k::service_new<StandInPlaylists>();
     callbacks_ = fb2k::service_new<StandInMainThreadCallbacks>(story);
     main_window_ = main_window;
     ui_control::ptr real_ui;
@@ -669,6 +671,9 @@ class HostApi : public foobar2000_api {
     if (guid == dsp_config_manager::class_guid) {
       return dsp_;
     }
+    if (guid == playlist_manager::class_guid) {
+      return playlists_;  // main-thread only: "there are none"
+    }
     if (guid == main_thread_callback_manager::class_guid) {
       return callbacks_;
     }
@@ -689,6 +694,7 @@ class HostApi : public foobar2000_api {
   service_ptr_t<service_base> playback_;
   service_ptr_t<service_base> library_;
   service_ptr_t<service_base> dsp_;
+  service_ptr_t<service_base> playlists_;
   service_ptr_t<service_base> callbacks_;
   service_ptr_t<service_base> ui_;
   HWND main_window_ = nullptr;
