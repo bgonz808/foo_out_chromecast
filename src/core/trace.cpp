@@ -144,7 +144,7 @@ void picture_decision(std::string_view device, std::string_view decision) noexce
 void picture_start(std::string_view visualiser, std::string_view encoder, bool hardware, std::uint32_t width,
                    std::uint32_t height, std::uint32_t frames_per_second, std::uint32_t kbps) noexcept {
   TraceLoggingWrite(g_provider, "PictureStart",
-                    TraceLoggingCountedUtf8String(visualiser.data(), length_of(visualiser), "Visualiser"),
+                    TraceLoggingCountedUtf8String(visualiser.data(), length_of(visualiser), "Visualizer"),
                     TraceLoggingCountedUtf8String(encoder.data(), length_of(encoder), "Encoder"),
                     TraceLoggingBool(hardware, "Hardware"), TraceLoggingUInt32(width, "Width"),
                     TraceLoggingUInt32(height, "Height"),

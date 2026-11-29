@@ -251,7 +251,7 @@ class Canvas {
     SelectObject(dc_, normal_font);
     DeleteObject(count_font);
     // Without marks, nothing goes below the axis.
-    y_ += markers.empty() ? (line_ / 4) - line_ : tick + (row * 2) + (line_ / 4);
+    y_ += markers.empty() ? (line_ / 2) : tick + (row * 2) + (line_ / 4);
   }
 
   // Where a delay falls along the histogram's axis, in pixels from its left edge:
@@ -343,7 +343,8 @@ class Canvas {
   // right), each cell as bright as its count compared with the largest. Brightness
   // follows the square root, like the history strips, so that rare values show.
   template <typename Grid>
-  void heat_map(const Grid& grid, std::span<const std::string_view> row_names) {
+  // `first_row` leaves out rows above it (ones that never hold anything).
+  void heat_map(const Grid& grid, std::span<const std::string_view> row_names, std::size_t first_row = 0) {
     constexpr int kFloorPercent = 18;
     constexpr int kFullPercent = 100;
     const int row_height = std::max(line_, 2);  // each row as tall as its name
@@ -361,8 +362,8 @@ class Canvas {
         std::min(grid.columns(), static_cast<std::size_t>(std::max(width / column_width, 0)));
     const std::uint32_t most = std::max<std::uint32_t>(grid.largest(), 1);
     SetTextColor(dc_, theme_.dim);
-    for (std::size_t row = 0; row < Grid::kRows; ++row) {
-      const int top = y_ + (static_cast<int>(row) * row_height);
+    for (std::size_t row = first_row; row < Grid::kRows; ++row) {
+      const int top = y_ + (static_cast<int>(row - first_row) * row_height);
       if (row < row_names.size() && !row_names[row].empty()) {
         const std::wstring text = wide(row_names[row]);
         RECT place{left_, top - (line_ / 4), cells_left, top + row_height + (line_ / 4)};
@@ -383,7 +384,7 @@ class Canvas {
              blend(theme_.accent, theme_.track, share));
       }
     }
-    y_ += (static_cast<int>(Grid::kRows) * row_height) + (line_ / 4);
+    y_ += (static_cast<int>(Grid::kRows - first_row) * row_height) + (line_ / 4);
   }
 
   // Axis names for other scales. Each names its scale's lower edges; the last one

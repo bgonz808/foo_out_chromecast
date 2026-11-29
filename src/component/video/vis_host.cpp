@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "copy_graphics.h"
 #include "core/attributes.h"
 #include "core/sync.h"
 #include "core/video/host/audio_window.h"
@@ -718,21 +719,23 @@ class LoadedCopy {
                               std::to_wstring(serial.fetch_add(1)) + L".dll";
     remove_old_copies(folder);
     if (CopyFileW(original_.c_str(), copy.c_str(), FALSE) == 0) {
-      problem_ = "The visualiser's component could not be copied.";
+      problem_ = "The visualizer's component could not be copied.";
       return;
     }
     HMODULE module = LoadLibraryW(copy.c_str());
     if (module == nullptr) {
-      problem_ = "The copy of the visualiser's component could not be loaded.";
+      problem_ = "The copy of the visualizer's component could not be loaded.";
       return;
     }
+    // Before any of its code runs: its windows' questions and swap chains come to us.
+    watch_copy_graphics(module);
     // The entry every component exports.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     void* const entry = reinterpret_cast<void*>(GetProcAddress(module, "foobar2000_get_interface"));
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     const auto get_interface = reinterpret_cast<GetInterface>(entry);
     if (get_interface == nullptr) {
-      problem_ = "The visualiser's component is not a foobar2000 component.";
+      problem_ = "The visualizer's component is not a foobar2000 component.";
       return;
     }
     api_ = std::make_unique<HostApi>(g_foobar2000_api, GetCurrentThreadId(), &story_);
@@ -744,7 +747,7 @@ class LoadedCopy {
       start_up(client);
       client_ = client;
     } catch (const std::exception& error) {
-      problem_ = std::string("The copy of the visualiser's component failed to start: ") + error.what();
+      problem_ = std::string("The copy of the visualizer's component failed to start: ") + error.what();
     }
   }
 
@@ -859,7 +862,9 @@ void register_host_window_class() {
 }  // namespace
 
 // One element hosted in a copy: its hidden window, the element, and its pictures.
-class VisualiserHost::Session : public OnCopyThread, public std::enable_shared_from_this<Session> {
+class VisualiserHost::Session : public OnCopyThread,
+                                public PictureSink,
+                                public std::enable_shared_from_this<Session> {
  public:
   Session(LoadedCopy* copy FOC_LIFETIMEBOUND, const GUID& which, int width, int height,
           int pictures_per_second, std::vector<std::byte> settings)
@@ -888,13 +893,13 @@ class VisualiserHost::Session : public OnCopyThread, public std::enable_shared_f
   // On the copy's thread: makes the window and the element.
   void open() {
     if (copy_->client() == nullptr) {
-      fail(copy_->problem().empty() ? "The visualiser's component could not be started." : copy_->problem());
+      fail(copy_->problem().empty() ? "The visualizer's component could not be started." : copy_->problem());
       return;
     }
     try {
       const service_ptr_t<ui_element> element = element_of_the_copy(copy_->client(), which_);
       if (element.is_empty()) {
-        fail("The visualiser was not found in the copy of its component.");
+        fail("The visualizer was not found in the copy of its component.");
         return;
       }
       register_host_window_class();
@@ -902,7 +907,7 @@ class VisualiserHost::Session : public OnCopyThread, public std::enable_shared_f
                                 WS_POPUP | WS_CLIPCHILDREN, 0, 0, width_, height_, nullptr, nullptr,
                                 core_api::get_my_instance(), nullptr);
       if (window_ == nullptr) {
-        fail("The hidden window for the visualiser could not be made.");
+        fail("The hidden window for the visualizer could not be made.");
         return;
       }
       // Cloaked: Windows composes it as usual, and never shows it.
@@ -916,55 +921,55 @@ class VisualiserHost::Session : public OnCopyThread, public std::enable_shared_f
       callback_ = fb2k::service_new<Callback>(&receiver_);
       instance_ = element->instantiate(window_, settings, callback_);
       if (instance_.is_empty()) {
-        fail("The visualiser did not start.");
+        fail("The visualizer did not start.");
         return;
       }
       SetWindowPos(instance_->get_wnd(), nullptr, 0, 0, width_, height_,
                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+      set_picture_sink(window_, static_cast<std::uint32_t>(width_), static_cast<std::uint32_t>(height_),
+                       this);
       make_canvas();
       state_.store(State::Running);
     } catch (const std::exception& error) {
-      fail(std::string("The visualiser failed to start: ") + error.what());
+      fail(std::string("The visualizer failed to start: ") + error.what());
     }
   }
 
   // On the copy's thread: reads the window's picture.
+  // A picture the visualiser presented, taken on its drawing thread (copy_graphics.h).
+  void take(const std::byte* pixels, std::uint32_t pitch, std::uint32_t width, std::uint32_t height,
+            bool red_first) override {
+    const Clock::time_point started = Clock::now();
+    last_presented_.store(started.time_since_epoch().count());
+    store(pixels, pitch, width, height, red_first, started);
+  }
+
+  // On the copy's thread: reads the window's picture - only while the visualiser
+  // presents nothing that can be taken where it is finished.
   void picture() override {
     constexpr UINT kWholeContent = 2;  // PW_RENDERFULLCONTENT: also what the graphics card drew
+    constexpr std::chrono::milliseconds kPresentsCount{250};
     if (state_.load() != State::Running || memory_ == nullptr || bits_ == nullptr ||
         Clock::now() < next_picture_) {
       return;
     }
     const Clock::time_point started = Clock::now();
     next_picture_ = started + picture_every_;
+    if (started - Clock::time_point(Clock::duration(last_presented_.load())) < kPresentsCount) {
+      return;
+    }
     if (PrintWindow(window_, memory_, kWholeContent) == 0) {
       return;
     }
-    const auto count = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_);
-    const MutexLock lock(mutex_);
-    frame_.width = width_;
-    frame_.height = height_;
-    frame_.pixels.resize(count);
-    std::memcpy(frame_.pixels.data(), bits_, count * sizeof(std::uint32_t));
-    ++frame_.number;
-    // Whether the visualiser drew anything new since the last read: a checksum over a
-    // sample of the pixels (every seventh, shifted along each row).
-    constexpr std::size_t kSampleEvery = 7;
-    constexpr std::uint32_t kMix = 31;
-    std::uint32_t sum = 0;
-    for (std::size_t index = 0; index < count; index += kSampleEvery) {
-      sum = (sum * kMix) + frame_.pixels[index];
-    }
-    if (sum != last_sum_) {
-      last_sum_ = sum;
-      ++frame_.distinct;
-    }
-    frame_.read_micros = static_cast<std::uint32_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count());
+    store(static_cast<const std::byte*>(bits_), static_cast<std::uint32_t>(width_) * sizeof(std::uint32_t),
+          static_cast<std::uint32_t>(width_), static_cast<std::uint32_t>(height_), false, started);
   }
 
   // On the copy's thread: takes everything down.
   void close() override {
+    if (window_ != nullptr) {
+      set_picture_sink(window_, 0, 0, nullptr);  // before anything it draws into goes
+    }
     try {
       if (instance_.is_valid()) {
         HWND window = instance_->get_wnd();
@@ -1002,6 +1007,47 @@ class VisualiserHost::Session : public OnCopyThread, public std::enable_shared_f
  private:
   using Receiver = LayoutColours;
   using Callback = ui_element_instance_callback_impl<ui_element_instance_callback_receiver>;
+
+  // Keeps a picture as the latest: blue first, top row first; counts it, and whether it
+  // differs from the one before (a checksum over a sample of its pixels).
+  void store(const std::byte* pixels, std::uint32_t pitch, std::uint32_t width, std::uint32_t height,
+             bool red_first, Clock::time_point started) FOC_EXCLUDES(mutex_) {
+    constexpr std::size_t kSampleEvery = 7;
+    constexpr std::uint32_t kMix = 31;
+    constexpr std::uint32_t kRedBlue = 0x00FF00FFU;
+    constexpr std::uint32_t kGreenAlpha = 0xFF00FF00U;
+    constexpr unsigned kRedToBlue = 16;
+    const std::size_t count = static_cast<std::size_t>(width) * height;
+    const MutexLock lock(mutex_);
+    frame_.width = static_cast<int>(width);
+    frame_.height = static_cast<int>(height);
+    frame_.pixels.resize(count);
+    for (std::uint32_t row = 0; row < height; ++row) {
+      // Rows lie `pitch` bytes apart.
+      // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+      const std::byte* source = pixels + (static_cast<std::size_t>(row) * pitch);
+      // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+      std::memcpy(&frame_.pixels.at(static_cast<std::size_t>(row) * width), source,
+                  static_cast<std::size_t>(width) * sizeof(std::uint32_t));
+    }
+    if (red_first) {
+      for (std::uint32_t& pixel : frame_.pixels) {
+        const std::uint32_t swapped = ((pixel & kRedBlue) >> kRedToBlue) | ((pixel << kRedToBlue) & kRedBlue);
+        pixel = (pixel & kGreenAlpha) | swapped;
+      }
+    }
+    ++frame_.number;
+    std::uint32_t sum = 0;
+    for (std::size_t index = 0; index < count; index += kSampleEvery) {
+      sum = (sum * kMix) + frame_.pixels[index];
+    }
+    if (sum != last_sum_) {
+      last_sum_ = sum;
+      ++frame_.distinct;
+    }
+    frame_.read_micros = static_cast<std::uint32_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count());
+  }
 
   void fail(std::string why) FOC_EXCLUDES(mutex_) {
     {
@@ -1042,6 +1088,9 @@ class VisualiserHost::Session : public OnCopyThread, public std::enable_shared_f
   std::string problem_ FOC_GUARDED_BY(mutex_);
   HostedFrame frame_ FOC_GUARDED_BY(mutex_);
   std::uint32_t last_sum_ FOC_GUARDED_BY(mutex_) = 0;
+  // When a presented picture was last taken (steady clock ticks): while they come, the
+  // window is not read.
+  std::atomic<Clock::rep> last_presented_{0};
   // The copy's thread only:
   HWND window_ = nullptr;
   Receiver receiver_;

@@ -40,10 +40,10 @@ struct HostedFrame {
 
 // The copy's clock as the visualiser saw it, counted since the host started.
 struct ClockFigures {
-  std::uint64_t reads = 0;       // times the visualiser asked for the time
-  std::uint64_t held_back = 0;   // answers held at the last one, because the clock was set back
+  std::uint64_t reads = 0;            // times the visualiser asked for the time
+  std::uint64_t held_back = 0;        // answers held at the last one, because the clock was set back
   std::uint32_t largest_step_us = 0;  // the largest step between two answers in a row
-  std::uint64_t jumps = 0;       // times it was set forward by more than a frame
+  std::uint64_t jumps = 0;            // times it was set forward by more than a frame
 };
 
 class VisualiserHost {

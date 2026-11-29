@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "copy_graphics.h"
 #include "core/rolling_counts.h"
 #include "core/rolling_series.h"
 #include "core/sync.h"
@@ -59,7 +60,8 @@ struct VideoStatus {
   std::uint64_t frames_total = 0;
   std::uint64_t repeats_total = 0;
   std::uint64_t catch_up_total = 0;
-  ClockFigures clock;  // the visualiser's clock, as it saw it
+  ClockFigures clock;        // the visualiser's clock, as it saw it
+  GraphicsFigures graphics;  // its pictures, taken where presented; its window's questions
 
   // Decisions and failures, oldest first, each with its clock time.
   std::vector<std::string> events;

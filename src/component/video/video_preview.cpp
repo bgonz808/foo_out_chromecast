@@ -482,7 +482,7 @@ class Preview {
                      static_cast<int>((kVisualiserArea.bottom - kVisualiserArea.top) + kHalf));
       offline_.set_track(track_);
     } else if (chosen_ != pfc::guid_null && !visualiser_.start(window, chosen_)) {
-      problem_ = L"The chosen visualiser could not be started: showing the built-in spectrum.";
+      problem_ = L"The chosen visualizer could not be started: showing the built-in spectrum.";
     }
     const GUID minibar = find_element_named("minibar");
     if (minibar != pfc::guid_null) {
@@ -1034,9 +1034,9 @@ void show_menu(HWND window, Preview& preview, POINT at) {
   }
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING | (preview.as_cast() ? MF_CHECKED : MF_UNCHECKED), kAsCast,
-              L"Draw the visualiser as the cast will (private copy)");
+              L"Draw the visualizer as the cast will (private copy)");
   AppendMenuW(menu, MF_STRING | (video_settings::send_picture() ? MF_CHECKED : MF_UNCHECKED), kSendPicture,
-              L"Send the visualiser's picture to the Chromecast (experimental)");
+              L"Send the visualizer's picture to the Chromecast (experimental)");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   const std::vector<ElementChoice> visualisers = list_visualisers();
   AppendMenuW(menu, MF_STRING | (preview.chosen() == pfc::guid_null ? MF_CHECKED : MF_UNCHECKED),
@@ -1176,8 +1176,8 @@ class PreviewElement : public ui_element_v2 {
   ui_element_children_enumerator_ptr enumerate_children(ui_element_config::ptr) override { return nullptr; }
   bool get_description(pfc::string_base& out) override {
     out =
-        "Shows the picture that visualiser casting will send to a Chromecast: cover, text, progress and a "
-        "visualiser.";
+        "Shows the picture that visualizer casting will send to a Chromecast: cover, text, progress and a "
+        "visualizer.";
     return true;
   }
   t_uint32 get_flags() override { return KFlagsVisualisation; }

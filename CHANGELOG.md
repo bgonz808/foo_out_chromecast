@@ -2,6 +2,23 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.41
+
+- Fixed: the cast picture froze or stuttered. The Spectrum Analyzer stopped drawing
+  after a second because its hidden window reports itself cloaked; hosted windows
+  now report "not cloaked", and Present's "occluded" is not passed on.
+- Changed: pictures are taken where the visualizer presents them, on the graphics
+  card (about 1 ms each, was 16-41 ms reading the window). Measured: 60 pictures a
+  second, 1790 of 1796 frames new, frame timing exactly 1/60 s.
+- Added: Playback > Chromecast picture test. Makes the cast stream from whatever is
+  playing, through any output, for 30 s, into
+  %TEMP%oo_out_chromecast-picture-test.mp4. No device needed.
+- Video page: picture capture figures (presented, taken, longest take, cloak
+  questions, occlusion hidden); frame types labeled IDR / I (non-IDR) / P / B;
+  axis labels no longer overlap; US spelling.
+- Known: the picture is still the visualizer alone (no cover, text or progress);
+  format is fixed at 1080p60 H.264, 8 Mbit/s.
+
 ## 0.0.40
 
 - Added: Preferences > Playback > Output > Chromecast > Video. A live page for the

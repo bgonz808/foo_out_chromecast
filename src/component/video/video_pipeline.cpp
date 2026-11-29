@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "copy_graphics.h"
 #include "core/attributes.h"
 #include "core/log.h"
 #include "core/sync.h"
@@ -444,6 +445,7 @@ class VideoPipeline::Worker {
     second_.clock_jumps = static_cast<std::uint32_t>(clock.jumps);
     second_.largest_clock_step_us = clock.largest_step_us;
     status_.clock = clock;
+    status_.graphics = graphics_figures();
     status_.distinct.push(second_.distinct);
     status_.frames.push(second_.frames);
     status_.pictures.push(second_.pictures);

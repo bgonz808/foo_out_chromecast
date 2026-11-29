@@ -789,7 +789,7 @@ class OutputChromecast : public output_impl {
     if (!video_settings::send_picture()) {
       why_not = "not sent: switched off";
     } else if (visualiser == pfc::guid_null) {
-      why_not = "not sent: no visualiser chosen (the built-in spectrum is the preview's own)";
+      why_not = "not sent: no visualizer chosen (the built-in spectrum is the preview's own)";
     } else if (format_.channels > kMostChannels) {
       why_not = "not sent: more than two channels";
     } else if (video_settings::picture_failed_on(device_key_)) {

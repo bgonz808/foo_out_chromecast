@@ -1,0 +1,197 @@
+// Playback > Chromecast picture test: the cast picture made and packaged exactly as for
+// a device - visualizer, encoder, sound as FLAC beside it - from whatever foobar2000
+// is playing, through any output, written to a file instead of sent. 30 seconds;
+// the Video page shows its figures as for a real cast. No device is involved.
+//
+// The sound is taken from foobar2000's visualization feed as it plays, given to the
+// picture pipeline as the output would give it, and packaged a second behind, the way
+// the stream server sends a stream behind what has been written.
+#include <SDK/foobar2000.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <span>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "core/pcm_stream.h"
+#include "core/video/package/av_muxer.h"
+#include "core/video/stream/video_frames.h"
+#include "video_board.h"
+#include "video_pipeline.h"
+#include "video_settings.h"
+
+namespace foc {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+constexpr GUID kTestCommand = {0x5e2c8a71, 0x40d3, 0x4b9e, {0x8f, 0x12, 0x6a, 0xd4, 0x37, 0xc0, 0x9b, 0x55}};
+constexpr std::chrono::seconds kTestLength{30};
+constexpr std::chrono::milliseconds kTick{20};
+// The packaging runs this far behind the sound that has arrived, like the server.
+constexpr double kSendBehindSeconds = 1.0;
+constexpr std::chrono::milliseconds kVideoPatience{400};
+constexpr std::chrono::milliseconds kEndPatience{3000};
+constexpr unsigned kBitsPerSample = 16;
+constexpr std::uint16_t kMostChannels = 2;
+
+std::filesystem::path test_file() {
+  std::wstring folder(MAX_PATH + 1, L'\0');
+  folder.resize(GetTempPathW(static_cast<DWORD>(folder.size()), folder.data()));
+  return std::filesystem::path(folder) / L"foo_out_chromecast-picture-test.mp4";
+}
+
+std::atomic<bool> g_running{false};
+
+void write_out(std::ofstream& file, std::span<const std::byte> bytes) {
+  // A stream writes chars; std::byte and char may alias.
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+}
+
+// The test itself, on a thread of its own.
+void run_test(GUID visualiser) {
+  VideoBoard& board = VideoBoard::instance();
+  visualisation_stream::ptr feed;
+  try {
+    visualisation_manager::get()->create_stream(feed, 0);
+  } catch (const std::exception&) {
+    feed.release();
+  }
+  if (feed.is_empty()) {
+    board.add_event("Picture test: no sound to take (visualization feed unavailable)");
+    g_running.store(false);
+    return;
+  }
+  const std::filesystem::path path = test_file();
+  std::ofstream file(path, std::ios::binary);
+  if (!file) {
+    board.add_event("Picture test: cannot write " + path.string());
+    g_running.store(false);
+    return;
+  }
+  std::unique_ptr<VideoPipeline> pipeline;
+  std::shared_ptr<video::VideoFrames> frames;
+  std::unique_ptr<video::AvMuxer> muxer;
+  PcmFormat format{};
+  std::deque<std::byte> waiting;  // PCM given to the pipeline, not yet packaged
+  std::vector<std::byte> converted;
+  std::vector<std::byte> out;
+  std::vector<std::byte> chunk_bytes;
+  audio_chunk_impl chunk;
+  double fed_until = -1.0;
+  std::uint64_t written = 0;
+  const auto started = Clock::now();
+  board.add_event("Picture test: started, 30 s");
+  while (Clock::now() - started < kTestLength) {
+    std::this_thread::sleep_for(kTick);
+    double now = 0.0;
+    if (!feed->get_absolute_time(now)) {
+      continue;  // nothing playing
+    }
+    if (fed_until < 0.0 || now < fed_until) {
+      fed_until = now;
+      continue;
+    }
+    if (now <= fed_until || !feed->get_chunk_absolute(chunk, fed_until, now - fed_until) ||
+        chunk.get_sample_count() == 0) {
+      continue;
+    }
+    fed_until += static_cast<double>(chunk.get_sample_count()) / chunk.get_srate();
+    if (muxer == nullptr) {
+      format = PcmFormat{
+          .sample_rate = chunk.get_srate(),
+          .channels = static_cast<std::uint16_t>(std::min<unsigned>(chunk.get_channels(), kMostChannels)),
+          .bits_per_sample = kBitsPerSample};
+      pipeline = std::make_unique<VideoPipeline>(
+          VideoPipeline::Setup{.visualiser = visualiser,
+                               .width = video_settings::kWidth,
+                               .height = video_settings::kHeight,
+                               .frames_per_second = video_settings::kFramesPerSecond,
+                               .kbps = video_settings::kKbps});
+      frames = pipeline->begin_stream(format.sample_rate, format.channels);
+      muxer = std::make_unique<video::AvMuxer>(format, *frames, 0);
+    }
+    if (chunk.get_channels() != format.channels || chunk.get_srate() != format.sample_rate) {
+      break;  // a change of format: the test ends there
+    }
+    const std::span<const audio_sample> samples(chunk.get_data(), chunk.get_used_size());
+    pipeline->sound(samples);
+    converted.clear();
+    convert_float_to_pcm(samples, kBitsPerSample, converted);
+    waiting.insert(waiting.end(), converted.begin(), converted.end());
+    // Package what is more than a second old, as the server would send it.
+    const auto keep =
+        static_cast<std::size_t>(kSendBehindSeconds * format.sample_rate) * format.bytes_per_frame();
+    if (waiting.size() > keep) {
+      const std::size_t take =
+          ((waiting.size() - keep) / format.bytes_per_frame()) * format.bytes_per_frame();
+      chunk_bytes.assign(waiting.begin(), waiting.begin() + static_cast<std::ptrdiff_t>(take));
+      waiting.erase(waiting.begin(), waiting.begin() + static_cast<std::ptrdiff_t>(take));
+      if (written == 0) {
+        out = muxer->header(kEndPatience);
+      }
+      muxer->add(chunk_bytes, kVideoPatience, out);
+      written += out.size();
+      write_out(file, out);
+      out.clear();
+    }
+  }
+  if (muxer != nullptr) {
+    chunk_bytes.assign(waiting.begin(), waiting.end());
+    muxer->add(chunk_bytes, kVideoPatience, out);
+    muxer->finish(kEndPatience, out);
+    written += out.size();
+    write_out(file, out);
+  }
+  file.close();
+  board.add_event(muxer == nullptr ? std::string("Picture test: nothing was playing")
+                                   : "Picture test: " + std::to_string(written / 1024) + " KB written to " +
+                                         path.string());
+  pipeline.reset();
+  g_running.store(false);
+}
+
+// The SDK's service classes and registration macros expand to code this project's
+// lint rules would reject.
+// NOLINTBEGIN
+class PictureTestCommand : public mainmenu_commands {
+ public:
+  t_uint32 get_command_count() override { return 1; }
+  GUID get_command(t_uint32) override { return kTestCommand; }
+  void get_name(t_uint32, pfc::string_base& out) override { out = "Chromecast picture test"; }
+  bool get_description(t_uint32, pfc::string_base& out) override {
+    out =
+        "Makes the cast picture from what is playing, as for a Chromecast, for 30 s, into a file in the "
+        "temporary folder. Figures: Preferences > Output > Chromecast > Video.";
+    return true;
+  }
+  GUID get_parent() override { return mainmenu_groups::playback; }
+  void execute(t_uint32, service_ptr_t<service_base>) override {
+    const GUID visualiser = fb2k::configStore::get()->getConfigGUID(video_settings::kVisualiserKey);
+    if (visualiser == pfc::guid_null) {
+      VideoBoard::instance().add_event(
+          "Picture test: choose a visualizer first (Chromecast preview, right-click)");
+      return;
+    }
+    if (g_running.exchange(true)) {
+      return;  // one at a time
+    }
+    std::thread(run_test, visualiser).detach();
+  }
+};
+
+mainmenu_commands_factory_t<PictureTestCommand> g_picture_test;
+// NOLINTEND
+
+}  // namespace
+}  // namespace foc

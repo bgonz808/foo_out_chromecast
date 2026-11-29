@@ -85,6 +85,24 @@ std::string short_name(std::string name) {
   return name;
 }
 
+// IDR: a keyframe, where a decoder can start. I: coded on its own too, but later
+// frames may still refer to pictures before it, so a decoder cannot start there.
+std::string_view kind_label(FrameKind kind) {
+  switch (kind) {
+    case FrameKind::Key:
+      return "IDR";
+    case FrameKind::Intra:
+      return "I (non-IDR)";
+    case FrameKind::Predicted:
+      return "P";
+    case FrameKind::Bidirectional:
+      return "B";
+    case FrameKind::Unknown:
+      break;
+  }
+  return "?";
+}
+
 std::uint32_t latest(const PictureHistory& series) {
   return series.size() == 0 ? 0U : series.ago(0);
 }
@@ -100,9 +118,16 @@ void draw_making(Canvas& canvas, const VideoStatus& status) {
                           latest(status.frames), latest(status.pictures), latest(status.distinct),
                           latest(status.repeats), share(status.repeats_total, status.frames_total)),
               true);
-  canvas.text(std::format("visualiser clock: asked {}   held back {}   jumps {}   largest step {:.1f} ms",
+  canvas.text(std::format("visualizer clock: asked {}   held back {}   jumps {}   largest step {:.1f} ms",
                           status.clock.reads, status.clock.held_back, status.clock.jumps,
                           milliseconds(status.clock.largest_step_us)),
+              true);
+  const GraphicsFigures& graphics = status.graphics;
+  canvas.text(std::format("presented {}   taken {}   unmatched {}   longest take {:.1f} ms   cloaked asked "
+                          "{}   occluded hidden {}",
+                          graphics.presents, graphics.captured, graphics.unmatched,
+                          milliseconds(graphics.longest_capture_us), graphics.cloak_questions,
+                          graphics.occlusion_hidden),
               true);
   canvas.heading("Behind the sound (ms)");
   canvas.timeline(status.behind_ms, kBehindFloorMs);
@@ -129,11 +154,11 @@ void draw_sending(Canvas& canvas, const VideoStatus& status) {
 
 void draw_timing(Canvas& canvas, const VideoStatus& status) {
   const VideoStats& stats = status.stats;
-  canvas.heading("Read-back per picture (ms)");
+  canvas.heading("Taking each picture (ms)");
   canvas.histogram(status.read_micros.counts(), video::MicrosScale::kEdges, Canvas::micros_axis_label, {},
                    kSmallChart);
   canvas.text(ms_summary(status.read_micros, status.read_micros.largest()), true);
-  canvas.heading("Colour conversion per picture (ms)");
+  canvas.heading("Color conversion per picture (ms)");
   canvas.histogram(status.convert_micros.counts(), video::MicrosScale::kEdges, Canvas::micros_axis_label, {},
                    kSmallChart);
   canvas.text(ms_summary(status.convert_micros, status.convert_micros.largest()), true);
@@ -172,22 +197,23 @@ void draw_output(Canvas& canvas, const VideoStatus& status) {
                                FrameKind::Bidirectional, FrameKind::Unknown}) {
     const VideoStats::PerKind figures = stats.kind(kind);
     if (figures.frames != 0) {
-      kinds += std::format(
-          "{}{} {} ({})   avg {:.1f} KB{}", kinds.empty() ? "" : "      ", video::frame_kind_name(kind),
-          figures.frames, share(figures.frames, stats.frames()), figures.mean_bytes() / kKilo,
-          figures.quantiser_frames == 0 ? std::string()
-                                        : std::format("   qp {:.0f}", figures.mean_quantiser()));
+      kinds +=
+          std::format("{}{} {} ({})   avg {:.1f} KB{}", kinds.empty() ? "" : "      ", kind_label(kind),
+                      figures.frames, share(figures.frames, stats.frames()), figures.mean_bytes() / kKilo,
+                      figures.quantiser_frames == 0 ? std::string()
+                                                    : std::format("   qp {:.0f}", figures.mean_quantiser()));
     }
   }
   canvas.text(kinds.empty() ? std::string("-") : kinds);
   canvas.text(
-      std::format("{:.3f} bit/pixel   keyframes {} of bytes   {} frames since key", stats.bits_per_pixel(),
+      std::format("{:.3f} bit/pixel   IDR {} of bytes   {} frames since IDR", stats.bits_per_pixel(),
                   share(static_cast<std::uint64_t>(stats.keyframe_share() * kPerMille), kWholePerMille),
                   stats.frames_since_keyframe()),
       true);
-  static constexpr std::array<std::string_view, 5> kKinds{"?", "key", "I", "P", "B"};
+  // Rows in FrameKind's order; the first ("not recognised") never holds anything.
+  static constexpr std::array<std::string_view, 5> kKinds{"", "IDR", "I", "P", "B"};
   canvas.heading("Bytes by frame type, per second");
-  canvas.heat_map(stats.kind_bytes_over_time(), kKinds);
+  canvas.heat_map(stats.kind_bytes_over_time(), kKinds, 1);
 
   canvas.heading("Frame size (bytes)");
   canvas.histogram(stats.frame_bytes_counts(), video::FrameBytesScale::kEdges, Canvas::bytes_axis_label, {},
@@ -227,7 +253,7 @@ int draw(HDC dc, const RECT& client) {
       std::format("Picture: {}{}", status.state, status.problem.empty() ? "" : " - " + status.problem));
   if (status.encoder.empty() && status.events.empty()) {
     canvas.text(
-        "Turn on: Chromecast preview > right-click > choose a visualiser > Send the visualiser's picture",
+        "Turn on: Chromecast preview > right-click > choose a visualizer > Send the visualizer's picture",
         true);
     SelectObject(dc, old_font);
     return canvas.height(client);
