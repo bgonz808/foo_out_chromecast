@@ -24,6 +24,7 @@
 #include "core/video/encode/h264_encoder.h"
 #include "core/video/encode/nv12.h"
 #include "core/video/package/fmp4.h"
+#include "core/video/stream/picture_clock.h"
 #include "core/video/stream/video_frames.h"
 #include "video_board.h"
 #include "vis_host.h"
@@ -34,28 +35,6 @@ namespace {
 // How long the thread sleeps when it has nothing to do: short enough that a frame
 // is never late by much, long enough to cost nothing.
 constexpr std::chrono::milliseconds kIdleWait{4};
-// The output is given its sound in bursts (a quarter of a second at a time, say), so
-// the sound's head moves in steps. Frames are made at a steady pace instead, this far
-// behind the head: far enough that the next burst has always arrived.
-constexpr double kHoldBackSeconds = 0.5;
-// How the clock follows the sound, by kind of start.
-struct Following {
-  double comfort;   // up to this far behind the arrived sound, exactly real time
-  double catch_up;  // further behind than this, it jumps
-  double fastest;   // in between, at most this much faster than real time
-};
-// The first stream of a cast: the device plays almost as soon as data arrives, so the
-// picture stays close behind the sound (the device waits for both).
-constexpr Following kStarting{.comfort = 0.5, .catch_up = 1.5, .fastest = 1.1};
-// A stream that follows another (the next song): its sound arrives in a burst (the
-// output's buffer is filled faster than real time), but the device plays it only once
-// the song before has ended, seconds later. So the picture may trail the burst; no
-// jumping, no running fast (that made the first 10 s of every song stutter); 2%
-// faster is not visible.
-constexpr Following kFollowing{.comfort = 3.0, .catch_up = 6.0, .fastest = 1.02};
-// How strongly the pace is pulled back into range.
-constexpr double kPull = 0.1;
-constexpr double kSlowest = 0.9;
 // Frames a stream's queue keeps when nobody is taking them.
 constexpr std::size_t kQueuedSeconds = 8;
 constexpr std::uint32_t kMiddleEffort = 50;
@@ -301,7 +280,7 @@ class VideoPipeline::Worker {
         ++status_.streams;
       }
       last_sent_ = video::SendFigures{};
-      follows_song_ = active_.stream != 0 && piece.stream != 0;
+      const bool follows_song = active_.stream != 0 && piece.stream != 0;
       active_ = Piece{.stream = piece.stream,
                       .frames = piece.frames,
                       .sample_rate = piece.sample_rate,
@@ -312,9 +291,7 @@ class VideoPipeline::Worker {
       last_encoded_ = 0;
       last_key_ = 0;
       key_wanted_ = true;
-      clock_anchor_ = Clock::now();
-      clock_position_ = 0.0;
-      clock_speed_ = 1.0;
+      clock_.begin(seconds(Clock::now()), follows_song);
       host_.restart_clock(0.0);
       if (failed_.load() && active_.frames != nullptr) {
         active_.frames->end();
@@ -344,43 +321,16 @@ class VideoPipeline::Worker {
   // stream's start, while the device's buffer is filled faster than real time) does
   // the clock jump ahead; the frames passed over repeat the picture.
   [[nodiscard]] std::uint64_t frames_allowed() {
-    const auto now = Clock::now();
-    const double rate = setup_.frames_per_second;
-    const double head = static_cast<double>(frames_due()) / rate;
-    double position = video_clock(now);
-    const double behind = head - position;
-    const Following& follow = follows_song_ ? kFollowing : kStarting;
-    catching_up_ = behind > follow.catch_up;
-    if (catching_up_) {
-      position = head - kHoldBackSeconds;
-      anchor(now, position, 1.0);
-    } else {
-      double speed = 1.0;
-      if (behind < kHoldBackSeconds) {
-        speed = std::clamp(1.0 + (kPull * (behind - kHoldBackSeconds)), kSlowest, 1.0);
-      } else if (behind > follow.comfort) {
-        speed = std::clamp(1.0 + (kPull * (behind - follow.comfort)), 1.0, follow.fastest);
-      }
-      constexpr double kSpeedStep = 0.005;  // smaller changes are not worth a new anchor
-      if (std::abs(speed - clock_speed_) >= kSpeedStep) {
-        anchor(now, position, speed);
-      }
+    const video::PictureClock::Step step = clock_.step(seconds(Clock::now()), frames_due(), frames_made_);
+    catching_up_ = step.catching_up;
+    if (step.retold) {
+      host_.set_clock(step.position, step.speed);  // the visualizer's clock with it
     }
-    const auto reached = static_cast<std::uint64_t>(std::max(position, 0.0) * rate);
-    return std::min(frames_due(), std::max(reached, frames_made_));
+    return step.until;
   }
 
-  // The picture's clock at `now`.
-  [[nodiscard]] double video_clock(Clock::time_point now) const {
-    return clock_position_ + (std::chrono::duration<double>(now - clock_anchor_).count() * clock_speed_);
-  }
-
-  // The clock continues from `position` at `speed`; the visualiser's with it.
-  void anchor(Clock::time_point now, double position, double speed) {
-    clock_anchor_ = now;
-    clock_position_ = position;
-    clock_speed_ = speed;
-    host_.set_clock(position, speed);
+  [[nodiscard]] static double seconds(Clock::time_point when) {
+    return std::chrono::duration<double>(when.time_since_epoch()).count();
   }
 
   // Encodes the frames before number `until`, each showing the visualiser's latest
@@ -661,14 +611,8 @@ class VideoPipeline::Worker {
   };
   std::deque<Pending> pending_;
   bool key_wanted_ = true;
-  bool seen_picture_ = false;
-  bool follows_song_ =
-      false;  // the active stream follows another (the next song)  // the visualizer's first picture has come
-  // The picture's clock: at clock_anchor_ it was at clock_position_ in the stream,
-  // and it runs at clock_speed_ times real time.
-  Clock::time_point clock_anchor_ = Clock::now();
-  double clock_position_ = 0.0;
-  double clock_speed_ = 1.0;
+  bool seen_picture_ = false;                            // the visualizer's first picture has come
+  video::PictureClock clock_{setup_.frames_per_second};  // see picture_clock.h
   bool host_failure_told_ = false;
   bool catching_up_ = false;
   // Figures, published once a second.

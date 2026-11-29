@@ -1,0 +1,50 @@
+// The clock the cast picture is made by: a position in the stream (seconds of its
+// sound) that moves at a steady speed close to real time, following the sound that
+// has arrived. Frame n of a stream is made when the clock passes n / rate; the hosted
+// visualizer's own clock is set to the same position and speed whenever they change,
+// so that what it draws and when frames are taken agree.
+//
+// Time comes in as plain seconds (any monotonic origin), so the rules can be tested
+// without threads, devices or sleeping.
+#pragma once
+
+#include <cstdint>
+
+namespace foc::video {
+
+class PictureClock {
+ public:
+  explicit PictureClock(std::uint32_t frames_per_second) noexcept;
+
+  // A stream begins at `now`, at position 0. `follows_song`: it follows another one
+  // without a break (the next song), which the device plays only once the one before
+  // has ended - the picture may trail its sound further.
+  void begin(double now, bool follows_song) noexcept;
+
+  struct Step {
+    std::uint64_t until = 0;   // frames may be made up to (not including) this one
+    bool catching_up = false;  // far behind the sound: the clock jumped ahead
+    bool retold = false;       // position or speed changed: tell the visualizer
+    double position = 0.0;     // the clock now, in stream seconds
+    double speed = 1.0;        // its speed, times real time
+  };
+
+  // At `now`, with the sound's head at `head_frames` (the frame number the sound that
+  // has arrived reaches) and `made` frames made so far.
+  [[nodiscard]] Step step(double now, std::uint64_t head_frames, std::uint64_t made) noexcept;
+
+  [[nodiscard]] double position(double now) const noexcept;
+  [[nodiscard]] double speed() const noexcept { return speed_; }
+
+ private:
+  void anchor(double now, double position, double speed) noexcept;
+
+  double rate_;
+  bool follows_song_ = false;
+  // At anchor_ (seconds) the clock was at position_, and it runs at speed_.
+  double anchor_ = 0.0;
+  double position_ = 0.0;
+  double speed_ = 1.0;
+};
+
+}  // namespace foc::video

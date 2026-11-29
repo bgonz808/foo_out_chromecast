@@ -1,0 +1,85 @@
+#include "picture_clock.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+namespace foc::video {
+namespace {
+
+// The output is given its sound in bursts (a quarter of a second at a time, say), so
+// the sound's head moves in steps. Frames are made at a steady pace instead, this far
+// behind the head: far enough that the next burst has always arrived.
+constexpr double kHoldBackSeconds = 0.5;
+
+// How the clock follows the sound, by kind of stream.
+struct Following {
+  double comfort;   // up to this far behind the arrived sound, exactly real time
+  double catch_up;  // further behind than this, it jumps
+  double fastest;   // in between, at most this much faster than real time
+};
+// The first stream of a cast: the device plays almost as soon as data arrives, so the
+// picture stays close behind the sound (the device waits for both).
+constexpr Following kStarting{.comfort = 0.5, .catch_up = 1.5, .fastest = 1.1};
+// A stream that follows another (the next song): its sound arrives in a burst, but
+// the device plays it only once the song before has ended, seconds later. So the
+// picture may trail the burst; no jumping, no running fast; 2% faster is not visible.
+constexpr Following kFollowing{.comfort = 3.0, .catch_up = 6.0, .fastest = 1.02};
+// How strongly the pace is pulled back into range.
+constexpr double kPull = 0.1;
+constexpr double kSlowest = 0.9;
+constexpr double kSpeedStep = 0.005;  // smaller changes are not worth a new anchor
+
+}  // namespace
+
+PictureClock::PictureClock(std::uint32_t frames_per_second) noexcept
+    : rate_(static_cast<double>(std::max<std::uint32_t>(frames_per_second, 1))) {}
+
+void PictureClock::begin(double now, bool follows_song) noexcept {
+  follows_song_ = follows_song;
+  anchor_ = now;
+  position_ = 0.0;
+  speed_ = 1.0;
+}
+
+double PictureClock::position(double now) const noexcept {
+  return position_ + ((now - anchor_) * speed_);
+}
+
+void PictureClock::anchor(double now, double position, double speed) noexcept {
+  anchor_ = now;
+  position_ = position;
+  speed_ = speed;
+}
+
+PictureClock::Step PictureClock::step(double now, std::uint64_t head_frames, std::uint64_t made) noexcept {
+  const double head = static_cast<double>(head_frames) / rate_;
+  double at = position(now);
+  const double behind = head - at;
+  const Following& follow = follows_song_ ? kFollowing : kStarting;
+  Step result;
+  result.catching_up = behind > follow.catch_up;
+  if (result.catching_up) {
+    at = head - kHoldBackSeconds;
+    anchor(now, at, 1.0);
+    result.retold = true;
+  } else {
+    double speed = 1.0;
+    if (behind < kHoldBackSeconds) {
+      speed = std::clamp(1.0 + (kPull * (behind - kHoldBackSeconds)), kSlowest, 1.0);
+    } else if (behind > follow.comfort) {
+      speed = std::clamp(1.0 + (kPull * (behind - follow.comfort)), 1.0, follow.fastest);
+    }
+    if (std::abs(speed - speed_) >= kSpeedStep) {
+      anchor(now, at, speed);
+      result.retold = true;
+    }
+  }
+  const auto reached = static_cast<std::uint64_t>(std::max(at, 0.0) * rate_);
+  result.until = std::min(head_frames, std::max(reached, made));
+  result.position = at;
+  result.speed = speed_;
+  return result;
+}
+
+}  // namespace foc::video
