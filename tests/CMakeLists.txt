@@ -20,6 +20,7 @@ add_executable(foc_tests
   test_hevc.cpp
   test_codec_ab.cpp
   test_convert_regions.cpp
+  test_convert_shader.cpp
   test_encoder_retune.cpp
   test_stage_timing.cpp
   test_video_encoder.cpp
@@ -27,7 +28,7 @@ add_executable(foc_tests
   test_rolling_series.cpp
   test_video_stats.cpp
   testing.h)
-target_link_libraries(foc_tests PRIVATE foc_core winmm)
+target_link_libraries(foc_tests PRIVATE foc_core winmm d3dcompiler)
 target_compile_definitions(foc_tests PRIVATE WIN32_LEAN_AND_MEAN)
 foc_first_party(foc_tests)
 foc_reproducible_pdb(foc_tests)

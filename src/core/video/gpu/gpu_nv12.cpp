@@ -6,9 +6,18 @@
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
+#include <d3d11_3.h>
+
+#include <array>
 #include <cstddef>
+#include <span>
 #include <string>
 #include <utility>
+
+// Bytecode fxc made from nv12_shaders.hlsl when the component was built.
+#include "nv12_brightness.h"
+#include "nv12_colour.h"
+#include "nv12_cover.h"
 
 namespace foc::video {
 
@@ -41,7 +50,7 @@ bool GpuNv12::fail(std::string why) {
 
 // A processor from `input` pictures to NV12, and its output textures.
 bool GpuNv12::ready(DXGI_FORMAT input) {
-  if (processor_ != nullptr && input == input_format_) {
+  if ((shaded_ || processor_ != nullptr) && input == input_format_) {
     return true;
   }
   processor_.Reset();
@@ -50,6 +59,85 @@ bool GpuNv12::ready(DXGI_FORMAT input) {
   inputs_ = {};
   ring_.reset();
   local_ = {};
+  shaded_ = false;
+  input_format_ = DXGI_FORMAT_UNKNOWN;
+  D3D11_TEXTURE2D_DESC description{};
+  description.Width = width_;
+  description.Height = height_;
+  description.MipLevels = 1;
+  description.ArraySize = 1;
+  description.Format = DXGI_FORMAT_NV12;
+  description.SampleDesc.Count = 1;
+  description.Usage = D3D11_USAGE_DEFAULT;
+  description.BindFlags = D3D11_BIND_RENDER_TARGET;
+  for (Output& output : outputs_) {
+    if (device_->CreateTexture2D(&description, nullptr, output.texture.GetAddressOf()) < 0) {
+      outputs_ = {};
+      return fail("The NV12 pictures could not be made.");
+    }
+  }
+  if (ready_shaders(input)) {
+    shaded_ = true;
+    input_format_ = input;
+    return true;
+  }
+  return ready_processor(input);
+}
+
+// The 3D engine's way: the shaders, and the outputs' planes as their targets. Only for
+// 8-bit pictures read as they are stored (an sRGB format would be read linearized).
+bool GpuNv12::ready_shaders(DXGI_FORMAT input) {
+  if (input != DXGI_FORMAT_B8G8R8A8_UNORM && input != DXGI_FORMAT_R8G8B8A8_UNORM) {
+    return false;
+  }
+  ComPtr<ID3D11Device3> device;
+  if (device_.As(&device) < 0) {
+    return false;  // no plane views before Direct3D 11.3
+  }
+  if (cover_ == nullptr) {
+    const std::span<const BYTE> cover(kCoverShader);
+    const std::span<const BYTE> brightness(kBrightnessShader);
+    const std::span<const BYTE> colour(kColourShader);
+    const D3D11_RASTERIZER_DESC raster{.FillMode = D3D11_FILL_SOLID,
+                                       .CullMode = D3D11_CULL_NONE,
+                                       .FrontCounterClockwise = FALSE,
+                                       .DepthBias = 0,
+                                       .DepthBiasClamp = 0.0F,
+                                       .SlopeScaledDepthBias = 0.0F,
+                                       .DepthClipEnable = TRUE,
+                                       .ScissorEnable = FALSE,
+                                       .MultisampleEnable = FALSE,
+                                       .AntialiasedLineEnable = FALSE};
+    if (device->CreateVertexShader(cover.data(), cover.size(), nullptr, cover_.GetAddressOf()) < 0 ||
+        device->CreatePixelShader(brightness.data(), brightness.size(), nullptr, brightness_.GetAddressOf()) <
+            0 ||
+        device->CreatePixelShader(colour.data(), colour.size(), nullptr, colour_.GetAddressOf()) < 0 ||
+        device->CreateRasterizerState(&raster, rasterizer_.GetAddressOf()) < 0) {
+      cover_.Reset();
+      return false;
+    }
+  }
+  for (Output& output : outputs_) {
+    D3D11_RENDER_TARGET_VIEW_DESC1 plane{};
+    plane.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    plane.Format = DXGI_FORMAT_R8_UNORM;
+    ComPtr<ID3D11RenderTargetView1> brightness;
+    ComPtr<ID3D11RenderTargetView1> colour;
+    if (device->CreateRenderTargetView1(output.texture.Get(), &plane, &brightness) < 0) {
+      return false;
+    }
+    plane.Format = DXGI_FORMAT_R8G8_UNORM;
+    plane.Texture2D.PlaneSlice = 1;  // NOLINT(cppcoreguidelines-pro-type-union-access): Direct3D's own union
+    if (device->CreateRenderTargetView1(output.texture.Get(), &plane, &colour) < 0 ||
+        brightness.As(&output.brightness) < 0 || colour.As(&output.colour) < 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The video processor's way.
+bool GpuNv12::ready_processor(DXGI_FORMAT input) {
   if (video_ == nullptr) {
     return fail("The graphics device has no video processor.");
   }
@@ -75,20 +163,10 @@ bool GpuNv12::ready(DXGI_FORMAT input) {
   if (video_->CreateVideoProcessor(enumerator_.Get(), 0, processor_.GetAddressOf()) < 0) {
     return fail("The video processor could not be made.");
   }
-  D3D11_TEXTURE2D_DESC description{};
-  description.Width = width_;
-  description.Height = height_;
-  description.MipLevels = 1;
-  description.ArraySize = 1;
-  description.Format = DXGI_FORMAT_NV12;
-  description.SampleDesc.Count = 1;
-  description.Usage = D3D11_USAGE_DEFAULT;
-  description.BindFlags = D3D11_BIND_RENDER_TARGET;
   D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC as_output{};
   as_output.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
   for (Output& output : outputs_) {
-    if (device_->CreateTexture2D(&description, nullptr, output.texture.GetAddressOf()) < 0 ||
-        video_->CreateVideoProcessorOutputView(output.texture.Get(), enumerator_.Get(), &as_output,
+    if (video_->CreateVideoProcessorOutputView(output.texture.Get(), enumerator_.Get(), &as_output,
                                                output.view.GetAddressOf()) < 0) {
       processor_.Reset();
       return fail("The NV12 pictures could not be made.");
@@ -128,7 +206,7 @@ bool GpuNv12::open(const SharedPicture& picture) {
     ring_ = picture.ring;
   }
   Input& input = inputs_.at(picture.slot);
-  if (input.view != nullptr) {
+  if (input.view != nullptr || input.resource != nullptr) {
     return true;
   }
   ComPtr<ID3D11Device1> device;
@@ -140,6 +218,13 @@ bool GpuNv12::open(const SharedPicture& picture) {
       input.texture.As(&input.lock) < 0) {
     input = {};
     return fail("The shared picture could not be opened on the encoder's graphics card.");
+  }
+  if (shaded_) {
+    if (device_->CreateShaderResourceView(input.texture.Get(), nullptr, input.resource.GetAddressOf()) < 0) {
+      input = {};
+      return fail("The shared picture cannot be read on the encoder's graphics card.");
+    }
+    return true;
   }
   D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC as_input{};
   as_input.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
@@ -165,7 +250,7 @@ ID3D11Texture2D* GpuNv12::convert(const SharedPicture& picture) {
     (void)fail("The shared picture was being replaced.");
     return nullptr;
   }
-  ID3D11Texture2D* converted = blt(input.view.Get());
+  ID3D11Texture2D* converted = blt(input);
   input.lock->ReleaseSync(kFree);
   return converted;
 }
@@ -180,27 +265,74 @@ ID3D11Texture2D* GpuNv12::convert(ID3D11Texture2D& picture) {
   if (!ready(description.Format)) {
     return nullptr;
   }
-  if (local_.texture.Get() != &picture || local_.view == nullptr) {
+  if (local_.texture.Get() != &picture || (local_.view == nullptr && local_.resource == nullptr)) {
     local_ = {};
     local_.texture = &picture;
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC as_input{};
     as_input.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
-    if (video_->CreateVideoProcessorInputView(&picture, enumerator_.Get(), &as_input,
-                                              local_.view.GetAddressOf()) < 0) {
+    const bool made =
+        shaded_ ? device_->CreateShaderResourceView(&picture, nullptr, local_.resource.GetAddressOf()) >= 0
+                : video_->CreateVideoProcessorInputView(&picture, enumerator_.Get(), &as_input,
+                                                        local_.view.GetAddressOf()) >= 0;
+    if (!made) {
       local_ = {};
-      (void)fail("The video processor does not take the picture.");
+      (void)fail("The picture cannot be read for its conversion.");
       return nullptr;
     }
   }
-  return blt(local_.view.Get());
+  return blt(local_);
 }
 
-ID3D11Texture2D* GpuNv12::blt(ID3D11VideoProcessorInputView* input) {
+ID3D11Texture2D* GpuNv12::blt(const Input& input) {
+  return shaded_ ? draw(input) : process(input);
+}
+
+// The 3D engine: one triangle over each plane. Nothing waits for it here: the encoder,
+// on the same device, takes the texture after it.
+ID3D11Texture2D* GpuNv12::draw(const Input& input) {
+  const Output& output = outputs_.at(next_output_);
+  next_output_ = (next_output_ + 1) % kOutputs;
+  constexpr UINT kTriangle = 3;
+  constexpr float kHalf = 0.5F;
+  const D3D11_VIEWPORT whole{.TopLeftX = 0.0F,
+                             .TopLeftY = 0.0F,
+                             .Width = static_cast<float>(width_),
+                             .Height = static_cast<float>(height_),
+                             .MinDepth = 0.0F,
+                             .MaxDepth = 1.0F};
+  const D3D11_VIEWPORT half{.TopLeftX = 0.0F,
+                            .TopLeftY = 0.0F,
+                            .Width = static_cast<float>(width_) * kHalf,
+                            .Height = static_cast<float>(height_) * kHalf,
+                            .MinDepth = 0.0F,
+                            .MaxDepth = 1.0F};
+  context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context_->IASetInputLayout(nullptr);
+  context_->VSSetShader(cover_.Get(), nullptr, 0);
+  context_->RSSetState(rasterizer_.Get());
+  context_->PSSetShaderResources(0, 1, input.resource.GetAddressOf());
+  context_->OMSetRenderTargets(1, output.brightness.GetAddressOf(), nullptr);
+  context_->RSSetViewports(1, &whole);
+  context_->PSSetShader(brightness_.Get(), nullptr, 0);
+  context_->Draw(kTriangle, 0);
+  context_->OMSetRenderTargets(1, output.colour.GetAddressOf(), nullptr);
+  context_->RSSetViewports(1, &half);
+  context_->PSSetShader(colour_.Get(), nullptr, 0);
+  context_->Draw(kTriangle, 0);
+  // Let go of both: the picture may be written again, the NV12 texture encoded.
+  constexpr std::array<ID3D11ShaderResourceView*, 1> kNone{nullptr};
+  context_->OMSetRenderTargets(0, nullptr, nullptr);
+  context_->PSSetShaderResources(0, 1, kNone.data());
+  return output.texture.Get();
+}
+
+// The video processor: it returns when the conversion is done.
+ID3D11Texture2D* GpuNv12::process(const Input& input) {
   const Output& output = outputs_.at(next_output_);
   next_output_ = (next_output_ + 1) % kOutputs;
   D3D11_VIDEO_PROCESSOR_STREAM stream{};
   stream.Enable = TRUE;
-  stream.pInputSurface = input;
+  stream.pInputSurface = input.view.Get();
   if (video_context_->VideoProcessorBlt(processor_.Get(), output.view.Get(), 0, 1, &stream) < 0) {
     (void)fail("The video processor could not convert the picture.");
     return nullptr;

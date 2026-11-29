@@ -1,7 +1,11 @@
 // Shared pictures (shared_pictures.h) turned into NV12 on another device - the
-// encoder's - without leaving the graphics card: the card's video processor does the
-// colour conversion, with the same arithmetic as the in-memory one (nv12.h: BT.709,
-// limited range).
+// encoder's - without leaving the graphics card. The card's 3D engine draws the
+// conversion (nv12_shaders.hlsl), with exactly the in-memory arithmetic (nv12.h: BT.709,
+// limited range): a few microseconds of the processor's time, a fifth of the card's
+// time the video processor takes (measured: tests/test_convert_shader.cpp). Where the
+// device cannot draw into NV12's planes, or the picture is in another format, the
+// card's video processor converts instead (the same arithmetic but its own colour
+// filtering, and it holds the calling thread until it is done: ~0.7 ms at 1080p).
 #pragma once
 
 #include "core/attributes.h"
@@ -36,6 +40,9 @@ class GpuNv12 {
   // The same for a picture of this device's own (B8G8R8A8, the size wanted), not shared.
   [[nodiscard]] ID3D11Texture2D* convert(ID3D11Texture2D& picture);
 
+  // Which way it converts: the 3D engine (true) or the video processor.
+  [[nodiscard]] bool shaded() const noexcept { return shaded_; }
+
   // Why the last conversion failed.
   [[nodiscard]] const std::string& problem() const noexcept FOC_LIFETIMEBOUND { return problem_; }
 
@@ -45,18 +52,25 @@ class GpuNv12 {
   struct Input {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
     Microsoft::WRL::ComPtr<IDXGIKeyedMutex> lock;
-    Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> view;
+    Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> view;  // for the video processor
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> resource;   // for the shaders
   };
   struct Output {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
-    Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> view;
+    Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> view;  // for the video processor
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> brightness;    // the shaders' targets: its planes
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> colour;
   };
 
   [[nodiscard]] bool fail(std::string why);
   [[nodiscard]] bool ready(DXGI_FORMAT input);
+  [[nodiscard]] bool ready_shaders(DXGI_FORMAT input);
+  [[nodiscard]] bool ready_processor(DXGI_FORMAT input);
   [[nodiscard]] bool open(const SharedPicture& picture);
-  // The processor's run from `input` into the next output; null if it failed.
-  [[nodiscard]] ID3D11Texture2D* blt(ID3D11VideoProcessorInputView* input);
+  // `input` into the next output, the way this device converts; null if it failed.
+  [[nodiscard]] ID3D11Texture2D* blt(const Input& input);
+  [[nodiscard]] ID3D11Texture2D* draw(const Input& input);
+  [[nodiscard]] ID3D11Texture2D* process(const Input& input);
   void colours();
 
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
@@ -65,6 +79,10 @@ class GpuNv12 {
   Microsoft::WRL::ComPtr<ID3D11VideoContext> video_context_;
   Microsoft::WRL::ComPtr<ID3D11VideoProcessorEnumerator> enumerator_;
   Microsoft::WRL::ComPtr<ID3D11VideoProcessor> processor_;
+  Microsoft::WRL::ComPtr<ID3D11VertexShader> cover_;
+  Microsoft::WRL::ComPtr<ID3D11PixelShader> brightness_;
+  Microsoft::WRL::ComPtr<ID3D11PixelShader> colour_;
+  Microsoft::WRL::ComPtr<ID3D11RasterizerState> rasterizer_;
   std::shared_ptr<const SharedRing> ring_;  // the ring the inputs were opened from
   std::array<Input, kSharedSlots> inputs_;
   Input local_;  // the last local picture converted
@@ -73,7 +91,8 @@ class GpuNv12 {
   std::size_t next_output_ = 0;
   std::uint32_t width_;
   std::uint32_t height_;
-  DXGI_FORMAT input_format_ = DXGI_FORMAT_UNKNOWN;  // the processor's
+  DXGI_FORMAT input_format_ = DXGI_FORMAT_UNKNOWN;  // the pictures' (what the outputs were made for)
+  bool shaded_ = false;                             // the 3D engine converts (else the video processor)
 };
 
 }  // namespace foc::video

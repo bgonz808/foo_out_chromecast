@@ -71,6 +71,36 @@ add_library(foc_core STATIC
 set_source_files_properties(pcm_stream.cpp flac/encoder.cpp video/encode/nv12.cpp PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:/O2>")
 
 target_include_directories(foc_core PUBLIC "${CMAKE_SOURCE_DIR}/src")
+
+# The NV12 conversion's shaders (video/gpu/nv12_shaders.hlsl), compiled with the pinned
+# Windows SDK's fxc into headers of bytecode: nothing is compiled when the component
+# runs. Shader model 4 (feature level 10 and up). The headers go outside src/ (not
+# lint's: fxc writes them).
+set(FOC_FXC "${FOC_WINSDK_DIR}/bin/${FOC_WINSDK_VERSION}/x64/fxc.exe")
+if(NOT EXISTS "${FOC_FXC}")
+  message(FATAL_ERROR "The Windows SDK's shader compiler is not at ${FOC_FXC}")
+endif()
+set(FOC_SHADER_DIR "${CMAKE_BINARY_DIR}/shaders")
+set(FOC_NV12_HLSL "${CMAKE_CURRENT_SOURCE_DIR}/video/gpu/nv12_shaders.hlsl")
+set(FOC_NV12_SHADERS)
+foreach(_shader "cover;vs_4_0;kCoverShader" "brightness;ps_4_0;kBrightnessShader" "colour;ps_4_0;kColourShader")
+  list(GET _shader 0 _entry)
+  list(GET _shader 1 _profile)
+  list(GET _shader 2 _name)
+  set(_out "${FOC_SHADER_DIR}/nv12_${_entry}.h")
+  add_custom_command(
+    OUTPUT "${_out}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${FOC_SHADER_DIR}"
+    COMMAND "${FOC_FXC}" /nologo /T ${_profile} /E ${_entry} /O3 /Qstrip_reflect /Qstrip_debug /Qstrip_priv
+            /Vn ${_name} /Fh "${_out}" "${FOC_NV12_HLSL}"
+    DEPENDS "${FOC_NV12_HLSL}"
+    COMMENT "fxc: NV12 ${_entry} shader"
+    VERBATIM)
+  list(APPEND FOC_NV12_SHADERS "${_out}")
+endforeach()
+target_sources(foc_core PRIVATE ${FOC_NV12_SHADERS} "${FOC_NV12_HLSL}")
+set_source_files_properties("${FOC_NV12_HLSL}" PROPERTIES HEADER_FILE_ONLY TRUE)
+target_include_directories(foc_core PRIVATE "${FOC_SHADER_DIR}")
 # mfplat, mfuuid, ole32: Media Foundation, for the video encoders (video/).
 target_link_libraries(foc_core PUBLIC ws2_32 iphlpapi dnsapi secur32 bcrypt advapi32 qwave mfplat mfuuid ole32 d3d11 dxgi dxguid)
 # Trim <Windows.h>; PRIVATE because the component needs the full header for the SDK.

@@ -205,12 +205,21 @@ FOC_TEST(convert_regions) {
             << static_cast<int>(outside) << " (kept: the dark one)\n";
   FOC_CHECK(inside > outside);
 
-  const std::array<Part, 4> parts{{
+  // The whole picture, the layout's parts, and shapes that tell area from height from
+  // place apart (the first runs showed a 256x256 square costing the whole picture's time
+  // and a 1520x100 strip a tenth of it).
+  const std::array<Part, 10> parts{{
       {.name = "whole 1920x1080", .rect = kWhole},
       {.name = "visualizer 1800x640", .rect = kVisualizer},
-      {.name = "times and bar 1520x100",
+      {.name = "times and bar 1520x100 (bottom)",
        .rect = RECT{.left = 340, .top = 970, .right = 1860, .bottom = 1070}},
-      {.name = "small 256x256", .rect = RECT{.left = 832, .top = 412, .right = 1088, .bottom = 668}},
+      {.name = "1520x100 (middle)", .rect = RECT{.left = 340, .top = 490, .right = 1860, .bottom = 590}},
+      {.name = "1920x100 (top)", .rect = RECT{.left = 0, .top = 0, .right = 1920, .bottom = 100}},
+      {.name = "1520x200 (bottom)", .rect = RECT{.left = 340, .top = 870, .right = 1860, .bottom = 1070}},
+      {.name = "1800x128 (top)", .rect = RECT{.left = 60, .top = 60, .right = 1860, .bottom = 188}},
+      {.name = "1800x64 (top)", .rect = RECT{.left = 60, .top = 60, .right = 1860, .bottom = 124}},
+      {.name = "256x100 (middle)", .rect = RECT{.left = 832, .top = 490, .right = 1088, .bottom = 590}},
+      {.name = "256x256 (middle)", .rect = RECT{.left = 832, .top = 412, .right = 1088, .bottom = 668}},
   }};
   constexpr int kWarm = 60;
   constexpr int kRuns = 600;
@@ -219,18 +228,27 @@ FOC_TEST(convert_regions) {
       (void)converter.convert(part.rect);
     }
     converter.wait();
-    // One at a time, as each frame converts: the processor's time inside the call, and
-    // until the card has done it.
+    // One at a time, as each frame converts: the processor's time inside the call (and
+    // this thread's cycles in it: a call that waits by spinning burns them), and until
+    // the card has done it.
     std::vector<double> inside_call;
     std::vector<double> until_done;
+    std::uint64_t cycles = 0;
     for (int index = 0; index < kRuns; ++index) {
+      ULONG64 before = 0;
+      ULONG64 after = 0;
       const Clock::time_point start = Clock::now();
+      QueryThreadCycleTime(GetCurrentThread(), &before);
       (void)converter.convert(part.rect);
+      QueryThreadCycleTime(GetCurrentThread(), &after);
       const Clock::time_point called = Clock::now();
       converter.wait();
+      cycles += after - before;
       inside_call.push_back(micros(called - start));
       until_done.push_back(micros(Clock::now() - start));
     }
+    std::cout << "  " << part.name << ": " << (static_cast<double>(cycles) / kRuns / 1000.0)
+              << " k cycles in the call\n";
     // One after another: the card's own rate.
     const Clock::time_point start = Clock::now();
     for (int index = 0; index < kRuns; ++index) {

@@ -16,8 +16,8 @@
 #include <optional>
 #include <vector>
 
-#include "core/video/encode/video_encoder.h"
 #include "core/video/encode/nv12.h"
+#include "core/video/encode/video_encoder.h"
 #include "core/video/gpu/gpu_nv12.h"
 #include "core/video/gpu/shared_pictures.h"
 #include "testing.h"
@@ -26,9 +26,9 @@ namespace {
 
 using foc::video::EncodedFrame;
 using foc::video::GpuNv12;
-using foc::video::VideoEncoder;
 using foc::video::SharedPicture;
 using foc::video::SharedPictureRing;
+using foc::video::VideoEncoder;
 using Microsoft::WRL::ComPtr;
 
 constexpr std::uint32_t kWidth = 640;
@@ -181,10 +181,16 @@ void compare_and_encode(VideoEncoder& encoder, ID3D11Device& drawing) {
   const std::size_t plane = static_cast<std::size_t>(kWidth) * kHeight;
   const Difference brightness = differ(on_card, in_memory, 0, plane);
   const Difference colour = differ(on_card, in_memory, plane, in_memory.size());
-  std::cout << "  card against memory: brightness largest " << brightness.largest << " mean "
-            << brightness.mean << ", colour largest " << colour.largest << " mean " << colour.mean << '\n';
+  std::cout << "  card against memory (" << (converter.shaded() ? "shaders" : "video processor")
+            << "): brightness largest " << brightness.largest << " mean " << brightness.mean
+            << ", colour largest " << colour.largest << " mean " << colour.mean << '\n';
   FOC_CHECK(brightness.largest <= 2);
   FOC_CHECK(colour.mean <= 2.0);
+  if (converter.shaded()) {
+    // The shaders do nv12.h's arithmetic itself: only rounding apart.
+    FOC_CHECK(brightness.largest <= 1);
+    FOC_CHECK(colour.largest <= 1);
+  }
 
   // Encoded from the card, ten pictures in a row (the writer never waiting).
   std::vector<EncodedFrame> out;

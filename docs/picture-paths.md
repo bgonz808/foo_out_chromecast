@@ -76,6 +76,36 @@ marks) and, with the seconds file, in %TEMP%oo_out_chromecast-timings.csv. Sand
   median: half a frame, i.e. centered; now measured against the middle.
 - The largest ages (about 2 s) are a stream's first picture, drawn before the stream.
 
+## Conversion to NV12: the 3D engine instead of the video processor (burndown 2, done)
+
+Converting only the changed regions was measured first (tests/test_convert_regions.cpp,
+Intel, 1080p): with the video processor it saves nothing. Its cost goes by height, not
+area - anything 128 rows or taller (the visualizer's 1800x640, a 256x256 square, the
+whole picture) takes ~0.8 ms of the card and holds the calling thread ~0.7 ms (~680 k
+cycles of it busy); 100 rows or fewer ~0.25 ms.
+
+A pixel shader drawing into the NV12 texture's planes instead (nv12_shaders.hlsl,
+compiled at build time with the SDK's fxc; tests/test_convert_shader.cpp):
+
+| | Video processor | Shader |
+|---|---|---|
+| The calling thread | ~680 k cycles, waits ~0.7 ms | ~8 k cycles, 2.5 us, no wait |
+| The card, whole 1080p | ~808 us | 147 us |
+| The card, visualizer 1800x640 | ~805 us | 74 us |
+| The card, 1520x100 strip | ~81 us | 14 us |
+| Against the in-memory conversion | colour up to 54 apart | identical (0 apart) |
+
+In the pipeline (sandbox, standard test, two rounds each): the convert stage 296-349 ->
+21-25 us median; the encoder hand-over +70-90 us (it now takes the queued drawing); each
+second's longest conversion, layout included, 787-1071 -> 408-515 us; the picture thread
+186 -> 145 M cycles a second (-22%). Latency and sync unchanged. Total CPU moves within
+run-to-run noise (the visualizer's own drawing dominates it). The video processor stays
+as the fallback (no NV12 plane views, or a picture format other than 8-bit RGB).
+
+Converting only changed regions with the shader would now save card time (74 of 147 us
+for the visualizer's place) but no processor time (the calls cost the same), and the
+four NV12 outputs in turn would need the union of four frames' changes: not worth it.
+
 ## Burndown (in order; each measured against the table above)
 
 1. (Done, above.) Direct2D draws to us: a proxy window target (ID2D1HwndRenderTarget: its own
@@ -83,7 +113,7 @@ marks) and, with the seconds file, in %TEMP%oo_out_chromecast-timings.csv. Sand
    texture on the encoder's card; asked for ID2D1DeviceContext it gives the real one. The
    picture is on the card at EndDraw: no readback, no upload. Falls back to today's
    window target when no sink takes pictures on a card, or the texture cannot be made.
-2. Convert only the changed regions to NV12 (into a kept NV12 picture).
+2. (Done, above.) Conversion on the 3D engine; changed regions measured, not worth it.
 3. Fixed cost per frame: the composer draws straight from the shared slot (one card copy
    less); frames in batches while the buffer is healthy (coalescing in proportion to its
    depth); fewer wakes per frame (encoder events, the copy thread's ~7 per frame on the
