@@ -2,6 +2,21 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.48
+
+- The cast picture is now the preview's layout: the visualizer above; the cover, the
+  title-format lines (title, artist, album, details, label, audio figures), elapsed and
+  total time and a progress bar below. Composed on the encoder's graphics card around
+  the visualizer's latest picture (straight from the card when it stayed there); the
+  visualizer is hosted at the size of its place. Elapsed time follows the picture's own
+  time in the stream (after a seek, from where the seek went). Needs zero copy and a
+  hardware encoder; otherwise the visualizer alone, as before. Advanced: "Cast picture:
+  cover, text and progress" (on; off: the visualizer alone, full size).
+- The preview and the cast now draw the layout with the same code.
+- Measured (sandbox, Spectrum Analyzer, 30 s): composing and converting a picture takes
+  1.0-1.2 ms (median of each second's longest), at most 1.6-2.8 ms; no frame with the
+  visualizer's place empty (a first version had 1-4 a run, at whole seconds).
+
 ## 0.0.47
 
 - Zero copy: a visualizer that draws with Direct3D on the encoder's graphics card (the
