@@ -13,17 +13,122 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <Psapi.h>
+
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "core/video/encode/nv12.h"
 #include "core/video/encode/video_encoder.h"
 #include "testing.h"
+
+// NOLINTBEGIN: a measuring aid - another thread stops this one, reads where it is, lets it go
+// Where the thread that made it is while watch(true): its instruction pointer's module,
+// sampled as fast as another thread can; a thread inside a kernel call (ntdll, win32u)
+// is counted under whoever made the call.
+class Sampler {
+ public:
+  explicit Sampler(bool on) {
+    if (!on) {
+      return;
+    }
+    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &watched_, 0, FALSE,
+                    DUPLICATE_SAME_ACCESS);
+    thread_ = std::thread([this] { run(); });
+  }
+  ~Sampler() {
+    stop_.store(true);
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+    if (watched_ != nullptr) {
+      CloseHandle(watched_);
+    }
+  }
+  Sampler(const Sampler&) = delete;
+  Sampler& operator=(const Sampler&) = delete;
+  void watch(bool on) noexcept { watching_.store(on); }
+  void report() {
+    if (watched_ == nullptr) {
+      return;
+    }
+    stop_.store(true);
+    thread_.join();
+    std::uint64_t all = 0;
+    for (const auto& [name, count] : counts_) {
+      all += count;
+    }
+    std::vector<std::pair<std::uint64_t, std::string>> sorted;
+    for (const auto& [name, count] : counts_) {
+      sorted.emplace_back(count, name);
+    }
+    std::ranges::sort(sorted, std::greater<>());
+    std::cout << "  where the thread was while giving (" << all << " samples):\n";
+    for (const auto& [count, name] : sorted) {
+      if (count * 100 >= all) {
+        std::cout << "    " << (count * 100 / std::max<std::uint64_t>(all, 1)) << "%  " << name << '\n';
+      }
+    }
+  }
+
+ private:
+  static std::string module_of(std::uintptr_t address) {
+    HMODULE module = nullptr;
+    if (GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(address), &module) == 0 ||
+        module == nullptr) {
+      return "(no module)";
+    }
+    char name[MAX_PATH]{};
+    GetModuleBaseNameA(GetCurrentProcess(), module, name, MAX_PATH);
+    return name;
+  }
+  void run() {
+    while (!stop_.load()) {
+      if (!watching_.load()) {
+        YieldProcessor();
+        continue;
+      }
+      if (SuspendThread(watched_) == static_cast<DWORD>(-1)) {
+        continue;
+      }
+      CONTEXT context{};
+      context.ContextFlags = CONTEXT_CONTROL;
+      std::uintptr_t at = 0;
+      std::uintptr_t caller = 0;
+      if (watching_.load() && GetThreadContext(watched_, &context) != 0) {
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+        at = context.Rip;
+        caller = *reinterpret_cast<const std::uintptr_t*>(context.Rsp);  // (right for a kernel call's stub)
+#endif
+      }
+      ResumeThread(watched_);
+      if (at == 0) {
+        continue;
+      }
+      std::string name = module_of(at);
+      if (name == "ntdll.dll" || name == "win32u.dll" || name == "KERNELBASE.dll") {
+        name = module_of(caller) + " (in a kernel call)";
+      }
+      ++counts_[name];
+    }
+  }
+  HANDLE watched_ = nullptr;
+  std::atomic<bool> watching_{false};
+  std::atomic<bool> stop_{false};
+  std::map<std::string, std::uint64_t> counts_;
+  std::thread thread_;
+};
+// NOLINTEND
 
 namespace {
 
@@ -91,6 +196,7 @@ void measure(VideoEncoder& encoder, const Variant& variant) {
   }
   HANDLE timer =
       CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  Sampler sampler(GetEnvironmentVariableW(L"FOC_HANDOVER_PROFILE", nullptr, 0) != 0);
   constexpr int kFrames = 360;
   constexpr int kWarm = 60;
   constexpr LONGLONG kFrameTicks = -10000000LL / kRate;  // relative, 100 ns units
@@ -105,7 +211,11 @@ void measure(VideoEncoder& encoder, const Variant& variant) {
       WaitForSingleObject(timer, INFINITE);
     }
     out.clear();
-    if (!encoder.encode(*textures.at(static_cast<std::size_t>(frame) % kTextures).Get(), frame == 0, out)) {
+    sampler.watch(frame >= kWarm);
+    const bool encoded =
+        encoder.encode(*textures.at(static_cast<std::size_t>(frame) % kTextures).Get(), frame == 0, out);
+    sampler.watch(false);
+    if (!encoded) {
       std::cout << "  " << variant.name << ": the encoder failed: " << encoder.problem() << '\n';
       break;
     }
@@ -128,6 +238,7 @@ void measure(VideoEncoder& encoder, const Variant& variant) {
   };
   std::cout << "  " << variant.name << ": giving " << median(give) << " us (" << median(kcycles)
             << " k cycles busy), waiting to be asked " << median(wait) << " us\n";
+  sampler.report();
 }
 
 FOC_TEST(encoder_hand_over) {

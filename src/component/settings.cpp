@@ -39,6 +39,7 @@ constexpr GUID kAttenuationGuid = {
     0x0b046379, 0x484b, 0x4c75, {0xa9, 0xb1, 0xa6, 0x34, 0xfb, 0xeb, 0x24, 0xee}};
 constexpr GUID kPositionCheckGuid = {
     0x743e9012, 0x420a, 0x4bed, {0xb1, 0xa9, 0x00, 0x97, 0x71, 0x61, 0xc1, 0xdb}};
+constexpr GUID kOnDemandGuid = {0x976bf30c, 0xa5c8, 0x4c32, {0xaf, 0xa2, 0x2d, 0xa3, 0x63, 0xf3, 0xcc, 0x12}};
 constexpr GUID kStopAppGuid = {0x274faa45, 0x253d, 0x4fb4, {0x92, 0xfd, 0x44, 0x3d, 0x9b, 0x00, 0x5f, 0xcb}};
 constexpr GUID kDebugGuid = {0xdd043e9b, 0xc61d, 0x450d, {0x8a, 0x1b, 0x17, 0xd2, 0x1b, 0xf8, 0xce, 0xcf}};
 constexpr GUID kSkipInQueueGuid = {
@@ -69,6 +70,7 @@ constexpr double kPriorityDeviceVolume = 4;
 constexpr double kPriorityVolumeLimit = 4.5;
 constexpr double kPriorityAttenuation = 4.7;
 constexpr double kPriorityStopApp = 5;
+constexpr double kPriorityOnDemand = 10.7;
 constexpr double kPriorityTitle = 6;
 constexpr double kPriorityArtist = 7;
 constexpr double kPriorityAlbum = 8;
@@ -118,6 +120,9 @@ advconfig_integer_factory g_position_check("Position check interval (s, 1-300)",
                                            1, kMaxPositionCheckSeconds);
 advconfig_checkbox_factory g_stop_app("Close receiver app when playback stops", "foo_out_chromecast.stop_app",
                                       kStopAppGuid, kBranchGuid, kPriorityStopApp, true);
+advconfig_checkbox_factory g_on_demand("Cast picture: frames on demand (experimental)",
+                                       "foo_out_chromecast.picture_on_demand", kOnDemandGuid, kBranchGuid,
+                                       kPriorityOnDemand, false);
 advconfig_string_factory g_title("Screen title (title formatting)", "foo_out_chromecast.title_format",
                                  kTitleGuid, kBranchGuid, kPriorityTitle, "%title%");
 advconfig_string_factory g_artist("Screen artist (title formatting)", "foo_out_chromecast.artist_format",
@@ -230,6 +235,10 @@ std::uint32_t stream_attenuation_db() {
 
 std::uint32_t device_volume_limit() {
   return static_cast<std::uint32_t>(std::min<std::uint64_t>(g_volume_limit.get(), kMaxVolumePercent));
+}
+
+bool picture_on_demand() {
+  return g_on_demand.get();
 }
 
 bool stop_app_on_close() {

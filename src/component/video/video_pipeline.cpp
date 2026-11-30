@@ -1268,6 +1268,7 @@ VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings:
                .frames_per_second = format.frames_per_second,
                .kbps = format.kbps,
                .write_seconds = false,
+               .stepped = settings::picture_on_demand(),
                .zero_copy = format.zero_copy,
                .layout = format.layout,
                .codec = format.hevc ? video::Codec::Hevc : video::Codec::H264,

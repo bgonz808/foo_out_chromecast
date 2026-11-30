@@ -28,6 +28,11 @@ namespace foc {
 // loaded (or the call fails).
 bool make_gl_current(HDC dc, HGLRC context) noexcept;
 bool delete_gl(HGLRC context) noexcept;
+// With an OpenGL context current: presenting does not wait for the screen, whatever the
+// visualizer set (nobody sees a hosted window, and the wait is long: 28 ms of a hidden
+// window's every frame, measured). Nothing if the driver has no say in it
+// (WGL_EXT_swap_control).
+void present_gl_at_once() noexcept;
 
 class GlInterop {
  public:
@@ -46,11 +51,6 @@ class GlInterop {
   // With its context current, before SwapBuffers: the back buffer into texture(),
   // upright. The context's own state is left as it was. False if it could not.
   [[nodiscard]] bool take();
-  // With its context current: presenting does not wait for the screen (whatever the
-  // visualizer set, now or since). Nobody sees a hosted window, and the wait is long -
-  // measured, 28 ms of a hidden window's every frame; how often it draws is paced where
-  // its pictures are taken. Nothing if the driver has no say in it (WGL_EXT_swap_control).
-  void present_at_once() const;
 
   [[nodiscard]] const Microsoft::WRL::ComPtr<ID3D11Texture2D>& texture() const noexcept FOC_LIFETIMEBOUND {
     return texture_;

@@ -56,6 +56,35 @@ bool delete_gl(HGLRC context) noexcept {
   return erase != nullptr && erase(context) != FALSE;
 }
 
+void present_gl_at_once() noexcept {
+  // The two functions, looked up once for each context this thread presents with.
+  struct Known {
+    HGLRC context = nullptr;
+    BOOL(WINAPI* set)(int) = nullptr;
+    int(WINAPI* get)() = nullptr;
+  };
+  thread_local Known known;
+  HGLRC context = current_gl_context();
+  if (context == nullptr) {
+    return;
+  }
+  if (known.context != context) {
+    known = Known{.context = context};
+    const auto get_proc = from_opengl<PROC(WINAPI*)(LPCSTR)>("wglGetProcAddress");
+    if (get_proc != nullptr) {
+      // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): functions looked up by name
+      void* const set = reinterpret_cast<void*>(get_proc("wglSwapIntervalEXT"));
+      void* const get = reinterpret_cast<void*>(get_proc("wglGetSwapIntervalEXT"));
+      known.set = reinterpret_cast<BOOL(WINAPI*)(int)>(set);
+      known.get = reinterpret_cast<int(WINAPI*)()>(get);
+      // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+    }
+  }
+  if (known.set != nullptr && known.get != nullptr && known.get() != 0) {
+    known.set(0);
+  }
+}
+
 // The functions, looked up for the current context (wglGetProcAddress's are per context).
 struct GlInterop::Functions {
   // OpenGL 1.1, from opengl32.dll itself.
@@ -84,9 +113,6 @@ struct GlInterop::Functions {
   BOOL(WINAPI* unregister_object)(HANDLE, HANDLE) = nullptr;
   BOOL(WINAPI* lock_objects)(HANDLE, GLint, HANDLE*) = nullptr;
   BOOL(WINAPI* unlock_objects)(HANDLE, GLint, HANDLE*) = nullptr;
-  // WGL_EXT_swap_control (may be missing).
-  BOOL(WINAPI* swap_interval)(int) = nullptr;
-  int(WINAPI* get_swap_interval)() = nullptr;
 
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): functions looked up by name
   template <typename Function>
@@ -105,15 +131,6 @@ struct GlInterop::Functions {
 
   [[nodiscard]] bool load() {
     HMODULE library = GetModuleHandleW(L"opengl32.dll");
-    if (!load_needed(library)) {
-      return false;
-    }
-    (void)from_context("wglSwapIntervalEXT", swap_interval);
-    (void)from_context("wglGetSwapIntervalEXT", get_swap_interval);
-    return true;
-  }
-
-  [[nodiscard]] bool load_needed(HMODULE library) {
     return library != nullptr && from_library(library, "glGetIntegerv", get_integer) &&
            from_library(library, "glIsEnabled", is_enabled) && from_library(library, "glEnable", enable) &&
            from_library(library, "glDisable", disable) && from_library(library, "glGetError", get_error) &&
@@ -254,13 +271,6 @@ bool GlInterop::take() {
   gl.read_buffer(static_cast<GLenum>(read_buffer));
   gl.unlock_objects(device_, 1, &object_);
   return blitted;
-}
-
-void GlInterop::present_at_once() const {
-  const Functions& gl = *gl_;
-  if (gl.swap_interval != nullptr && gl.get_swap_interval != nullptr && gl.get_swap_interval() != 0) {
-    gl.swap_interval(0);
-  }
 }
 
 }  // namespace foc

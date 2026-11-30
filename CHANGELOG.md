@@ -2,6 +2,23 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.56
+
+- Visualizers that paint with GDI (the Spectrogram, seekbars): their pictures stay on
+  the graphics card. Only what was painted is uploaded - one column, for a scrolling
+  spectrogram - and the scroll is done on the card; the whole picture is no longer
+  copied, compared and uploaded for every frame. Sandbox, Spectrogram: taking a picture
+  1.15 -> 0.30 ms, the layout's upload 0.77 -> 0.11 ms, foobar2000's CPU 11.6 -> 6.6 s
+  over the test; the same picture.
+- OpenGL visualizers on a graphics driver that cannot hand pictures to Direct3D: read
+  through pixel buffers, asynchronously (the visualizer never waits for the card),
+  instead of by reading the window.
+- New, off unless ticked: Advanced > Chromecast output > "Cast picture: frames on demand
+  (experimental)". The cast asks the visualizer for each frame (0.0.55).
+- Measured, nothing to change: the encoder hand-over is Intel's encoder building and
+  submitting each frame on our thread (its driver and runtime, and the system calls
+  under them: 80% of the time); it is not a copy.
+
 ## 0.0.55
 
 - OpenGL visualizers (projectM): pictures are taken where the visualizer presents them

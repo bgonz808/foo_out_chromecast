@@ -218,7 +218,8 @@ the three shared textures a visualizer's pictures are handed over in (shared_pic
 | Direct3D swap chain (shared)   | back buffer -> ring (card copy)                   | shader reads the ring's texture               | 1 on the card                       |
 | Direct2D proxy                 | our texture -> ring (card copy)                   | the same                                      | 1 on the card                       |
 | OpenGL interop                 | back buffer -> our texture (blit, turned over) -> ring | the same                                 | 2 on the card                       |
-| GDI canvas                     | canvas -> picture in memory (copy, checksum)      | uploaded, drawn into the layout by Direct2D   | 1 in memory, 1 upload, 1 on the card |
+| GDI canvas (0.0.56)            | painted strip uploaded, scroll on the card -> ring | shader reads the ring's texture              | 1 on the card (was 1 memory, 1 upload, 1 card) |
+| OpenGL, no interop (0.0.56)    | back buffer -> pixel buffer -> picture in memory  | uploaded, drawn into the layout by Direct2D   | 1 card, 1 memory, 1 upload          |
 | Readback (no card to share on) | staging copy, mapped -> picture in memory         | uploaded (layout) or converted in memory      | 1 card, 1-2 memory, 1 upload        |
 | Window read (PrintWindow)      | whatever Windows does, 15-100 ms -> memory        | as GDI                                        | (last resort)                       |
 
@@ -227,10 +228,8 @@ the three shared textures a visualizer's pictures are handed over in (shared_pic
   taken (the ring has two more to write into). One card copy less per picture on every
   card route; the picture thread's own time for it is unchanged (64 us median: that is
   the keyed mutex, not the copy).
-- Left, in order of worth: GDI (0.6 ms to take plus 0.4 ms to upload per picture, the
-  most of any route: upload the canvas - or only its changed strips - into a ring
-  texture on the painting thread, and it is a card route); OpenGL (register the ring's
-  textures with OpenGL: the blit goes straight into them, one card copy less).
+- Done in 0.0.56: GDI is a card route (capture/canvas_card.h). Left: OpenGL (register
+  the ring's textures with OpenGL: the blit goes straight into them, one card copy less).
 
 ## The NV12 shaders on Direct3D 11: how they are used
 

@@ -126,6 +126,14 @@ void set_picture_idle(HWND window, bool idle);
 // Any thread.
 void set_picture_due(HWND window, std::chrono::steady_clock::time_point due);
 
+// A visualizer that paints with GDI: its pictures go to a sink that takes pictures on a
+// graphics card as a texture there (only what it painted is uploaded: capture/
+// canvas_card.h). Off: in memory, as to any other sink (a test aid: before and after).
+void set_canvas_on_card(bool on) noexcept;
+// A test aid: off, OpenGL contexts met from then on are treated as on a driver that
+// cannot hand pictures to Direct3D (their pictures are read through pixel buffers).
+void set_gl_interop(bool on) noexcept;
+
 // Frames on demand. While `stepped`, the visualizer in `window` draws one picture for
 // each one asked for (ask_picture) and is held between them (never for long: a quarter
 // of a second): the picture is taken where it is finished, the visualizer's frame waits

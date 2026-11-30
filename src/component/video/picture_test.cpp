@@ -54,6 +54,10 @@ constexpr const char* kTestPauseSecondsKey = "foo_out_chromecast.video.picture_t
 constexpr const char* kBurstKey = "foo_out_chromecast.video.picture_test_burst";
 // A test aid: frames made on demand (VideoPipeline::Setup::stepped).
 constexpr const char* kSteppedKey = "foo_out_chromecast.video.picture_test_stepped";
+// A test aid: a GDI visualizer's pictures in memory, as before 0.0.56 (before and after).
+// A test aid: OpenGL pictures as on a driver without the Direct3D interop.
+constexpr const char* kGlReadbackKey = "foo_out_chromecast.video.picture_test_gl_readback";
+constexpr const char* kCanvasInMemoryKey = "foo_out_chromecast.video.picture_test_canvas_in_memory";
 constexpr std::chrono::milliseconds kTick{20};
 // The packaging runs this far behind the sound that has arrived, like the server.
 constexpr double kSendBehindSeconds = 1.0;
@@ -177,7 +181,9 @@ std::unique_ptr<VideoPipeline> make_pipeline(const GUID& visualiser, const setti
                                              bool write_seconds) {
   VideoPipeline::Setup setup = VideoPipeline::from(visualiser, format);
   setup.write_seconds = write_seconds;
-  setup.stepped = fb2k::configStore::get()->getConfigInt(kSteppedKey, 0) != 0;
+  setup.stepped = setup.stepped || fb2k::configStore::get()->getConfigInt(kSteppedKey, 0) != 0;
+  set_gl_interop(fb2k::configStore::get()->getConfigInt(kGlReadbackKey, 0) == 0);
+  set_canvas_on_card(fb2k::configStore::get()->getConfigInt(kCanvasInMemoryKey, 0) == 0);
   return std::make_unique<VideoPipeline>(setup);
 }
 

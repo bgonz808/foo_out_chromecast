@@ -25,8 +25,10 @@
 #include <utility>
 #include <vector>
 
+#include "capture/canvas_card.h"
 #include "capture/d2d_target_proxy.h"
 #include "capture/gl_interop.h"
+#include "capture/gl_readback.h"
 #include "component/video/video_board.h"
 #include "core/attributes.h"
 #include "core/sync.h"
@@ -215,6 +217,7 @@ class Canvas {
       return true;
     }
     release();
+    card_.everything();
     BITMAPINFO format{};
     format.bmiHeader.biSize = sizeof(format.bmiHeader);
     format.bmiHeader.biWidth = width;
@@ -246,6 +249,8 @@ class Canvas {
   void set_real(HDC real) noexcept { real_ = real; }
   // Frames on demand: the ask (Steps) its painter was last let go to paint for.
   [[nodiscard]] std::uint64_t& let_go_for() noexcept FOC_LIFETIMEBOUND { return let_go_for_; }
+  // Its mirror on the graphics card (told what is painted and scrolled here).
+  [[nodiscard]] CanvasCard& card() noexcept FOC_LIFETIMEBOUND { return card_; }
 
  private:
   static constexpr WORD kBitsPerPixel = 32;
@@ -270,6 +275,7 @@ class Canvas {
 
   Clock::time_point last_taken_;
   std::uint64_t let_go_for_ = 0;
+  CanvasCard card_;
   HDC real_ = nullptr;
   HDC memory_ = nullptr;
   HBITMAP bitmap_ = nullptr;
@@ -306,6 +312,9 @@ class Registry {
     HDC dc = nullptr;                    // what the context draws to
     std::unique_ptr<GlInterop> interop;  // the texture its pictures go into
     bool failed = false;                 // the interop cannot be had (said once)
+    // Without the interop: its pictures read into memory through pixel buffers.
+    std::unique_ptr<GlReadback> readback;
+    bool unreadable = false;  // nor that (said once): its window is read
   };
   std::map<HGLRC, std::unique_ptr<GlTarget>> gl_targets FOC_GUARDED_BY(mutex);
   // A factory's own table of functions, and the private one it was given.
@@ -451,14 +460,15 @@ void refused(Registry& registry, ShareRefused why, HRESULT result) FOC_EXCLUDES(
 }
 
 // Hands a picture left on the graphics card to its window's sink.
+// `drawn`: by the graphics card (a painted canvas mirrored there is not: see Finished).
 void hand_over_shared(Registry& registry, HWND window, UINT width, UINT height,
-                      const video::SharedPicture& picture, Clock::time_point started)
+                      const video::SharedPicture& picture, Clock::time_point started, bool drawn = true)
     FOC_EXCLUDES(registry.mutex, registry.taking) {
   const MutexLock taking(registry.taking);
   PictureSink* sink = nullptr;
   {
     const MutexLock lock(registry.mutex);
-    sink = sink_for(registry, window, width, height, true);
+    sink = sink_for(registry, window, width, height, drawn);
     if (sink == nullptr) {
       ++registry.figures.unmatched;
       return;
@@ -603,6 +613,8 @@ struct Watched {
 // Frames on demand (see want_frames_quickly).
 // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables): process-wide switches
 std::atomic<double> g_picture_speed{1.0};
+std::atomic<bool> g_canvas_on_card{true};     // (set_canvas_on_card)
+std::atomic<bool> g_gl_interop{true};         // (set_gl_interop)
 thread_local bool t_draws = false;            // this thread presents hosted pictures
 thread_local std::shared_ptr<Wake> t_wake;    // of the sink it draws for (idling)
 thread_local std::shared_ptr<Steps> t_steps;  // of the sink it draws for (frames on demand)
@@ -1706,7 +1718,12 @@ HDC WINAPI begin_paint(HWND window, PAINTSTRUCT* paint) {
   MapWindowPoints(window, root, &place, 1);
   HDC memory = canvas->memory();
   SetViewportOrgEx(memory, place.x, place.y, nullptr);
-  HRGN area = CreateRectRgn(place.x, place.y, place.x + client.right, place.y + client.bottom);
+  // As on the screen, painting reaches only what Windows says is to be painted (inside
+  // the window): the canvas's mirror on the card is brought up to date with just that.
+  RECT wanted{};
+  IntersectRect(&wanted, &paint->rcPaint, &client);
+  HRGN area = CreateRectRgn(place.x + wanted.left, place.y + wanted.top, place.x + wanted.right,
+                            place.y + wanted.bottom);
   SelectClipRgn(memory, area);
   DeleteObject(area);
   canvas->set_real(real);
@@ -1745,6 +1762,11 @@ void scroll_canvas(HWND window, int dx, int dy, const RECT* scroll, const RECT* 
   BitBlt(memory, place.x + moved.left, place.y + moved.top, moved.right - moved.left,
          moved.bottom - moved.top, memory, place.x + moved.left - dx, place.y + moved.top - dy, SRCCOPY);
   RestoreDC(memory, saved);
+  RECT area_on_canvas = area;
+  OffsetRect(&area_on_canvas, place.x, place.y);
+  RECT limit_on_canvas = limit;
+  OffsetRect(&limit_on_canvas, place.x, place.y);
+  found->second->card().scrolled(area_on_canvas, limit_on_canvas, dx, dy);
 }
 
 int WINAPI scroll_window_ex(HWND window, int dx, int dy, const RECT* scroll, const RECT* clip, HRGN update,
@@ -1758,6 +1780,49 @@ BOOL WINAPI scroll_window(HWND window, int dx, int dy, const RECT* scroll, const
   return ScrollWindow(window, dx, dy, scroll, clip);
 }
 
+// What a paint of `window` painted (`area`: in its client area), in its canvas's pixels.
+RECT painted_on_canvas(HWND window, HWND root, const RECT& area) {
+  RECT client{};
+  GetClientRect(window, &client);
+  RECT inside{};
+  IntersectRect(&inside, &area, &client);
+  POINT place{};
+  MapWindowPoints(window, root, &place, 1);
+  OffsetRect(&inside, place.x, place.y);
+  return inside;
+}
+
+// A canvas's finished picture to its window's sink: on the graphics card where the sink
+// takes pictures there (the canvas's mirror: only what changed goes up), else in memory.
+// On the painting thread; no lock held.
+void hand_over_canvas(Registry& registry, HWND root, Canvas& canvas) FOC_EXCLUDES(registry.mutex) {
+  GdiFlush();
+  const Clock::time_point finished = Clock::now();
+  const auto width = static_cast<std::uint32_t>(canvas.width());
+  const auto height = static_cast<std::uint32_t>(canvas.height());
+  if (g_canvas_on_card.load(std::memory_order_relaxed)) {
+    if (const std::optional<std::uint64_t> card = card_wanted(registry, root, width, height); card) {
+      const ComPtr<ID3D11Device> device = device_on_card(registry, *card);
+      const std::optional<video::SharedPicture> picture =
+          device != nullptr ? canvas.card().put(*device.Get(), canvas.bits(), canvas.width(), canvas.height())
+                            : std::nullopt;
+      if (picture) {
+        hand_over_shared(registry, root, width, height, *picture, finished, false);
+        return;
+      }
+    }
+  }
+  hand_over(registry, Finished{.window = root,
+                               .pixels = canvas.bits(),
+                               .pitch = width * static_cast<std::uint32_t>(sizeof(std::uint32_t)),
+                               .width = width,
+                               .height = height,
+                               .red_first = false,
+                               .drawn = false,
+                               .finished = finished,
+                               .started = finished});
+}
+
 // The copy's EndPaint: a paint into one of our canvases is finished - its picture
 // goes to the window's sink - and the real paint is ended.
 BOOL WINAPI end_paint(HWND window, const PAINTSTRUCT* paint) {
@@ -1766,7 +1831,7 @@ BOOL WINAPI end_paint(HWND window, const PAINTSTRUCT* paint) {
   }
   Registry& registry = Registry::instance();
   PAINTSTRUCT real = *paint;
-  const Canvas* canvas = nullptr;
+  Canvas* canvas = nullptr;
   Canvas* painted = nullptr;     // frames on demand: the canvas whose painter is held after
   std::shared_ptr<Steps> steps;  // and what it is held by
   HWND root = nullptr;
@@ -1780,6 +1845,7 @@ BOOL WINAPI end_paint(HWND window, const PAINTSTRUCT* paint) {
       // Back to the whole canvas for whoever paints next.
       SetViewportOrgEx(found->second->memory(), 0, 0, nullptr);
       SelectClipRgn(found->second->memory(), nullptr);
+      found->second->card().painted(painted_on_canvas(window, root, paint->rcPaint));
       const Sink* sink = sink_of(registry, window);
       // While the graphics card gives the window's pictures, its painting is not one.
       const Clock::time_point now = Clock::now();
@@ -1808,18 +1874,7 @@ BOOL WINAPI end_paint(HWND window, const PAINTSTRUCT* paint) {
     }
   }
   if (canvas != nullptr) {
-    GdiFlush();
-    const Clock::time_point finished = Clock::now();
-    hand_over(registry, Finished{.window = root,
-                                 .pixels = canvas->bits(),
-                                 .pitch = static_cast<std::uint32_t>(canvas->width()) *
-                                          static_cast<std::uint32_t>(sizeof(std::uint32_t)),
-                                 .width = static_cast<std::uint32_t>(canvas->width()),
-                                 .height = static_cast<std::uint32_t>(canvas->height()),
-                                 .red_first = false,
-                                 .drawn = false,
-                                 .finished = finished,
-                                 .started = finished});
+    hand_over_canvas(registry, root, *canvas);
   }
   const BOOL ended = EndPaint(window, &real);
   if (steps != nullptr && painted != nullptr) {
@@ -1977,6 +2032,11 @@ GlInterop* gl_interop(Registry& registry, Registry::GlTarget& target FOC_LIFETIM
   if (target.failed) {
     return nullptr;
   }
+  if (!g_gl_interop.load(std::memory_order_relaxed)) {
+    target.failed = true;  // (a test aid: as with a driver that has none)
+    VideoBoard::instance().add_event("Picture: OpenGL's hand-over to Direct3D is switched off (a test aid)");
+    return nullptr;
+  }
   if (target.interop != nullptr && target.interop->width() == width && target.interop->height() == height) {
     return target.interop.get();
   }
@@ -1993,8 +2053,8 @@ GlInterop* gl_interop(Registry& registry, Registry::GlTarget& target FOC_LIFETIM
   if (target.interop == nullptr) {
     target.failed = true;
     VideoBoard::instance().add_event(
-        "Picture: an OpenGL visualizer's pictures cannot be taken where it presents (" + why +
-        "); its window is read instead");
+        "Picture: an OpenGL visualizer's pictures cannot be handed to Direct3D (" + why +
+        "); they are read into memory instead");
     return nullptr;
   }
   {
@@ -2005,6 +2065,41 @@ GlInterop* gl_interop(Registry& registry, Registry::GlTarget& target FOC_LIFETIM
       "Picture: an OpenGL visualizer hands its pictures over where it presents (" +
       target.interop->renderer() + ")");
   return target.interop.get();
+}
+
+// Without the interop: the back buffer read into memory through pixel buffers (the
+// picture of two presents ago; frames on demand: this one), and handed to the sink.
+void read_gl_picture(Registry& registry, Registry::GlTarget& target, HWND root, std::uint32_t width,
+                     std::uint32_t height) FOC_EXCLUDES(registry.mutex) {
+  if (target.unreadable) {
+    return;
+  }
+  if (target.readback == nullptr || target.readback->width() != width ||
+      target.readback->height() != height) {
+    std::string why;
+    target.readback = GlReadback::make(width, height, why);
+    if (target.readback == nullptr) {
+      target.unreadable = true;
+      VideoBoard::instance().add_event("Picture: an OpenGL visualizer's pictures cannot be read either (" +
+                                       why + "); its window is read instead");
+      return;
+    }
+    VideoBoard::instance().add_event(
+        "Picture: an OpenGL visualizer's pictures are read through pixel buffers");
+  }
+  const Clock::time_point started = Clock::now();
+  if (const std::optional<GlReadback::Picture> picture = target.readback->take(stepping()); picture) {
+    hand_over(registry, Finished{.window = root,
+                                 .pixels = picture->pixels,
+                                 .pitch = picture->pitch,
+                                 .width = width,
+                                 .height = height,
+                                 .red_first = false,
+                                 .drawn = true,
+                                 .finished = picture->finished,
+                                 .started = started});
+    target.readback->done();
+  }
 }
 
 // Before an OpenGL visualizer's SwapBuffers: its picture, when one is due. Returns what
@@ -2045,11 +2140,14 @@ Chain* take_gl_picture(HDC dc) {
   }
   GlInterop* interop =
       gl_interop(registry, *target, root, static_cast<UINT>(client.right), static_cast<UINT>(client.bottom));
+  present_gl_at_once();
   if (interop != nullptr) {
-    interop->present_at_once();
     if (interop->take()) {
       capture(registry, interop->texture(), *found.state);
     }
+  } else {
+    read_gl_picture(registry, *target, root, static_cast<std::uint32_t>(client.right),
+                    static_cast<std::uint32_t>(client.bottom));
   }
   return found.state;
 }
@@ -2078,11 +2176,12 @@ BOOL WINAPI delete_gl_context(HGLRC context) {
     }
     registry.chains.erase(static_cast<const void*>(context));
   }
-  if (target != nullptr && target->interop != nullptr) {
+  if (target != nullptr && (target->interop != nullptr || target->readback != nullptr)) {
     HGLRC current = current_gl_context();
     HDC current_dc = current_gl_dc();
     const bool switched = current != context && make_gl_current(target->dc, context);
     target->interop.reset();
+    target->readback.reset();
     if (switched) {
       make_gl_current(current_dc, current);
     }
@@ -2236,6 +2335,14 @@ void set_picture_due(HWND window, std::chrono::steady_clock::time_point due) {
   if (found != registry.sinks.end()) {
     found->second.next_due = due;
   }
+}
+
+void set_gl_interop(bool on) noexcept {
+  g_gl_interop.store(on, std::memory_order_relaxed);
+}
+
+void set_canvas_on_card(bool on) noexcept {
+  g_canvas_on_card.store(on, std::memory_order_relaxed);
 }
 
 void set_picture_stepped(HWND window, bool stepped) {

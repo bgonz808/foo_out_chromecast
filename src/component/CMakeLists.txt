@@ -25,10 +25,14 @@ add_library(foo_out_chromecast SHARED
   video/host/stand_in_playlists.h
   video/layout_colours.cpp
   video/picture_test.cpp
+  video/capture/canvas_card.cpp
+  video/capture/canvas_card.h
   video/capture/d2d_target_proxy.cpp
   video/capture/d2d_target_proxy.h
   video/capture/gl_interop.cpp
   video/capture/gl_interop.h
+  video/capture/gl_readback.cpp
+  video/capture/gl_readback.h
   video/pacing/copy_time.cpp
   video/pacing/copy_time.h
   video/pacing/display_pacer.cpp
