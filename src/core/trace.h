@@ -134,4 +134,10 @@ struct PictureSecond {
 };
 void picture_second(const PictureSecond& second) noexcept;
 
+// A part of the picture was set up (or let go of): which, and how long it took
+// (core/timing/life_stages.h).
+void life_stage(std::string_view part, bool set_up, std::uint32_t micros) noexcept;
+// A stream's picture began this long after the one before it ended.
+void stream_gap(std::uint32_t milliseconds) noexcept;
+
 }  // namespace foc::trace

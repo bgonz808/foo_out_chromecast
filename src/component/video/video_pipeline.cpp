@@ -1,6 +1,7 @@
 #include "video_pipeline.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -8,6 +9,7 @@
 #include <deque>
 #include <exception>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -25,6 +27,7 @@
 #include "core/log.h"
 #include "core/sync.h"
 #include "core/thread_name.h"
+#include "core/timing/life_stages.h"
 #include "core/timing/start_timeline.h"
 #include "core/trace.h"
 #include "core/video/encode/encoder_feed.h"
@@ -37,6 +40,7 @@
 #include "core/video/stream/picture_clock.h"
 #include "core/video/stream/video_frames.h"
 #include "video_board.h"
+#include "video_settings.h"
 #include "vis_host.h"
 
 namespace foc {
@@ -68,6 +72,34 @@ using Clock = std::chrono::steady_clock;
 std::uint32_t micros_since(Clock::time_point start) noexcept {
   return static_cast<std::uint32_t>(
       std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count());
+}
+
+std::chrono::microseconds time_since(Clock::time_point start) noexcept {
+  return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start);
+}
+
+using life_stages::Part;
+using life_stages::Way;
+
+// The parts' last times one way, as a line for the events ("encoder 301 ms, ..."):
+// those this thread times itself (the host's window and the shared textures are the
+// visualizer's thread's, and may not have been let go of yet).
+std::string stages_line(Way way) {
+  constexpr std::array<Part, 8> kHere{Part::Encoder,   Part::EncoderThread, Part::Converter,    Part::Composer,
+                                      Part::Host,      Part::FirstPicture,  Part::FirstFrame,   Part::All};
+  const life_stages::Snapshot now = life_stages::snapshot();
+  std::string line;
+  for (const Part part : kHere) {
+    const life_stages::Figures& figures =
+        now.parts.at(static_cast<std::size_t>(part)).at(static_cast<std::size_t>(way));
+    if (figures.count == 0) {
+      continue;
+    }
+    constexpr double kMicrosPerMilli = 1000.0;
+    line += std::format("{}{} {:.1f} ms", line.empty() ? "" : ", ", life_stages::name(part),
+                        figures.last_us / kMicrosPerMilli);
+  }
+  return line;
 }
 
 // "No picture" in NV12: black.
@@ -221,10 +253,28 @@ class VideoPipeline::Worker {
     } catch (const std::exception& error) {
       fail(std::string("The picture stopped: ") + error.what());
     }
-    host_.stop();
-    composer_.reset();
-    on_card_.reset();
+    {
+      const life_stages::Timed timed(Part::Host, Way::LetGo);
+      host_.stop();
+    }
+    if (composer_ != nullptr) {
+      const life_stages::Timed timed(Part::Composer, Way::LetGo);
+      composer_.reset();
+    }
+    if (on_card_ != nullptr) {
+      const life_stages::Timed timed(Part::Converter, Way::LetGo);
+      on_card_.reset();
+    }
+    ring_maker_.reset();
     card_picture_ = nullptr;
+    // Nothing of the last picture outlives the thread (a resting pipeline is not started
+    // again: its ring's handles and the pictures in memory would stay until it goes).
+    picture_ = HostedFrame{};
+    std::vector<std::byte>().swap(nv12_);
+    if (ending_) {
+      life_stages::took(Part::All, Way::LetGo, time_since(*ending_));
+      VideoBoard::instance().add_event("Picture let go: " + stages_line(Way::LetGo));
+    }
     if (resting_.load()) {
       VideoBoard::instance().add_event("Picture: resting (no stream for " +
                                        std::to_string(kRestAfter.count()) +
@@ -298,10 +348,16 @@ class VideoPipeline::Worker {
     // Zero copy: a visualizer drawing on the encoder's card hands its pictures over there,
     // and they are converted there.
     if (encoder.device() != nullptr && encoder.card()) {
+      const life_stages::Timed timed(Part::Converter, Way::SetUp);
       on_card_ = std::make_unique<video::GpuNv12>(*encoder.device(), setup_.width, setup_.height);
+      // The visualizer's pictures come in textures made here, on the encoder's device
+      // (core/video/gpu/shared_pictures.h: opened the other way round, they are never freed).
+      ring_maker_.emplace(*encoder.device());
       host_.share_on_card(encoder.card());
     }
     start_layout(encoder);
+    const life_stages::Timed timed(Part::Host, Way::SetUp);
+    host_started_ = Clock::now();
     host_.start(setup_.visualiser, hosted_.cx, hosted_.cy, static_cast<int>(setup_.frames_per_second));
   }
 
@@ -333,6 +389,21 @@ class VideoPipeline::Worker {
   }
 
   void work() {
+    // (Before the encoder, so it ends after it: the time from the last line of this
+    // function to here is the encoder's end.)
+    struct EncoderEnd {
+      std::optional<Clock::time_point> from;
+      EncoderEnd() = default;
+      ~EncoderEnd() {
+        if (from) {
+          life_stages::took(Part::Encoder, Way::LetGo, time_since(*from));
+        }
+      }
+      EncoderEnd(const EncoderEnd&) = delete;
+      EncoderEnd& operator=(const EncoderEnd&) = delete;
+      EncoderEnd(EncoderEnd&&) = delete;
+      EncoderEnd& operator=(EncoderEnd&&) = delete;
+    } encoder_end;
     video::VideoEncoder encoder;
     video::VideoEncoder::Setup encoding;
     encoding.width = setup_.width;
@@ -362,7 +433,9 @@ class VideoPipeline::Worker {
     status_.stats = video::VideoStats(setup_.frames_per_second, setup_.width, setup_.height);
     status_.state = "starting";
     const Clock::time_point starting = Clock::now();
-    if (!start_encoder(encoder, encoding)) {
+    const bool encoder_started = start_encoder(encoder, encoding);
+    life_stages::took(Part::Encoder, Way::SetUp, time_since(starting));
+    if (!encoder_started) {
       fail(encoder.problem());
     } else {
       VideoBoard::instance().add_event("Picture: encoder started in " +
@@ -381,10 +454,12 @@ class VideoPipeline::Worker {
     // one is made meanwhile.
     std::optional<video::EncoderFeed> feed;
     if (!failed_.load()) {
+      const life_stages::Timed timed(Part::EncoderThread, Way::SetUp);
       feed.emplace(encoder, std::chrono::microseconds(std::chrono::seconds(1)) / setup_.frames_per_second,
                    [this] { encoder_spoke(); });
       feed_ = &*feed;
     }
+    life_stages::took(Part::All, Way::SetUp, time_since(began_));
 
     std::deque<Piece> taken;
     for (;;) {
@@ -411,16 +486,20 @@ class VideoPipeline::Worker {
         publish_second();
       }
     }
+    ending_ = Clock::now();
     if (active_.frames != nullptr) {
       active_.frames->end();
+      life_stages::stream_ended();
     }
     if (feed) {
+      const life_stages::Timed timed(Part::EncoderThread, Way::LetGo);
       feed->stop();  // (gives what was handed over, and ends its thread)
       take_encoded(0);
     }
     feed_ = nullptr;
     feed.reset();
     tell_steps();
+    encoder_end.from = Clock::now();  // (the encoder ends as this function is left)
   }
 
   // Waits for something to do and takes it. False when the thread is to end (stopping,
@@ -503,10 +582,12 @@ class VideoPipeline::Worker {
         }
         active_.frames->end();
         trace::picture_stream(active_.stream, false);
+        life_stages::stream_ended();
       }
       if (piece.stream != 0) {
         trace::picture_stream(piece.stream, true);
         ++status_.streams;
+        life_stages::stream_began();
       }
       last_sent_ = video::SendFigures{};
       if (piece.stream == 0) {
@@ -766,6 +847,7 @@ class VideoPipeline::Worker {
     ++second_.pictures;
     if (!seen_picture_) {
       seen_picture_ = true;
+      life_stages::took(Part::FirstPicture, Way::SetUp, time_since(host_started_));
       VideoBoard::instance().add_event("Picture: first picture after " +
                                        std::to_string(millis_since(began_)) + " ms");
     }
@@ -859,6 +941,7 @@ class VideoPipeline::Worker {
     if (!setup_.layout || on_card_ == nullptr) {
       return;
     }
+    const life_stages::Timed timed(Part::Composer, Way::SetUp);
     composer_ = std::make_unique<CastComposer>(*encoder.device(), setup_.width, setup_.height);
     if (!composer_->ready()) {
       log(LogLevel::Warning, "picture: the visualizer alone ({})", composer_->problem());
@@ -994,6 +1077,11 @@ class VideoPipeline::Worker {
       }
       if (given->stream != active_.stream || active_.frames == nullptr) {
         continue;
+      }
+      if (!first_frame_out_) {
+        first_frame_out_ = true;
+        life_stages::took(Part::FirstFrame, Way::SetUp, time_since(began_));
+        VideoBoard::instance().add_event("Picture set up: " + stages_line(Way::SetUp));
       }
       frame.number = given->number;
       frame.finished = given->finished;
@@ -1144,6 +1232,12 @@ class VideoPipeline::Worker {
     status_.clock = clock;
     status_.graphics = graphics_figures();
     status_.on_demand = setup_.stepped;
+    // The visualizer's own settings, changed in the preview: the cast's copy follows.
+    if (const std::uint64_t revision = video_settings::element_settings_revision().load();
+        revision != element_settings_seen_) {
+      element_settings_seen_ = revision;
+      host_.reload_settings();
+    }
     second_.presents = static_cast<std::uint32_t>(status_.graphics.presents);
     second_.taken = static_cast<std::uint32_t>(status_.graphics.captured);
     second_.unmatched = static_cast<std::uint32_t>(status_.graphics.unmatched);
@@ -1278,6 +1372,12 @@ class VideoPipeline::Worker {
   video::PictureClock clock_{setup_.frames_per_second};  // see picture_clock.h
   bool key_wanted_ = true;
   bool seen_picture_ = false;  // the visualizer's first picture has come
+  // The visualizer's kept settings as this pipeline's host has them (see publish_second).
+  std::uint64_t element_settings_seen_ = video_settings::element_settings_revision().load();
+  std::optional<video::RingMaker> ring_maker_;  // while this pipeline reads on its encoder's card
+  bool first_frame_out_ = false;            // a stream's first frame has come out of the encoder
+  Clock::time_point host_started_;          // the host was told to start
+  std::optional<Clock::time_point> ending_;  // the thread took its last work
   // Frames on demand: how many were asked for, how many pictures came in time, and the
   // time from each ask to its picture (or to giving up on it).
   struct Steps {

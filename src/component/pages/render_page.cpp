@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "../video/video_board.h"
+#include "core/timing/life_stages.h"
 #include "charts.h"
 #include "live_page.h"
 #include "page_ids.h"
@@ -157,6 +158,44 @@ void draw_steps(Canvas& canvas, const VideoStatus& status) {
   }
 }
 
+// What setting each part up and letting it go took (the last time, and the longest
+// since foobar2000 started), and how long the gaps between streams have been: what a
+// part costs to get back against how often it would have to be.
+void draw_stages(Canvas& canvas) {
+  const life_stages::Snapshot now = life_stages::snapshot();
+  canvas.heading("Setting up and letting go (last; longest; times)");
+  const std::array<std::string, 2> titles{"set up", "let go"};
+  canvas.row("", titles, true);
+  for (std::size_t part = 0; part < life_stages::kParts; ++part) {
+    const life_stages::Figures& up = now.parts.at(part).at(0);
+    const life_stages::Figures& down = now.parts.at(part).at(1);
+    if (up.count == 0 && down.count == 0) {
+      continue;
+    }
+    const auto cell = [](const life_stages::Figures& figures) {
+      return figures.count == 0
+                 ? std::string("-")
+                 : std::format("{}; {}; {}", ms(figures.last_us), ms(figures.longest_us), figures.count);
+    };
+    const std::array<std::string, 2> cells{cell(up), cell(down)};
+    canvas.row(life_stages::name(static_cast<life_stages::Part>(part)), cells);
+  }
+  std::string gaps;
+  constexpr std::uint32_t kMsPerSecond = 1000;
+  for (std::size_t bucket = 0; bucket < now.gaps.size(); ++bucket) {
+    if (now.gaps.at(bucket) == 0) {
+      continue;
+    }
+    const bool last = bucket == life_stages::kGapLimitsMs.size();
+    const std::uint32_t limit = life_stages::kGapLimitsMs.at(last ? bucket - 1 : bucket);
+    const std::string length = limit < kMsPerSecond ? std::format("{} ms", limit)
+                                                    : std::format("{} s", limit / kMsPerSecond);
+    gaps += std::format("{}{} {}: {}", gaps.empty() ? "" : "   ", last ? "over" : "to", length,
+                        now.gaps.at(bucket));
+  }
+  canvas.text("Gaps between streams - " + (gaps.empty() ? std::string("none yet") : gaps), true);
+}
+
 void draw_hooks(Canvas& canvas, const VideoStatus& status) {
   const GraphicsFigures& graphics = status.graphics;
   canvas.heading("Hooks, since foobar2000 started");
@@ -250,6 +289,7 @@ int draw(HDC dc, const RECT& client) {
   draw_route(canvas, status);
   draw_budget(canvas, status);
   draw_steps(canvas, status);
+  draw_stages(canvas);
   draw_hooks(canvas, status);
   draw_decisions(canvas, status);
   draw_suggestions(canvas, status);

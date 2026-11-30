@@ -2,6 +2,28 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.61
+
+- Fixed: every cast whose pictures stay on the graphics card ("zero copy") left 12-16 MB
+  of the card's memory behind until foobar2000 was closed. The shared textures are now
+  made by the device that reads them and opened by the one that draws - the other way
+  round, Intel's driver never frees them. Six casts in a row, every visualizer: the
+  card's memory grew 12.4-15.6 MB a cast before, 0.0-0.6 MB now.
+- Fixed: two handles a cast left behind by the visualizer's drawing threads (their
+  timers), and a resting picture kept its last picture and buffer until replaced.
+- The Codec page's Apply restarts a playing cast where it is (a moment of silence),
+  instead of waiting for the next seek or track; "frames on demand" is followed from
+  the next stream; the accent color follows the theme without a preview open; a
+  visualizer's own settings, changed in the preview, reach the running cast.
+  (Built; not yet proven on a device.)
+- Render page: "Setting up and letting go" - what each part of the picture took to
+  start and to end (last, longest, times), and how long the gaps between streams
+  were. The same as ETW events (LifeStage, StreamGap).
+- Devices remember when they were last seen on the network (nothing is hidden yet).
+- For developers: tools/soak/state_audit.sh (what the player costs in each state, with
+  and without the component), handles.ps1 (handles by kind), the leak matrix keeps
+  each cast's stage times; FOC_SETUP_COSTS=1 times each stage without the player.
+
 ## 0.0.60
 
 - New page: Preferences > Output > Chromecast > Render - how the cast picture is being

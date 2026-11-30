@@ -43,6 +43,8 @@
 #include <cstdint>
 #include <format>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -178,10 +180,40 @@ class Hosted {
       }
       instance_ = element->instantiate(parent, settings, callback());
       id_ = which;
+      kept_.reset();
     } catch (const std::exception&) {
       instance_.release();
     }
     return instance_.is_valid();
+  }
+
+  // The element changes its settings itself (its own menu or dialog) and tells nobody:
+  // looked at now and then, and kept when they differ from those last seen - a running
+  // cast's copy of the element then takes them over (element_settings_revision).
+  void keep_changes() {
+    if (instance_.is_empty()) {
+      return;
+    }
+    try {
+      const ui_element_config::ptr settings = instance_->get_configuration();
+      if (!settings.is_valid()) {
+        return;
+      }
+      const std::span<const std::byte> now(static_cast<const std::byte*>(settings->get_data()),
+                                           settings->get_data_size());
+      if (kept_ && std::ranges::equal(now, *kept_)) {
+        return;
+      }
+      const bool changed = kept_.has_value();  // (the first look: as it started)
+      kept_.emplace(now.begin(), now.end());
+      if (changed) {
+        fb2k::configStore::get()->setConfigBlob(settings_key(id_).c_str(), settings->get_data(),
+                                                settings->get_data_size());
+        video_settings::element_settings_revision().fetch_add(1);
+      }
+    } catch (const std::exception&) {
+      kept_.reset();  // its settings could not be read: looked at again next time
+    }
   }
 
   // Remembers the element's settings and takes it down.
@@ -233,6 +265,7 @@ class Hosted {
   ui_element_instance_ptr instance_;
   GUID id_{};
   RECT placed_{};
+  std::optional<std::vector<std::byte>> kept_;  // its settings as last seen (keep_changes)
 };
 
 class Preview {
@@ -306,6 +339,10 @@ class Preview {
     // The copy draws the picture for the paint after this one, finished just before it.
     offline_.set_due(pacer_->following() - kCopyReadyBefore);
     host_elements(window);
+    if (const auto now = std::chrono::steady_clock::now(); now - settings_looked_at_ >= kLookAtSettingsEvery) {
+      settings_looked_at_ = now;
+      visualiser_.keep_changes();
+    }
     const bool changed = refresh();
     const bool new_picture = feed_copy();
     // Our own spectrum and bar move with the music; hosted elements draw themselves.
@@ -704,6 +741,8 @@ class Preview {
   int height_ = kFitWindow;
   GUID chosen_{};  // the visualiser to host; null for the built-in spectrum
   Hosted visualiser_;
+  static constexpr std::chrono::seconds kLookAtSettingsEvery{1};
+  std::chrono::steady_clock::time_point settings_looked_at_;
   Hosted bar_;                 // the waveform minibar, when installed
   bool hosted_tried_ = false;  // whether they have been started since the window came into view
   std::wstring problem_;       // shown in the visualiser's place if it could not be started
@@ -751,12 +790,8 @@ Preview* preview_of(HWND window) {
 // the new stream follows the new settings. A moment of silence, then sound - and
 // picture - again. Does nothing unless `affects_cast`.
 void restart_cast_stream(bool affects_cast) {
-  if (!affects_cast || !chromecast_output_selected()) {
-    return;
-  }
-  const playback_control::ptr playback = playback_control::get();
-  if (playback->is_playing() && playback->playback_can_seek()) {
-    playback->playback_seek(playback->playback_get_position());
+  if (affects_cast) {
+    restart_stream_in_place();
   }
 }
 

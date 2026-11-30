@@ -46,6 +46,7 @@ namespace {
 
 using foc::video::EncodedFrame;
 using foc::video::GpuNv12;
+using foc::video::RingMaker;
 using foc::video::SharedPicture;
 using foc::video::SharedPictureRing;
 using foc::video::VideoEncoder;
@@ -310,6 +311,8 @@ void encoder_round(IDXGIAdapter3& /*adapter*/) {
   encoder.finish(out);
 }
 
+bool g_readers_ring = true;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables): chosen per run of rounds
+
 // All of it, as a cast with a Direct3D visualizer: drawn, shared, converted, encoded.
 void whole_round(IDXGIAdapter3& adapter) {
   VideoEncoder encoder;
@@ -321,6 +324,11 @@ void whole_round(IDXGIAdapter3& adapter) {
     return;
   }
   const ComPtr<ID3D11Texture2D> source = picture_on(*drawing.Get());
+  // As the pipeline does: the ring's textures are made on the encoder's device.
+  std::optional<RingMaker> maker;
+  if (g_readers_ring) {
+    maker.emplace(*encoder.device());
+  }
   SharedPictureRing ring;
   GpuNv12 converter(*encoder.device(), kWidth, kHeight);
   std::vector<EncodedFrame> out;
@@ -417,6 +425,7 @@ void timed_round(IDXGIAdapter3& adapter, bool keep_encoder, VideoEncoder* kept) 
     }
     stages.mark("encoder-start");
   }
+  const RingMaker maker(*encoder->device());  // (as the pipeline: the ring is made on the encoder's device)
   auto ring = std::make_optional<SharedPictureRing>();
   if (!ring->ready(*drawing.Get(), kWidth, kHeight, DXGI_FORMAT_B8G8R8A8_UNORM)) {
     return;
@@ -536,12 +545,14 @@ FOC_TEST(what_a_cast_leaves_on_the_card) {
   g_by_hand = ByHand{.opened_late = false};
   FOC_CHECK(rounds("by hand: opened before the first copy", *adapter.Get(), by_hand_round).card_mb <=
             kCardLimit);
-  // Ways out, tried (printed until one is the ring's):
+  g_by_hand = ByHand{.made_by_reader = true};
+  FOC_CHECK(rounds("by hand: made by the reader, opened by the drawing device before it writes",
+                   *adapter.Get(), by_hand_round)
+                .card_mb <= kCardLimit);
+  // Not a way out in the player (tried, 2026-11-30: no change): there all three slots have
+  // been written before the reader first opens one. Here, where they have not, one stays:
   g_by_hand = ByHand{.all_at_the_first = true};
   (void)rounds("by hand: opened late, every slot at the first picture", *adapter.Get(), by_hand_round);
-  g_by_hand = ByHand{.made_by_reader = true};
-  (void)rounds("by hand: made by the reader, opened by the drawing device before it writes", *adapter.Get(),
-               by_hand_round);
   // Known to leak (printed; see the head of this file):
   g_by_hand = ByHand{};
   (void)rounds("by hand: opened after the first copy (known: the textures stay)", *adapter.Get(),
@@ -549,8 +560,13 @@ FOC_TEST(what_a_cast_leaves_on_the_card) {
   g_by_hand = ByHand{.keyed = false};
   (void)rounds("by hand: the same without a keyed mutex (known: the same)", *adapter.Get(), by_hand_round);
   (void)rounds("the encoder alone (known: 3 handles a start)", *adapter.Get(), encoder_round);
-  (void)rounds("drawn, shared, converted, encoded (known: the ring's textures stay)", *adapter.Get(),
-               whole_round);
+  g_readers_ring = false;
+  (void)rounds("drawn, shared, converted, encoded - the ring made by the drawing device (known: its textures stay)",
+               *adapter.Get(), whole_round);
+  g_readers_ring = true;
+  FOC_CHECK(rounds("drawn, shared, converted, encoded - the ring made by the reader (as the player does)",
+                   *adapter.Get(), whole_round)
+                .card_mb <= kCardLimit);
 }
 
 }  // namespace

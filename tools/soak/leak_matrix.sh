@@ -11,7 +11,9 @@
 # Every measurement is appended to the results as it is taken, so a run that is stopped
 # keeps what it has; a cell that finished ("# done <cell>") is skipped when the same
 # results file is given again. No cell is started that could not finish by the deadline,
-# and a running one stops at it. Summary: leak_summary.py <results.tsv>.
+# and a running one stops at it. Summary: leak_summary.py <results.tsv>. Beside the
+# results, <results>-stages.txt: what each part took to set up and let go of, a cast,
+# and which kinds of handles a cell's casts left more of.
 HERE="$(cd "$(dirname "$0")" && pwd)"
 H="${FOC_SANDBOX:?the sandbox foobar2000 folder}"
 TRACK="${FOC_TRACK:?a long track}"
@@ -51,6 +53,7 @@ sandbox_pids() { powershell.exe -NoProfile -Command "Get-Process foobar2000 -Err
 stop_sandbox() { powershell.exe -NoProfile -Command "Get-Process foobar2000 -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like '*$(basename "$H")*' } | Stop-Process -Force" > /dev/null 2>&1; }
 desk() { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$D" -Desktop foc-leak -Exe "$EXE" -Arguments "$1" > /dev/null; }
 stat() { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$STAT" -Like "*$(basename "$H")*" | tr -d '\r'; }
+kinds() { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$HERE/handles.ps1")" -Like "*$(basename "$H")*" | tr -d '\r'; }
 # Waits until the n-th cast of the cell has ended (the test says so on the board, and the
 # board writes to the events file), 45 s at the most. Fails if it did not.
 cast_ended() {
@@ -102,6 +105,7 @@ for cell in $CELLS; do
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$D" -Desktop foc-leak -Hold $((N * (CYCLE + 6) + 40)) > /dev/null 2>&1 &
   sleep 1; desk "\"$(cygpath -w "$TRACK")\""; sleep 8
   printf '%s\t%s\t0\t%s\n' "$name" "$run" "$(stat | tr ' ' '\t')" >> "$OUT"
+  rm -f "$TEMP/foc-kinds-first.txt"
   ended="done"
   for n in $(seq 1 "$N"); do
     if [ $(( $(date +%s) + CYCLE + 20 )) -gt "$DEADLINE" ]; then ended="stopped at the deadline: $name after $((n - 1)) casts"; break; fi
@@ -112,7 +116,13 @@ for cell in $CELLS; do
     now="$(stat)"
     if [ "$now" = "gone" ]; then ended="died $name in cast $n"; break; fi
     printf '%s\t%s\t%s\t%s\n' "$name" "$run" "$n" "$(echo "$now" | tr ' ' '\t')" >> "$OUT"
+    if [ "$n" = 1 ]; then kinds > "$TEMP/foc-kinds-first.txt"; fi   # (what a first cast loads once is then in)
   done
+  # What each part took to set up and to let go of, cast by cast (the board's events);
+  # and the handles by kind, after the first cast and after the last (those that changed).
+  grep -E 'Picture (set up|let go):|Visualizer element' "$EVENTS" 2>/dev/null | sed "s/^/$name\t/" >> "${OUT%.tsv}-stages.txt"
+  kinds > "$TEMP/foc-kinds-after.txt"
+  printf '%s\thandles by kind, after cast 1 -> after cast %s: %s\n' "$name" "$N" "$(join <(sort "$TEMP/foc-kinds-first.txt") <(sort "$TEMP/foc-kinds-after.txt") -a 1 -a 2 -e 0 -o 0,1.2,2.2 | awk '$2 != $3 { printf "%s %s->%s  ", $1, $2, $3 }')" >> "${OUT%.tsv}-stages.txt"
   desk "/exit"; sleep 4; stop_sandbox
   if [ -d "$H/profile/crash reports" ]; then
     report=$(ls "$H/profile/crash reports"/*.txt 2>/dev/null | head -1)

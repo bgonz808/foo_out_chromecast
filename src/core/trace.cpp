@@ -157,6 +157,15 @@ void picture_failed(std::string_view reason) noexcept {
                     TraceLoggingCountedUtf8String(reason.data(), length_of(reason), "Reason"));
 }
 
+void life_stage(std::string_view part, bool set_up, std::uint32_t micros) noexcept {
+  TraceLoggingWrite(g_provider, "LifeStage", TraceLoggingCountedUtf8String(part.data(), length_of(part), "Part"),
+                    TraceLoggingBool(set_up, "SetUp"), TraceLoggingUInt32(micros, "Micros"));
+}
+
+void stream_gap(std::uint32_t milliseconds) noexcept {
+  TraceLoggingWrite(g_provider, "StreamGap", TraceLoggingUInt32(milliseconds, "Milliseconds"));
+}
+
 void picture_stream(std::uint64_t stream, bool begins) noexcept {
   TraceLoggingWrite(g_provider, "PictureStream", TraceLoggingUInt64(stream, "Stream"),
                     TraceLoggingBool(begins, "Begins"));

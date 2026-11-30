@@ -126,6 +126,11 @@ class VisualiserHost {
   // by then (see set_picture_due). Any thread; cheap (nothing is woken).
   void set_due(std::chrono::steady_clock::time_point due);
 
+  // The element's kept settings changed (the preview's instance of it was changed by
+  // the user): they are read again and given to the running element. Call from the
+  // thread that calls start().
+  void reload_settings();
+
   // Pictures drawn with Direct3D on this card (video::card_id) are handed over there
   // (zero copy: HostedFrame::shared) instead of in memory; none: all in memory. Call
   // from the thread that calls start().

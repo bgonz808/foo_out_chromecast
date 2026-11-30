@@ -14,6 +14,8 @@
 #include <string>
 #include <utility>
 
+#include "core/timing/life_stages.h"
+
 // Bytecode fxc made from nv12_shaders.hlsl when the component was built.
 #include "nv12_brightness.h"
 #include "nv12_colour.h"
@@ -219,17 +221,14 @@ bool GpuNv12::open(const SharedPicture& picture) {
     inputs_ = {};
     ring_ = picture.ring;
   }
-  Input& input = inputs_.at(picture.slot);
+  const std::size_t slot = picture.slot;
+  Input& input = inputs_.at(slot);
   if (input.view != nullptr || input.resource != nullptr) {
     return true;
   }
-  ComPtr<ID3D11Device1> device;
-  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
-  void** const opened = reinterpret_cast<void**>(input.texture.GetAddressOf());
-  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
-  if (device_.As(&device) < 0 ||
-      device->OpenSharedResource1(ring_->handles.at(picture.slot), IID_ID3D11Texture2D, opened) < 0 ||
-      input.texture.As(&input.lock) < 0) {
+  const life_stages::Timed timed(life_stages::Part::RingOpened, life_stages::Way::SetUp);
+  input.texture = texture_on(*device_.Get(), *ring_, slot);
+  if (input.texture == nullptr || input.texture.As(&input.lock) < 0) {
     input = {};
     return fail("The shared picture could not be opened on the encoder's graphics card.");
   }

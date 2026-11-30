@@ -31,6 +31,7 @@ std::optional<DeviceInfo> device_from_json(const json::Value& entry) {
   device.model = entry.string_at("model").value_or("");
   device.host = host;
   device.port = static_cast<std::uint16_t>(port);
+  device.last_seen = entry.integer_at("seen").value_or(0);
   return device;
 }
 
@@ -131,6 +132,7 @@ void DeviceDirectory::save_remembered() const {
                           .add("model", device.model)
                           .add("host", device.host)
                           .add("port", device.port)
+                          .add("seen", device.last_seen)
                           .build());
   }
   const std::string text = json::serialize(json::Value(std::move(entries)));

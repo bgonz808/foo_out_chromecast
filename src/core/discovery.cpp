@@ -524,8 +524,12 @@ void DeviceRegistry::on_mdns_event(const MdnsEvent& event) {
     } else {
       const auto found = std::ranges::find_if(
           entries_, [&event](const Entry& entry) { return entry.device.id == event.device.id; });
+      const std::int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
+                                   std::chrono::system_clock::now().time_since_epoch())
+                                   .count();
       if (found == entries_.end()) {
         entries_.push_back(Entry{.device = event.device, .instance = event.instance});
+        entries_.back().device.last_seen = now;
         changed = true;
         log(LogLevel::Info, "found Cast device \"{}\" ({}) at {}:{}", event.device.name, event.device.model,
             event.device.host, event.device.port);
@@ -534,6 +538,7 @@ void DeviceRegistry::on_mdns_event(const MdnsEvent& event) {
         changed = !known.online || known.name != event.device.name || known.host != event.device.host ||
                   known.port != event.device.port || known.model != event.device.model;
         found->device = event.device;
+        found->device.last_seen = now;
         found->instance = event.instance;
       }
     }

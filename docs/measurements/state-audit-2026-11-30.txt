@@ -1,0 +1,40 @@
+# 2026-11-30 13:56:30 \bb1952baa05 visualizer 3247C894-E585-4025-A866-C7D4933FB2E3 on demand 1
+\bb1952baa05 | 1 never played | switches 28/s | cycles 2 M/s | cpu 0.2% | page faults 8/s | private MB 45.9 | working MB 79 | handles 662 | threads 21 | GDI 79 | USER 79 | card MB 0 | card shared MB 17 | most switches: 10/s [UPnPDiscovery multicast worker], 9/s [UPnP Discovery Thread], 9/s msctfmonitor.dll
+\bb1952baa05 | 2 playing | switches 225/s | cycles 23 M/s | cpu 0.9% | page faults 1/s | private MB 55.2 | working MB 98 | handles 827 | threads 26 | GDI 85 | USER 86 | card MB 0 | card shared MB 17 | most switches: 124/s foobar2000.exe, 68/s [D2D Worker], 10/s [UPnP Discovery Thread], 9/s [UPnPDiscovery multicast worker]
+\bb1952baa05 | 3 casting | switches 1034/s | cycles 384 M/s | cpu 12.3% | page faults 2/s | private MB 247.3 | working MB 278 | handles 1058 | threads 33 | GDI 89 | USER 93 | card MB 0 | card shared MB 135 | most switches: 200/s ntdll.dll, 200/s [foo_out_chromecast: picture], 161/s [foo_out_chromecast: encoder feed], 128/s foobar2000.exe
+\bb1952baa05 | 4 playing, 5 s after the cast | switches 231/s | cycles 25 M/s | cpu 1.0% | page faults 0/s | private MB 71.6 | working MB 122 | handles 899 | threads 25 | GDI 85 | USER 86 | card MB 0 | card shared MB 17 | most switches: 128/s foobar2000.exe, 71/s [D2D Worker], 10/s [UPnPDiscovery multicast worker], 10/s [UPnP Discovery Thread]
+\bb1952baa05 | 5 playing, 30 s after the cast | switches 234/s | cycles 27 M/s | cpu 1.7% | page faults 3/s | private MB 69.9 | working MB 121 | handles 901 | threads 25 | GDI 85 | USER 87 | card MB 0 | card shared MB 17 | most switches: 124/s foobar2000.exe, 73/s [D2D Worker], 12/s [UPnP Discovery Thread], 10/s [UPnPDiscovery multicast worker]
+\bb1952baa05 | 6 playing, 60 s after the cast | switches 233/s | cycles 27 M/s | cpu 1.6% | page faults 0/s | private MB 70.0 | working MB 121 | handles 901 | threads 25 | GDI 85 | USER 87 | card MB 0 | card shared MB 17 | most switches: 128/s foobar2000.exe, 70/s [D2D Worker], 10/s [UPnPDiscovery multicast worker], 9/s [UPnP Discovery Thread]
+\bb1952baa05 | 7 stopped | switches 1543/s | cycles 2832 M/s | cpu 95.8% | page faults 0/s | private MB 63.9 | working MB 116 | handles 874 | threads 24 | GDI 85 | USER 84 | card MB 0 | card shared MB 17 | most switches: 1515/s foobar2000.exe, 9/s [UPnP Discovery Thread], 9/s [UPnPDiscovery multicast worker], 9/s msctfmonitor.dll
+\bb1952baa05 | made of, at the end, what it was not when it first played:
+    + module appxdeploymentclient.dll
+    + module comppkgsup.dll
+    + module cryptbase.dll
+    + module d3d12.dll
+    + module dxva2.dll
+    + module foc-vis-copy-3388-0.dll
+    + module libmfx64-gen.dll
+    + module mfx_media_merit_64.dll
+    + module mfx_mft_h264ve_64.dll
+    + module ntmarta.dll
+    + module setupapi.dll
+    + module version.dll
+    + module windows.applicationmodel.dll
+    + module windows.media.dll
+    threads then and now: 26 -> 25
+    <      26 thread (unnamed)
+    >      25 thread (unnamed)
+    handles by kind, then -> now (those that changed): ALPC_Port 22->21  EtwRegistration 293->334  Event 198->210  File 32->35  Key 101->106  Mutant 17->19  Section 31->33  Semaphore 14->22  Thread 29->28  WaitCompletionPacket 36->39  
+    310  Visualizer element started in 20 ms
+    5109  Picture set up: Encoder 164.2 ms, Encoder's thread 0.0 ms, Conversion on the card 0.0 ms, Layout 7.1 ms, Host 0.2 ms, First picture 4861.6 ms, First frame out 5055.6 ms, Picture thread 175.6 ms
+    40027  Picture let go: Encoder 13.1 ms, Encoder's thread 1.2 ms, Conversion on the card 0.0 ms, Layout 0.5 ms, Host 0.0 ms, Picture thread 15.4 ms
+# 2026-11-30 13:59:33 no component visualizer 3247C894-E585-4025-A866-C7D4933FB2E3 on demand 1
+no component | 1 never played | switches 27/s | cycles 2 M/s | cpu 0.0% | page faults 8/s | private MB 45.4 | working MB 78 | handles 654 | threads 20 | GDI 79 | USER 78 | card MB 0 | card shared MB 17 | most switches: 10/s [UPnP Discovery Thread], 10/s [UPnPDiscovery multicast worker], 8/s msctfmonitor.dll
+no component | 2 playing | switches 220/s | cycles 23 M/s | cpu 0.5% | page faults 21/s | private MB 53.7 | working MB 96 | handles 820 | threads 25 | GDI 85 | USER 85 | card MB 0 | card shared MB 17 | most switches: 119/s foobar2000.exe, 69/s [D2D Worker], 10/s [UPnP Discovery Thread], 10/s [UPnPDiscovery multicast worker]
+no component | 6 playing, as long after | switches 231/s | cycles 24 M/s | cpu 0.7% | page faults 0/s | private MB 53.8 | working MB 96 | handles 808 | threads 23 | GDI 85 | USER 82 | card MB 0 | card shared MB 17 | most switches: 126/s foobar2000.exe, 70/s [D2D Worker], 12/s [UPnP Discovery Thread], 10/s [UPnPDiscovery multicast worker]
+no component | 7 stopped | switches 1527/s | cycles 2853 M/s | cpu 97.6% | page faults 0/s | private MB 47.5 | working MB 90 | handles 781 | threads 22 | GDI 85 | USER 79 | card MB 0 | card shared MB 17 | most switches: 1499/s foobar2000.exe, 10/s [UPnPDiscovery multicast worker], 10/s msctfmonitor.dll, 9/s [UPnP Discovery Thread]
+no component | made of, at the end, what it was not when it first played:
+    threads then and now: 25 -> 23
+    <      25 thread (unnamed)
+    >      23 thread (unnamed)
+    handles by kind, then -> now (those that changed): ALPC_Port 22->20  Event 194->188  IoCompletion 20->18  Thread 28->26  

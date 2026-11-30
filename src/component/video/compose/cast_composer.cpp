@@ -18,6 +18,7 @@
 #include <utility>
 
 #include "component/video/layout_colours.h"
+#include "core/timing/life_stages.h"
 
 namespace foc {
 
@@ -126,7 +127,7 @@ bool CastComposer::open(Opened& opened, std::size_t slot) {
   if (opened.texture != nullptr) {
     return true;
   }
-  ComPtr<ID3D11Device1> device;
+  const life_stages::Timed timed(life_stages::Part::RingOpened, life_stages::Way::SetUp);
   ComPtr<IDXGISurface> surface;
   const D2D1_BITMAP_PROPERTIES1 properties{
       .pixelFormat = D2D1::PixelFormat(ring_->format, D2D1_ALPHA_MODE_IGNORE),
@@ -134,12 +135,8 @@ bool CastComposer::open(Opened& opened, std::size_t slot) {
       .dpiY = kPlainDpi,
       .bitmapOptions = D2D1_BITMAP_OPTIONS_NONE,
       .colorContext = nullptr};
-  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
-  void** const out = reinterpret_cast<void**>(opened.texture.GetAddressOf());
-  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
-  if (device_.As(&device) < 0 ||
-      device->OpenSharedResource1(ring_->handles.at(slot), IID_ID3D11Texture2D, out) < 0 ||
-      opened.texture.As(&opened.lock) < 0 || opened.texture.As(&surface) < 0 ||
+  opened.texture = video::texture_on(*device_.Get(), *ring_, slot);
+  if (opened.texture == nullptr || opened.texture.As(&opened.lock) < 0 || opened.texture.As(&surface) < 0 ||
       context_->CreateBitmapFromDxgiSurface(surface.Get(), &properties, &opened.bitmap) < 0) {
     opened = {};
     return fail("The visualizer's picture could not be opened on the encoder's graphics card.");

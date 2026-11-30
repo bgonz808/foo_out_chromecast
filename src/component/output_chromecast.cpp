@@ -818,13 +818,16 @@ class OutputChromecast : public output_impl {
     }
     // A pipeline that failed is never given another stream: it is replaced.
     const settings::PictureFormat format = settings::picture_format();
+    const bool on_demand = settings::picture_on_demand();
     const bool fresh = picture_ == nullptr || picture_->failed() || picture_->resting() ||
-                       picture_visualiser_ != visualiser || !(picture_format_ == format);
+                       picture_visualiser_ != visualiser || !(picture_format_ == format) ||
+                       picture_on_demand_ != on_demand;
     if (fresh) {
       picture_.reset();  // the old one first: its thread ends before the new one starts
       picture_ = std::make_unique<VideoPipeline>(VideoPipeline::from(visualiser, format));
       picture_visualiser_ = visualiser;
       picture_format_ = format;
+      picture_on_demand_ = on_demand;
       picture_failure_told_ = false;
       picture_->set_track(track_);
     }
@@ -928,6 +931,7 @@ class OutputChromecast : public output_impl {
 
   bool paused_ = false;
   settings::PictureFormat picture_format_;  // the running pipeline's (see Advanced)
+  bool picture_on_demand_ = false;          // and whether its frames are made on demand
   bool skipped_ = false;                    // a flush happened: the next stream replaces what was playing
   // Set while a fresh stream is held paused on the device (see release_start_hold).
   std::optional<std::chrono::steady_clock::time_point> start_hold_;
@@ -952,6 +956,16 @@ bool chromecast_output_selected() {
   outputCoreConfig_t config{};
   output_manager_v2::get()->getCoreConfig(config);
   return config.m_output == kOutputGuid;
+}
+
+void restart_stream_in_place() {
+  if (!chromecast_output_selected()) {
+    return;
+  }
+  const playback_control::ptr playback = playback_control::get();
+  if (playback->is_playing() && playback->playback_can_seek()) {
+    playback->playback_seek(playback->playback_get_position());
+  }
 }
 
 namespace {

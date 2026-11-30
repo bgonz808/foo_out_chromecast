@@ -2,9 +2,17 @@
 // card (zero copy).
 //
 // The drawing side (a visualizer's device, at its Present) copies each finished picture
-// into a small ring of textures made on its own device and shared by NT handle; the
-// reading side (the encoder's device) opens them. Each texture is guarded by a keyed
-// mutex, which also orders the two devices' work on the card:
+// into a small ring of textures shared by NT handle with the reading side (the
+// encoder's device). The textures are made on the READING device (it offers to: see
+// RingMaker) and opened on the drawing one, which therefore opens each before it first
+// writes to it. The other way round - made by the drawing device, opened by the reader
+// when a picture comes - the textures are never freed: a shared texture that another
+// device opens after it was written to stays on the card for the life of the process
+// (Intel Iris Xe, 2026-11-30; tests/test_card_memory.cpp). Without an offer the drawing
+// device still makes them itself (tests; a reader of another kind).
+//
+// Each texture is guarded by a keyed mutex, which also orders the two devices' work on
+// the card:
 //   key 0 - free: the writer may fill it;
 //   key 1 - holds a finished picture: the reader may take it (or the writer replace it
 //           with a newer one, if nobody has read it yet).
@@ -27,8 +35,9 @@ namespace foc::video {
 
 inline constexpr std::size_t kSharedSlots = 3;
 
-// One ring's textures, as the reader opens them: their NT handles (closed when the last
-// holder lets go, so a handle is never reused while someone may still open it).
+// One ring's textures: as their maker has them, and their NT handles for anyone else
+// (closed when the last holder lets go, so a handle is never reused while someone may
+// still open it). A reader on the maker's device takes `textures` as they are.
 struct SharedRing {
   SharedRing() = default;
   ~SharedRing();
@@ -38,6 +47,8 @@ struct SharedRing {
   SharedRing& operator=(SharedRing&&) = delete;
 
   std::array<HANDLE, kSharedSlots> handles{};
+  std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, kSharedSlots> textures;
+  Microsoft::WRL::ComPtr<ID3D11Device> maker;  // the device `textures` are on
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;  // B8G8R8A8_UNORM or R8G8B8A8_UNORM
@@ -49,11 +60,35 @@ struct SharedPicture {
   std::size_t slot = 0;
 };
 
+// A reader's offer to make the rings of its card on its own device, for as long as this
+// lives (the picture's pipeline holds one beside its encoder). Rings made meanwhile for
+// a drawing device on that card are made on `reader`; the latest offer for a card
+// counts.
+class RingMaker {
+ public:
+  explicit RingMaker(ID3D11Device& reader);
+  ~RingMaker();
+  RingMaker(const RingMaker&) = delete;
+  RingMaker& operator=(const RingMaker&) = delete;
+  RingMaker(RingMaker&&) = delete;
+  RingMaker& operator=(RingMaker&&) = delete;
+
+  struct Offer;
+
+ private:
+  std::shared_ptr<const Offer> offer_;
+};
+
+// `ring`'s texture in `slot` as `device` is to use it: the maker's own on the maker's
+// device, else opened there by its handle. Null if it cannot be opened.
+[[nodiscard]] Microsoft::WRL::ComPtr<ID3D11Texture2D> texture_on(ID3D11Device& device, const SharedRing& ring,
+                                                                 std::size_t slot);
+
 // The writing side: used on the drawing device's thread only.
 class SharedPictureRing {
  public:
   SharedPictureRing() = default;
-  ~SharedPictureRing() = default;
+  ~SharedPictureRing();
   SharedPictureRing(const SharedPictureRing&) = delete;
   SharedPictureRing& operator=(const SharedPictureRing&) = delete;
   SharedPictureRing(SharedPictureRing&&) = delete;
@@ -88,9 +123,14 @@ class SharedPictureRing {
   struct Slot {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
     Microsoft::WRL::ComPtr<IDXGIKeyedMutex> lock;
+    bool written = false;  // a picture has been copied into it
   };
 
   [[nodiscard]] bool make(ID3D11Device& device, const D3D11_TEXTURE2D_DESC& like);
+  // The ring's textures made on `maker` and, if that is another device, opened on
+  // `device`. False if any step fails (nothing is kept).
+  [[nodiscard]] bool fill(ID3D11Device& device, ID3D11Device& maker, const D3D11_TEXTURE2D_DESC& shared,
+                          SharedRing& ring);
 
   std::array<Slot, kSharedSlots> slots_;
   std::shared_ptr<SharedRing> ring_;

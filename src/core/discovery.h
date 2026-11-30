@@ -52,6 +52,9 @@ struct DeviceInfo {
   bool online = false;
   // Entered by the user rather than discovered.
   bool manual = false;
+  // When it was last seen on the network (seconds since 1970, UTC); 0: not known (kept
+  // with the remembered devices: one not seen for long is of another network, or gone).
+  std::int64_t last_seen = 0;
 };
 
 // Raw browser notifications.

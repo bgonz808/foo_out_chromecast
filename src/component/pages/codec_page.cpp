@@ -19,6 +19,7 @@
 #include "charts.h"
 #include "component/settings.h"
 #include "component/video/video_board.h"
+#include "component/video/video_settings.h"
 #include "controls.h"
 #include "live_page.h"
 #include "page_ids.h"
@@ -65,7 +66,7 @@ class CodecContent final : public PageContent {
     picture(canvas);
     bits(canvas);
     encoder(canvas);
-    canvas.text("Changes apply from the next stream: play, seek or skip.", true);
+    canvas.text("Apply restarts a playing cast where it is: a moment of silence.", true);
     taken(canvas);
     SelectObject(dc, old_font);
     return canvas.height(area);
@@ -106,8 +107,14 @@ class CodecContent final : public PageContent {
   }
 
   void apply() override {
+    const bool changed = !(kept_ == edited_);
     settings::save_picture_format(edited_);
     kept_ = edited_;
+    // A running stream cannot take these over (the encoder is set up once): it is
+    // started again where it is, at once, instead of at the user's next seek.
+    if (changed && video_settings::send_picture()) {
+      restart_stream_in_place();
+    }
   }
 
   void restore_defaults() override { edited_ = settings::default_picture_format(); }

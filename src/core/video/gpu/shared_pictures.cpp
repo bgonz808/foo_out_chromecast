@@ -2,12 +2,20 @@
 
 #include <Windows.h>
 #include <d3d11.h>
+#include <d3d11_1.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <vector>
+
+#include "core/sync.h"
+
+#include "core/timing/life_stages.h"
 
 namespace foc::video {
 
@@ -20,6 +28,74 @@ constexpr UINT kFilled = 1;  // the reader's key
 constexpr DWORD kNoWait = 0;
 
 }  // namespace
+
+struct RingMaker::Offer {
+  std::uint64_t card = 0;
+  ComPtr<ID3D11Device> device;
+};
+
+namespace {
+
+// The readers' offers, the latest last.
+struct Offers {
+  Mutex mutex;
+  std::vector<std::shared_ptr<const RingMaker::Offer>> all FOC_GUARDED_BY(mutex);
+};
+
+Offers& offers() {
+  static Offers kept;
+  return kept;
+}
+
+// The latest offer for `card`, if any.
+std::shared_ptr<const RingMaker::Offer> offer_on(std::uint64_t card) {
+  Offers& kept = offers();
+  const MutexLock lock(kept.mutex);
+  const auto found = std::ranges::find_if(kept.all.rbegin(), kept.all.rend(),
+                                          [card](const auto& offer) { return offer->card == card; });
+  return found == kept.all.rend() ? nullptr : *found;
+}
+
+}  // namespace
+
+RingMaker::RingMaker(ID3D11Device& reader) {
+  const std::optional<std::uint64_t> card = card_of(reader);
+  if (!card) {
+    return;
+  }
+  auto offer = std::make_shared<Offer>();
+  offer->card = *card;
+  offer->device = &reader;
+  offer_ = std::move(offer);
+  Offers& kept = offers();
+  const MutexLock lock(kept.mutex);
+  kept.all.push_back(offer_);
+}
+
+RingMaker::~RingMaker() {
+  if (offer_ == nullptr) {
+    return;
+  }
+  Offers& kept = offers();
+  const MutexLock lock(kept.mutex);
+  std::erase(kept.all, offer_);
+}
+
+ComPtr<ID3D11Texture2D> texture_on(ID3D11Device& device, const SharedRing& ring, std::size_t slot) {
+  if (ring.maker.Get() == &device) {
+    return ring.textures.at(slot);
+  }
+  ComPtr<ID3D11Device1> opener;
+  ComPtr<ID3D11Texture2D> opened;
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
+  void** const out = reinterpret_cast<void**>(opened.GetAddressOf());
+  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+  if (device.QueryInterface(IID_ID3D11Device1, &opener) < 0 ||
+      opener->OpenSharedResource1(ring.handles.at(slot), IID_ID3D11Texture2D, out) < 0) {
+    return nullptr;
+  }
+  return opened;
+}
 
 SharedRing::~SharedRing() {
   for (HANDLE handle : handles) {
@@ -40,16 +116,49 @@ std::optional<std::uint64_t> card_of(ID3D11Device& device) {
   return card_id(description.AdapterLuid);
 }
 
+// (Its textures are let go of here; the card frees them when the device next works.)
+SharedPictureRing::~SharedPictureRing() {
+  if (ring_ == nullptr) {
+    return;
+  }
+  const life_stages::Timed timed(life_stages::Part::Ring, life_stages::Way::LetGo);
+  slots_ = {};
+  ring_.reset();
+}
+
+bool SharedPictureRing::fill(ID3D11Device& device, ID3D11Device& maker, const D3D11_TEXTURE2D_DESC& shared,
+                             SharedRing& ring) {
+  for (std::size_t index = 0; index < kSharedSlots; ++index) {
+    ComPtr<IDXGIResource1> resource;
+    if (maker.CreateTexture2D(&shared, nullptr, ring.textures.at(index).GetAddressOf()) < 0 ||
+        ring.textures.at(index).As(&resource) < 0 ||
+        resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr,
+                                     &ring.handles.at(index)) < 0) {
+      slots_ = {};
+      return false;
+    }
+  }
+  ring.maker = &maker;
+  // Opened here before anything is written to them (see the head of shared_pictures.h).
+  for (std::size_t index = 0; index < kSharedSlots; ++index) {
+    Slot& slot = slots_.at(index);
+    slot.texture = texture_on(device, ring, index);
+    if (slot.texture == nullptr || slot.texture.As(&slot.lock) < 0) {
+      slots_ = {};
+      return false;
+    }
+  }
+  return true;
+}
+
 bool SharedPictureRing::make(ID3D11Device& device, const D3D11_TEXTURE2D_DESC& like) {
+  const life_stages::Timed timed(life_stages::Part::Ring, life_stages::Way::SetUp);
   ring_.reset();
   slots_ = {};
   context_.Reset();
   device_.Reset();
   card_.reset();
-  auto ring = std::make_shared<SharedRing>();
-  ring->width = like.Width;
-  ring->height = like.Height;
-  ring->format = like.Format;
+  card_ = card_of(device);
   D3D11_TEXTURE2D_DESC shared{};
   shared.Width = like.Width;
   shared.Height = like.Height;
@@ -62,20 +171,22 @@ bool SharedPictureRing::make(ID3D11Device& device, const D3D11_TEXTURE2D_DESC& l
       static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE) | static_cast<UINT>(D3D11_BIND_RENDER_TARGET);
   shared.MiscFlags = static_cast<UINT>(D3D11_RESOURCE_MISC_SHARED_NTHANDLE) |
                      static_cast<UINT>(D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX);
-  for (std::size_t index = 0; index < kSharedSlots; ++index) {
-    Slot& slot = slots_.at(index);
-    ComPtr<IDXGIResource1> resource;
-    if (device.CreateTexture2D(&shared, nullptr, slot.texture.GetAddressOf()) < 0 ||
-        slot.texture.As(&slot.lock) < 0 || slot.texture.As(&resource) < 0 ||
-        resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr,
-                                     &ring->handles.at(index)) < 0) {
-      slots_ = {};
+  // On the reader's device if one offers to make them on this card; else (or if that
+  // fails: a drawing device that cannot open them) on the drawing device itself.
+  const std::shared_ptr<const RingMaker::Offer> reader = card_ ? offer_on(*card_) : nullptr;
+  auto ring = std::make_shared<SharedRing>();
+  if (reader == nullptr || !fill(device, *reader->device.Get(), shared, *ring)) {
+    ring = std::make_shared<SharedRing>();
+    if (!fill(device, device, shared, *ring)) {
+      card_.reset();
       return false;
     }
   }
+  ring->width = like.Width;
+  ring->height = like.Height;
+  ring->format = like.Format;
   device.GetImmediateContext(context_.GetAddressOf());
   device_ = &device;
-  card_ = card_of(device);
   ring_ = std::move(ring);
   next_ = 0;
   return true;
@@ -106,7 +217,14 @@ std::optional<SharedPicture> SharedPictureRing::put(ID3D11Texture2D& source) {
     if (slot.lock->AcquireSync(kFree, kNoWait) != S_OK && slot.lock->AcquireSync(kFilled, kNoWait) != S_OK) {
       continue;
     }
-    context_->CopyResource(slot.texture.Get(), &source);
+    if (!slot.written) {
+      // (The processor's part of a texture's first use; the card's own comes after it.)
+      const life_stages::Timed timed(life_stages::Part::RingFirstWrite, life_stages::Way::SetUp);
+      context_->CopyResource(slot.texture.Get(), &source);
+      slots_.at(index).written = true;
+    } else {
+      context_->CopyResource(slot.texture.Get(), &source);
+    }
     slot.lock->ReleaseSync(kFilled);
     return SharedPicture{.ring = ring_, .slot = index};
   }

@@ -6,6 +6,7 @@
 
 #include <SDK/configStore.h>
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -36,6 +37,12 @@ namespace foc {
 // Whether foobar2000 plays through the Chromecast output (output_chromecast.cpp).
 // Main thread only.
 [[nodiscard]] bool chromecast_output_selected();
+
+// A setting of the cast changed that a running stream cannot take over: if the
+// Chromecast output is playing (and can seek), its stream is started again where it is
+// (a seek to the same place) and the new one follows the new settings - a moment of
+// silence, then sound and picture again. Main thread only.
+void restart_stream_in_place();
 }  // namespace foc
 
 namespace foc::video_settings {
@@ -43,6 +50,10 @@ namespace foc::video_settings {
 [[nodiscard]] inline std::string element_settings_key(const GUID& element) {
   return std::string(kElementSettingsPrefix) + pfc::print_guid(element).c_str();
 }
+
+// A hosted element's own settings (kept under element_settings_key) changed: counted,
+// so that a running cast's host reads them again (vis_host.cpp). Any thread.
+[[nodiscard]] std::atomic<std::uint64_t>& element_settings_revision() noexcept;
 
 [[nodiscard]] inline bool send_picture() {
   return fb2k::configStore::get()->getConfigBool(kSendPictureKey, false);

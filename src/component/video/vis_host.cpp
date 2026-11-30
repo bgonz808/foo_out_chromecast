@@ -28,6 +28,7 @@
 #include "core/attributes.h"
 #include "core/sync.h"
 #include "core/thread_name.h"
+#include "core/timing/life_stages.h"
 #include "core/video/host/audio_window.h"
 #include "core/video/host/step_rules.h"
 #include "host/stand_in_playlists.h"
@@ -1256,6 +1257,8 @@ class VisualiserHost::Session : public OnCopyThread,
   void open() {
     const Clock::time_point opening = Clock::now();
     make_element();
+    life_stages::took(life_stages::Part::HostWindow, life_stages::Way::SetUp,
+                      std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - opening));
     VideoBoard::instance().add_event(
         "Visualizer element started in " +
         std::to_string(
@@ -1324,6 +1327,23 @@ class VisualiserHost::Session : public OnCopyThread,
   void lost() override {
     remake_wanted_.store(true);
     copy_->wake();
+  }
+
+  [[nodiscard]] GUID which() const noexcept { return which_; }
+
+  // On the copy's thread: the element's settings as the user has just changed them in
+  // the preview's instance of it.
+  void take_settings(std::vector<std::byte> settings) {
+    settings_ = std::move(settings);
+    if (instance_.is_empty()) {
+      return;
+    }
+    try {
+      instance_->set_configuration(ui_element_config::g_create(which_, settings_.data(), settings_.size()));
+      VideoBoard::instance().add_event("Visualizer: its settings changed; the cast's follows");
+    } catch (const std::exception&) {
+      VideoBoard::instance().add_event("Visualizer: it did not take the changed settings");
+    }
   }
 
   // Nothing is being cast: no pictures are wanted (on the copy's thread).
@@ -1406,6 +1426,7 @@ class VisualiserHost::Session : public OnCopyThread,
 
   // On the copy's thread: takes everything down.
   void close() override {
+    const life_stages::Timed timed(life_stages::Part::HostWindow, life_stages::Way::LetGo);
     if (window_ != nullptr) {
       published_window_.store(nullptr);
       set_picture_sink(window_, 0, 0, nullptr);  // before anything it draws into goes
@@ -1748,6 +1769,27 @@ void VisualiserHost::set_due(std::chrono::steady_clock::time_point due) {
   if (session_ != nullptr) {
     session_->set_due(due);
   }
+}
+
+std::atomic<std::uint64_t>& video_settings::element_settings_revision() noexcept {
+  static std::atomic<std::uint64_t> revision{0};
+  return revision;
+}
+
+void VisualiserHost::reload_settings() {
+  if (session_ == nullptr) {
+    return;
+  }
+  std::vector<std::byte> settings;
+  const std::string key = video_settings::element_settings_key(session_->which());
+  const fb2k::memBlockRef stored = fb2k::configStore::get()->getConfigBlob(key.c_str());
+  if (!stored.is_valid() || stored->size() == 0) {
+    return;
+  }
+  const std::span<const std::byte> bytes(static_cast<const std::byte*>(stored->data()), stored->size());
+  settings.assign(bytes.begin(), bytes.end());
+  session_->copy()->post(
+      [session = session_, kept = std::move(settings)]() mutable { session->take_settings(std::move(kept)); });
 }
 
 void VisualiserHost::share_on_card(std::optional<std::uint64_t> card) {

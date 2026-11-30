@@ -729,12 +729,39 @@ Pause step_pause(DWORD milliseconds) noexcept {
   return Pause::UntilNextAsk;
 }
 
+// This thread's precise timer (the system's own tick may be 15.6 ms): one a thread,
+// made at its first wait and closed when the thread ends (a visualizer that makes a
+// drawing thread for every window would else leave one behind each time).
+class ThreadTimer {
+ public:
+  ThreadTimer() noexcept
+      : handle_(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                       TIMER_ALL_ACCESS)) {}
+  ~ThreadTimer() {
+    if (handle_ != nullptr) {
+      CloseHandle(handle_);
+    }
+  }
+  ThreadTimer(const ThreadTimer&) = delete;
+  ThreadTimer& operator=(const ThreadTimer&) = delete;
+  ThreadTimer(ThreadTimer&&) = delete;
+  ThreadTimer& operator=(ThreadTimer&&) = delete;
+  [[nodiscard]] HANDLE get() const noexcept { return handle_; }
+
+ private:
+  HANDLE handle_;
+};
+
+HANDLE precise_timer() noexcept {
+  thread_local const ThreadTimer timer;
+  return timer.get();
+}
+
 // A short wait (half a millisecond, longer each time in a row: step_rules.h) for `object` (null: for
 // nothing), on this thread's precise timer (the system's own tick may be 15.6 ms). WAIT_TIMEOUT when the time
 // is up.
 DWORD short_wait(HANDLE object, BOOL alertable) noexcept {
-  thread_local HANDLE timer =
-      CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  HANDLE timer = precise_timer();  // NOLINT(misc-const-correctness): a handle, not a pointer to const
   LARGE_INTEGER due{};
   due.QuadPart = -video::step_rules::short_pause(t_shorts);  // from now, in 100 ns
   if (timer == nullptr || SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) == 0) {
@@ -951,8 +978,7 @@ Watched watched(Registry& registry, const void* object) FOC_EXCLUDES(registry.mu
 
 // Waits `span` on a precise timer (one per thread).
 void wait_precisely(Clock::duration span) {
-  thread_local HANDLE timer =
-      CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  HANDLE timer = precise_timer();  // NOLINT(misc-const-correctness): a handle, not a pointer to const
   constexpr long long kNanosecondsPerTick = 100;
   LARGE_INTEGER due{};
   due.QuadPart = -std::chrono::duration_cast<std::chrono::nanoseconds>(span).count() / kNanosecondsPerTick;
