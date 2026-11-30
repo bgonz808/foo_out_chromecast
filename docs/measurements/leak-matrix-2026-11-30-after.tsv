@@ -1,0 +1,43 @@
+# cell	run	cast	private_mb	working_mb	handles	threads	gdi	user	card_mb	card_shared_mb
+# started 2026-11-30 03:49:53 dll ad1b6d47c0df8497 casts 8 deadline 04:45
+projectm-demand	034959	0	54.5	97	833	25	85	86	0	17
+projectm-demand	034959	1	103.4	166	936	27	86	92	0	61
+projectm-demand	034959	2	103.0	163	941	25	86	92	0	51
+projectm-demand	034959	3	97.5	161	949	25	86	92	0	63
+projectm-demand	034959	4	100.5	164	952	24	86	91	0	78
+projectm-demand	034959	5	103.5	165	961	24	86	91	0	92
+projectm-demand	034959	6	96.9	162	974	26	86	93	0	103
+projectm-demand	034959	7	102.7	168	982	26	86	93	0	119
+projectm-demand	034959	8	101.8	168	993	26	86	93	0	132
+# done projectm-demand
+projectm-live	035440	0	54.8	98	832	26	85	86	0	17
+projectm-live	035440	1	104.1	168	934	28	86	93	0	61
+projectm-live	035440	2	101.0	164	939	28	86	93	0	51
+projectm-live	035440	3	101.4	165	947	25	86	92	0	65
+projectm-live	035440	4	100.6	165	955	25	86	92	0	78
+projectm-live	035440	5	104.2	165	964	25	86	92	0	92
+projectm-live	035440	6	98.7	166	968	24	86	91	0	105
+projectm-live	035440	7	98.6	166	979	25	86	91	0	119
+projectm-live	035440	8	108.4	169	987	25	86	92	0	130
+# done projectm-live
+projectm-demand-pixelbuffers	035812	0	54.5	98	830	26	85	85	0	17
+projectm-demand-pixelbuffers	035812	1	90.2	149	928	28	86	94	0	17
+projectm-demand-pixelbuffers	035812	2	93.4	149	936	28	86	94	0	17
+projectm-demand-pixelbuffers	035812	3	92.7	149	945	25	86	93	0	17
+projectm-demand-pixelbuffers	035812	4	92.2	150	953	25	86	93	0	17
+projectm-demand-pixelbuffers	035812	5	90.1	149	961	25	86	93	0	17
+projectm-demand-pixelbuffers	035812	6	95.4	152	963	24	86	92	0	17
+projectm-demand-pixelbuffers	035812	7	94.8	153	971	24	86	92	0	17
+projectm-demand-pixelbuffers	035812	8	99.0	154	979	24	86	92	0	17
+# done projectm-demand-pixelbuffers
+projectm-demand-memory	040143	0	55.4	98	834	27	85	86	0	17
+projectm-demand-memory	040143	1	128.8	193	923	29	86	93	0	64
+projectm-demand-memory	040143	2	104.7	170	928	29	86	93	0	40
+projectm-demand-memory	040143	3	100.4	162	930	26	86	92	0	24
+projectm-demand-memory	040143	4	99.1	163	933	26	86	92	0	24
+projectm-demand-memory	040143	5	102.3	165	936	26	86	92	0	24
+projectm-demand-memory	040143	6	102.4	164	937	25	86	92	0	24
+projectm-demand-memory	040143	7	105.7	168	947	27	86	94	0	24
+projectm-demand-memory	040143	8	102.5	166	948	27	86	94	0	24
+# done projectm-demand-memory
+# finished 2026-11-30 04:05:14
