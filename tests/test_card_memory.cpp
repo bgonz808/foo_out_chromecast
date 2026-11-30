@@ -10,8 +10,12 @@
 // without. Opened before its first write, it is freed. The ring's readers open a slot
 // when its first picture comes, so every ring leaves its three textures behind.
 //
+// Two ways out leave nothing (the same day): the reader opens every slot before anything
+// is written; or the reading device makes the textures and the drawing one opens them.
+//
 // It takes a minute, so it runs only when asked: FOC_CARD_MEMORY=1. The rounds known to
 // leak are printed, not failed, until the ring's readers open it before it is written.
+// FOC_SETUP_COSTS=1: what each stage of setting a cast's picture up and letting it go costs.
 #include <Windows.h>
 
 // After Windows.h: process memory figures, performance counters.
@@ -170,8 +174,10 @@ ComPtr<ID3D11Texture2D> picture_on(ID3D11Device& device) {
 // By hand, the least that shows it: three textures made on one device, shared by NT
 // handle, a picture copied into each in turn, each opened on a second device.
 struct ByHand {
-  bool keyed = true;        // shared with a keyed mutex (as the ring's are)
-  bool opened_late = true;  // opened after its first picture was copied in (as the ring's readers do)
+  bool keyed = true;              // shared with a keyed mutex (as the ring's are)
+  bool opened_late = true;        // opened after its first picture was copied in (as the ring's readers do)
+  bool all_at_the_first = false;  // (opened late) every slot opened when the first picture comes
+  bool made_by_reader = false;    // the reading device makes them; the drawing one opens each before it writes
 };
 ByHand g_by_hand;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables): chosen per run of rounds
 
@@ -180,13 +186,20 @@ void by_hand_round(IDXGIAdapter3& adapter) {
   const ByHand how = g_by_hand;
   const ComPtr<ID3D11Device> drawing = device_on(adapter, D3D11_CREATE_DEVICE_BGRA_SUPPORT);
   const ComPtr<ID3D11Device> reading = device_on(adapter, D3D11_CREATE_DEVICE_BGRA_SUPPORT);
+  if (drawing == nullptr || reading == nullptr) {
+    return;
+  }
+  const ComPtr<ID3D11Device>& maker = how.made_by_reader ? reading : drawing;
   ComPtr<ID3D11Device1> opener;
-  if (drawing == nullptr || reading == nullptr || reading.As(&opener) < 0) {
+  if ((how.made_by_reader ? drawing : reading).As(&opener) < 0) {
     return;
   }
   ComPtr<ID3D11DeviceContext> context;
   drawing->GetImmediateContext(context.GetAddressOf());
+  ComPtr<ID3D11DeviceContext> reading_context;
+  reading->GetImmediateContext(reading_context.GetAddressOf());
   const ComPtr<ID3D11Texture2D> source = picture_on(*drawing.Get());
+  const ComPtr<ID3D11Texture2D> read_into = picture_on(*reading.Get());
   D3D11_TEXTURE2D_DESC shared{};
   source->GetDesc(&shared);
   shared.BindFlags =
@@ -207,34 +220,63 @@ void by_hand_round(IDXGIAdapter3& adapter) {
   };
   for (std::size_t slot = 0; slot < kSlots; ++slot) {
     ComPtr<IDXGIResource1> resource;
-    if (drawing->CreateTexture2D(&shared, nullptr, made.at(slot).GetAddressOf()) < 0 ||
+    if (maker->CreateTexture2D(&shared, nullptr, made.at(slot).GetAddressOf()) < 0 ||
         made.at(slot).As(&resource) < 0 ||
         resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr,
                                      &handles.at(slot)) < 0) {
       std::cout << " [could not share]";
       return;
     }
-    if (!how.opened_late) {
+    if (!how.opened_late && !how.made_by_reader) {
       open(slot);
     }
   }
+  // The drawing device's textures and the reading device's: which of the two opened them.
+  std::array<ComPtr<ID3D11Texture2D>, kSlots>& drawn_into = how.made_by_reader ? opened : made;
+  std::array<ComPtr<ID3D11Texture2D>, kSlots>& read_from = how.made_by_reader ? made : opened;
+  int read = 0;
   for (int number = 0; number < kPictures; ++number) {
     const std::size_t slot = static_cast<std::size_t>(number) % kSlots;
+    if (how.made_by_reader) {
+      open(slot);  // (before its first picture, as it cannot be otherwise)
+    }
+    if (drawn_into.at(slot) == nullptr) {
+      continue;
+    }
     ComPtr<IDXGIKeyedMutex> writer;
     ComPtr<IDXGIKeyedMutex> reader;
-    const bool locked = how.keyed && made.at(slot).As(&writer) >= 0 &&
+    const bool locked = how.keyed && drawn_into.at(slot).As(&writer) >= 0 &&
                         (writer->AcquireSync(0, 0) == S_OK || writer->AcquireSync(1, 0) == S_OK);
     if (locked || !how.keyed) {
-      context->CopyResource(made.at(slot).Get(), source.Get());
+      context->CopyResource(drawn_into.at(slot).Get(), source.Get());
+      context->Flush();
     }
     if (locked) {
       writer->ReleaseSync(1);
     }
-    open(slot);
-    if (how.keyed && opened.at(slot) != nullptr && opened.at(slot).As(&reader) >= 0 &&
-        reader->AcquireSync(1, 4) == S_OK) {
+    if (!how.made_by_reader) {
+      for (std::size_t other = 0; other < kSlots; ++other) {
+        if (other == slot || how.all_at_the_first) {
+          open(other);
+        }
+      }
+    }
+    if (read_from.at(slot) == nullptr) {
+      continue;
+    }
+    // The reader takes the picture: a copy of it on its own device.
+    const bool taken = how.keyed && read_from.at(slot).As(&reader) >= 0 && reader->AcquireSync(1, 4) == S_OK;
+    if (taken || !how.keyed) {
+      reading_context->CopyResource(read_into.Get(), read_from.at(slot).Get());
+      reading_context->Flush();
+      ++read;
+    }
+    if (taken) {
       reader->ReleaseSync(0);
     }
+  }
+  if (read != kPictures) {
+    std::cout << " [read " << read << " of " << kPictures << "]";
   }
   for (HANDLE handle : handles) {
     CloseHandle(handle);
@@ -313,6 +355,160 @@ Held rounds(std::string_view name, IDXGIAdapter3& adapter, void (*round)(IDXGIAd
   return a_round;
 }
 
+// Waits until the card has done what `context` was told (an event query), so a stage's
+// time includes the card's part of it.
+void until_done(ID3D11Device& device, ID3D11DeviceContext& context) {
+  D3D11_QUERY_DESC description{};
+  description.Query = D3D11_QUERY_EVENT;
+  ComPtr<ID3D11Query> query;
+  if (device.CreateQuery(&description, query.GetAddressOf()) < 0) {
+    return;
+  }
+  context.End(query.Get());
+  context.Flush();
+  BOOL done = FALSE;
+  constexpr int kTries = 2000;
+  for (int tried = 0; tried < kTries && (context.GetData(query.Get(), &done, sizeof(done), 0) != S_OK || done == FALSE);
+       ++tried) {
+    Sleep(0);
+  }
+}
+
+class Stages {
+ public:
+  void mark(std::string_view name) {
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    LARGE_INTEGER a_second{};
+    QueryPerformanceFrequency(&a_second);
+    constexpr double kMs = 1000.0;
+    const double ms = static_cast<double>(now.QuadPart - last_.QuadPart) * kMs / static_cast<double>(a_second.QuadPart);
+    if (!name.empty()) {
+      std::cout << std::format("  {} {:.1f}", name, ms);
+    }
+    QueryPerformanceCounter(&last_);
+  }
+
+ private:
+  LARGE_INTEGER last_{};
+};
+
+// One cast's parts set up, used for a few pictures and let go of, each stage timed.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity,readability-function-size): one experiment, top to bottom
+void timed_round(IDXGIAdapter3& adapter, bool keep_encoder, VideoEncoder* kept) {
+  Stages stages;
+  stages.mark({});
+  ComPtr<ID3D11Device> drawing = device_on(adapter, D3D11_CREATE_DEVICE_BGRA_SUPPORT);
+  if (drawing == nullptr) {
+    return;
+  }
+  ComPtr<ID3D11DeviceContext> context;
+  drawing->GetImmediateContext(context.GetAddressOf());
+  ComPtr<ID3D11Texture2D> source = picture_on(*drawing.Get());
+  until_done(*drawing.Get(), *context.Get());
+  stages.mark("device+picture");
+  std::optional<VideoEncoder> own;
+  VideoEncoder* encoder = kept;
+  if (!keep_encoder) {
+    own.emplace();
+    encoder = &*own;
+    if (!encoder->start(setup(true)) || encoder->device() == nullptr) {
+      return;
+    }
+    stages.mark("encoder-start");
+  }
+  auto ring = std::make_optional<SharedPictureRing>();
+  if (!ring->ready(*drawing.Get(), kWidth, kHeight, DXGI_FORMAT_B8G8R8A8_UNORM)) {
+    return;
+  }
+  until_done(*drawing.Get(), *context.Get());
+  stages.mark("ring-made");
+  auto converter = std::make_optional<GpuNv12>(*encoder->device(), kWidth, kHeight);
+  stages.mark("converter");
+  std::vector<EncodedFrame> out;
+  constexpr int kTimed = 4;
+  for (int number = 0; number < kPictures; ++number) {
+    const std::optional<SharedPicture> shared = ring->put(*source.Get());
+    until_done(*drawing.Get(), *context.Get());
+    if (number < kTimed) {
+      stages.mark(std::format("put{}", number));
+    }
+    ID3D11Texture2D* nv12 = shared ? converter->convert(*shared) : nullptr;
+    if (number < kTimed) {
+      stages.mark(std::format("convert{}", number));
+    }
+    if (nv12 != nullptr) {
+      (void)encoder->encode(*nv12, number == 0, out);
+    }
+    if (number < kTimed) {
+      stages.mark(std::format("encode{}", number));
+    }
+  }
+  stages.mark("the-rest");
+  if (!keep_encoder) {
+    encoder->finish(out);  // (a finished encoder takes no more pictures: a kept one is not finished)
+    stages.mark("| finish");
+  }
+  converter.reset();
+  stages.mark("converter-gone");
+  ring.reset();
+  until_done(*drawing.Get(), *context.Get());
+  stages.mark("ring-gone");
+  if (!keep_encoder) {
+    own.reset();
+    stages.mark("encoder-gone");
+  }
+  source.Reset();
+  context->ClearState();
+  context->Flush();
+  context.Reset();
+  drawing.Reset();
+  stages.mark("device-gone");
+  std::cout << '\n';
+}
+
+// What each stage of setting a cast's picture up and letting it go costs (ms), cold and
+// warm, and with the encoder kept from round to round: FOC_SETUP_COSTS=1.
+FOC_TEST(what_setting_up_and_letting_go_costs) {
+  if (GetEnvironmentVariableW(L"FOC_SETUP_COSTS", nullptr, 0) == 0) {
+    std::cout << "  (run on request: FOC_SETUP_COSTS=1)\n";
+    return;
+  }
+  std::cout << std::unitbuf;
+  std::uint64_t card = 0;
+  {
+    Stages stages;
+    stages.mark({});
+    VideoEncoder probe;
+    const bool started = probe.start(setup(true));
+    stages.mark("  the very first encoder start (libraries loaded):");
+    std::cout << '\n';
+    const std::optional<std::uint64_t> found = probe.card();
+    if (!started || probe.device() == nullptr || !found) {
+      std::cout << "  (no hardware encoder on a graphics card here: skipped)\n";
+      return;
+    }
+    card = *found;
+  }
+  const ComPtr<IDXGIAdapter3> adapter = adapter_of(card);
+  if (adapter == nullptr) {
+    return;
+  }
+  constexpr int kTimedRounds = 4;
+  std::cout << "  everything made and let go of each round (ms):\n";
+  for (int number = 0; number < kTimedRounds; ++number) {
+    timed_round(*adapter.Get(), false, nullptr);
+  }
+  std::cout << "  the encoder kept; the ring, converter and drawing device new each round (ms):\n";
+  VideoEncoder kept;
+  if (!kept.start(setup(true))) {
+    return;
+  }
+  for (int number = 0; number < kTimedRounds; ++number) {
+    timed_round(*adapter.Get(), true, &kept);
+  }
+}
+
 FOC_TEST(what_a_cast_leaves_on_the_card) {
   if (GetEnvironmentVariableW(L"FOC_CARD_MEMORY", nullptr, 0) == 0) {
     std::cout << "  (run on request: FOC_CARD_MEMORY=1)\n";
@@ -340,6 +536,12 @@ FOC_TEST(what_a_cast_leaves_on_the_card) {
   g_by_hand = ByHand{.opened_late = false};
   FOC_CHECK(rounds("by hand: opened before the first copy", *adapter.Get(), by_hand_round).card_mb <=
             kCardLimit);
+  // Ways out, tried (printed until one is the ring's):
+  g_by_hand = ByHand{.all_at_the_first = true};
+  (void)rounds("by hand: opened late, every slot at the first picture", *adapter.Get(), by_hand_round);
+  g_by_hand = ByHand{.made_by_reader = true};
+  (void)rounds("by hand: made by the reader, opened by the drawing device before it writes", *adapter.Get(),
+               by_hand_round);
   // Known to leak (printed; see the head of this file):
   g_by_hand = ByHand{};
   (void)rounds("by hand: opened after the first copy (known: the textures stay)", *adapter.Get(),
