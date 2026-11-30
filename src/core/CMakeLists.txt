@@ -47,6 +47,8 @@ add_library(foc_core STATIC
   video/encode/frame_kind.h
   video/host/audio_window.cpp
   video/host/audio_window.h
+  video/encode/encoder_feed.cpp
+  video/encode/encoder_feed.h
   video/encode/video_encoder.cpp
   video/encode/video_encoder.h
   video/host/import_redirect.cpp

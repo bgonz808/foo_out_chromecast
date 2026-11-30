@@ -319,6 +319,30 @@ bitrate, references 0, a keyframe every 2 s (the picture test on demand, medians
   bitrate asked for), one every five a third smaller. "Quality 80" halves the stream at
   2160p and makes it a quarter at 1080p.
 
+### For space: the speed under variable bitrate and under "Quality" (2026-11-30)
+
+Spectrum Analyzer with the layout, 6 s, both encoders (tests/test_codec_ab.cpp). Bitrate
+that came out, and mean PSNR:
+
+| Size, rate control | H.264 Faster      | Balanced          | Better            | HEVC Faster       | Balanced          | Better            |
+|--------------------|-------------------|-------------------|-------------------|-------------------|-------------------|-------------------|
+| 1080p, variable    | 4.3 Mbit/s, 49.5  | 2.6, 49.3         | 3.5, 53.7         | 5.0 Mbit/s, 56.0  | 2.3, 58.2         | 2.2, 58.3         |
+| 1080p, quality 80  | 1.17, 47.1        | 1.17, 47.1        | 1.03, 47.2        | 1.62, 50.4        | 1.14, 51.5        | 1.12, 52.1        |
+| 1080p, quality 60  | 0.90, 42.5        | 0.91, 42.5        | 0.69, 42.3        | 0.95, 46.4        | 0.79, 47.8        | 0.79, 48.5        |
+| 2160p, variable    | 12.3, 49.7        | 12.3, 49.8        | 9.4, 50.7         | 10.9, 58.4        | 5.2, 61.2         | 5.0, 61.5         |
+| 2160p, quality 80  | 6.1, 49.0         | 5.9, 49.0         | 2.4, 49.0         | 3.6, 53.3         | 2.5, 54.6         | 2.5, 55.2         |
+| 2160p, quality 60  | 5.1, 44.2         | 5.2, 44.2         | 2.2, 44.2         | 1.9, 49.3         | 1.6, 51.1         | 1.6, 51.7         |
+
+- HEVC: Balanced is where the space is - 20-50% fewer bits than Faster and a slightly
+  better picture; Better adds nothing more in size. Its cost is the encoder's time: at
+  1080p next to nothing (0.54 against 0.48 ms a frame), at 2160p60 6 ms a frame and
+  twice the card's load.
+- H.264: Faster and Balanced give the same stream under "Quality"; only Better is
+  smaller - at 2160p by 60% for the same picture, at 12 ms a frame.
+- The speed is three levels, not a scale: the streams are byte for byte the same for
+  every value from 0 to 32, from 33 to 60 or 66, and above (H.264 has one more at
+  exactly 100). The Codec page's three names are all there is.
+
 ### How compact the frames are at 2160p60: H.264 against HEVC, by rate control (2026-11-29, night)
 
 Spectrum Analyzer with the layout, 6 s (360 frames) of a clean stream encoded again at

@@ -54,7 +54,8 @@ class GpuNv12 {
   [[nodiscard]] const std::string& problem() const noexcept FOC_LIFETIMEBOUND { return problem_; }
 
  private:
-  static constexpr std::size_t kOutputs = 4;
+  // (The encoder's thread holds one picture and one more waits for it: encoder_feed.h.)
+  static constexpr std::size_t kOutputs = 6;
 
   struct Input {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;

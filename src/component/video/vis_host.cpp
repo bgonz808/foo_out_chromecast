@@ -971,6 +971,9 @@ class LoadedCopy {
 
   void run() {
     name_this_thread(L"foo_out_chromecast: visualizer copy");
+    // Below the player's own threads, as the picture's are: a visualizer drawn for the
+    // cast never takes a processor from the user interface.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     const Clock::time_point loading = Clock::now();
     load();
     VideoBoard::instance().add_event(

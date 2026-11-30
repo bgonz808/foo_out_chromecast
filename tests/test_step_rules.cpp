@@ -99,6 +99,17 @@ FOC_TEST(step_rules_pauses_are_short_while_wanted_and_end_at_the_next_ask) {
   FOC_CHECK(pause(0, 0) == Pause::UntilNextAsk);
 }
 
+FOC_TEST(step_rules_short_pauses_back_off) {
+  using foc::video::step_rules::short_pause;
+  constexpr std::int64_t kHalfMillisecond = 5000;  // in 100 ns
+  FOC_CHECK(short_pause(0) == kHalfMillisecond);
+  FOC_CHECK(short_pause(1) == 2 * kHalfMillisecond);
+  FOC_CHECK(short_pause(2) == 4 * kHalfMillisecond);
+  FOC_CHECK(short_pause(3) == 8 * kHalfMillisecond);
+  FOC_CHECK(short_pause(4) == 8 * kHalfMillisecond);  // no longer than 4 ms
+  FOC_CHECK(short_pause(1000) == 8 * kHalfMillisecond);
+}
+
 // Peak Meter ran a frame behind: a picture already there when the ask was made was
 // taken for it. The Spectrogram painted on its own timer for the time before.
 FOC_TEST(step_rules_the_answer_is_finished_after_the_ask_and_drawn_for_its_time) {

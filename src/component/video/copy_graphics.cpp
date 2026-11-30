@@ -620,6 +620,8 @@ thread_local bool t_draws = false;            // this thread presents hosted pic
 thread_local std::shared_ptr<Wake> t_wake;    // of the sink it draws for (idling)
 thread_local std::shared_ptr<Steps> t_steps;  // of the sink it draws for (frames on demand)
 thread_local HANDLE t_next_ask = nullptr;     // frames on demand: what a pause "until the next ask" waits for
+thread_local std::uint64_t t_short_for = 0;   // the ask this thread's short pauses were last for
+thread_local std::uint32_t t_shorts = 0;      // and how many in a row
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 // While idle, a drawing thread's pause between frames is held this much longer.
 constexpr DWORD kIdleHoldMs = 5000;
@@ -657,20 +659,23 @@ Pause step_pause(DWORD milliseconds) noexcept {
   }
   const std::uint64_t asked = t_steps->asked();
   if (video::step_rules::pause(asked, t_steps->answered()) == video::step_rules::Pause::Short) {
+    // (How many in a row for this ask: each lasts longer than the one before.)
+    t_shorts = t_short_for == asked ? t_shorts + 1 : 0;
+    t_short_for = asked;
     return Pause::Short;
   }
   t_next_ask = t_steps->next_ask(asked);
   return Pause::UntilNextAsk;
 }
 
-// Half a millisecond's wait for `object` (null: for nothing), on this thread's precise
-// timer (the system's own tick may be 15.6 ms). WAIT_TIMEOUT when the time is up.
+// A short wait (half a millisecond, longer each time in a row: step_rules.h) for `object` (null: for
+// nothing), on this thread's precise timer (the system's own tick may be 15.6 ms). WAIT_TIMEOUT when the time
+// is up.
 DWORD short_wait(HANDLE object, BOOL alertable) noexcept {
   thread_local HANDLE timer =
       CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-  constexpr long long kHalfMillisecond = -5000;  // from now, in 100 ns
   LARGE_INTEGER due{};
-  due.QuadPart = kHalfMillisecond;
+  due.QuadPart = -video::step_rules::short_pause(t_shorts);  // from now, in 100 ns
   if (timer == nullptr || SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) == 0) {
     if (object != nullptr) {
       return WaitForSingleObjectEx(object, 1, alertable);

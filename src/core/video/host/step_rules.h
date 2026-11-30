@@ -42,6 +42,17 @@ enum class Pause : std::uint8_t {
   return asked != answered ? Pause::Short : Pause::UntilNextAsk;
 }
 
+// How long the nth short pause in a row for one ask lasts (n from 0), in units of 100 ns:
+// half a millisecond, then twice as long each time, up to 4 ms. The first comes soon
+// enough for a thread that only had to wait for another to get free; one that goes
+// round and round without a picture coming wakes ever less often (measured: a pacing
+// thread woke 1067 times a second at a fixed half millisecond).
+[[nodiscard]] constexpr std::int64_t short_pause(std::uint32_t nth) noexcept {
+  constexpr std::uint64_t kHalfMillisecond = 5000;
+  constexpr std::uint32_t kLongest = 3;  // 4 ms
+  return static_cast<std::int64_t>(kHalfMillisecond << (nth < kLongest ? nth : kLongest));
+}
+
 // Whoever asked takes as the answer a picture finished after the ask (`number` is
 // counted up with every picture; `before` was the newest at the ask) and drawn for the
 // time asked for or later (`drawn_at`; `knows_time` false: the visualizer never asked

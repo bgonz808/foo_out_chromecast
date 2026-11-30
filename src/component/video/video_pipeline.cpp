@@ -27,6 +27,7 @@
 #include "core/thread_name.h"
 #include "core/timing/start_timeline.h"
 #include "core/trace.h"
+#include "core/video/encode/encoder_feed.h"
 #include "core/video/encode/frame_kind.h"
 #include "core/video/encode/nv12.h"
 #include "core/video/encode/video_encoder.h"
@@ -212,6 +213,9 @@ class VideoPipeline::Worker {
 
   void run() {
     name_this_thread(L"foo_out_chromecast: picture");
+    // Below the player's own threads: making the picture never takes a processor from
+    // its user interface (the sound does not pass through here).
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     try {
       work();
     } catch (const std::exception& error) {
@@ -373,6 +377,14 @@ class VideoPipeline::Worker {
       learn_parameters_first(encoder);
     }
     start_host(encoder);
+    // From here the encoder is its own thread's: pictures are handed to it and the next
+    // one is made meanwhile.
+    std::optional<video::EncoderFeed> feed;
+    if (!failed_.load()) {
+      feed.emplace(encoder, std::chrono::microseconds(std::chrono::seconds(1)) / setup_.frames_per_second,
+                   [this] { encoder_spoke(); });
+      feed_ = &*feed;
+    }
 
     std::deque<Piece> taken;
     for (;;) {
@@ -382,15 +394,13 @@ class VideoPipeline::Worker {
       apply_marks();
       take_cover();
       for (Piece& piece : taken) {
-        take(piece, encoder);
+        take(piece);
       }
       taken.clear();
       idle_when_quiet();
       if (!failed_.load()) {
-        make_frames(encoder, frames_allowed());
-        encoded_.clear();
-        encoder.collect(encoded_);
-        deliver(0);
+        make_frames(frames_allowed());
+        take_encoded(0);
       }
       next_wait_ = until_next_frame();
       if (!host_failure_told_ && host_.state() == VisualiserHost::State::Failed) {
@@ -404,6 +414,12 @@ class VideoPipeline::Worker {
     if (active_.frames != nullptr) {
       active_.frames->end();
     }
+    if (feed) {
+      feed->stop();  // (gives what was handed over, and ends its thread)
+      take_encoded(0);
+    }
+    feed_ = nullptr;
+    feed.reset();
     tell_steps();
   }
 
@@ -411,10 +427,11 @@ class VideoPipeline::Worker {
   // or resting: see kRestAfter).
   [[nodiscard]] bool next_work(std::deque<Piece>& taken) FOC_EXCLUDES(mutex_) {
     MutexLock lock(mutex_);
-    if (incoming_.empty() && !stopping_) {
+    if (incoming_.empty() && !stopping_ && !encoder_spoke_) {
       // Until the next frame is due (or sound, a stream, a track arrives); idle: rarely.
       (void)arrived_.wait_for(lock, idle_ ? kIdleTick : next_wait_);
     }
+    encoder_spoke_ = false;
     if (stopping_) {
       return false;
     }
@@ -476,13 +493,13 @@ class VideoPipeline::Worker {
   }
 
   // One piece of what the output handed over.
-  void take(Piece& piece, video::VideoEncoder& encoder) {
+  void take(Piece& piece) {
     if (piece.stream != active_.stream) {
       // Another stream starts (or none): the one before gets the frames still due
       // to it, and is closed.
       if (active_.frames != nullptr) {
         if (!failed_.load()) {
-          make_frames(encoder, frames_due());
+          make_frames(frames_due());
         }
         active_.frames->end();
         trace::picture_stream(active_.stream, false);
@@ -618,8 +635,8 @@ class VideoPipeline::Worker {
 
   // Encodes the frames before number `until`, each showing the visualiser's latest
   // picture, with the visualiser's clock at that frame's time.
-  void make_frames(video::VideoEncoder& encoder, std::uint64_t until) {
-    if (active_.frames == nullptr) {
+  void make_frames(std::uint64_t until) {
+    if (active_.frames == nullptr || feed_ == nullptr) {
       return;
     }
     while (frames_made_ < until) {
@@ -665,10 +682,10 @@ class VideoPipeline::Worker {
       if (new_picture) {
         record_sync(number);
       }
-      const bool given = card_picture_ != nullptr ? encoder.encode(*card_picture_, key, encoded_)
-                                                  : encoder.encode(nv12_, key, encoded_);
+      const bool given =
+          card_picture_ != nullptr ? feed_->give(*card_picture_, key) : feed_->give(nv12_, key);
       if (!given) {
-        fail(encoder.problem());
+        fail(feed_->problem());
         return;
       }
       last_encoded_ = number;
@@ -677,19 +694,44 @@ class VideoPipeline::Worker {
       }
       const std::uint32_t encode = micros_since(encoding);
       status_.encode.record(encode);
-      record_hand_over(encoder);
       second_.longest_encode_us = std::max(second_.longest_encode_us, encode);
       ++encoder_fed_;
-      deliver(encode);
+      take_encoded(encode);
+    }
+  }
+
+  // The encoder's thread has frames (or has failed): the picture thread is to take them.
+  void encoder_spoke() FOC_EXCLUDES(mutex_) {
+    {
+      const MutexLock lock(mutex_);
+      encoder_spoke_ = true;
+    }
+    arrived_.notify_all();
+  }
+
+  // What has come out of the encoder since last asked: its frames delivered, the
+  // hand-over of each picture it took recorded.
+  void take_encoded(std::uint32_t encode_micros) {
+    if (feed_ == nullptr) {
+      return;
+    }
+    encoded_.clear();
+    hand_overs_.clear();
+    feed_->take(encoded_, hand_overs_);
+    for (const video::HandOver& steps : hand_overs_) {
+      record_hand_over(steps);
+    }
+    deliver(encode_micros);
+    if (!failed_.load() && feed_->failed()) {
+      fail(feed_->problem());
     }
   }
 
   // The hand-over's steps, for a picture given on the graphics card.
-  void record_hand_over(const video::VideoEncoder& encoder) {
+  void record_hand_over(const video::HandOver& steps) {
     if (card_picture_ == nullptr) {
       return;
     }
-    const video::HandOver steps = encoder.last_hand_over();
     status_.encode_wrap.record(steps.wrap_us);
     status_.encode_wait.record(steps.wait_us);
     status_.encode_give.record(steps.give_us);
@@ -1183,6 +1225,7 @@ class VideoPipeline::Worker {
   std::deque<TrackMark> marks_;                            // taken, not yet applied (this thread only)
   std::uint64_t written_ FOC_GUARDED_BY(mutex_) = 0;       // sample frames written to writing_
   bool stopping_ FOC_GUARDED_BY(mutex_) = false;
+  bool encoder_spoke_ FOC_GUARDED_BY(mutex_) = false;  // its thread has frames to take (encoder_spoke)
   std::string problem_ FOC_GUARDED_BY(mutex_);
   std::atomic<bool> failed_{false};
   std::atomic<bool> resting_{false};  // see kRestAfter: the thread has ended
@@ -1197,6 +1240,7 @@ class VideoPipeline::Worker {
   // picture, when it is the one to encode (else nv12_ is).
   std::unique_ptr<video::GpuNv12> on_card_;
   ID3D11Texture2D* card_picture_ = nullptr;
+  video::EncoderFeed* feed_ = nullptr;  // the encoder's thread, while there is one (work())
   // The layout (Setup::layout): its composer, what it shows, and the size the
   // visualizer is hosted at.
   std::unique_ptr<CastComposer> composer_;
@@ -1215,9 +1259,10 @@ class VideoPipeline::Worker {
   Clock::time_point stream_began_;  // the stream being written began (its clock from 0)
   std::vector<std::byte> nv12_;     // the same, as the encoder takes it
   std::vector<video::EncodedFrame> encoded_;
-  Piece active_;                    // the stream frames are being made for (its samples unused)
-  std::uint64_t sound_frames_ = 0;  // of that stream's sound taken so far
-  std::uint64_t frames_made_ = 0;   // for that stream
+  std::vector<video::HandOver> hand_overs_;
+  Piece active_;                        // the stream frames are being made for (its samples unused)
+  std::uint64_t sound_frames_ = 0;      // of that stream's sound taken so far
+  std::uint64_t frames_made_ = 0;       // for that stream
   // The elapsed time is origin_seconds_ at frame origin_frame_: where the stream starts
   // in its track, or 0 where a track begins inside it.
   std::uint64_t origin_frame_ = 0;

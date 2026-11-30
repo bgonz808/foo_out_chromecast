@@ -2,6 +2,22 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.58
+
+- The encoder has a thread of its own. Handing a picture over made the picture thread
+  wait for the encoder and then build the frame with it (1.5-2.2 ms a frame, up to 12 ms
+  at 2160p); now the next picture is made meanwhile. Sandbox, back to back: the picture
+  thread's hand-over 1.52 -> 0.02 ms a frame at 1080p, catching up 11-12% faster. (Video
+  page: "encode" is now the picture thread's own share of it.)
+- Making the picture never takes a processor from foobar2000's user interface: the
+  picture's threads (picture, visualizer copy, encoder) run just below normal priority.
+  Measured in the sandbox: the interface answers as fast while a 2160p picture is made
+  as while only playing (under 1.5 ms at the median, never as long as a frame).
+- Frames on demand: a visualizer's short pauses back off (fewer wakes; catching up
+  196 -> 247 frames a second with the Spectrum Analyzer).
+- Fixed on the way: frames that came out of the encoder last were not taken when a
+  stream ended.
+
 ## 0.0.57
 
 - The encoder's speed is Faster unless chosen otherwise (it was Balanced). Measured
