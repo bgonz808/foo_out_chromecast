@@ -106,8 +106,10 @@ class GpuNv12 {
   Place placed_;                                       // what place_buffer_ holds
   std::shared_ptr<const SharedRing> ring_;             // the ring the inputs were opened from
   std::array<Input, kSharedSlots> inputs_;
-  Input local_;         // the last local picture converted
-  Input local_visual_;  // the last visualizer's picture set into a layout
+  Input local_;  // the last local picture converted
+  // The visualizer's pictures set into a layout: its ring's textures, as they come round.
+  std::array<Input, kSharedSlots> visuals_;
+  std::size_t next_visual_ = 0;
   std::array<Output, kOutputs> outputs_;
   std::string problem_;
   std::size_t next_output_ = 0;

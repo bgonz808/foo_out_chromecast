@@ -59,6 +59,7 @@ bool GpuNv12::ready(DXGI_FORMAT input) {
   inputs_ = {};
   ring_.reset();
   local_ = {};
+  visuals_ = {};
   shaded_ = false;
   input_format_ = DXGI_FORMAT_UNKNOWN;
   D3D11_TEXTURE2D_DESC description{};
@@ -290,18 +291,32 @@ ID3D11Texture2D* GpuNv12::convert(ID3D11Texture2D& layout, ID3D11Texture2D& visu
     (void)fail("The picture is not the size wanted.");
     return nullptr;
   }
-  if (!shades(description.Format) || visual_description.Format != description.Format) {
+  // (Red first or blue first: the shader reads colours, not bytes.)
+  const bool readable = visual_description.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
+                        visual_description.Format == DXGI_FORMAT_R8G8B8A8_UNORM;
+  if (!shades(description.Format) || !readable) {
     (void)fail("The visualizer's picture cannot be set into the layout here.");
     return nullptr;
   }
-  if (!keep(layout, local_) || !keep(visual, local_visual_)) {
+  // The view kept for this texture, or the oldest one's place taken for it.
+  Input* kept = nullptr;
+  for (Input& known : visuals_) {
+    if (known.texture.Get() == &visual && known.resource != nullptr) {
+      kept = &known;
+    }
+  }
+  if (kept == nullptr) {
+    kept = &visuals_.at(next_visual_);
+    next_visual_ = (next_visual_ + 1) % visuals_.size();
+  }
+  if (!keep(layout, local_) || !keep(visual, *kept)) {
     return nullptr;
   }
   place(Place{.left = origin.x,
               .top = origin.y,
               .width = static_cast<std::int32_t>(visual_description.Width),
               .height = static_cast<std::int32_t>(visual_description.Height)});
-  return draw(local_, &local_visual_);
+  return draw(local_, kept);
 }
 
 bool GpuNv12::shades(DXGI_FORMAT input) {

@@ -126,6 +126,15 @@ void set_picture_idle(HWND window, bool idle);
 // Any thread.
 void set_picture_due(HWND window, std::chrono::steady_clock::time_point due);
 
+// Frames on demand. While `stepped`, the visualizer in `window` draws one picture for
+// each one asked for (ask_picture) and is held between them (never for long: a quarter
+// of a second): the picture is taken where it is finished, the visualizer's frame waits
+// (50 ms or less) are cut short, and it is not held for the screen. What it draws is for
+// whoever steps it to say first (its clocks: VisualiserHost::step). Any thread.
+void set_picture_stepped(HWND window, bool stepped);
+// One picture is wanted from the stepped `window` now. Any thread. (A visualizer that
+// draws on a timer of its window is to have it fired then: pacing/copy_time.h.)
+void ask_picture(HWND window);
 [[nodiscard]] GraphicsFigures graphics_figures();
 
 // At quit, once the copies' threads have ended: lets go of the graphics objects kept for

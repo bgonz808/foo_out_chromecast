@@ -404,6 +404,7 @@ class VideoPipeline::Worker {
     if (active_.frames != nullptr) {
       active_.frames->end();
     }
+    tell_steps();
   }
 
   // Waits for something to do and takes it. False when the thread is to end (stopping,
@@ -546,6 +547,10 @@ class VideoPipeline::Worker {
   // stream's start, while the device's buffer is filled faster than real time) does
   // the clock jump ahead; the frames passed over repeat the picture.
   [[nodiscard]] std::uint64_t frames_allowed() {
+    if (setup_.stepped) {
+      catching_up_ = false;
+      return stepped_until();
+    }
     const video::PictureClock::Step step = clock_.step(seconds(Clock::now()), frames_due(), frames_made_);
     catching_up_ = step.catching_up;
     if (step.retold) {
@@ -558,6 +563,59 @@ class VideoPipeline::Worker {
     return std::chrono::duration<double>(when.time_since_epoch()).count();
   }
 
+  // Frames on demand: every frame the sound has reached may be made - a few at a turn,
+  // so that sound arriving meanwhile is taken. Frames whose sound the host no longer
+  // keeps (far behind) are given up: held, the picture before stays.
+  [[nodiscard]] std::uint64_t stepped_until() {
+    constexpr std::uint64_t kKeptSeconds = 10;  // (the host keeps 12)
+    constexpr std::uint64_t kTurnsPerSecond = 8;
+    const std::uint64_t due = frames_due();
+    const std::uint64_t kept = kKeptSeconds * setup_.frames_per_second;
+    while (active_.frames != nullptr && frames_made_ + kept < due) {
+      hold();
+    }
+    return std::min(due,
+                    frames_made_ + std::max<std::uint64_t>(setup_.frames_per_second / kTurnsPerSecond, 1));
+  }
+
+  // Following the clock, a slot whose time has passed is given up; on demand, none is.
+  [[nodiscard]] bool passed_over(std::uint64_t until) const noexcept {
+    return frames_made_ + 1 < until && !setup_.stepped;
+  }
+
+  // Frames on demand: the visualizer's clocks stand at the middle of this frame's time
+  // on screen, and the one picture it draws there is waited for - not for long: with
+  // none in time the frame repeats, and while the visualizer answers nothing (starting
+  // up, loading) the frames after it wait a frame's time each, no more: the picture
+  // repeats at the pace it would live, and does not run ahead of a visualizer that is
+  // about to draw.
+  void step_host() {
+    constexpr std::chrono::milliseconds kPatience{100};
+    constexpr std::chrono::milliseconds kSecond{1000};
+    constexpr double kMiddle = 0.5;
+    if (!setup_.stepped) {
+      return;
+    }
+    const Clock::time_point asked = Clock::now();
+    const double time =
+        (static_cast<double>(frames_made_) + kMiddle) / static_cast<double>(setup_.frames_per_second);
+    const std::uint64_t before = host_.step(time);
+    ++steps_.asked;
+    steps_.answers =
+        host_.wait_picture(before, time, steps_.answers ? kPatience : kSecond / setup_.frames_per_second);
+    steps_.came += steps_.answers ? 1 : 0;
+    steps_.waited_us += micros_since(asked);
+  }
+
+  void tell_steps() const {
+    if (!setup_.stepped || steps_.asked == 0) {
+      return;
+    }
+    VideoBoard::instance().add_event("Picture: frames on demand - " + std::to_string(steps_.asked) +
+                                     " asked for, " + std::to_string(steps_.came) + " drawn, " +
+                                     std::to_string(steps_.waited_us / steps_.asked) + " us each");
+  }
+
   // Encodes the frames before number `until`, each showing the visualiser's latest
   // picture, with the visualiser's clock at that frame's time.
   void make_frames(video::VideoEncoder& encoder, std::uint64_t until) {
@@ -568,10 +626,11 @@ class VideoPipeline::Worker {
       apply_marks();
       // Behind: the slots whose time has passed are given up - held, not encoded - and
       // only the newest gets the latest picture.
-      if (frames_made_ + 1 < until) {
+      if (passed_over(until)) {
         hold();
         continue;
       }
+      step_host();
       const Clock::time_point converting = Clock::now();
       tell_position();
       const bool fresh = take_latest();  // a new picture of the visualizer's
@@ -853,6 +912,10 @@ class VideoPipeline::Worker {
     constexpr std::chrono::milliseconds kShortest{1};
     if (active_.frames == nullptr) {
       return kIdleTick;
+    }
+    if (setup_.stepped) {
+      // On at once while frames are due; else until sound arrives (it wakes the thread).
+      return frames_made_ < frames_due() ? std::chrono::milliseconds(0) : kIdleTick;
     }
     const double due = clock_.when(static_cast<double>(frames_made_ + 1) / setup_.frames_per_second);
     const double left = due - seconds(Clock::now());
@@ -1168,6 +1231,15 @@ class VideoPipeline::Worker {
   video::PictureClock clock_{setup_.frames_per_second};  // see picture_clock.h
   bool key_wanted_ = true;
   bool seen_picture_ = false;  // the visualizer's first picture has come
+  // Frames on demand: how many were asked for, how many pictures came in time, and the
+  // time from each ask to its picture (or to giving up on it).
+  struct Steps {
+    std::uint64_t asked = 0;
+    std::uint64_t came = 0;
+    std::uint64_t waited_us = 0;
+    bool answers = false;  // the last ask got its picture
+  };
+  Steps steps_;
   bool host_failure_told_ = false;
   bool catching_up_ = false;
   bool layout_changed_ = false;

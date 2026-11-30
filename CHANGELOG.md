@@ -2,6 +2,30 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.55
+
+- OpenGL visualizers (projectM): pictures are taken where the visualizer presents them
+  (its SwapBuffers), handed to Direct3D on the graphics card without leaving it. In the
+  hosted copy projectM had delivered no pictures at all. Its presents no longer wait for
+  a screen nobody sees (28 ms of every frame): sandbox, 0 -> 49-65 pictures a second.
+- A visualizer that draws on its copy's own thread started up to 5 s late after a pause
+  (the end of idling waited behind the very hold it was to end). It is told at once.
+- The copy's message loop no longer starves when a visualizer keeps asking to be
+  painted from its own painting.
+- Cast picture: the layout no longer copies each of the visualizer's pictures before
+  converting it (it reads the shared texture where it is): one graphics-card copy less
+  per picture on every card route.
+- Cast picture: a visualizer's picture whose bytes are red first (as Direct3D and OpenGL
+  visualizers may hand over) is set into the layout by the conversion like any other.
+- Built, not yet used for casting: frames on demand. The pipeline asks the visualizer
+  for each frame - its clocks (the stream's time, and the counters it times its own
+  motion by) stand at that frame's time, it draws one picture, and is held until the
+  next. Sandbox, every route (Direct3D, Direct2D, GDI, OpenGL, memory): 175-245 frames a
+  second while there is sound ahead, then every frame its own picture (61 of 61, where
+  the live clock takes 42-60), drawn for exactly its time. Picture test only for now
+  (unlisted setting foo_out_chromecast.video.picture_test_stepped).
+- The log says how each hosted visualizer paces itself ("Timing: a visualizer set ...").
+
 ## 0.0.54
 
 - Cast picture: the conversion to the encoder's format (NV12) is drawn by the graphics

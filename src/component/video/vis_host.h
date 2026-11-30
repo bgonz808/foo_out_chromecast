@@ -96,6 +96,21 @@ class VisualiserHost {
   // backwards: a clock set back holds still until it has caught up. Until this is
   // first called, the clock follows the end of the sound given.
   void set_clock(double time, double speed = 1.0);
+  // Frames on demand (instead of set_clock): the copy's clocks stand at `time` - the
+  // stream's, and the counters the visualizer times its own motion by - and one picture,
+  // drawn there, is asked for: the visualizer draws it as soon as it can and is then held
+  // until the next step. A component's copy is one: other elements of it hosted
+  // meanwhile (the preview's) are told the same time. Call from the thread that calls
+  // start(); end_steps() (or stop()) gives the visualizer its own pace back, its
+  // counters running on in real time - the stream's clock is then set_clock's again.
+  // Returns the number of the newest picture as it asks: the one drawn for this step is
+  // a later one (wait_picture; one finished before the ask was drawn for another time).
+  std::uint64_t step(double time);
+  void end_steps();
+  // Waits for the picture step(`time`) asked for - one newer than number `after`, drawn
+  // for that time (a visualizer that never asks the time: any newer one) - at most
+  // `at_most`. True if there is one.
+  [[nodiscard]] bool wait_picture(std::uint64_t after, double time, std::chrono::milliseconds at_most) const;
   [[nodiscard]] ClockFigures clock_figures() const;
   // A new stream: the clock starts again at `time` (it may go back, once).
   void restart_clock(double time);
@@ -122,6 +137,7 @@ class VisualiserHost {
  private:
   class Session;
   std::shared_ptr<Session> session_;
+  bool stepping_ = false;  // step() since the last end_steps()
   std::optional<std::uint64_t> shared_card_;
   bool idle_ = false;
   std::string refused_;  // why the element was not started (it crashed foobar2000 before)

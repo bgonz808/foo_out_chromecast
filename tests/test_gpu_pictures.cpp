@@ -306,8 +306,34 @@ FOC_TEST(gpu_layout_with_the_visualizer_set_in_matches_memory) {
   }
   // An even place, and an odd one (colour blocks then take pixels of both).
   constexpr std::array<POINT, 2> kPlaces{POINT{.x = 100, .y = 80}, POINT{.x = 101, .y = 79}};
-  for (const POINT place : kPlaces) {
-    ID3D11Texture2D* nv12 = converter.convert(*layout_texture.Get(), *visual_texture.Get(), place);
+  // The same picture with red first in memory (as an OpenGL or Direct3D visualizer may
+  // hand it over): read as colours, it is the same picture.
+  constexpr std::uint32_t kGreenAlpha = 0xFF00FF00U;
+  constexpr std::uint32_t kByte = 0xFFU;
+  constexpr unsigned kTwoBytes = 16;
+  std::vector<std::uint32_t> red_first = visual;
+  for (std::uint32_t& pixel : red_first) {
+    pixel = (pixel & kGreenAlpha) | ((pixel & kByte) << kTwoBytes) | ((pixel >> kTwoBytes) & kByte);
+  }
+  description.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  const D3D11_SUBRESOURCE_DATA red_first_data{.pSysMem = red_first.data(),
+                                              .SysMemPitch = kVisualWidth * sizeof(std::uint32_t),
+                                              .SysMemSlicePitch = 0};
+  ComPtr<ID3D11Texture2D> red_first_texture;
+  FOC_CHECK(device->CreateTexture2D(&description, &red_first_data, red_first_texture.GetAddressOf()) >= 0);
+  if (red_first_texture == nullptr) {
+    return;
+  }
+  struct Case {
+    POINT place;
+    ID3D11Texture2D* visual;
+  };
+  const std::array<Case, 3> cases{Case{.place = kPlaces.at(0), .visual = visual_texture.Get()},
+                                  Case{.place = kPlaces.at(1), .visual = visual_texture.Get()},
+                                  Case{.place = kPlaces.at(0), .visual = red_first_texture.Get()}};
+  for (const Case& tried : cases) {
+    const POINT place = tried.place;
+    ID3D11Texture2D* nv12 = converter.convert(*layout_texture.Get(), *tried.visual, place);
     FOC_CHECK(nv12 != nullptr);
     if (nv12 == nullptr) {
       std::cout << "  " << converter.problem() << '\n';

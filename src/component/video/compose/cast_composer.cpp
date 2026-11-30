@@ -105,77 +105,69 @@ void CastComposer::set_cover(const layout::CoverPixels& cover) {
   }
 }
 
-// The texture a shared picture is copied into: the ring's size and format.
-bool CastComposer::keep_like(const video::SharedRing& ring) {
-  if (kept_texture_ != nullptr) {
-    D3D11_TEXTURE2D_DESC held{};
-    kept_texture_->GetDesc(&held);
-    if (held.Width == ring.width && held.Height == ring.height && held.Format == ring.format) {
-      return true;
-    }
+CastComposer::~CastComposer() {
+  let_go();
+}
+
+// The shared texture held goes back to the visualizer's ring.
+void CastComposer::let_go() noexcept {
+  if (held_ == nullptr) {
+    return;
   }
-  kept_.Reset();
-  kept_texture_.Reset();
-  if (visual_ != uploaded_.Get()) {
+  if (visual_ == held_->bitmap.Get()) {
     visual_ = nullptr;
   }
-  D3D11_TEXTURE2D_DESC description{};
-  description.Width = ring.width;
-  description.Height = ring.height;
-  description.MipLevels = 1;
-  description.ArraySize = 1;
-  description.Format = ring.format;
-  description.SampleDesc.Count = 1;
-  description.Usage = D3D11_USAGE_DEFAULT;
-  description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  held_->lock->ReleaseSync(kFree);
+  held_ = nullptr;
+}
+
+// A slot of the ring, opened on this device (once), with Direct2D's view of it.
+bool CastComposer::open(Opened& opened, std::size_t slot) {
+  if (opened.texture != nullptr) {
+    return true;
+  }
+  ComPtr<ID3D11Device1> device;
+  ComPtr<IDXGISurface> surface;
   const D2D1_BITMAP_PROPERTIES1 properties{
-      .pixelFormat = D2D1::PixelFormat(ring.format, D2D1_ALPHA_MODE_IGNORE),
+      .pixelFormat = D2D1::PixelFormat(ring_->format, D2D1_ALPHA_MODE_IGNORE),
       .dpiX = kPlainDpi,
       .dpiY = kPlainDpi,
       .bitmapOptions = D2D1_BITMAP_OPTIONS_NONE,
       .colorContext = nullptr};
-  ComPtr<IDXGISurface> surface;
-  if (device_->CreateTexture2D(&description, nullptr, kept_texture_.GetAddressOf()) < 0 ||
-      kept_texture_.As(&surface) < 0 ||
-      context_->CreateBitmapFromDxgiSurface(surface.Get(), &properties, &kept_) < 0) {
-    kept_.Reset();
-    kept_texture_.Reset();
-    return fail("The visualizer's picture could not be kept on the encoder's graphics card.");
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
+  void** const out = reinterpret_cast<void**>(opened.texture.GetAddressOf());
+  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+  if (device_.As(&device) < 0 ||
+      device->OpenSharedResource1(ring_->handles.at(slot), IID_ID3D11Texture2D, out) < 0 ||
+      opened.texture.As(&opened.lock) < 0 || opened.texture.As(&surface) < 0 ||
+      context_->CreateBitmapFromDxgiSurface(surface.Get(), &properties, &opened.bitmap) < 0) {
+    opened = {};
+    return fail("The visualizer's picture could not be opened on the encoder's graphics card.");
   }
   return true;
 }
 
 bool CastComposer::take_shared(const video::SharedPicture& picture) {
   if (picture.ring != ring_) {
+    let_go();
     opened_ = {};
     ring_ = picture.ring;
   }
-  if (!keep_like(*ring_)) {
+  Opened& opened = opened_.at(picture.slot);
+  if (!open(opened, picture.slot)) {
     return false;
   }
-  Opened& opened = opened_.at(picture.slot);
-  if (opened.texture == nullptr) {
-    ComPtr<ID3D11Device1> device;
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
-    void** const out = reinterpret_cast<void**>(opened.texture.GetAddressOf());
-    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
-    if (device_.As(&device) < 0 ||
-        device->OpenSharedResource1(ring_->handles.at(picture.slot), IID_ID3D11Texture2D, out) < 0 ||
-        opened.texture.As(&opened.lock) < 0) {
-      opened = {};
-      return fail("The visualizer's picture could not be opened on the encoder's graphics card.");
-    }
+  if (held_ == &opened) {
+    return true;  // (held already: nothing newer can have been written into it)
   }
   // Being replaced by a newer one just then: the picture before stays, and the newer
   // one comes with the next frame.
   if (opened.lock->AcquireSync(kFilled, kNoWait) != S_OK) {
     return false;
   }
-  ComPtr<ID3D11DeviceContext> immediate;
-  device_->GetImmediateContext(immediate.GetAddressOf());
-  immediate->CopyResource(kept_texture_.Get(), opened.texture.Get());
-  opened.lock->ReleaseSync(kFree);
-  visual_ = kept_.Get();
+  let_go();
+  held_ = &opened;
+  visual_ = opened.bitmap.Get();
   return true;
 }
 
@@ -221,6 +213,7 @@ void CastComposer::take_new(const HostedFrame& picture) {
       taken_number_ = picture.number;
     }
   } else if (ID2D1Bitmap1* uploaded = uploaded_bitmap(picture); uploaded != nullptr) {
+    let_go();  // (pictures come from memory now)
     visual_ = uploaded;
     taken_number_ = picture.number;
   }
@@ -239,8 +232,8 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
   take_new(picture);
   ID2D1Bitmap1* visual = visual_;
   const bool new_visual = visual != drawn_visual_ || taken_number_ != drawn_number_;
-  // The shared picture kept on the card is set in by the conversion, not drawn here.
-  const bool fold = fold_ && visual != nullptr && visual == kept_.Get();
+  // The shared picture held on the card is set in by the conversion, not drawn here.
+  const bool fold = fold_ && visual != nullptr && held_ != nullptr && visual == held_->bitmap.Get();
   folded_ = fold;
   const Clock::time_point acquired = Clock::now();
   const std::function<void(D2D1_RECT_F)> visualiser = [this, visual, fold](D2D1_RECT_F area) {

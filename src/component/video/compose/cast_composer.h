@@ -29,7 +29,7 @@ class CastComposer {
  public:
   // On `device` (the encoder's: video and BGRA support); pictures of `width` x `height`.
   CastComposer(ID3D11Device& device, std::uint32_t width, std::uint32_t height);
-  ~CastComposer() = default;
+  ~CastComposer();
   CastComposer(const CastComposer&) = delete;
   CastComposer& operator=(const CastComposer&) = delete;
   CastComposer(CastComposer&&) = delete;
@@ -64,7 +64,7 @@ class CastComposer {
   // After compose(): the visualizer's picture to set in, when left out of the layout; null
   // when the layout holds it (a picture from memory, or none).
   [[nodiscard]] ID3D11Texture2D* folded_visual() const noexcept {
-    return folded_ ? kept_texture_.Get() : nullptr;
+    return folded_ && held_ != nullptr ? held_->texture.Get() : nullptr;
   }
   // Where it goes, in pixels: the top left of the visualizer's place.
   [[nodiscard]] POINT visualiser_origin() const noexcept;
@@ -73,16 +73,18 @@ class CastComposer {
   struct Opened {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
     Microsoft::WRL::ComPtr<IDXGIKeyedMutex> lock;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;  // Direct2D's view of it
   };
 
   [[nodiscard]] bool fail(std::string why);
   // A new picture of the visualizer's, kept on this device for as long as it is the
-  // latest: copied from the card (shared; false if its texture was not free just then)
-  // or uploaded from memory.
+  // latest: held where it is on the card (shared; false if its texture was not free
+  // just then) or uploaded from memory.
   void take_new(const HostedFrame& picture);
   [[nodiscard]] bool take_shared(const video::SharedPicture& picture);
+  [[nodiscard]] bool open(Opened& opened, std::size_t slot);
+  void let_go() noexcept;
   [[nodiscard]] ID2D1Bitmap1* uploaded_bitmap(const HostedFrame& picture);
-  [[nodiscard]] bool keep_like(const video::SharedRing& ring);
 
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
   Microsoft::WRL::ComPtr<ID2D1Factory1> factory_;
@@ -96,11 +98,11 @@ class CastComposer {
   std::array<Opened, video::kSharedSlots> opened_;
   Microsoft::WRL::ComPtr<ID2D1Bitmap1> uploaded_;
   std::uint64_t uploaded_number_ = 0;
-  // The latest shared picture, copied (so that its texture goes back to the visualizer
-  // at once, and the layout can be drawn again without it).
-  Microsoft::WRL::ComPtr<ID3D11Texture2D> kept_texture_;
-  Microsoft::WRL::ComPtr<ID2D1Bitmap1> kept_;
-  ID2D1Bitmap1* visual_ = nullptr;  // what goes in the visualizer's place (kept_ or uploaded_)
+  // The latest shared picture: read where it is, its texture held (the visualizer's
+  // ring has others to write the next pictures into) until a newer one is taken, so that
+  // the layout can be drawn again with it. Nothing is copied.
+  Opened* held_ = nullptr;          // in opened_
+  ID2D1Bitmap1* visual_ = nullptr;  // what goes in the visualizer's place (held_'s or uploaded_)
   bool fold_ = false;               // see fold_visualiser
   bool folded_ = false;             // the last compose() left the visualizer out
   std::uint64_t taken_number_ = 0;  // the picture it shows

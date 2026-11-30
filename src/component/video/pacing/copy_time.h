@@ -1,0 +1,68 @@
+// A copy's own sense of time. A visualizer draws the sound of the moment its story
+// tells it (vis_host.cpp), but it moves what it draws - falling peaks, a preset's
+// motion - by counters of its own (QueryPerformanceCounter, GetTickCount, timeGetTime,
+// the C++ library's steady clock), and many draw when a timer of their own says so
+// (SetTimer). When frames are made on demand (stepped: one frame for each one asked
+// for, faster or slower than real time), both follow the frame being made: the
+// counters stand at its time, and the timers fire when it is wanted.
+//
+// Only the copy's own calls are answered here (its import table: see
+// core/video/host/import_redirect.h); foobar2000, the original component and this
+// component keep real time. The time of day is left alone.
+#pragma once
+
+#include <SDK/foobar2000.h>
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+
+#include "core/sync.h"
+#include "core/video/host/stepped_counter.h"
+
+namespace foc {
+
+// The counters of one copy. While it has never been stepped they are Windows' own.
+class CopyClock {
+ public:
+  // Stepped: the counters stand at the stream time `seconds` until stepped again. They
+  // never go back: an earlier time (a new stream) leaves them where they are, and they
+  // move on from there.
+  void step(double seconds);
+  // The counters run again, in real time, from where they stand.
+  void run();
+
+  // For the answers (any thread). Ticks are QueryPerformanceCounter's.
+  [[nodiscard]] bool real() const noexcept { return counter_.real(); }
+  // Stepped now: the copy's short pauses on thread pool timers are over at once.
+  [[nodiscard]] bool stepping() const noexcept { return counter_.stepped(); }
+  [[nodiscard]] std::int64_t ticks() const noexcept;
+  [[nodiscard]] std::uint64_t milliseconds() const noexcept;        // as GetTickCount64 counts
+  [[nodiscard]] std::uint32_t media_milliseconds() const noexcept;  // as timeGetTime counts
+
+  // The copy's image in memory: whose calls these counters answer.
+  void claim(std::uintptr_t begin, std::uintptr_t size) noexcept;
+  [[nodiscard]] bool holds(std::uintptr_t address) const noexcept {
+    return address - begin_.load(std::memory_order_relaxed) < size_.load(std::memory_order_relaxed);
+  }
+  [[nodiscard]] bool claimed() const noexcept { return size_.load(std::memory_order_relaxed) != 0; }
+
+ private:
+  std::atomic<std::uintptr_t> begin_{0};
+  std::atomic<std::uintptr_t> size_{0};
+  video::SteppedCounter counter_;  // QueryPerformanceCounter, as the copy is told it
+  // What the other counters read when the real one read zero (they count from elsewhere).
+  std::int64_t milliseconds_at_zero_ = 0;
+  std::uint32_t media_at_zero_ = 0;
+};
+
+// Redirects the copy's clock and timer imports. Call right after loading the copy,
+// before any of its code runs. The clock lives as long as foobar2000 does; null if it
+// could not be had (the copy then keeps real time, and cannot be stepped exactly).
+[[nodiscard]] CopyClock* watch_copy_time(HMODULE copy);
+
+// On the thread that set them: the frame timers (SetTimer, 50 ms or less) of `root` and
+// of the windows in it fire now, as if their time had come. Returns how many.
+std::size_t fire_frame_timers(HWND root);
+
+}  // namespace foc

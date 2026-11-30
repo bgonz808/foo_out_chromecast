@@ -52,6 +52,8 @@ constexpr const char* kTestPauseAtKey = "foo_out_chromecast.video.picture_test_p
 constexpr const char* kTestPauseSecondsKey = "foo_out_chromecast.video.picture_test_pause_seconds";
 // A test aid: sound given as at a cast's cold start (see Burst).
 constexpr const char* kBurstKey = "foo_out_chromecast.video.picture_test_burst";
+// A test aid: frames made on demand (VideoPipeline::Setup::stepped).
+constexpr const char* kSteppedKey = "foo_out_chromecast.video.picture_test_stepped";
 constexpr std::chrono::milliseconds kTick{20};
 // The packaging runs this far behind the sound that has arrived, like the server.
 constexpr double kSendBehindSeconds = 1.0;
@@ -175,6 +177,7 @@ std::unique_ptr<VideoPipeline> make_pipeline(const GUID& visualiser, const setti
                                              bool write_seconds) {
   VideoPipeline::Setup setup = VideoPipeline::from(visualiser, format);
   setup.write_seconds = write_seconds;
+  setup.stepped = fb2k::configStore::get()->getConfigInt(kSteppedKey, 0) != 0;
   return std::make_unique<VideoPipeline>(setup);
 }
 

@@ -51,6 +51,7 @@ add_library(foc_core STATIC
   video/encode/video_encoder.h
   video/host/import_redirect.cpp
   video/host/import_redirect.h
+  video/host/stepped_counter.h
   video/encode/media_foundation.h
   video/encode/nv12.cpp
   video/encode/nv12.h

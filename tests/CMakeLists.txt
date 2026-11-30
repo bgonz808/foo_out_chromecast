@@ -25,6 +25,7 @@ add_executable(foc_tests
   test_opengl_probe.cpp
   test_encoder_retune.cpp
   test_stage_timing.cpp
+  test_stepped_counter.cpp
   test_video_encoder.cpp
   test_import_redirect.cpp
   test_rolling_series.cpp

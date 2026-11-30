@@ -126,6 +126,132 @@ Left: fewer encoded frames (holds already skip unchanged pictures), a lower fram
 or bypassing Media Foundation (Direct3D 12 video encoding: we would write the bitstream
 headers; research, not this burndown).
 
+## Frames on demand (stepped): every route, measured (2026-11-29)
+
+Instead of a clock that runs beside the sound while the visualizer draws at its own
+pace, the pipeline asks for each frame (VideoPipeline::Setup::stepped; for now only the
+picture test's unlisted setting foo_out_chromecast.video.picture_test_stepped):
+
+1. The copy's clocks stand at the middle of the frame's time on screen: the stream time
+   its story tells it (vis_host.cpp), and the counters it times its own motion by -
+   QueryPerformanceCounter, GetTickCount(64), timeGetTime, the C++ library's steady
+   clock - answered from core/video/host/stepped_counter.h (pacing/copy_time.cpp; only
+   the copy's own calls: its import table). They never go back and never jump.
+2. One picture is asked for (copy_graphics.cpp: Steps). What the visualizer draws on is
+   set going at once: a timer of its window (SetTimer, 50 ms or less) is fired by the
+   copy's thread; a one-shot thread pool timer (projectM's frame limit) has its work
+   handed to the pool at once; a pause between frames (a wait or sleep of 50 ms or
+   less on a drawing thread) lasts half a millisecond at most.
+3. The picture is taken where it is finished (Present, EndDraw, EndPaint, SwapBuffers),
+   on the card where the route allows, and the visualizer is held there until the next
+   ask - so it draws exactly one picture per frame, and none that nobody takes. Held a
+   quarter of a second at most (its thread may have other work).
+4. The pipeline takes as the answer a picture finished after the ask and drawn for the
+   step's time (the story's last answer). None within 100 ms - or within a frame's
+   time, while the visualizer answers nothing - and the frame repeats: the sound never
+   waits, and a visualizer that is starting up costs repeats at the pace it would live.
+
+Every frame up to the sound that has arrived is made at once: faster than real time
+while there is sound ahead (a stream's start, a file made offline), in step after.
+
+Sandbox, hidden desktop, 60 frames a second with the layout, Intel Iris Xe, picture test
+with the cold-start burst (5 s of sound ahead at the start), every visualizer run twice:
+
+| Visualizer (route)                    | catching up | in step, taken of 61 | sync, median / p99 | CPU, 36 s | live: taken of 61 | live: sync median | live: CPU |
+|---------------------------------------|-------------|----------------------|--------------------|-----------|-------------------|-------------------|-----------|
+| Spectrum Analyzer (Direct3D, shared)  | 189-245 /s  | 61                   | 0 / 0 us           | 5.2-6.0 s | 60                | -5.9 ms           | 14.0 s    |
+| Spectrum (Direct2D proxy)             | 189-210 /s  | 61                   | 0 / 0              | 4.3-4.8 s | 46                | +0.2 ms           | 5.4 s     |
+| Oscilloscope (Direct2D proxy)         | 189-196 /s  | 61                   | 0 / 0              | 6.4-6.5 s | 42                | -0.7 ms           | 7.1 s     |
+| Peak Meter (Direct2D proxy)           | 182-203 /s  | 61                   | 0 / 0              | 3.5-4.0 s | 48                | +0.6 ms           | 3.8 s     |
+| Spectrogram (GDI canvas)              | 196 /s      | 61                   | 0 / 0              | 5.8-6.8 s | 59                | -0.6 ms           | 6.0 s     |
+| projectM (OpenGL, interop)            | 238 /s      | 61                   | 0 / 0              | 8.2 s     | 49-65 (16 before) | -19 ms            | 8.1 s     |
+| Spectrum Analyzer, memory (readback)  | 189 /s      | 61                   | 0 / 0              | 9.1 s     | 60                | +1.8 ms           | 16.6 s    |
+| Spectrum, memory (Direct2D readback)  | 173 /s      | 61 (53 differing)    | 0 / 0              | 8.0 s     | 44 differing      | -0.6 ms           | 8.0 s     |
+
+"Taken": pictures handed over a second, each drawn for its own frame. On the card routes
+a picture is not compared with the one before (that would mean reading it back); on the
+memory routes it is, and the Spectrum then shows 53 differing pictures a second: its
+own refresh interval, which on demand it keeps in stream time.
+
+Live, a visualizer's presents and the pipeline's frame times are two clocks of about
+60 a second that drift past each other: a present that comes a little early is not
+taken, and the frame repeats - 42 to 48 new pictures of 61 for the Direct2D built-ins.
+On demand there is one clock: every frame has its own picture, drawn for its own time.
+
+What it took, each found by measuring (a counter or a stack sample, then a one-minute
+run), and what each visualizer turned out to do:
+- projectM arms a one-shot thread pool timer (10 ms) after every frame. A timer-queue
+  timer due in 0 ms still fires 9.5 ms later; its work is handed to the pool instead.
+- projectM's SwapBuffers waited for the screen: 28 ms of every frame on a hidden window,
+  live too. Hosted OpenGL windows now present at once (swap interval 0): live 16-17 ->
+  32-58 new pictures a second.
+- The Spectrum Analyzer paces on one thread (a short wait in a loop) and renders on a
+  thread pool worker. Cutting the pacing thread's wait to nothing made it spin (26 s of
+  CPU against 14 s live); pauses are short, not gone (5.5 s).
+- The Spectrogram draws only when the time has moved. A paint on its own timer after a
+  step left nothing for the fired timer to draw, and nobody was held to be let go for
+  the next ask: every ask now kicks the copy's thread, held or not.
+- Peak Meter ran one frame behind (a picture already waiting was taken for the ask):
+  the answer must be finished after the ask and drawn for its time.
+- A draw let go for an ask is taken even if the pipeline asked again meanwhile; the
+  window is not read (PrintWindow) while stepped once the visualizer has presented.
+- A visualizer that draws on the copy's own thread is held there while nothing is cast,
+  up to 5 s: the end of idling was a task for that same thread. It is told at once now
+  (projectM, paced like the rest since its pictures are taken at SwapBuffers, started
+  3 to 7 s late after idling; now 19 ms after the sound).
+- On the memory route the picture asked for is read at once (the read waits for the
+  card) instead of two presents later.
+
+Limits, known: a component's copy is one - another element of it hosted meanwhile (the
+preview's) is told the same stepped time; a visualizer whose window can only be read
+(PrintWindow) is not stepped exactly; repeating thread pool timers, and the time of day,
+are left as they are; while a visualizer answers nothing its pacing thread ticks every
+half millisecond.
+
+## Copies, per route (audit, 2026-11-29)
+
+From the visualizer's finished picture to the encoder's input, with the layout. "Ring":
+the three shared textures a visualizer's pictures are handed over in (shared_pictures.h).
+
+| Route                          | On the visualizer's side                          | Layout and conversion                         | Copies of the whole picture         |
+|--------------------------------|---------------------------------------------------|-----------------------------------------------|-------------------------------------|
+| Direct3D swap chain (shared)   | back buffer -> ring (card copy)                   | shader reads the ring's texture               | 1 on the card                       |
+| Direct2D proxy                 | our texture -> ring (card copy)                   | the same                                      | 1 on the card                       |
+| OpenGL interop                 | back buffer -> our texture (blit, turned over) -> ring | the same                                 | 2 on the card                       |
+| GDI canvas                     | canvas -> picture in memory (copy, checksum)      | uploaded, drawn into the layout by Direct2D   | 1 in memory, 1 upload, 1 on the card |
+| Readback (no card to share on) | staging copy, mapped -> picture in memory         | uploaded (layout) or converted in memory      | 1 card, 1-2 memory, 1 upload        |
+| Window read (PrintWindow)      | whatever Windows does, 15-100 ms -> memory        | as GDI                                        | (last resort)                       |
+
+- Removed now: the composer copied every shared picture once more before the shader
+  read it. It reads the ring's texture where it is, holding it until a newer one is
+  taken (the ring has two more to write into). One card copy less per picture on every
+  card route; the picture thread's own time for it is unchanged (64 us median: that is
+  the keyed mutex, not the copy).
+- Left, in order of worth: GDI (0.6 ms to take plus 0.4 ms to upload per picture, the
+  most of any route: upload the canvas - or only its changed strips - into a ring
+  texture on the painting thread, and it is a card route); OpenGL (register the ring's
+  textures with OpenGL: the blit goes straight into them, one card copy less).
+
+## The NV12 shaders on Direct3D 11: how they are used
+
+One vertex shader (a triangle over the target) and two pixel shaders (brightness into
+the Y plane at full size, colour into the UV plane at half size), compiled at build
+time (core/CMakeLists.txt, fxc, shader model 4). Two draws per frame into the planes of
+an NV12 texture taken in turn from four (the encoder may still hold the last ones);
+nothing waits for the card - the encoder, on the same device, takes the texture after.
+- With the layout: the shader reads the layout's texture, and inside the visualizer's
+  place the visualizer's own (the ring's texture, held): on a frame where only the
+  visualizer changed Direct2D draws nothing.
+- Without the layout: the shader reads the ring's texture directly, under its lock.
+- Not used: when the encoder takes pictures in memory (software encoder, zero copy off,
+  another card) - converted in memory (nv12.h, the same arithmetic); for a picture that
+  is neither BGRA nor RGBA 8-bit - the video processor.
+- Found here: the visualizer's picture was refused when its bytes were red first while
+  the layout's are blue first (a Direct3D or OpenGL visualizer may hand over either);
+  the shader reads colours, not bytes, so both are taken now (tested).
+- Its cost, measured: ~40 us of the picture thread a frame (median, all routes above),
+  147 us of the card at 1080p. The encoder hand-over stays the largest cost (0.5-1.1 ms).
+
 ## Burndown (in order; each measured against the table above)
 
 1. (Done, above.) Direct2D draws to us: a proxy window target (ID2D1HwndRenderTarget: its own
@@ -134,13 +260,16 @@ headers; research, not this burndown).
    picture is on the card at EndDraw: no readback, no upload. Falls back to today's
    window target when no sink takes pictures on a card, or the texture cannot be made.
 2. (Done, above.) Conversion on the 3D engine; changed regions measured, not worth it.
-3. Fixed cost per frame: the composer draws straight from the shared slot (one card copy
-   less); frames in batches while the buffer is healthy (coalescing in proportion to its
-   depth); fewer wakes per frame (encoder events, the copy thread's ~7 per frame on the
-   user's PC with the Spectrogram).
+3. Fixed cost per frame: (done) the composer reads the shared slot where it is (one
+   card copy less); frames in batches while the buffer is healthy - what frames on
+   demand are for (above; built, not yet the cast's own mode); fewer wakes per frame
+   (encoder events, the copy thread's ~7 per frame on the user's PC with the
+   Spectrogram).
 4. GDI: only the changed strips uploaded, scrolls done on the card.
-5. OpenGL (projectM): SwapBuffers hooked, the back buffer read asynchronously (a pixel
-   buffer object) or shared with Direct3D (WGL_NV_DX_interop2) where the driver can.
+5. (Done.) OpenGL (projectM): SwapBuffers hooked, the back buffer shared with Direct3D
+   (WGL_NV_DX_interop2), presents not waiting for the screen. Left: reading it back
+   asynchronously (a pixel buffer object) where the driver has no interop; the blit
+   straight into the ring's textures.
 6. (Done, above.) Latency characterized before batching: ages when taken, out of the
    encoder, sent; sync against the frame's middle.
 7. Routes made explicit: a ranked list per visualizer, health-checked, demoted by its

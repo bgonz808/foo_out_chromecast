@@ -42,6 +42,12 @@ class VideoPipeline {
     std::uint32_t kbps = 0;
     // A test aid: each second's figures also go to %TEMP%\foo_out_chromecast-seconds.csv.
     bool write_seconds = false;
+    // Frames on demand: instead of following a clock that runs beside the sound, every
+    // frame up to the sound that has arrived is made at once - the visualizer's clocks
+    // stepped to the frame's time, one picture drawn there asked for and taken (see
+    // VisualiserHost::step). Faster than real time while there is sound ahead (a stream's
+    // start, a file made offline), in step with it after.
+    bool stepped = false;
     // Pictures stay on the graphics card where they can (the encoder's input, and a
     // visualizer drawing on that card); off: all through memory.
     bool zero_copy = true;

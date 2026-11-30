@@ -31,6 +31,7 @@
 #include "core/video/host/audio_window.h"
 #include "host/stand_in_playlists.h"
 #include "layout_colours.h"
+#include "pacing/copy_time.h"
 #include "safety/visualizer_guard.h"
 #include "video_board.h"
 #include "video_settings.h"
@@ -126,6 +127,14 @@ class Story {
     clock_follows_sound_ = false;
     clock_ = time;
     speed_ = speed;
+    clock_set_ = Clock::now();
+  }
+  // Frames on demand: the clock stands at `time` until it is stepped again.
+  void step_clock(double time) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    clock_follows_sound_ = false;
+    clock_ = time;
+    speed_ = 0.0;
     clock_set_ = Clock::now();
   }
   [[nodiscard]] ClockFigures clock_figures() const FOC_EXCLUDES(mutex_) {
@@ -840,6 +849,9 @@ class OnCopyThread {
   OnCopyThread(OnCopyThread&&) = delete;
   OnCopyThread& operator=(OnCopyThread&&) = delete;
   virtual void picture() = 0;  // time to take one
+  // Frames on demand: if a picture has been asked for since this was last called, what
+  // the visualizer draws on is set going now.
+  virtual void draw_if_asked() = 0;
   virtual void close() = 0;
   // When picture() next has something to do; max(): only when woken.
   [[nodiscard]] virtual Clock::time_point next_due() const = 0;
@@ -861,6 +873,9 @@ class LoadedCopy {
   LoadedCopy& operator=(LoadedCopy&&) = delete;
 
   [[nodiscard]] Story& story() noexcept FOC_LIFETIMEBOUND { return story_; }
+  // The counters the copy times its own motion by; null until it is loaded (or if they
+  // could not be had). Any thread.
+  [[nodiscard]] CopyClock* clock() const noexcept { return clock_.load(); }
 
   // Runs `task` on the copy's thread, after it has loaded.
   void post(std::function<void()> task) FOC_EXCLUDES(mutex_) {
@@ -927,6 +942,7 @@ class LoadedCopy {
       ShowWindow(main_window_, SW_SHOWNOACTIVATE);
     }
     watch_copy_graphics(module, main_window_);
+    clock_.store(watch_copy_time(module));
     // The entry every component exports.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     void* const entry = reinterpret_cast<void*>(GetProcAddress(module, "foobar2000_get_interface"));
@@ -978,6 +994,7 @@ class LoadedCopy {
         break;
       }
       run_callbacks();
+      draw_if_asked();
       // Messages until the queue is empty - or, once one has been handled, until a
       // picture is due: a visualizer that asks to be painted again from its own painting
       // (projectM) never lets the queue empty, and nothing would be taken or run.
@@ -986,6 +1003,7 @@ class LoadedCopy {
       while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE) != 0) {
         TranslateMessage(&message);
         DispatchMessageW(&message);
+        draw_if_asked();
         if (Clock::now() >= due) {
           break;
         }
@@ -996,6 +1014,17 @@ class LoadedCopy {
     }
     for (const std::shared_ptr<OnCopyThread>& resident : std::exchange(residents_, {})) {
       resident->close();
+    }
+  }
+
+  // Frames on demand: a picture has been asked of a resident (which wakes this thread,
+  // or finds it back from the visualizer's drawing, where it was held). The timers its
+  // visualizer draws on fire now - left to Windows they would come when their time is
+  // up, a frame's time later.
+  void draw_if_asked() {
+    // (Residents come and go in tasks, never while one of them is called.)
+    for (const std::shared_ptr<OnCopyThread>& resident : residents_) {
+      resident->draw_if_asked();
     }
   }
 
@@ -1035,6 +1064,7 @@ class LoadedCopy {
   Mutex mutex_;
   std::vector<std::function<void()>> tasks_ FOC_GUARDED_BY(mutex_);
   bool quitting_ FOC_GUARDED_BY(mutex_) = false;
+  std::atomic<CopyClock*> clock_{nullptr};  // set once, as the copy is loaded
   // The copy's thread only:
   std::unique_ptr<HostApi> api_;
   HWND main_window_ = nullptr;  // the copy's stand-in for foobar2000's main window
@@ -1161,6 +1191,61 @@ class VisualiserHost::Session : public OnCopyThread,
     ++frame_.number;
     ++frame_.distinct;
     frame_.read_micros = read_micros;
+    pictured_.notify_all();
+  }
+
+  // Waits for a picture newer than `after` that was drawn for the stream time `time` or
+  // later (or by a visualizer that never asks the time), until `deadline` at most. True
+  // if there is one.
+  [[nodiscard]] bool wait_drawn(std::uint64_t after, double time, Clock::time_point deadline)
+      FOC_EXCLUDES(mutex_) {
+    constexpr double kSameTime = 1e-6;
+    MutexLock lock(mutex_);
+    const auto drawn = [&]() FOC_REQUIRES(mutex_) {
+      return frame_.number > after && (!frame_.drawn_at || *frame_.drawn_at >= time - kSameTime);
+    };
+    while (!drawn()) {
+      if (!pictured_.wait_until(lock, deadline)) {
+        return drawn();
+      }
+    }
+    return true;
+  }
+
+  // The number of the newest picture.
+  [[nodiscard]] std::uint64_t newest() const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return frame_.number;
+  }
+
+  // Frames on demand, from any thread (a window not made yet, or made again, simply is
+  // not stepped until the next ask): one picture is wanted now / no more of that.
+  void ask() {
+    asking_.store(true);
+    if (HWND window = published_window_.load(); window != nullptr) {
+      set_picture_stepped(window, true);
+      ask_picture(window);
+    }
+    // A visualizer that draws on a timer of its window: fired by the copy's thread, as
+    // soon as it is back from whatever it is doing (draw_if_asked). One that has no such
+    // timer (it draws on a thread of its own) is looked at again only now and then: its
+    // copy's thread is not woken for every frame for nothing.
+    constexpr std::uint32_t kLookAgainEvery = 64;
+    if (untimed_.load() < kUntimedFor || asks_.fetch_add(1) % kLookAgainEvery == 0) {
+      asked_.store(true);
+      copy_->wake();
+    }
+  }
+  void draw_if_asked() override {
+    if (asked_.exchange(false) && window_ != nullptr) {
+      untimed_.store(fire_frame_timers(window_) != 0 ? 0 : std::min(untimed_.load() + 1, kUntimedFor));
+    }
+  }
+  void end_asking() {
+    asking_.store(false);
+    if (HWND window = published_window_.load(); window != nullptr) {
+      set_picture_stepped(window, false);
+    }
   }
 
   // On the copy's thread: makes the window and the element.
@@ -1244,6 +1329,14 @@ class VisualiserHost::Session : public OnCopyThread,
       set_picture_idle(window_, idle);
     }
   }
+  // From any thread, at once: the window's visualizer is told. (A visualizer that draws
+  // on the copy's own thread is held there while idle - up to 5 s: a task for that
+  // thread would wait behind the very hold it is to end. Measured with projectM.)
+  void tell_idle(bool idle) {
+    if (HWND window = published_window_.load(); window != nullptr) {
+      set_picture_idle(window, idle);
+    }
+  }
 
   // From any thread: the window is published when made and withdrawn when it goes; a
   // window replaced meanwhile simply finds no sink.
@@ -1287,6 +1380,11 @@ class VisualiserHost::Session : public OnCopyThread,
     const Clock::time_point started = Clock::now();
     next_picture_ = started + picture_every_;
     if (started - Clock::time_point(Clock::duration(last_presented_.load())) < kPresentsCount) {
+      return;
+    }
+    // Frames on demand: what the window shows is for no ask in particular - read only
+    // from a visualizer that has never presented anything.
+    if (asking_.load() && last_presented_.load() != 0) {
       return;
     }
     if (PrintWindow(window_, memory_, kWholeContent) == 0) {
@@ -1411,6 +1509,7 @@ class VisualiserHost::Session : public OnCopyThread,
       ++frame_.distinct;
     }
     frame_.read_micros = read_micros;
+    pictured_.notify_all();
   }
 
   void fail(std::string why) FOC_EXCLUDES(mutex_) {
@@ -1449,6 +1548,7 @@ class VisualiserHost::Session : public OnCopyThread,
   std::vector<std::byte> settings_;
   std::atomic<State> state_{State::Starting};
   mutable Mutex mutex_;
+  CondVar pictured_;  // a new picture is in frame_
   std::string problem_ FOC_GUARDED_BY(mutex_);
   HostedFrame frame_ FOC_GUARDED_BY(mutex_);
   // The buffer the next picture is copied into; one picture is copied at a time.
@@ -1462,6 +1562,12 @@ class VisualiserHost::Session : public OnCopyThread,
   std::atomic<std::uint64_t> shared_card_{0};  // video::card_id; 0: pictures in memory
   std::atomic<bool> remake_wanted_{false};
   std::atomic<bool> idle_{false};
+  std::atomic<bool> asking_{false};  // frames on demand (ask() since end_asking())
+  std::atomic<bool> asked_{false};   // an ask whose timers have not been fired yet
+  // How many asks in a row found no timer to fire (up to kUntimedFor), and asks counted.
+  static constexpr std::uint32_t kUntimedFor = 8;
+  std::atomic<std::uint32_t> untimed_{0};
+  std::atomic<std::uint32_t> asks_{0};
   Clock::time_point last_remade_;  // the copy's thread only
   // The copy's thread only:
   HWND window_ = nullptr;
@@ -1522,6 +1628,7 @@ void VisualiserHost::stop() {
   if (session_ == nullptr) {
     return;
   }
+  end_steps();
   session_->copy()->story().session_closed();
   session_->copy()->post([session = session_] {
     session->close();
@@ -1570,6 +1677,34 @@ void VisualiserHost::set_clock(double time, double speed) {
   set_picture_speed(speed);
 }
 
+std::uint64_t VisualiserHost::step(double time) {
+  if (session_ == nullptr) {
+    return 0;
+  }
+  stepping_ = true;
+  const std::uint64_t before = session_->newest();
+  session_->copy()->story().step_clock(time);
+  if (CopyClock* clock = session_->copy()->clock(); clock != nullptr) {
+    clock->step(time);
+  }
+  session_->ask();  // last: what is drawn for the ask finds the clocks set
+  return before;
+}
+
+bool VisualiserHost::wait_picture(std::uint64_t after, double time, std::chrono::milliseconds at_most) const {
+  return session_ != nullptr && session_->wait_drawn(after, time, std::chrono::steady_clock::now() + at_most);
+}
+
+void VisualiserHost::end_steps() {
+  if (session_ == nullptr || !std::exchange(stepping_, false)) {
+    return;
+  }
+  session_->end_asking();
+  if (CopyClock* clock = session_->copy()->clock(); clock != nullptr) {
+    clock->run();
+  }
+}
+
 ClockFigures VisualiserHost::clock_figures() const {
   return session_ == nullptr ? ClockFigures{} : session_->copy()->story().clock_figures();
 }
@@ -1597,6 +1732,7 @@ void VisualiserHost::set_idle(bool idle) {
   } else {
     FullSpeed::begin();
   }
+  session_->tell_idle(idle);
   session_->copy()->post([session = session_, idle] { session->set_idle(idle); });
 }
 

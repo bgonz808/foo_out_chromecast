@@ -90,13 +90,68 @@ class Wake {
   std::atomic<bool> idle_{false};
 };
 
+// Frames on demand (a stepped sink): its visualizer draws one picture for each one asked
+// for, and is held between them. Shared with the threads that draw for the sink.
+class Steps {
+ public:
+  Steps()
+      : event_(CreateEventW(nullptr, FALSE, FALSE, nullptr)),
+        turns_{CreateEventW(nullptr, TRUE, FALSE, nullptr), CreateEventW(nullptr, TRUE, FALSE, nullptr)} {}
+  ~Steps() {
+    for (HANDLE handle : {event_, turns_.at(0), turns_.at(1)}) {
+      if (handle != nullptr) {
+        CloseHandle(handle);
+      }
+    }
+  }
+  Steps(const Steps&) = delete;
+  Steps& operator=(const Steps&) = delete;
+  Steps(Steps&&) = delete;
+  Steps& operator=(Steps&&) = delete;
+
+  [[nodiscard]] bool on() const noexcept { return on_.load(std::memory_order_relaxed); }
+  // (Either way a held draw looks again.)
+  void set_on(bool on) noexcept {
+    on_.store(on, std::memory_order_relaxed);
+    SetEvent(event_);
+  }
+  void ask() noexcept {
+    const std::uint64_t number = asked_.fetch_add(1, std::memory_order_relaxed) + 1;
+    ResetEvent(turn(number + 1));
+    SetEvent(turn(number));
+    SetEvent(event_);
+  }
+  [[nodiscard]] std::uint64_t asked() const noexcept { return asked_.load(std::memory_order_relaxed); }
+  // The ask the last picture taken was drawn for.
+  [[nodiscard]] std::uint64_t answered() const noexcept { return answered_.load(std::memory_order_relaxed); }
+  void answer(std::uint64_t ask) noexcept { answered_.store(ask, std::memory_order_relaxed); }
+  // Signalled once for each ask (and each change of on()): a held draw looks again.
+  [[nodiscard]] HANDLE event() const noexcept { return event_; }
+  // Signalled from the ask after number `seen` on (until the one after that): for any
+  // number of threads pausing until a picture is next asked for.
+  [[nodiscard]] HANDLE next_ask(std::uint64_t seen) const noexcept { return turn(seen + 1); }
+
+ private:
+  // Asks take turns at two events: an ask signals its own and resets the next one's.
+  [[nodiscard]] HANDLE turn(std::uint64_t number) const noexcept {
+    return (number & 1U) != 0 ? std::get<1>(turns_) : std::get<0>(turns_);
+  }
+
+  HANDLE event_;
+  std::array<HANDLE, 2> turns_;
+  std::atomic<bool> on_{false};
+  std::atomic<std::uint64_t> asked_{0};
+  std::atomic<std::uint64_t> answered_{0};
+};
+
 struct Sink {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   PictureSink* sink = nullptr;
-  bool idle = false;           // nothing is being cast: its visualizer is held back (set_picture_idle)
-  std::shared_ptr<Wake> wake;  // made with the sink
-  Clock::duration every{};     // how often a picture is wanted
+  bool idle = false;             // nothing is being cast: its visualizer is held back (set_picture_idle)
+  std::shared_ptr<Wake> wake;    // made with the sink
+  std::shared_ptr<Steps> steps;  // made with the sink: frames on demand
+  Clock::duration every{};       // how often a picture is wanted
   // When the next picture is wanted (set_picture_due); none: pictures are taken every
   // `every` from whenever the visualizer presents.
   Clock::time_point next_due;
@@ -119,6 +174,8 @@ struct Chain {
   // takes from then to its present (learned), so that it is let go that much early.
   Clock::time_point released;
   Clock::duration lead = std::chrono::milliseconds(4);
+  // Frames on demand: the ask (Steps) it was last let go to draw for.
+  std::uint64_t let_go_for = 0;
   HWND window = nullptr;  // null for a swap chain made for composition
   ComPtr<ID3D11DeviceContext> context;
   std::array<ComPtr<ID3D11Texture2D>, kStagingSlots> staging;
@@ -187,6 +244,8 @@ class Canvas {
   // The device context the paint was given, while it lasts.
   [[nodiscard]] HDC real() const noexcept { return real_; }
   void set_real(HDC real) noexcept { real_ = real; }
+  // Frames on demand: the ask (Steps) its painter was last let go to paint for.
+  [[nodiscard]] std::uint64_t& let_go_for() noexcept FOC_LIFETIMEBOUND { return let_go_for_; }
 
  private:
   static constexpr WORD kBitsPerPixel = 32;
@@ -210,6 +269,7 @@ class Canvas {
   }
 
   Clock::time_point last_taken_;
+  std::uint64_t let_go_for_ = 0;
   HDC real_ = nullptr;
   HDC memory_ = nullptr;
   HBITMAP bitmap_ = nullptr;
@@ -457,6 +517,9 @@ bool share(Registry& registry, ID3D11Texture2D& back, const D3D11_TEXTURE2D_DESC
   return true;
 }
 
+// This thread draws for a sink whose frames are made on demand (defined with the waits).
+bool stepping() noexcept;
+
 // Copies the finished picture into the staging ring, and hands the picture copied two
 // presents ago to the window's sink. On the presenting thread; no lock held.
 void capture(Registry& registry, const ComPtr<ID3D11Texture2D>& back, Chain& state)
@@ -503,8 +566,12 @@ void capture(Registry& registry, const ComPtr<ID3D11Texture2D>& back, Chain& sta
   state.context->CopyResource(state.staging.at(state.next).Get(), back.Get());
   state.pending.at(state.next) = true;
   state.finished.at(state.next) = started;
-  const std::size_t oldest = (state.next + 1) % kStagingSlots;
-  state.next = oldest;
+  // Read two presents on, when the card has long finished the copy - but frames on
+  // demand are read at once (the read waits for the card): the picture asked for is
+  // this one, and no other present follows until it has been handed over.
+  const std::size_t copied = state.next;
+  state.next = (state.next + 1) % kStagingSlots;
+  const std::size_t oldest = stepping() ? copied : state.next;
   if (!state.pending.at(oldest)) {
     return;
   }
@@ -536,8 +603,10 @@ struct Watched {
 // Frames on demand (see want_frames_quickly).
 // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables): process-wide switches
 std::atomic<double> g_picture_speed{1.0};
-thread_local bool t_draws = false;          // this thread presents hosted pictures
-thread_local std::shared_ptr<Wake> t_wake;  // of the sink it draws for (idling)
+thread_local bool t_draws = false;            // this thread presents hosted pictures
+thread_local std::shared_ptr<Wake> t_wake;    // of the sink it draws for (idling)
+thread_local std::shared_ptr<Steps> t_steps;  // of the sink it draws for (frames on demand)
+thread_local HANDLE t_next_ask = nullptr;     // frames on demand: what a pause "until the next ask" waits for
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 // While idle, a drawing thread's pause between frames is held this much longer.
 constexpr DWORD kIdleHoldMs = 5000;
@@ -545,11 +614,96 @@ constexpr DWORD kFrameWaitMs = 50;
 // A visualizer draws at most this many pictures for each one taken (more is spinning).
 constexpr double kDrawsPerPicture = 2.0;
 
-// A wait of this thread that is a visualizer's pause between frames, to be cut short now.
+// This thread draws for a sink whose frames are made on demand.
+bool stepping() noexcept {
+  return t_steps != nullptr && t_steps->on();
+}
+
+// A wait of this thread that is a visualizer's pause between frames, to be cut short now
+// (catching up: the clock runs faster than real time).
 bool cut_short(DWORD milliseconds) noexcept {
   constexpr double kRealTime = 1.01;
   return milliseconds != 0 && milliseconds <= kFrameWaitMs && t_draws &&
          g_picture_speed.load(std::memory_order_relaxed) > kRealTime;
+}
+
+// Frames on demand: what becomes of a pause between frames (a wait of 50 ms or less) on
+// a thread that draws for a stepped sink.
+enum class Pause : std::uint8_t {
+  AsAsked,       // not such a pause
+  Short,         // a picture is wanted: half a millisecond at most
+  UntilNextAsk,  // none is: it lasts as asked, but ends when a picture is next asked for (t_next_ask)
+};
+// While a picture is wanted every pause is short - not over at once: a thread that goes
+// round without drawing (one that only sets another to draw, like the Spectrum
+// Analyzer's, or a visualizer with nothing to draw) must not spin, and "at once, a few
+// times" runs out just when the thread it waits for is still busy.
+Pause step_pause(DWORD milliseconds) noexcept {
+  if (milliseconds == 0 || milliseconds > kFrameWaitMs || !t_draws || !stepping()) {
+    return Pause::AsAsked;
+  }
+  const std::uint64_t asked = t_steps->asked();
+  if (asked != t_steps->answered()) {
+    return Pause::Short;
+  }
+  t_next_ask = t_steps->next_ask(asked);
+  return Pause::UntilNextAsk;
+}
+
+// Half a millisecond's wait for `object` (null: for nothing), on this thread's precise
+// timer (the system's own tick may be 15.6 ms). WAIT_TIMEOUT when the time is up.
+DWORD short_wait(HANDLE object, BOOL alertable) noexcept {
+  thread_local HANDLE timer =
+      CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  constexpr long long kHalfMillisecond = -5000;  // from now, in 100 ns
+  LARGE_INTEGER due{};
+  due.QuadPart = kHalfMillisecond;
+  if (timer == nullptr || SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) == 0) {
+    if (object != nullptr) {
+      return WaitForSingleObjectEx(object, 1, alertable);
+    }
+    return SleepEx(1, alertable) == 0 ? WAIT_TIMEOUT : WAIT_IO_COMPLETION;
+  }
+  if (object == nullptr) {
+    return WaitForSingleObjectEx(timer, INFINITE, alertable) == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION
+                                                                                   : WAIT_TIMEOUT;
+  }
+  const std::array<HANDLE, 2> either{object, timer};
+  const DWORD result =
+      WaitForMultipleObjectsEx(static_cast<DWORD>(either.size()), either.data(), FALSE, INFINITE, alertable);
+  return result == WAIT_OBJECT_0 + 1 ? WAIT_TIMEOUT : result;
+}
+
+// A visualizer's wait for `object`, as its pause between frames is to go.
+DWORD paused_wait(HANDLE object, DWORD milliseconds, BOOL alertable) noexcept {
+  switch (step_pause(milliseconds)) {
+    case Pause::Short:
+      return short_wait(object, alertable);
+    case Pause::UntilNextAsk: {
+      const std::array<HANDLE, 2> either{object, t_next_ask};
+      const DWORD result = WaitForMultipleObjectsEx(static_cast<DWORD>(either.size()), either.data(), FALSE,
+                                                    milliseconds, alertable);
+      return result == WAIT_OBJECT_0 + 1 ? WAIT_TIMEOUT : result;  // (asked: the pause is over)
+    }
+    case Pause::AsAsked:
+      break;
+  }
+  return WaitForSingleObjectEx(object, cut_short(milliseconds) ? 0 : milliseconds, alertable);
+}
+
+// A visualizer's sleep, likewise. Returns SleepEx's answer.
+DWORD paused_sleep(DWORD milliseconds, BOOL alertable) noexcept {
+  switch (step_pause(milliseconds)) {
+    case Pause::Short:
+      return short_wait(nullptr, alertable) == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION : 0;
+    case Pause::UntilNextAsk:
+      return WaitForSingleObjectEx(t_next_ask, milliseconds, alertable) == WAIT_IO_COMPLETION
+                 ? WAIT_IO_COMPLETION
+                 : 0;
+    case Pause::AsAsked:
+      break;
+  }
+  return SleepEx(cut_short(milliseconds) ? 0 : milliseconds, alertable);
 }
 
 // Whether `object` is a waitable timer (asked of Windows once per handle, remembered for
@@ -613,24 +767,24 @@ void hold_while_idle(bool pause) noexcept {
 }
 
 DWORD WINAPI wait_single(HANDLE object, DWORD milliseconds) {
-  const DWORD result = WaitForSingleObject(object, cut_short(milliseconds) ? 0 : milliseconds);
+  const DWORD result = paused_wait(object, milliseconds, FALSE);
   hold_while_idle(frame_pause(object, milliseconds, result));
   return result;
 }
 
 DWORD WINAPI wait_single_ex(HANDLE object, DWORD milliseconds, BOOL alertable) {
-  const DWORD result = WaitForSingleObjectEx(object, cut_short(milliseconds) ? 0 : milliseconds, alertable);
+  const DWORD result = paused_wait(object, milliseconds, alertable);
   hold_while_idle(frame_pause(object, milliseconds, result));
   return result;
 }
 
 void WINAPI sleep_for(DWORD milliseconds) {
-  Sleep(cut_short(milliseconds) ? 0 : milliseconds);
+  (void)paused_sleep(milliseconds, FALSE);
   hold_while_idle(milliseconds != 0 && milliseconds <= kFrameWaitMs);
 }
 
 DWORD WINAPI sleep_for_ex(DWORD milliseconds, BOOL alertable) {
-  const DWORD result = SleepEx(cut_short(milliseconds) ? 0 : milliseconds, alertable);
+  const DWORD result = paused_sleep(milliseconds, alertable);
   hold_while_idle(result == 0 && milliseconds != 0 && milliseconds <= kFrameWaitMs);
   return result;
 }
@@ -656,6 +810,20 @@ Watched watched(Registry& registry, const void* object) FOC_EXCLUDES(registry.mu
   const Clock::time_point now = Clock::now();
   Sink* const sink = state.window != nullptr ? sink_of(registry, state.window)
                                              : sink_of_size(registry, state.drawn_width, state.drawn_height);
+  // Frames on demand: the picture it was let go to draw for an ask is the one taken -
+  // one for an ask not answered yet (asked for again meanwhile or not: whoever asks may
+  // have gone on without it), and no other.
+  if (sink != nullptr && sink->steps->on()) {
+    if (t_steps != sink->steps) {
+      t_steps = sink->steps;
+    }
+    const bool wanted = state.let_go_for > sink->steps->answered();
+    if (wanted) {
+      sink->steps->answer(state.let_go_for);
+      state.last_taken = now;
+    }
+    return Watched{.state = &state, .due = wanted};
+  }
   // Catching up, the clock runs faster than real time: pictures are taken that much
   // more often.
   const auto every = std::chrono::duration_cast<Clock::duration>(
@@ -705,6 +873,26 @@ void wait_precisely(Clock::duration span) {
   }
 }
 
+// Frames on demand: a visualizer that has finished a picture is held here until the next
+// one is asked for, so that it draws exactly one for each - but never for long: its
+// thread may have other work (a copy's own thread runs the copy's messages).
+void hold_for_step(const Steps& steps, std::uint64_t& let_go_for) noexcept {
+  constexpr std::chrono::milliseconds kHoldAtMost{250};
+  const Clock::time_point until = Clock::now() + kHoldAtMost;
+  while (steps.on()) {
+    const std::uint64_t asked = steps.asked();
+    if (asked != steps.answered() && asked != let_go_for) {
+      let_go_for = asked;  // a picture is wanted that this has not drawn for yet
+      return;
+    }
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(until - Clock::now()).count();
+    if (left <= 0) {
+      return;  // nothing asked for: on with its own business, unhurried
+    }
+    WaitForSingleObject(steps.event(), static_cast<DWORD>(left));
+  }
+}
+
 // After a visualizer finished a picture: if it came back sooner than half a picture's
 // time after the one before (its wait for the screen returned at once: display off,
 // screen locked, not composed), it waits out the rest on a precise timer, so that it
@@ -716,7 +904,8 @@ void pace(Chain& state) {
   Registry& registry = Registry::instance();
   Clock::duration shortest{};
   std::shared_ptr<Wake> wake;
-  Clock::time_point let_go;  // with due times: when it is to draw the next picture
+  std::shared_ptr<Steps> steps;  // frames on demand: held until one is asked for
+  Clock::time_point let_go;      // with due times: when it is to draw the next picture
   {
     const MutexLock lock(registry.mutex);
     const Sink* sink = state.window != nullptr
@@ -729,10 +918,17 @@ void pace(Chain& state) {
     if (sink != nullptr && sink->idle) {
       shortest = kIdleDrawEvery;
       wake = sink->wake;
+    } else if (sink != nullptr && sink->steps->on()) {
+      steps = sink->steps;
     } else if (sink != nullptr && sink->next_due != Clock::time_point{} &&
                g_picture_speed.load(std::memory_order_relaxed) <= 1.0) {
       let_go = sink->next_due - state.lead - std::chrono::milliseconds(1);
     }
+  }
+  if (steps != nullptr) {
+    hold_for_step(*steps, state.let_go_for);
+    state.last_drawn = Clock::now();
+    return;
   }
   if (let_go != Clock::time_point{}) {
     // Drawn for the next due time, not before: one picture per picture wanted.
@@ -937,8 +1133,12 @@ void capture_target(Registry& registry, ID2D1RenderTarget* target, Chain& state)
   }
   state.pending.at(state.next) = true;
   state.finished.at(state.next) = started;
-  const std::size_t oldest = (state.next + 1) % kStagingSlots;
-  state.next = oldest;
+  // Read two presents on, when the card has long finished the copy - but frames on
+  // demand are read at once (the read waits for the card): the picture asked for is
+  // this one, and no other present follows until it has been handed over.
+  const std::size_t copied = state.next;
+  state.next = (state.next + 1) % kStagingSlots;
+  const std::size_t oldest = stepping() ? copied : state.next;
   if (!state.pending.at(oldest)) {
     return;
   }
@@ -1567,6 +1767,8 @@ BOOL WINAPI end_paint(HWND window, const PAINTSTRUCT* paint) {
   Registry& registry = Registry::instance();
   PAINTSTRUCT real = *paint;
   const Canvas* canvas = nullptr;
+  Canvas* painted = nullptr;     // frames on demand: the canvas whose painter is held after
+  std::shared_ptr<Steps> steps;  // and what it is held by
   HWND root = nullptr;
   {
     const MutexLock lock(registry.mutex);
@@ -1582,8 +1784,23 @@ BOOL WINAPI end_paint(HWND window, const PAINTSTRUCT* paint) {
       // While the graphics card gives the window's pictures, its painting is not one.
       const Clock::time_point now = Clock::now();
       constexpr std::chrono::milliseconds kEarly{2};
-      if (sink != nullptr && sink->sink != nullptr && now - sink->last_drawn >= kDrawnLasts &&
-          now - found->second->last_taken() >= registry.every - kEarly) {
+      bool due = false;
+      if (sink != nullptr && sink->sink != nullptr && sink->steps->on()) {
+        // Frames on demand: the painting done for the latest ask - never once the
+        // graphics card has given this window's pictures.
+        if (sink->last_drawn == Clock::time_point{}) {
+          steps = sink->steps;
+          painted = found->second.get();
+          due = painted->let_go_for() > steps->answered();
+          if (due) {
+            steps->answer(painted->let_go_for());
+          }
+        }
+      } else {
+        due = sink != nullptr && sink->sink != nullptr && now - sink->last_drawn >= kDrawnLasts &&
+              now - found->second->last_taken() >= registry.every - kEarly;
+      }
+      if (due) {
         found->second->set_last_taken(now);
         canvas = found->second.get();
         ++registry.figures.presents;
@@ -1592,7 +1809,7 @@ BOOL WINAPI end_paint(HWND window, const PAINTSTRUCT* paint) {
   }
   if (canvas != nullptr) {
     GdiFlush();
-    const Clock::time_point painted = Clock::now();
+    const Clock::time_point finished = Clock::now();
     hand_over(registry, Finished{.window = root,
                                  .pixels = canvas->bits(),
                                  .pitch = static_cast<std::uint32_t>(canvas->width()) *
@@ -1601,10 +1818,16 @@ BOOL WINAPI end_paint(HWND window, const PAINTSTRUCT* paint) {
                                  .height = static_cast<std::uint32_t>(canvas->height()),
                                  .red_first = false,
                                  .drawn = false,
-                                 .finished = painted,
-                                 .started = painted});
+                                 .finished = finished,
+                                 .started = finished});
   }
-  return EndPaint(window, &real);
+  const BOOL ended = EndPaint(window, &real);
+  if (steps != nullptr && painted != nullptr) {
+    t_draws = true;  // its frame waits are cut short, as a presenting thread's are
+    t_steps = steps;
+    hold_for_step(*steps, painted->let_go_for());
+  }
+  return ended;
 }
 
 // ---- "Tell me when nobody can see me": accepted, and never told. A visualizer told
@@ -1679,6 +1902,18 @@ void wait_out(Clock::time_point began) {
     const MutexLock lock(registry.mutex);
     every = registry.every;
     ++registry.figures.paced;
+  }
+  // Frames on demand: short while a picture is wanted, else until one next is.
+  switch (step_pause(1)) {
+    case Pause::Short:
+      (void)short_wait(nullptr, FALSE);
+      return;
+    case Pause::UntilNextAsk:
+      WaitForSingleObject(t_next_ask,
+                          static_cast<DWORD>(std::chrono::ceil<std::chrono::milliseconds>(every).count()));
+      return;
+    case Pause::AsAsked:
+      break;
   }
   wait_precisely(every);
 }
@@ -1772,12 +2007,13 @@ GlInterop* gl_interop(Registry& registry, Registry::GlTarget& target FOC_LIFETIM
   return target.interop.get();
 }
 
-// Before an OpenGL visualizer's SwapBuffers: its picture, when one is due.
-void take_gl_picture(HDC dc) {
+// Before an OpenGL visualizer's SwapBuffers: its picture, when one is due. Returns what
+// is kept for its context (null: it does not draw in a hosted window).
+Chain* take_gl_picture(HDC dc) {
   HGLRC context = current_gl_context();
   HWND window = WindowFromDC(dc);
   if (context == nullptr || window == nullptr || current_gl_dc() != dc) {
-    return;
+    return nullptr;
   }
   Registry& registry = Registry::instance();
   Registry::GlTarget* target = nullptr;
@@ -1786,7 +2022,7 @@ void take_gl_picture(HDC dc) {
     const MutexLock lock(registry.mutex);
     root = hosted_root(registry, window);
     if (root == nullptr) {
-      return;  // not drawing in a window of ours
+      return nullptr;  // not drawing in a window of ours
     }
     std::unique_ptr<Registry::GlTarget>& slot = registry.gl_targets[context];
     if (slot == nullptr) {
@@ -1800,23 +2036,33 @@ void take_gl_picture(HDC dc) {
   }
   const Watched found = watched(registry, context);
   if (found.state == nullptr || !found.due) {
-    return;
+    return found.state;
   }
   RECT client{};
   GetClientRect(window, &client);
   if (client.right <= 0 || client.bottom <= 0) {
-    return;
+    return found.state;
   }
   GlInterop* interop =
       gl_interop(registry, *target, root, static_cast<UINT>(client.right), static_cast<UINT>(client.bottom));
-  if (interop != nullptr && interop->take()) {
-    capture(registry, interop->texture(), *found.state);
+  if (interop != nullptr) {
+    interop->present_at_once();
+    if (interop->take()) {
+      capture(registry, interop->texture(), *found.state);
+    }
   }
+  return found.state;
 }
 
 BOOL WINAPI swap_buffers(HDC dc) {
-  take_gl_picture(dc);
-  return SwapBuffers(dc);
+  Chain* state = take_gl_picture(dc);
+  const BOOL result = SwapBuffers(dc);
+  if (state != nullptr) {
+    // As after a Direct3D present: held while nothing is cast, held between frames on
+    // demand, and never left to spin.
+    pace(*state);
+  }
+  return result;
 }
 
 // A visualizer lets go of an OpenGL context: what was kept for it goes first, while the
@@ -1958,11 +2204,13 @@ void set_picture_sink(HWND window, std::uint32_t width, std::uint32_t height, Pi
     });
   } else {
     auto wake = std::make_shared<Wake>();
+    auto steps = std::make_shared<Steps>();
     registry.sinks.insert_or_assign(window, Sink{.width = width,
                                                  .height = height,
                                                  .sink = sink,
                                                  .idle = false,
                                                  .wake = std::move(wake),
+                                                 .steps = std::move(steps),
                                                  .every = std::chrono::duration_cast<Clock::duration>(every),
                                                  .next_due = {},
                                                  .last_drawn = {}});
@@ -1987,6 +2235,22 @@ void set_picture_due(HWND window, std::chrono::steady_clock::time_point due) {
   const auto found = registry.sinks.find(window);
   if (found != registry.sinks.end()) {
     found->second.next_due = due;
+  }
+}
+
+void set_picture_stepped(HWND window, bool stepped) {
+  Registry& registry = Registry::instance();
+  const MutexLock lock(registry.mutex);
+  if (const auto found = registry.sinks.find(window); found != registry.sinks.end()) {
+    found->second.steps->set_on(stepped);
+  }
+}
+
+void ask_picture(HWND window) {
+  Registry& registry = Registry::instance();
+  const MutexLock lock(registry.mutex);
+  if (const auto found = registry.sinks.find(window); found != registry.sinks.end()) {
+    found->second.steps->ask();
   }
 }
 
