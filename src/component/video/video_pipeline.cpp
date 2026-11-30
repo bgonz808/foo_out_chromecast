@@ -622,6 +622,7 @@ class VideoPipeline::Worker {
         host_.wait_picture(before, time, steps_.answers ? kPatience : kSecond / setup_.frames_per_second);
     steps_.came += steps_.answers ? 1 : 0;
     steps_.waited_us += micros_since(asked);
+    status_.ask.record(micros_since(asked));
   }
 
   void tell_steps() const {
@@ -1142,6 +1143,7 @@ class VideoPipeline::Worker {
     second_.largest_clock_step_us = clock.largest_step_us;
     status_.clock = clock;
     status_.graphics = graphics_figures();
+    status_.on_demand = setup_.stepped;
     second_.presents = static_cast<std::uint32_t>(status_.graphics.presents);
     second_.taken = static_cast<std::uint32_t>(status_.graphics.captured);
     second_.unmatched = static_cast<std::uint32_t>(status_.graphics.unmatched);

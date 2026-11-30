@@ -315,6 +315,97 @@ class Canvas {
 
   // How far down the page the content has gone, margin included, from the top of the
   // area it was given: the content's height.
+  // A path as boxes in a row, an arrow between each two (a picture's route, the steps of
+  // a pipeline). The boxes go on to further rows where the page is too narrow.
+  void flow(std::span<const std::string> boxes) {
+    const int pad = line_ / 2;
+    const int box_height = line_ + pad;
+    int across = left_;
+    for (std::size_t index = 0; index < boxes.size(); ++index) {
+      const std::wstring label = wide(boxes[index]);
+      SIZE extent{};
+      GetTextExtentPoint32W(dc_, label.c_str(), static_cast<int>(label.size()), &extent);
+      const int width = static_cast<int>(extent.cx) + (2 * pad);
+      if (across != left_ && across + width > right_) {
+        across = left_;
+        y_ += box_height + (line_ / kRowGapDivisor);
+      }
+      fill(dc_, RECT{across, y_, across + width, y_ + box_height}, theme_.track);
+      SetTextColor(dc_, theme_.text);
+      RECT inner{across + pad, y_ + (pad / 2), across + width - pad, y_ + (pad / 2) + line_};
+      DrawTextW(dc_, label.c_str(), static_cast<int>(label.size()), &inner, DT_SINGLELINE | DT_NOPREFIX);
+      across += width;
+      if (index + 1 < boxes.size()) {
+        SetTextColor(dc_, theme_.dim);
+        TextOutW(dc_, across + (pad / 2), y_ + (pad / 2), L">", 1);
+        across += 2 * pad;
+      }
+    }
+    y_ += box_height + (line_ / kRowGapDivisor);
+  }
+
+  // Parts of a whole as one bar - each part `value` of `full` wide, shaded in turn, the
+  // rest of the track left empty (a frame's time and what each step takes of it) - and
+  // under it a line for each part: its shade, its name, the caller's words for it and
+  // its share of the whole.
+  struct Part {
+    std::string_view name;
+    std::uint32_t value = 0;
+    std::string words;
+  };
+  void parts(std::span<const Part> parts, std::uint32_t full) {
+    constexpr int kPercent = 100;
+    const int bar = line_ - (line_ / kRowGapDivisor);
+    fill(dc_, RECT{left_, y_, right_, y_ + bar}, theme_.track);
+    int across = left_;
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+      const int wide_part =
+          full == 0 ? 0
+                    : MulDiv(static_cast<int>(parts[index].value), right_ - left_, static_cast<int>(full));
+      const int end = std::min(across + std::max(wide_part, parts[index].value != 0 ? 1 : 0), right_);
+      fill(dc_, RECT{across, y_, end, y_ + bar}, shade(index));
+      across = end;
+    }
+    y_ += bar + (line_ / kRowGapDivisor);
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+      const int swatch = line_ / 2;
+      fill(dc_, RECT{left_, y_ + (line_ / 4), left_ + swatch, y_ + (line_ / 4) + swatch}, shade(index));
+      const std::uint64_t percent =
+          full == 0 ? 0 : (static_cast<std::uint64_t>(parts[index].value) * kPercent) / full;
+      const std::wstring words = wide(std::format(
+          "{}  {}  {}", parts[index].name, parts[index].words,
+          percent == 0 && parts[index].value != 0 ? std::string("<1%") : std::format("{}%", percent)));
+      SetTextColor(dc_, theme_.text);
+      RECT row{left_ + line_, y_, right_, y_ + line_};
+      DrawTextW(dc_, words.c_str(), static_cast<int>(words.size()), &row,
+                DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+      y_ += line_;
+    }
+    y_ += line_ / kRowGapDivisor;
+  }
+
+  // A row of a table: a name at the left, then the cells in columns of equal width,
+  // each set against its column's right edge (figures line up).
+  void row(std::string_view name, std::span<const std::string> cells, bool dim = false) {
+    constexpr int kNameShare = 2;  // of 5: the name's part of the row
+    constexpr int kShares = 5;
+    const int first = left_ + (((right_ - left_) * kNameShare) / kShares);
+    const int column = (right_ - first) / std::max(static_cast<int>(cells.size()), 1);
+    SetTextColor(dc_, dim ? theme_.dim : theme_.text);
+    const std::wstring label = wide(name);
+    RECT name_area{left_, y_, first, y_ + line_};
+    DrawTextW(dc_, label.c_str(), static_cast<int>(label.size()), &name_area,
+              DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    for (std::size_t index = 0; index < cells.size(); ++index) {
+      const std::wstring cell = wide(cells[index]);
+      const int left = first + (static_cast<int>(index) * column);
+      RECT area{left, y_, left + column, y_ + line_};
+      DrawTextW(dc_, cell.c_str(), static_cast<int>(cell.size()), &area,
+                DT_SINGLELINE | DT_NOPREFIX | DT_RIGHT | DT_END_ELLIPSIS);
+    }
+    y_ += line_;
+  }
+
   [[nodiscard]] int height(const RECT& area) const noexcept {
     return (y_ + margin_) - static_cast<int>(area.top);
   }
@@ -439,6 +530,12 @@ class Canvas {
     TEXTMETRICW metrics{};
     GetTextMetricsW(dc, &metrics);
     return static_cast<int>(metrics.tmHeight + metrics.tmExternalLeading);
+  }
+
+  // The shade of the nth part of a bar: the accent, weaker in turn, then round again.
+  [[nodiscard]] COLORREF shade(std::size_t index) const noexcept {
+    constexpr std::array<int, 5> kShares{100, 62, 36, 80, 48};
+    return blend(theme_.accent, theme_.track, kShares.at(index % kShares.size()));
   }
 
   static constexpr int kMinWidthLines = 20;

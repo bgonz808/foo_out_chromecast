@@ -13,6 +13,8 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <array>
+#include <cstddef>
 #include <memory>
 #include <string>
 
@@ -51,6 +53,13 @@ class GlInterop {
   // With its context current, before SwapBuffers: the back buffer into texture(),
   // upright. The context's own state is left as it was. False if it could not.
   [[nodiscard]] bool take();
+  // The same into `into`, a texture on device() (one of a shared ring's: the picture is
+  // then where it is handed over, with no copy after). The first time for a texture it
+  // is registered with OpenGL; false if that, or the drawing, could not be done.
+  [[nodiscard]] bool take_into(ID3D11Texture2D& into);
+  [[nodiscard]] ID3D11Device& device() const noexcept { return *d3d_.Get(); }
+  // Why take() or take_into() last said no.
+  [[nodiscard]] std::string refused() const { return refused_; }
 
   [[nodiscard]] const Microsoft::WRL::ComPtr<ID3D11Texture2D>& texture() const noexcept FOC_LIFETIMEBOUND {
     return texture_;
@@ -66,6 +75,21 @@ class GlInterop {
 
   std::unique_ptr<Functions> gl_;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> texture_;
+  // A texture given to take_into(), as OpenGL knows it.
+  struct Direct {
+    ID3D11Texture2D* texture = nullptr;
+    HANDLE object = nullptr;
+    unsigned int renderbuffer = 0;
+    unsigned int framebuffer = 0;
+  };
+  static constexpr std::size_t kDirect = 4;
+  [[nodiscard]] bool blit(HANDLE object, unsigned int framebuffer);
+  void forget(Direct& direct);
+
+  Microsoft::WRL::ComPtr<ID3D11Device> d3d_;
+  std::array<Direct, kDirect> direct_{};
+  std::size_t next_direct_ = 0;
+  std::string refused_;
   HANDLE device_ = nullptr;  // the interop's for the Direct3D device
   HANDLE object_ = nullptr;  // the texture, registered with OpenGL
   HGLRC context_ = nullptr;  // the context it was made with: what OpenGL holds is let go only in it

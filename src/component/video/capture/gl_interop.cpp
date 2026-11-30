@@ -6,6 +6,7 @@
 #include <gl/GL.h>
 #include <wrl/client.h>
 
+#include <format>
 #include <memory>
 #include <string>
 
@@ -187,6 +188,7 @@ std::unique_ptr<GlInterop> GlInterop::make(ID3D11Device& device, UINT width, UIN
     why = "the texture could not be made";
     return nullptr;
   }
+  made->d3d_ = &device;
   made->device_ = gl.open_device(&device);
   if (made->device_ == nullptr) {
     why = "the interop does not take this Direct3D device (another graphics card?)";
@@ -223,6 +225,9 @@ GlInterop::~GlInterop() {
     return;  // its context is gone: so is what OpenGL held
   }
   const Functions& gl = *gl_;
+  for (Direct& direct : direct_) {
+    forget(direct);
+  }
   if (framebuffer_ != 0 && gl.delete_framebuffers != nullptr) {
     gl.delete_framebuffers(1, &framebuffer_);
   }
@@ -238,6 +243,71 @@ GlInterop::~GlInterop() {
 }
 
 bool GlInterop::take() {
+  return blit(object_, framebuffer_);
+}
+
+// With its context current: what OpenGL holds for a texture given to take_into() goes.
+void GlInterop::forget(Direct& direct) {
+  const Functions& gl = *gl_;
+  if (direct.framebuffer != 0) {
+    gl.delete_framebuffers(1, &direct.framebuffer);
+  }
+  if (direct.object != nullptr) {
+    gl.unregister_object(device_, direct.object);
+  }
+  if (direct.renderbuffer != 0) {
+    gl.delete_renderbuffers(1, &direct.renderbuffer);
+  }
+  direct = Direct{};
+}
+
+bool GlInterop::take_into(ID3D11Texture2D& into) {
+  const Functions& gl = *gl_;
+  const Direct* target = nullptr;
+  for (const Direct& known : direct_) {
+    if (known.texture == &into) {
+      target = &known;
+    }
+  }
+  if (target == nullptr) {
+    Direct& fresh = direct_.at(next_direct_);
+    next_direct_ = (next_direct_ + 1) % kDirect;
+    forget(fresh);
+    GLint drawing = 0;
+    gl.get_integer(kDrawFramebufferBinding, &drawing);
+    gl.gen_renderbuffers(1, &fresh.renderbuffer);
+    fresh.object = gl.register_object(device_, &into, fresh.renderbuffer, kRenderbuffer, kAccessWriteDiscard);
+    bool complete = false;
+    if (fresh.object == nullptr) {
+      refused_ = std::format("registering it failed (error {:#x})", GetLastError());
+    } else {
+      gl.gen_framebuffers(1, &fresh.framebuffer);
+      if (gl.lock_objects(device_, 1, &fresh.object) == FALSE) {
+        refused_ = std::format("locking it failed (error {:#x})", GetLastError());
+      } else {
+        gl.bind_framebuffer(kDrawFramebuffer, fresh.framebuffer);
+        gl.framebuffer_renderbuffer(kDrawFramebuffer, kColourAttachment0, kRenderbuffer, fresh.renderbuffer);
+        const GLenum status = gl.check_framebuffer(kDrawFramebuffer);
+        complete = status == kFramebufferComplete;
+        if (!complete) {
+          refused_ = std::format("its framebuffer is not complete (status {:#x})", status);
+        }
+        gl.bind_framebuffer(kDrawFramebuffer, static_cast<GLuint>(drawing));
+        gl.unlock_objects(device_, 1, &fresh.object);
+      }
+    }
+    if (!complete) {
+      forget(fresh);
+      return false;
+    }
+    fresh.texture = &into;
+    target = &fresh;
+  }
+  return blit(target->object, target->framebuffer);
+}
+
+// The back buffer into the texture OpenGL knows as `object`, through `framebuffer`.
+bool GlInterop::blit(HANDLE object, unsigned int framebuffer) {
   const Functions& gl = *gl_;
   // The context's state as it was: put back afterwards.
   GLint reading = 0;
@@ -250,12 +320,13 @@ bool GlInterop::take() {
   while (gl.get_error() != GL_NO_ERROR) {
     // errors of the visualizer's own, before ours
   }
-  if (gl.lock_objects(device_, 1, &object_) == FALSE) {
+  if (gl.lock_objects(device_, 1, &object) == FALSE) {
+    refused_ = std::format("locking it failed (error {:#x})", GetLastError());
     return false;
   }
   gl.bind_framebuffer(kReadFramebuffer, 0);  // the window's own: the back buffer
   gl.read_buffer(GL_BACK);
-  gl.bind_framebuffer(kDrawFramebuffer, framebuffer_);
+  gl.bind_framebuffer(kDrawFramebuffer, framebuffer);
   if (scissored) {
     gl.disable(GL_SCISSOR_TEST);
   }
@@ -263,14 +334,18 @@ bool GlInterop::take() {
   const auto height = static_cast<GLint>(height_);
   // OpenGL's rows run bottom up, Direct3D's top down: turned over on the way.
   gl.blit_framebuffer(0, 0, width, height, 0, height, width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-  const bool blitted = gl.get_error() == GL_NO_ERROR;
+  const GLenum error = gl.get_error();
+  const bool blitted = error == GL_NO_ERROR;
+  if (!blitted) {
+    refused_ = std::format("the drawing failed (OpenGL error {:#x})", error);
+  }
   if (scissored) {
     gl.enable(GL_SCISSOR_TEST);
   }
   gl.bind_framebuffer(kReadFramebuffer, static_cast<GLuint>(reading));
   gl.bind_framebuffer(kDrawFramebuffer, static_cast<GLuint>(drawing));
   gl.read_buffer(static_cast<GLenum>(read_buffer));
-  gl.unlock_objects(device_, 1, &object_);
+  gl.unlock_objects(device_, 1, &object);
   return blitted;
 }
 

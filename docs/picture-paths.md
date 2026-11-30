@@ -228,8 +228,12 @@ the three shared textures a visualizer's pictures are handed over in (shared_pic
   taken (the ring has two more to write into). One card copy less per picture on every
   card route; the picture thread's own time for it is unchanged (64 us median: that is
   the keyed mutex, not the copy).
-- Done in 0.0.56: GDI is a card route (capture/canvas_card.h). Left: OpenGL (register
-  the ring's textures with OpenGL: the blit goes straight into them, one card copy less).
+- Done in 0.0.56: GDI is a card route (capture/canvas_card.h).
+- OpenGL straight into the ring's textures (one card copy less): built in 0.0.60, and
+  refused by Intel's driver - wglDXRegisterObjectNV fails with ERROR_OPEN_FAILED for a
+  texture shared with a keyed mutex and an NT handle; only a plain texture registers.
+  So on this card OpenGL stays at two copies; the route is off unless a test asks for
+  it, until a card that takes it has been measured.
 
 ## The frame's time by picture size and codec (on demand, measured 2026-11-29)
 

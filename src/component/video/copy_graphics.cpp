@@ -314,11 +314,14 @@ class Registry {
   // thread only.
   struct GlTarget {
     HDC dc = nullptr;                    // what the context draws to
+    HWND window = nullptr;               // its window
+    int pixel_format = 0;                // and that window's pixel format
     std::unique_ptr<GlInterop> interop;  // the texture its pictures go into
     bool failed = false;                 // the interop cannot be had (said once)
     // Without the interop: its pictures read into memory through pixel buffers.
     std::unique_ptr<GlReadback> readback;
     bool unreadable = false;  // nor that (said once): its window is read
+    bool no_direct = false;   // the interop will not draw into the shared ring's textures
   };
   std::map<HGLRC, std::unique_ptr<GlTarget>> gl_targets FOC_GUARDED_BY(mutex);
   // A factory's own table of functions, and the private one it was given.
@@ -469,6 +472,12 @@ struct Finished {
 };
 
 // One more picture taken, and how long taking it took.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): a process-wide note
+std::atomic<PictureRoute> g_route{PictureRoute::None};  // of the latest picture handed over
+void note_route(PictureRoute route) noexcept {
+  g_route.store(route, std::memory_order_relaxed);
+}
+
 void count_taken(Registry& registry, Clock::time_point started) FOC_REQUIRES(registry.mutex) {
   constexpr std::uint32_t kMicrosPerSecond = 1000000;
   ++registry.figures.captured;
@@ -597,6 +606,7 @@ void capture(Registry& registry, const ComPtr<ID3D11Texture2D>& back, Chain& sta
     return;
   }
   if (share(registry, *back.Get(), description, state, started)) {
+    note_route(PictureRoute::Direct3dShared);
     return;
   }
   if (state.context == nullptr || state.width != description.Width || state.height != description.Height ||
@@ -639,6 +649,7 @@ void capture(Registry& registry, const ComPtr<ID3D11Texture2D>& back, Chain& sta
   if (state.context->Map(state.staging.at(oldest).Get(), 0, D3D11_MAP_READ, 0, &mapped) < 0) {
     return;
   }
+  note_route(PictureRoute::Direct3dReadback);
   hand_over(registry, Finished{.window = state.window,
                                .pixels = static_cast<const std::byte*>(mapped.pData),
                                .pitch = mapped.RowPitch,
@@ -664,6 +675,7 @@ struct Watched {
 // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables): process-wide switches
 std::atomic<double> g_picture_speed{1.0};
 std::atomic<bool> g_canvas_on_card{true};     // (set_canvas_on_card)
+std::atomic<bool> g_gl_direct{false};         // (set_gl_direct)
 std::atomic<bool> g_gl_interop{true};         // (set_gl_interop)
 thread_local bool t_draws = false;            // this thread presents hosted pictures
 thread_local std::shared_ptr<Wake> t_wake;    // of the sink it draws for (idling)
@@ -1228,6 +1240,7 @@ void capture_target(Registry& registry, ID2D1RenderTarget* target, Chain& state)
     give_up(registry, Unreadable::NoMap);
     return;
   }
+  note_route(PictureRoute::Direct2dReadback);
   hand_over(registry, Finished{.window = state.window,
                                .pixels = reinterpret_cast<const std::byte*>(mapped.bits),
                                .pitch = mapped.pitch,
@@ -1260,6 +1273,7 @@ Chain* before_end_draw(ID2D1RenderTarget* target) {
       D3D11_TEXTURE2D_DESC description{};
       found.state->own_texture->GetDesc(&description);
       shared = share(registry, *found.state->own_texture.Get(), description, *found.state, Clock::now());
+      note_route(shared ? PictureRoute::Direct2dProxy : PictureRoute::Direct2dReadback);
     }
     if (!shared) {
       capture_target(registry, target, *found.state);
@@ -1876,11 +1890,13 @@ void hand_over_canvas(Registry& registry, HWND root, Canvas& canvas) FOC_EXCLUDE
           device != nullptr ? canvas.card().put(*device.Get(), canvas.bits(), canvas.width(), canvas.height())
                             : std::nullopt;
       if (picture) {
+        note_route(PictureRoute::GdiCard);
         hand_over_shared(registry, root, width, height, *picture, finished, false);
         return;
       }
     }
   }
+  note_route(PictureRoute::GdiMemory);
   hand_over(registry, Finished{.window = root,
                                .pixels = canvas.bits(),
                                .pitch = width * static_cast<std::uint32_t>(sizeof(std::uint32_t)),
@@ -2158,6 +2174,7 @@ void read_gl_picture(Registry& registry, Registry::GlTarget& target, HWND root, 
   }
   const Clock::time_point started = Clock::now();
   if (const std::optional<GlReadback::Picture> picture = target.readback->take(stepping()); picture) {
+    note_route(PictureRoute::OpenGlPixelBuffers);
     hand_over(registry, Finished{.window = root,
                                  .pixels = picture->pixels,
                                  .pitch = picture->pitch,
@@ -2169,6 +2186,43 @@ void read_gl_picture(Registry& registry, Registry::GlTarget& target, HWND root, 
                                  .started = started});
     target.readback->done();
   }
+}
+
+// The back buffer drawn straight into a texture of the shared ring, where the sink takes
+// pictures on the interop's card: handed over with no copy after it. False: not here
+// (the picture then goes by the interop's own texture, as before).
+bool share_gl(Registry& registry, Registry::GlTarget& target, Chain& state, GlInterop& interop, UINT width,
+              UINT height) FOC_EXCLUDES(registry.mutex, registry.taking) {
+  if (target.no_direct || state.cannot_share || !g_gl_direct.load(std::memory_order_relaxed)) {
+    return false;
+  }
+  const Clock::time_point started = Clock::now();
+  state.drawn_width = width;
+  state.drawn_height = height;
+  const std::optional<std::uint64_t> wanted = card_wanted(registry, state.window, width, height);
+  if (!wanted || video::card_of(interop.device()) != wanted) {
+    return false;
+  }
+  if (!state.shared.ready(interop.device(), width, height, DXGI_FORMAT_B8G8R8A8_UNORM)) {
+    state.cannot_share = state.shared.broken();
+    return false;
+  }
+  const std::optional<video::SharedPictureRing::Writing> writing = state.shared.begin();
+  if (!writing) {
+    return true;  // no texture free just then: this picture is skipped
+  }
+  if (!interop.take_into(*writing->texture)) {
+    state.shared.give_up(writing->slot);
+    target.no_direct = true;  // (this driver will not: not tried again for this context)
+    VideoBoard::instance().add_event(std::format(
+        "Picture: OpenGL cannot draw into the shared textures here ({}); its pictures are copied into them",
+        interop.refused()));
+    return false;
+  }
+  const video::SharedPicture picture = state.shared.end(writing->slot);
+  note_route(PictureRoute::OpenGlDirect);
+  hand_over_shared(registry, state.window, width, height, picture, started);
+  return true;
 }
 
 // Before an OpenGL visualizer's SwapBuffers: its picture, when one is due. Returns what
@@ -2192,6 +2246,8 @@ Chain* take_gl_picture(HDC dc) {
     if (slot == nullptr) {
       slot = std::make_unique<Registry::GlTarget>();
       slot->dc = dc;
+      slot->window = window;
+      slot->pixel_format = GetPixelFormat(dc);
       auto chain = std::make_unique<Chain>();
       chain->window = root;
       registry.chains[static_cast<const void*>(context)] = std::move(chain);
@@ -2211,8 +2267,16 @@ Chain* take_gl_picture(HDC dc) {
       gl_interop(registry, *target, root, static_cast<UINT>(client.right), static_cast<UINT>(client.bottom));
   present_gl_at_once();
   if (interop != nullptr) {
+    if (share_gl(registry, *target, *found.state, *interop, static_cast<UINT>(client.right),
+                 static_cast<UINT>(client.bottom))) {
+      return found.state;
+    }
     if (interop->take()) {
       capture(registry, interop->texture(), *found.state);
+      // (It went on as a Direct3D picture does: named for where it came from.)
+      note_route(g_route.load(std::memory_order_relaxed) == PictureRoute::Direct3dReadback
+                     ? PictureRoute::OpenGlReadback
+                     : PictureRoute::OpenGlShared);
     }
   } else {
     read_gl_picture(registry, *target, root, static_cast<std::uint32_t>(client.right),
@@ -2232,6 +2296,82 @@ BOOL WINAPI swap_buffers(HDC dc) {
   return result;
 }
 
+// A window of ours, never shown, with a pixel format of a visualizer's window: a context
+// made for that format can be made current on its device context after the visualizer's
+// own window has gone.
+class StandIn {
+ public:
+  explicit StandIn(int pixel_format)
+      : window_(
+            CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, nullptr, nullptr)) {
+    if (window_ == nullptr) {
+      return;
+    }
+    dc_ = GetDC(window_);
+    PIXELFORMATDESCRIPTOR description{};
+    if (dc_ != nullptr && (DescribePixelFormat(dc_, pixel_format, sizeof(description), &description) == 0 ||
+                           SetPixelFormat(dc_, pixel_format, &description) == FALSE)) {
+      ReleaseDC(window_, dc_);
+      dc_ = nullptr;
+    }
+  }
+  ~StandIn() {
+    if (dc_ != nullptr) {
+      ReleaseDC(window_, dc_);
+    }
+    if (window_ != nullptr) {
+      DestroyWindow(window_);
+    }
+  }
+  StandIn(const StandIn&) = delete;
+  StandIn& operator=(const StandIn&) = delete;
+  StandIn(StandIn&&) = delete;
+  StandIn& operator=(StandIn&&) = delete;
+  [[nodiscard]] HDC dc() const noexcept { return dc_; }
+
+ private:
+  HWND window_ = nullptr;
+  HDC dc_ = nullptr;
+};
+
+// What was kept for an OpenGL context goes, with the context current (made so for it if
+// it is not, and what was current put back). False: it could not be made current here -
+// what OpenGL itself holds for us (the registered texture, the opened device) stays
+// with the context.
+bool let_go_of_gl(HGLRC context, Registry::GlTarget& target) {
+  if (target.interop == nullptr && target.readback == nullptr) {
+    return true;
+  }
+  HGLRC current = current_gl_context();
+  HDC current_dc = current_gl_dc();
+  // A visualizer usually deletes its context when it is current no more and what it drew
+  // to has been released: then on its window again, or - the window gone too - on a
+  // window of ours with the same pixel format.
+  bool usable = current == context;
+  if (!usable) {
+    usable = make_gl_current(target.dc, context);
+  }
+  HDC again = nullptr;
+  if (!usable && IsWindow(target.window) != 0) {
+    again = GetDC(target.window);
+    usable = again != nullptr && make_gl_current(again, context);
+  }
+  std::optional<StandIn> stand_in;
+  if (!usable && target.pixel_format != 0) {
+    stand_in.emplace(target.pixel_format);
+    usable = stand_in->dc() != nullptr && make_gl_current(stand_in->dc(), context);
+  }
+  target.interop.reset();
+  target.readback.reset();
+  if (usable && current != context) {
+    make_gl_current(current_dc, current);
+  }
+  if (again != nullptr) {
+    ReleaseDC(target.window, again);
+  }
+  return usable;
+}
+
 // A visualizer lets go of an OpenGL context: what was kept for it goes first, while the
 // context still is (made current for it if it is not).
 BOOL WINAPI delete_gl_context(HGLRC context) {
@@ -2245,15 +2385,9 @@ BOOL WINAPI delete_gl_context(HGLRC context) {
     }
     registry.chains.erase(static_cast<const void*>(context));
   }
-  if (target != nullptr && (target->interop != nullptr || target->readback != nullptr)) {
-    HGLRC current = current_gl_context();
-    HDC current_dc = current_gl_dc();
-    const bool switched = current != context && make_gl_current(target->dc, context);
-    target->interop.reset();
-    target->readback.reset();
-    if (switched) {
-      make_gl_current(current_dc, current);
-    }
+  if (target != nullptr && !let_go_of_gl(context, *target)) {
+    VideoBoard::instance().add_event(
+        "Picture: what OpenGL held for a visualizer's pictures could not be let go of with its context");
   }
   return delete_gl(context) ? TRUE : FALSE;
 }
@@ -2406,6 +2540,10 @@ void set_picture_due(HWND window, std::chrono::steady_clock::time_point due) {
   }
 }
 
+void set_gl_direct(bool on) noexcept {
+  g_gl_direct.store(on, std::memory_order_relaxed);
+}
+
 void set_gl_interop(bool on) noexcept {
   g_gl_interop.store(on, std::memory_order_relaxed);
 }
@@ -2417,7 +2555,7 @@ void set_canvas_on_card(bool on) noexcept {
 void forget_pictures_of(HWND window) {
   Registry& registry = Registry::instance();
   std::vector<std::unique_ptr<Chain>> gone;  // (let go of after the lock)
-  std::vector<std::unique_ptr<Registry::GlTarget>> gone_gl;
+  std::vector<std::pair<HGLRC, std::unique_ptr<Registry::GlTarget>>> gone_gl;
   {
     const MutexLock lock(registry.mutex);
     for (auto entry = registry.chains.begin(); entry != registry.chains.end();) {
@@ -2429,7 +2567,7 @@ void forget_pictures_of(HWND window) {
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): a key, never written through
         auto* const context = static_cast<HGLRC>(const_cast<void*>(entry->first));
         if (const auto target = registry.gl_targets.find(context); target != registry.gl_targets.end()) {
-          gone_gl.push_back(std::move(target->second));
+          gone_gl.emplace_back(context, std::move(target->second));
           registry.gl_targets.erase(target);
         }
         gone.push_back(std::move(entry->second));
@@ -2438,6 +2576,15 @@ void forget_pictures_of(HWND window) {
       } else {
         ++entry;
       }
+    }
+  }
+  // A context its visualizer did not delete (it would have gone through
+  // delete_gl_context): this is the copy's thread, where it may still be current.
+  for (auto& [context, target] : gone_gl) {
+    if (!let_go_of_gl(context, *target)) {
+      VideoBoard::instance().add_event(
+          "Picture: what OpenGL held for a visualizer's pictures could not be let go of (its context "
+          "outlived its window)");
     }
   }
 }
@@ -2474,10 +2621,16 @@ void release_copy_graphics() {
   // Let go here, outside the locks, while the driver's threads still run.
 }
 
+void note_window_read() noexcept {
+  note_route(PictureRoute::WindowRead);
+}
+
 GraphicsFigures graphics_figures() {
   Registry& registry = Registry::instance();
   const MutexLock lock(registry.mutex);
-  return registry.figures;
+  GraphicsFigures figures = registry.figures;
+  figures.route = g_route.load(std::memory_order_relaxed);
+  return figures;
 }
 
 }  // namespace foc

@@ -1397,6 +1397,7 @@ class VisualiserHost::Session : public OnCopyThread,
     // A slow read (it can take 100 ms and more) must not take all of the copy's time:
     // the next one waits at least as long as this one took.
     next_picture_ = std::max(next_picture_, Clock::now() + (Clock::now() - started));
+    note_window_read();
     store(static_cast<const std::byte*>(bits_), static_cast<std::uint32_t>(width_) * sizeof(std::uint32_t),
           static_cast<std::uint32_t>(width_), static_cast<std::uint32_t>(height_), false,
           started,  // what the window showed as the read began

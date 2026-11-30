@@ -64,6 +64,21 @@ class SharedPictureRing {
   // being read, or they could not be made).
   [[nodiscard]] std::optional<SharedPicture> put(ID3D11Texture2D& source);
 
+  // For whoever draws a picture into a slot itself, instead of having put() copy one
+  // there (an OpenGL visualizer's, through its Direct3D interop). ready(): the ring is
+  // made for pictures of this size and format on `device` (false: it cannot share;
+  // broken()). begin(): a slot to draw into - its texture is the caller's until end()
+  // hands the picture over or give_up() leaves the slot free; none if no slot is free
+  // just then.
+  struct Writing {
+    std::size_t slot = 0;
+    ID3D11Texture2D* texture = nullptr;
+  };
+  [[nodiscard]] bool ready(ID3D11Device& device, UINT width, UINT height, DXGI_FORMAT format);
+  [[nodiscard]] std::optional<Writing> begin();
+  [[nodiscard]] SharedPicture end(std::size_t slot);
+  void give_up(std::size_t slot);
+
   // The card the textures are on (the source's device's), once made (see card_id()).
   [[nodiscard]] std::optional<std::uint64_t> card() const noexcept { return card_; }
   // The textures could not be made on the source's device (it cannot share them).

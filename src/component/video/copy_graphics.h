@@ -65,10 +65,29 @@ class PictureSink {
                            std::chrono::steady_clock::time_point started) = 0;
 };
 
+// The way a hosted visualizer's latest picture came (for the Render page).
+enum class PictureRoute : std::uint8_t {
+  None,
+  Direct3dShared,      // a swap chain's picture, handed over in a shared texture
+  Direct3dReadback,    // read back into memory
+  Direct2dProxy,       // drawn on a texture of ours on the sink's card, handed over shared
+  Direct2dReadback,    // a Direct2D window target, read back into memory
+  GdiCard,             // a painted canvas, what changed uploaded, handed over shared
+  GdiMemory,           // a painted canvas in memory
+  OpenGlDirect,        // drawn straight into the shared texture (interop)
+  OpenGlShared,        // given to Direct3D (interop), copied into the shared texture
+  OpenGlReadback,      // given to Direct3D, read back into memory
+  OpenGlPixelBuffers,  // read through pixel buffers into memory
+  WindowRead,          // the window read (PrintWindow)
+};
+// A picture read from the window itself (the host does that: vis_host.cpp).
+void note_window_read() noexcept;
+
 // Counted since foobar2000 started, over all hosted visualisers.
 struct GraphicsFigures {
-  std::uint32_t drawn_on_card = 0;  // Direct2D targets of visualizers drawing on the encoder's card
-  std::uint32_t gl_contexts = 0;    // OpenGL contexts whose pictures are taken where they present
+  PictureRoute route = PictureRoute::None;  // of the latest picture
+  std::uint32_t drawn_on_card = 0;          // Direct2D targets of visualizers drawing on the encoder's card
+  std::uint32_t gl_contexts = 0;            // OpenGL contexts whose pictures are taken where they present
   // Questions about the hosted or the main window, answered "shown":
   std::uint64_t cloak_questions = 0;    // "is it cloaked?"
   std::uint64_t iconic_questions = 0;   // "is it minimized?"
@@ -134,6 +153,12 @@ void set_canvas_on_card(bool on) noexcept;
 // A test aid: off, OpenGL contexts met from then on are treated as on a driver that
 // cannot hand pictures to Direct3D (their pictures are read through pixel buffers).
 void set_gl_interop(bool on) noexcept;
+// A test aid: on, an OpenGL picture is drawn straight into the shared ring's texture (one
+// copy on the card less) instead of into the interop's own and copied from there. Off
+// unless asked for: Intel's driver will not register the ring's textures (keyed mutex,
+// NT handle) with OpenGL - wglDXRegisterObjectNV fails with ERROR_OPEN_FAILED - and no
+// other card has been measured (docs/video-backlog.md).
+void set_gl_direct(bool on) noexcept;
 
 // Frames on demand. While `stepped`, the visualizer in `window` draws one picture for
 // each one asked for (ask_picture) and is held between them (never for long: a quarter

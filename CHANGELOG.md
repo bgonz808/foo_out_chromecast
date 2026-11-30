@@ -2,6 +2,29 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.60
+
+- New page: Preferences > Output > Chromecast > Render - how the cast picture is being
+  made right now. The route as boxes (visualizer, where its picture is taken, how it
+  goes on, layout and conversion, encoder) with the whole copies of the picture on
+  that route; a bar of what each step takes against the frame's time; the steps as a
+  table (median, 99th, thread); what the hooks saw and kept; the decisions taken on
+  the way; and suggestions from the figures.
+- OpenGL visualizers: drawing straight into the shared picture (one copy on the card
+  less) is built, but the Intel driver here refuses it, so pictures go as before; it
+  stays off until it has been measured on a card that takes it.
+- Fixed a leak with OpenGL visualizers (projectM): about 5 MB of memory and 9 MB of the
+  graphics card's memory a cast - what was registered with OpenGL for its pictures was
+  not let go of when the visualizer deleted its context. Four casts in a row: 289 ->
+  302 MB before, 286-293 MB now.
+- Known, found tonight and not yet fixed: every cast whose pictures stay on the
+  graphics card ("zero copy") leaves 12-16 MB of the card's memory behind until
+  foobar2000 is closed (as old as that route). The cause is known (docs/video-backlog.md,
+  "Cause 2"); with zero copy off nothing is left.
+- For developers: the leak matrix (tools/soak/) - every visualizer, route and mode,
+  casts in a row, with what the process holds after each; and a test that halves a
+  graphics-card leak down to the part it is in (tests/test_card_memory.cpp).
+
 ## 0.0.59
 
 - Fixed a leak as old as the graphics-card routes: every cast with a Direct3D

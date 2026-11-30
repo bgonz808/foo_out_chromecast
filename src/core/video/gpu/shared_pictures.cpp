@@ -113,4 +113,45 @@ std::optional<SharedPicture> SharedPictureRing::put(ID3D11Texture2D& source) {
   return std::nullopt;
 }
 
+bool SharedPictureRing::ready(ID3D11Device& device, UINT width, UINT height, DXGI_FORMAT format) {
+  if (ring_ != nullptr && device_.Get() == &device && ring_->width == width && ring_->height == height &&
+      ring_->format == format) {
+    return true;
+  }
+  D3D11_TEXTURE2D_DESC like{};
+  like.Width = width;
+  like.Height = height;
+  like.Format = format;
+  if (!make(device, like)) {
+    broken_ = true;
+    return false;
+  }
+  return true;
+}
+
+std::optional<SharedPictureRing::Writing> SharedPictureRing::begin() {
+  if (ring_ == nullptr) {
+    return std::nullopt;
+  }
+  for (std::size_t tried = 0; tried < kSharedSlots; ++tried) {
+    const std::size_t index = next_;
+    next_ = (next_ + 1) % kSharedSlots;
+    const Slot& slot = slots_.at(index);
+    if (slot.lock->AcquireSync(kFree, kNoWait) != S_OK && slot.lock->AcquireSync(kFilled, kNoWait) != S_OK) {
+      continue;  // (being read)
+    }
+    return Writing{.slot = index, .texture = slot.texture.Get()};
+  }
+  return std::nullopt;
+}
+
+SharedPicture SharedPictureRing::end(std::size_t slot) {
+  slots_.at(slot).lock->ReleaseSync(kFilled);
+  return SharedPicture{.ring = ring_, .slot = slot};
+}
+
+void SharedPictureRing::give_up(std::size_t slot) {
+  slots_.at(slot).lock->ReleaseSync(kFree);
+}
+
 }  // namespace foc::video

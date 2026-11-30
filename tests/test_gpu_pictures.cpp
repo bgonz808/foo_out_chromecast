@@ -254,6 +254,69 @@ FOC_TEST(shared_ring_replaces_unread_pictures) {
   FOC_CHECK(ring.put(*source.Get()).has_value());
 }
 
+// A slot drawn into by its taker (as OpenGL would, through the interop): what was put
+// there is what is read; a slot given up is free again; the textures stay the same ones.
+FOC_TEST(shared_ring_slots_are_drawn_into_directly) {
+  VideoEncoder encoder;
+  const bool started = encoder.start(encoder_setup());
+  const std::optional<std::uint64_t> card = encoder.card();
+  if (!started || encoder.device() == nullptr || !card) {
+    std::cout << "  (no hardware encoder on a graphics card here: skipped)\n";
+    return;
+  }
+  const ComPtr<ID3D11Device> drawing = drawing_device(*card);
+  if (drawing == nullptr) {
+    return;
+  }
+  ComPtr<ID3D11DeviceContext> context;
+  drawing->GetImmediateContext(context.GetAddressOf());
+  SharedPictureRing ring;
+  FOC_CHECK(!ring.begin().has_value());  // (not made yet)
+  FOC_CHECK(ring.ready(*drawing.Get(), kWidth, kHeight, DXGI_FORMAT_B8G8R8A8_UNORM));
+  FOC_CHECK(ring.card() == card);
+  const std::optional<SharedPictureRing::Writing> first = ring.begin();
+  FOC_CHECK(first.has_value() && first->texture != nullptr);
+  if (!first || first->texture == nullptr) {
+    return;
+  }
+  ring.give_up(first->slot);
+  // Once round the ring, the first texture comes again: nothing is remade.
+  const ID3D11Texture2D* again = nullptr;
+  for (std::size_t round = 0; round < foc::video::kSharedSlots; ++round) {
+    FOC_CHECK(ring.ready(*drawing.Get(), kWidth, kHeight, DXGI_FORMAT_B8G8R8A8_UNORM));
+    const std::optional<SharedPictureRing::Writing> writing = ring.begin();
+    FOC_CHECK(writing.has_value());
+    if (!writing) {
+      return;
+    }
+    again = writing->texture;
+    ring.give_up(writing->slot);
+  }
+  FOC_CHECK(again == first->texture);
+
+  const std::vector<std::uint32_t> picture = test_picture();
+  const std::optional<SharedPictureRing::Writing> writing = ring.begin();
+  FOC_CHECK(writing.has_value());
+  if (!writing) {
+    return;
+  }
+  context->UpdateSubresource(writing->texture, 0, nullptr, picture.data(), kWidth * sizeof(std::uint32_t), 0);
+  const SharedPicture shared = ring.end(writing->slot);
+  GpuNv12 converter(*encoder.device(), kWidth, kHeight);
+  ID3D11Texture2D* nv12 = converter.convert(shared);
+  FOC_CHECK(nv12 != nullptr);
+  if (nv12 == nullptr) {
+    return;
+  }
+  const std::vector<std::byte> on_card = read_back(*encoder.device(), *nv12);
+  std::vector<std::byte> in_memory(foc::video::nv12_bytes(kWidth, kHeight));
+  foc::video::bgra_to_nv12(picture, kWidth, kHeight, in_memory);
+  FOC_CHECK(on_card.size() == in_memory.size());
+  if (on_card.size() == in_memory.size()) {
+    FOC_CHECK(differ(on_card, in_memory, 0, static_cast<std::size_t>(kWidth) * kHeight).largest <= 2);
+  }
+}
+
 // The visualizer's picture: a gradient, unlike the layout's blocks.
 std::vector<std::uint32_t> visual_picture(std::uint32_t width, std::uint32_t height) {
   constexpr std::uint32_t kFull = 255;

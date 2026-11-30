@@ -15,6 +15,7 @@ add_executable(foc_tests
   test_pcm_stream.cpp
   test_stream_server.cpp
   test_audio_window.cpp
+  test_card_memory.cpp
   test_av_muxer.cpp
   test_gpu_pictures.cpp
   test_hevc.cpp
@@ -33,7 +34,7 @@ add_executable(foc_tests
   test_rolling_series.cpp
   test_video_stats.cpp
   testing.h)
-target_link_libraries(foc_tests PRIVATE foc_core winmm d3dcompiler opengl32)
+target_link_libraries(foc_tests PRIVATE foc_core winmm d3dcompiler opengl32 pdh)
 target_compile_definitions(foc_tests PRIVATE WIN32_LEAN_AND_MEAN)
 foc_first_party(foc_tests)
 foc_reproducible_pdb(foc_tests)

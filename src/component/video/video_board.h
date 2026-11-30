@@ -59,6 +59,10 @@ struct VideoStatus {
   video::StageTiming compose_end;   // the layout: Direct2D carrying them out (EndDraw)
   video::StageTiming convert;       // to the encoder's NV12 (graphics card or processor)
   video::StageTiming encode;        // handing it to the encoder
+  // Frames on demand: from asking the visualizer for a frame to its picture (or to giving
+  // up on it); and whether frames are made that way at all.
+  video::StageTiming ask;
+  bool on_demand = false;
   // The hand-over's steps: wrapping the picture, waiting to be asked for it, giving it,
   // taking the frames ready (encoders that say when they want pictures).
   video::StageTiming encode_wrap;
