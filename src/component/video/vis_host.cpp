@@ -29,6 +29,7 @@
 #include "core/sync.h"
 #include "core/thread_name.h"
 #include "core/video/host/audio_window.h"
+#include "core/video/host/step_rules.h"
 #include "host/stand_in_playlists.h"
 #include "layout_colours.h"
 #include "pacing/copy_time.h"
@@ -1199,10 +1200,10 @@ class VisualiserHost::Session : public OnCopyThread,
   // if there is one.
   [[nodiscard]] bool wait_drawn(std::uint64_t after, double time, Clock::time_point deadline)
       FOC_EXCLUDES(mutex_) {
-    constexpr double kSameTime = 1e-6;
     MutexLock lock(mutex_);
     const auto drawn = [&]() FOC_REQUIRES(mutex_) {
-      return frame_.number > after && (!frame_.drawn_at || *frame_.drawn_at >= time - kSameTime);
+      return video::step_rules::answers(frame_.number, after, frame_.drawn_at.has_value(),
+                                        frame_.drawn_at.value_or(0.0), time);
     };
     while (!drawn()) {
       if (!pictured_.wait_until(lock, deadline)) {

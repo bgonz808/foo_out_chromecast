@@ -34,6 +34,7 @@
 #include "core/sync.h"
 #include "core/video/gpu/shared_pictures.h"
 #include "core/video/host/import_redirect.h"
+#include "core/video/host/step_rules.h"
 
 namespace foc {
 namespace {
@@ -655,7 +656,7 @@ Pause step_pause(DWORD milliseconds) noexcept {
     return Pause::AsAsked;
   }
   const std::uint64_t asked = t_steps->asked();
-  if (asked != t_steps->answered()) {
+  if (video::step_rules::pause(asked, t_steps->answered()) == video::step_rules::Pause::Short) {
     return Pause::Short;
   }
   t_next_ask = t_steps->next_ask(asked);
@@ -829,7 +830,7 @@ Watched watched(Registry& registry, const void* object) FOC_EXCLUDES(registry.mu
     if (t_steps != sink->steps) {
       t_steps = sink->steps;
     }
-    const bool wanted = state.let_go_for > sink->steps->answered();
+    const bool wanted = video::step_rules::taken(state.let_go_for, sink->steps->answered());
     if (wanted) {
       sink->steps->answer(state.let_go_for);
       state.last_taken = now;
@@ -893,7 +894,7 @@ void hold_for_step(const Steps& steps, std::uint64_t& let_go_for) noexcept {
   const Clock::time_point until = Clock::now() + kHoldAtMost;
   while (steps.on()) {
     const std::uint64_t asked = steps.asked();
-    if (asked != steps.answered() && asked != let_go_for) {
+    if (video::step_rules::let_go(asked, steps.answered(), let_go_for)) {
       let_go_for = asked;  // a picture is wanted that this has not drawn for yet
       return;
     }
@@ -1857,7 +1858,7 @@ BOOL WINAPI end_paint(HWND window, const PAINTSTRUCT* paint) {
         if (sink->last_drawn == Clock::time_point{}) {
           steps = sink->steps;
           painted = found->second.get();
-          due = painted->let_go_for() > steps->answered();
+          due = video::step_rules::taken(painted->let_go_for(), steps->answered());
           if (due) {
             steps->answer(painted->let_go_for());
           }

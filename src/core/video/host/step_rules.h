@@ -1,0 +1,56 @@
+// Frames on demand: the rules by which a hosted visualizer's pictures are asked for,
+// taken and held (the mechanics - events, threads, hooks - are the component's:
+// copy_graphics.cpp). Pictures are asked for by number: `asked` is the latest ask,
+// `answered` the ask the last picture taken was drawn for, and each thing that draws (a
+// swap chain, a Direct2D target, a canvas, an OpenGL context) remembers the ask it was
+// last let go to draw for (`let_go_for`; 0: never).
+//
+// Each rule here is the fix of a failure that was measured (docs/picture-paths.md,
+// "Frames on demand"); the tests name them.
+#pragma once
+
+#include <cstdint>
+
+namespace foc::video::step_rules {
+
+// A finished picture is taken if what drew it was let go for an ask that has no
+// picture yet - whether or not it has been asked for again meanwhile (whoever asks may
+// have gone on without it: taking only the picture of the very latest ask left a slow
+// visualizer never taken at all). One finished without having been let go (drawn before
+// the clocks were set), or a second one for the same ask, is not.
+[[nodiscard]] constexpr bool taken(std::uint64_t let_go_for, std::uint64_t answered) noexcept {
+  return let_go_for > answered;
+}
+
+// After finishing a picture, what drew it is held until there is an ask without a
+// picture that it has not yet drawn for (it is then let go for `asked`). Held, it
+// draws nothing nobody takes; let go for an ask it has drawn for already, it would spin.
+[[nodiscard]] constexpr bool let_go(std::uint64_t asked, std::uint64_t answered,
+                                    std::uint64_t let_go_for) noexcept {
+  return asked != answered && asked != let_go_for;
+}
+
+// A pause between frames (a wait or sleep of at most a frame or so) on a thread that
+// draws, or sets another to draw.
+enum class Pause : std::uint8_t {
+  Short,         // a picture is wanted: half a millisecond at most
+  UntilNextAsk,  // none is: as long as asked for, but over when a picture is next asked for
+};
+// Never over at once, however often: a thread that goes round without drawing must not
+// spin, and a few goes "at once" are used up just while the thread it waits for is busy.
+[[nodiscard]] constexpr Pause pause(std::uint64_t asked, std::uint64_t answered) noexcept {
+  return asked != answered ? Pause::Short : Pause::UntilNextAsk;
+}
+
+// Whoever asked takes as the answer a picture finished after the ask (`number` is
+// counted up with every picture; `before` was the newest at the ask) and drawn for the
+// time asked for or later (`drawn_at`; `knows_time` false: the visualizer never asked
+// the time, and any newer picture is the answer). A picture that was already waiting,
+// or one drawn for an earlier time, is not: taking it left the pictures a frame behind.
+[[nodiscard]] constexpr bool answers(std::uint64_t number, std::uint64_t before, bool knows_time,
+                                     double drawn_at, double time) noexcept {
+  constexpr double kSameTime = 1e-6;
+  return number > before && (!knows_time || drawn_at >= time - kSameTime);
+}
+
+}  // namespace foc::video::step_rules
