@@ -303,7 +303,7 @@ PictureFormat default_picture_format() {
                        .layout = true,
                        .hevc = false,
                        .rate = PictureRate::Constant,
-                       .speed = PictureSpeed::Balanced,
+                       .speed = PictureSpeed::Faster,
                        .quality = kQuality,
                        .keyframe_seconds = kKeyframeSeconds,
                        .references = 0};

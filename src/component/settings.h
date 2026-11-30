@@ -79,7 +79,7 @@ struct PictureFormat {
   bool layout = true;     // cover, text and progress around the visualizer
   bool hevc = false;      // HEVC instead of H.264 (a device that plays it)
   PictureRate rate = PictureRate::Constant;
-  PictureSpeed speed = PictureSpeed::Balanced;
+  PictureSpeed speed = PictureSpeed::Faster;
   std::uint32_t quality = 0;           // 1-100, for PictureRate::Quality
   std::uint32_t keyframe_seconds = 0;  // a keyframe at least this often
   std::uint32_t references = 0;        // frames a frame may refer to; 0: the encoder's choice

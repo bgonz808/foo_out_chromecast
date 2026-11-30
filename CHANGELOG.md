@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.57
+
+- The encoder's speed is Faster unless chosen otherwise (it was Balanced). Measured
+  first: at the bitrates used, no speed gives a visibly better picture (all 55-68 dB
+  against the source, on the Spectrum Analyzer and on projectM, at 1080p and 2160p),
+  and at 2160p60 Faster halves the HEVC encoder's load. A speed already chosen on the
+  Codec page stays as chosen.
+- Tests for the rules by which frames on demand are asked for, taken and held.
+
 ## 0.0.56
 
 - Visualizers that paint with GDI (the Spectrogram, seekbars): their pictures stay on

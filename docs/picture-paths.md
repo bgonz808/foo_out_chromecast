@@ -274,8 +274,50 @@ The encoder's speed setting at 2160p (Codec page: Faster / Balanced / Better), s
 | H.264, Better     | 12.5 ms        | 11.9 ms          | 70 /s              | 67%               |
 
 At 2160p60 "Better" leaves this card 17-28% of headroom (70-77 frames a second at most
-for the 60 wanted); "Faster" halves the HEVC encoder's load against "Balanced". What
-each costs in picture quality at the same bitrate is not measured here.
+for the 60 wanted); "Faster" halves the HEVC encoder's load against "Balanced".
+
+### The spread of the Codec page's settings (2026-11-29, night)
+
+What each speed costs in picture quality, at one bitrate: 10 s of a clean stream (the
+picture test at quality 100) encoded again by both encoders at each speed
+(tests/test_codec_ab.cpp), compared with it. Mean PSNR in dB (the worst hundredth of
+the frames in brackets); nothing above about 45 dB can be seen.
+
+| Content, size, bitrate              | H.264 Faster | Balanced    | Better      | HEVC Faster | Balanced    | Better      |
+|-------------------------------------|--------------|-------------|-------------|-------------|-------------|-------------|
+| Spectrum Analyzer, 1080p, 8 Mbit/s  | 54.9 (44.8)  | 55.0 (44.8) | 55.8 (44.1) | 57.4 (48.2) | 60.1 (50.2) | 61.3 (50.9) |
+| Spectrum Analyzer, 2160p, 20 Mbit/s | 56.8 (37.9)  | 57.2 (43.1) | 57.3 (43.5) | 59.0 (47.7) | 61.7 (51.7) | 62.1 (51.9) |
+| projectM, 2160p, 20 Mbit/s          | 59.9 (47.3)  | 60.5 (58.5) | 60.5 (58.4) | 62.0 (58.2) | 62.7 (58.7) | 62.9 (58.9) |
+| projectM, 1080p, 8 Mbit/s           | 66.8 (65.9)  | 66.8 (65.9) | 68.1 (55.4) | 67.3 (62.2) | 68.6 (63.7) | 68.8 (64.3) |
+| projectM, 1080p, 3 Mbit/s           | 66.6 (61.5)  | 66.6 (61.5) | 59.2 (43.1) | 65.9 (52.0) | 67.1 (53.1) | 67.4 (53.7) |
+
+At these bitrates every speed is far above what can be seen, on both kinds of picture
+and at both sizes: the speeds differ by 0.1-3 dB at 55-68 dB. "Better" was worse than
+"Faster" once (H.264, 3 Mbit/s). (The first 10 s of the 1080p projectM stream happened
+to be an easy preset; the 2160p one was a rich one.) Faster is the shipped speed from
+0.0.57: nothing seen is lost, and at 2160p60 the encoder's load halves.
+
+What the other settings do to the encoder's time, one at a time from Faster, constant
+bitrate, references 0, a keyframe every 2 s (the picture test on demand, medians):
+
+| Setting                 | 2160p60 HEVC: encoder per frame | stream, ~25 s | 1080p60 H.264: encoder per frame | stream |
+|-------------------------|---------------------------------|---------------|----------------------------------|--------|
+| baseline                | 0.94 ms                         | 41.8 MB       | 0.48 ms                          | 28.9 MB |
+| speed Balanced / Better | 6.0 / 10.9 ms                   | -             | 0.54 / 0.71 ms                   | 28.9 / 20.5 MB |
+| rate: variable          | 0.81                            | 42.1          | 0.50                             | 26.8   |
+| rate: quality 80        | 0.67                            | 20.2          | 0.43                             | 7.8    |
+| references 1            | 0.87                            | 41.7          | 0.47                             | 28.9   |
+| references 4            | 0.87                            | 41.9          | 0.53                             | 28.9   |
+| keyframe every 1 s      | 0.86                            | 68.8          | 0.50                             | 31.0   |
+| keyframe every 5 s      | 0.79                            | 27.9          | (not measured)                   | -      |
+
+- Only the speed moves the encoder's time (up to 12x at 2160p); every other setting
+  stays within about a quarter of the baseline.
+- What the other settings move is the stream's size. At 2160p HEVC the picture does not
+  need the 20 Mbit/s asked for (it comes to ~13), and keyframes are what cost: one a
+  second makes the same picture 65% larger than one every two seconds (22 Mbit/s, the
+  bitrate asked for), one every five a third smaller. "Quality 80" halves the stream at
+  2160p and makes it a quarter at 1080p.
 
 ## The NV12 shaders on Direct3D 11: how they are used
 
