@@ -2,6 +2,16 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.59
+
+- Fixed a leak as old as the graphics-card routes: every cast with a Direct3D
+  visualizer (the Spectrum Analyzer) left about 30 MB and 70 handles behind - the
+  textures kept for its pictures, and with them its whole graphics device, were never
+  let go of. Five casts in a row: 101 -> 209 MB before, 71-77 MB now; the first cast
+  costs 21 MB instead of 46. OpenGL visualizers' textures are let go of likewise.
+- Frames on demand are how the cast picture is made unless switched off (Advanced >
+  Chromecast output > "Cast picture: frames on demand").
+
 ## 0.0.58
 
 - The encoder has a thread of its own. Handing a picture over made the picture thread

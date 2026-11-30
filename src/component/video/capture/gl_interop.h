@@ -68,6 +68,7 @@ class GlInterop {
   Microsoft::WRL::ComPtr<ID3D11Texture2D> texture_;
   HANDLE device_ = nullptr;  // the interop's for the Direct3D device
   HANDLE object_ = nullptr;  // the texture, registered with OpenGL
+  HGLRC context_ = nullptr;  // the context it was made with: what OpenGL holds is let go only in it
   unsigned int renderbuffer_ = 0;
   unsigned int framebuffer_ = 0;
   UINT width_ = 0;

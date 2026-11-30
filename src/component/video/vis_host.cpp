@@ -1420,6 +1420,9 @@ class VisualiserHost::Session : public OnCopyThread,
     } catch (const std::exception&) {
       instance_.detach();  // it would not go quietly: let go of it without asking again
     }
+    if (window_ != nullptr) {
+      forget_pictures_of(window_);  // (the visualizer is gone: nothing draws for it now)
+    }
     if (callback_.is_valid()) {
       callback_->orphan();
       callback_.release();

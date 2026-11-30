@@ -109,6 +109,7 @@ std::unique_ptr<GlReadback> GlReadback::make(std::uint32_t width, std::uint32_t 
   std::unique_ptr<GlReadback> made(
       new GlReadback());  // NOLINT(cppcoreguidelines-owning-memory): private constructor
   made->gl_ = std::make_unique<Functions>();
+  made->context_ = current_gl_context();
   Functions& gl = *made->gl_;
   if (!gl.load()) {
     why = "the OpenGL driver has no framebuffers or pixel buffers";
@@ -146,7 +147,7 @@ std::unique_ptr<GlReadback> GlReadback::make(std::uint32_t width, std::uint32_t 
 }
 
 GlReadback::~GlReadback() {
-  if (gl_ == nullptr || current_gl_context() == nullptr) {
+  if (gl_ == nullptr || context_ == nullptr || current_gl_context() != context_) {
     return;  // its context is gone: so is what OpenGL held
   }
   const Functions& gl = *gl_;

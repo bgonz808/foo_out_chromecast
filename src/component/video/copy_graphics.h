@@ -79,6 +79,7 @@ struct GraphicsFigures {
   std::uint64_t device_losses = 0;      // presents that said the graphics device was lost
   std::uint64_t answers_changed = 0;    // of those, ones whose true answer was "not shown"
   std::uint64_t swap_chains = 0;        // made by copies, and watched (and Direct2D window targets)
+  std::uint64_t let_go = 0;             // of those, gone again with what was kept for them
   std::uint64_t unreadable = 0;         // finished pictures that could not be read
   std::uint64_t presents = 0;           // of watched swap chains
   std::uint64_t occlusion_hidden = 0;   // presents that said "occluded", passed on as done
@@ -140,6 +141,13 @@ void set_gl_interop(bool on) noexcept;
 // (50 ms or less) are cut short, and it is not held for the screen. What it draws is for
 // whoever steps it to say first (its clocks: VisualiserHost::step). Any thread.
 void set_picture_stepped(HWND window, bool stepped);
+// The visualizer that drew in the hosted `window` is gone (its element destroyed): what
+// was kept for the things it drew to - staging and shared textures, and through them its
+// graphics device - is let go of. A visualizer may leave such a thing alive itself (the
+// Spectrum Analyzer's swap chain keeps one reference after its element is destroyed):
+// its own to answer for, but nothing of ours holds on to its device any longer. Call
+// only once nothing draws for that window any more.
+void forget_pictures_of(HWND window);
 // One picture is wanted from the stepped `window` now. Any thread. (A visualizer that
 // draws on a timer of its window is to have it fired then: pacing/copy_time.h.)
 void ask_picture(HWND window);

@@ -120,9 +120,11 @@ advconfig_integer_factory g_position_check("Position check interval (s, 1-300)",
                                            1, kMaxPositionCheckSeconds);
 advconfig_checkbox_factory g_stop_app("Close receiver app when playback stops", "foo_out_chromecast.stop_app",
                                       kStopAppGuid, kBranchGuid, kPriorityStopApp, true);
-advconfig_checkbox_factory g_on_demand("Cast picture: frames on demand (experimental)",
+// On unless switched off: each frame is asked of the visualizer and drawn for its own time
+// (0.0.59; off: taken as the visualizer draws them, as up to 0.0.58).
+advconfig_checkbox_factory g_on_demand("Cast picture: frames on demand",
                                        "foo_out_chromecast.picture_on_demand", kOnDemandGuid, kBranchGuid,
-                                       kPriorityOnDemand, false);
+                                       kPriorityOnDemand, true);
 advconfig_string_factory g_title("Screen title (title formatting)", "foo_out_chromecast.title_format",
                                  kTitleGuid, kBranchGuid, kPriorityTitle, "%title%");
 advconfig_string_factory g_artist("Screen artist (title formatting)", "foo_out_chromecast.artist_format",

@@ -162,6 +162,7 @@ std::unique_ptr<GlInterop> GlInterop::make(ID3D11Device& device, UINT width, UIN
   std::unique_ptr<GlInterop> made(
       new GlInterop());  // NOLINT(cppcoreguidelines-owning-memory): private constructor
   made->gl_ = std::make_unique<Functions>();
+  made->context_ = current_gl_context();
   Functions& gl = *made->gl_;
   if (!gl.load()) {
     why = "the OpenGL driver has no Direct3D interop (WGL_NV_DX_interop2) or framebuffers";
@@ -218,7 +219,7 @@ std::unique_ptr<GlInterop> GlInterop::make(ID3D11Device& device, UINT width, UIN
 }
 
 GlInterop::~GlInterop() {
-  if (gl_ == nullptr || current_gl_context() == nullptr) {
+  if (gl_ == nullptr || context_ == nullptr || current_gl_context() != context_) {
     return;  // its context is gone: so is what OpenGL held
   }
   const Functions& gl = *gl_;

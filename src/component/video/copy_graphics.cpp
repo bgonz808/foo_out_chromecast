@@ -45,6 +45,8 @@ using Clock = std::chrono::steady_clock;
 // Entries copied from an object's table of functions: more than the largest of the
 // interfaces concerned has.
 constexpr std::size_t kTableEntries = 64;
+constexpr std::size_t kTableSlots = kTableEntries + 1;  // and the original table's address
+constexpr std::size_t kRelease = 2;                     // IUnknown's
 // Positions in the tables (IDXGIFactory2, IDXGISwapChain1).
 constexpr std::size_t kCreateSwapChainForHwnd = 15;
 constexpr std::size_t kCreateSwapChainForComposition = 24;
@@ -179,7 +181,8 @@ struct Chain {
   Clock::duration lead = std::chrono::milliseconds(4);
   // Frames on demand: the ask (Steps) it was last let go to draw for.
   std::uint64_t let_go_for = 0;
-  HWND window = nullptr;  // null for a swap chain made for composition
+  HWND window = nullptr;    // null for a swap chain made for composition
+  HWND drew_for = nullptr;  // the hosted window whose sink it last drew for (forget_pictures_of)
   ComPtr<ID3D11DeviceContext> context;
   std::array<ComPtr<ID3D11Texture2D>, kStagingSlots> staging;
   std::array<bool, kStagingSlots> pending{};
@@ -326,7 +329,7 @@ class Registry {
   std::map<const void*, Factory> factories FOC_GUARDED_BY(mutex);
   // The private tables, kept for as long as foobar2000 runs: the objects using them
   // may live that long.
-  std::vector<std::unique_ptr<std::array<void*, kTableEntries>>> tables FOC_GUARDED_BY(mutex);
+  std::vector<std::unique_ptr<std::array<void*, kTableSlots>>> tables FOC_GUARDED_BY(mutex);
   GraphicsFigures figures FOC_GUARDED_BY(mutex);
   // How often a picture is wanted (the most frequent of the sinks).
   Clock::duration every FOC_GUARDED_BY(mutex) = kSixtyAsecond;
@@ -367,6 +370,16 @@ Sink* sink_of_size(Registry& registry, UINT width, UINT height) FOC_REQUIRES(reg
   return nullptr;
 }
 
+// The hosted window `sink` is of.
+HWND window_of(const Registry& registry, const Sink& sink) FOC_REQUIRES(registry.mutex) {
+  for (const auto& [window, candidate] : registry.sinks) {
+    if (&candidate == &sink) {
+      return window;
+    }
+  }
+  return nullptr;
+}
+
 // Windows' COM objects are reached through their tables of functions; giving one
 // object a table of its own, and calling the functions it replaces, means casting
 // between those tables and function pointers. This is the whole point of the code
@@ -377,11 +390,47 @@ Sink* sink_of_size(Registry& registry, UINT width, UINT height) FOC_REQUIRES(reg
 void** private_table(Registry& registry, void* object) FOC_REQUIRES(registry.mutex) {
   auto** slot = static_cast<void***>(object);
   void** original = *slot;
-  auto table = std::make_unique<std::array<void*, kTableEntries>>();
+  auto table = std::make_unique<std::array<void*, kTableSlots>>();
   std::copy_n(original, kTableEntries, table->begin());
+  table->back() = static_cast<void*>(original);  // (see original_table)
   *slot = table->data();
   registry.tables.push_back(std::move(table));
   return original;
+}
+
+// The table of functions `object` had before it was given a private one: kept in the
+// private table's last slot, so that it is at hand whatever has become of our own
+// records of the object.
+void** original_table(void* object) noexcept {
+  return static_cast<void**>((*static_cast<void***>(object))[kTableEntries]);
+}
+
+using ReleaseFunction = ULONG(STDMETHODCALLTYPE*)(IUnknown*);
+
+// A watched object is let go of by one of its owners. When that was the last one, what
+// was kept for it goes with it: the staging and shared textures, and with them the
+// visualizer's own graphics device, which they held for as long as foobar2000 ran
+// (measured: 30 MB and 70 handles for every cast).
+ULONG STDMETHODCALLTYPE release_watched(IUnknown* object) {
+  void* const* const table = *reinterpret_cast<void***>(object);
+  const ULONG left = reinterpret_cast<ReleaseFunction>(original_table(object)[kRelease])(object);
+  if (left != 0) {
+    return left;
+  }
+  // The object is gone - only its address is used from here (another may live there
+  // already: then the table differs, and that one's records stay).
+  std::unique_ptr<Chain> gone;
+  {
+    Registry& registry = Registry::instance();
+    const MutexLock lock(registry.mutex);
+    const auto found = registry.chains.find(object);
+    if (found != registry.chains.end() && found->second->table == table) {
+      gone = std::move(found->second);
+      registry.chains.erase(found);
+      ++registry.figures.let_go;
+    }
+  }
+  return 0;  // (`gone` is let go of here, outside the lock)
 }
 
 // Where a picture of `window` (or, for one without a window, of this size) goes;
@@ -807,6 +856,14 @@ DWORD WINAPI sleep_for_ex(DWORD milliseconds, BOOL alertable) {
   return result;
 }
 
+// Which hosted window's sink `state` draws for: kept, so that what is kept for it can go
+// when that window's visualizer does (forget_pictures_of).
+void remember_sink(const Registry& registry, Chain& state, const Sink* sink) FOC_REQUIRES(registry.mutex) {
+  if (sink != nullptr && state.drew_for == nullptr) {
+    state.drew_for = window_of(registry, *sink);
+  }
+}
+
 Watched watched(Registry& registry, const void* object) FOC_EXCLUDES(registry.mutex) {
   t_draws = true;
   // A little early is still on time: the wanted moments and the drawn ones drift.
@@ -828,6 +885,7 @@ Watched watched(Registry& registry, const void* object) FOC_EXCLUDES(registry.mu
   const Clock::time_point now = Clock::now();
   Sink* const sink = state.window != nullptr ? sink_of(registry, state.window)
                                              : sink_of_size(registry, state.drawn_width, state.drawn_height);
+  remember_sink(registry, state, sink);
   // Frames on demand: the picture it was let go to draw for an ask is the one taken -
   // one for an ask not answered yet (asked for again meanwhile or not: whoever asks may
   // have gone on without it), and no other.
@@ -1037,7 +1095,8 @@ using Present1Function = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UIN
 HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT flags) {
   Chain* state = before_present(chain, flags);
   if (state == nullptr) {
-    return E_UNEXPECTED;
+    // (Not in our records any more: presented as if never watched.)
+    return reinterpret_cast<PresentFunction>(original_table(chain)[kPresent])(chain, interval, flags);
   }
   return after_present(reinterpret_cast<PresentFunction>(state->original[kPresent])(chain, interval, flags),
                        *state);
@@ -1047,7 +1106,8 @@ HRESULT STDMETHODCALLTYPE present1(IDXGISwapChain1* chain, UINT interval, UINT f
                                    const DXGI_PRESENT_PARAMETERS* parameters) {
   Chain* state = before_present(chain, flags);
   if (state == nullptr) {
-    return E_UNEXPECTED;
+    return reinterpret_cast<Present1Function>(original_table(chain)[kPresent1])(chain, interval, flags,
+                                                                                parameters);
   }
   return after_present(
       reinterpret_cast<Present1Function>(state->original[kPresent1])(chain, interval, flags, parameters),
@@ -1063,14 +1123,16 @@ struct Replacement {
 // on, through the functions given.
 void watch(void* object, HWND window, std::span<const Replacement> replacements) {
   Registry& registry = Registry::instance();
+  std::unique_ptr<Chain> old;  // (let go of after the lock)
   const MutexLock lock(registry.mutex);
   const auto found = registry.chains.find(object);
   if (found != registry.chains.end()) {
     if (*static_cast<void***>(object) == found->second->table) {
       return;  // watched already
     }
-    // A new one where an old one used to be (a visualizer that made it again): the
-    // old one's state goes.
+    // A new one where an old one used to be (one whose end we did not see): the old
+    // one's state goes.
+    old = std::move(found->second);
     registry.chains.erase(found);
   }
   auto state = std::make_unique<Chain>();
@@ -1081,6 +1143,7 @@ void watch(void* object, HWND window, std::span<const Replacement> replacements)
   for (const Replacement& replacement : replacements) {
     table[replacement.entry] = replacement.function;
   }
+  table[kRelease] = reinterpret_cast<void*>(&release_watched);
   registry.chains.emplace(object, std::move(state));
   ++registry.figures.swap_chains;
 }
@@ -1208,7 +1271,7 @@ Chain* before_end_draw(ID2D1RenderTarget* target) {
 HRESULT STDMETHODCALLTYPE end_draw(ID2D1RenderTarget* target, D2D1_TAG* first, D2D1_TAG* second) {
   Chain* state = before_end_draw(target);
   if (state == nullptr) {
-    return E_UNEXPECTED;
+    return reinterpret_cast<DrawEndFunction>(original_table(target)[kEndDraw])(target, first, second);
   }
   return after_present(reinterpret_cast<DrawEndFunction>(state->original[kEndDraw])(target, first, second),
                        *state);
@@ -2349,6 +2412,34 @@ void set_gl_interop(bool on) noexcept {
 
 void set_canvas_on_card(bool on) noexcept {
   g_canvas_on_card.store(on, std::memory_order_relaxed);
+}
+
+void forget_pictures_of(HWND window) {
+  Registry& registry = Registry::instance();
+  std::vector<std::unique_ptr<Chain>> gone;  // (let go of after the lock)
+  std::vector<std::unique_ptr<Registry::GlTarget>> gone_gl;
+  {
+    const MutexLock lock(registry.mutex);
+    for (auto entry = registry.chains.begin(); entry != registry.chains.end();) {
+      if (entry->second->drew_for == window ||
+          (entry->second->window != nullptr && entry->second->window == window)) {
+        // An OpenGL context's (its records are kept under the same key): the texture
+        // its pictures went into goes too. What OpenGL itself holds for it went with
+        // the context, or goes with it.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): a key, never written through
+        auto* const context = static_cast<HGLRC>(const_cast<void*>(entry->first));
+        if (const auto target = registry.gl_targets.find(context); target != registry.gl_targets.end()) {
+          gone_gl.push_back(std::move(target->second));
+          registry.gl_targets.erase(target);
+        }
+        gone.push_back(std::move(entry->second));
+        entry = registry.chains.erase(entry);
+        ++registry.figures.let_go;
+      } else {
+        ++entry;
+      }
+    }
+  }
 }
 
 void set_picture_stepped(HWND window, bool stepped) {

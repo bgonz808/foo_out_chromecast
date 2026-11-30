@@ -58,6 +58,7 @@ class GlReadback {
   std::array<std::chrono::steady_clock::time_point, kBuffers> finished_{};
   std::size_t next_ = 0;
   std::optional<std::size_t> mapped_;
+  HGLRC context_ = nullptr;        // the context it was made with
   unsigned int renderbuffer_ = 0;  // the picture upright (OpenGL's rows run bottom up)
   unsigned int framebuffer_ = 0;
   std::uint32_t width_ = 0;
