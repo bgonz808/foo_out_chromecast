@@ -319,6 +319,31 @@ bitrate, references 0, a keyframe every 2 s (the picture test on demand, medians
   bitrate asked for), one every five a third smaller. "Quality 80" halves the stream at
   2160p and makes it a quarter at 1080p.
 
+### How compact the frames are at 2160p60: H.264 against HEVC, by rate control (2026-11-29, night)
+
+Spectrum Analyzer with the layout, 6 s (360 frames) of a clean stream encoded again at
+Faster, 20 Mbit/s asked for where a bitrate is (tests/test_codec_ab.cpp):
+
+| Rate control   | H.264: bitrate, PSNR (worst 1%) | HEVC: bitrate, PSNR (worst 1%) |
+|----------------|---------------------------------|--------------------------------|
+| constant       | 17.0 Mbit/s, 55.3 dB (37.1)     | 16.7 Mbit/s, 58.1 dB (45.9)    |
+| variable       | 12.2 Mbit/s, 49.7 dB (37.1)     | 11.1 Mbit/s, 58.4 dB (45.9)    |
+| quality 80     | 6.1 Mbit/s, 49.0 dB (48.6)      | 3.5 Mbit/s, 53.3 dB (50.3)     |
+| quality 60     | 5.1 Mbit/s, 44.2 dB (44.0)      | 1.9 Mbit/s, 49.3 dB (46.1)     |
+| quality 40     | 12.4 Mbit/s, 39.0 dB (38.9)     | 0.9 Mbit/s, 43.7 dB (42.0)     |
+
+- For the same picture quality H.264 needs about three times the bits: 49 dB takes it
+  6.1 Mbit/s (quality 80) and HEVC 1.9 Mbit/s (quality 60). At the same bitrate HEVC is
+  ~3 dB better on average and ~9 dB better in its worst frames.
+- HEVC, variable: the same picture as constant for a third fewer bits (constant pads).
+  H.264, variable: fewer bits but 5.5 dB worse on average.
+- "Quality" is the compact one: the picture above what can be seen (49-53 dB) for
+  2-6 Mbit/s where a bitrate of 20 was asked for.
+- A weakness: H.264's quality 40 comes out larger than its quality 60 and 80 and looks
+  worse (the encoder's own scale is not monotonic there at this size): do not offer the
+  low end for H.264 at 2160p until understood.
+- Not measured: projectM at 2160p (the run that was to make its source failed: below).
+
 ## The NV12 shaders on Direct3D 11: how they are used
 
 One vertex shader (a triangle over the target) and two pixel shaders (brightness into
