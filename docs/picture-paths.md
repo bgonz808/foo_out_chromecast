@@ -231,6 +231,52 @@ the three shared textures a visualizer's pictures are handed over in (shared_pic
 - Done in 0.0.56: GDI is a card route (capture/canvas_card.h). Left: OpenGL (register
   the ring's textures with OpenGL: the blit goes straight into them, one card copy less).
 
+## The frame's time by picture size and codec (on demand, measured 2026-11-29)
+
+Sandbox, quiet machine, Intel Iris Xe, 60 frames a second with the layout, Spectrum
+Analyzer unless said, encoder speed Balanced. Medians per frame; "encoder" is the whole
+hand-over (waiting to be asked, giving, taking). "Card": the share of its 3D and video
+engines in use, in step.
+
+| Size, codec        | visualizer draws | ours (layout + conversion) | encoder median / p90 / p99 | of which waiting | sum   | catching up | card 3D / video |
+|--------------------|------------------|----------------------------|----------------------------|------------------|-------|-------------|-----------------|
+| 720p H.264         | 1.96 ms          | 0.10 ms                    | 0.49 / 1.8 / 2.4 ms        | 0.05 ms          | 2.5   | 248 /s      | 5% / 8%         |
+| 1080p H.264        | 2.02             | 0.10                       | 0.60 / 2.1 / 3.5           | 0.07             | 2.7   | 269 /s      | 6% / 12%        |
+| 1440p H.264        | 1.99             | 0.10                       | 0.64 / 4.1 / 5.7           | 0.07             | 2.7   | 183 /s      | 8% / 19%        |
+| 2160p H.264        | 2.10             | 0.11                       | 0.79 / 7.8 / 8.9           | 0.10             | 3.0   | 112 /s      | 14% / 39%       |
+| 720p HEVC          | 1.91             | 0.11                       | 0.69 / 2.0 / 2.6           | 0.05             | 2.7   | 195 /s      | 5% / 9%         |
+| 1080p HEVC         | 1.90             | 0.11                       | 0.86 / 3.2 / 4.4           | 0.07             | 2.9   | 224 /s      | 6% / 14%        |
+| 1440p HEVC         | 1.70             | 0.09                       | 0.77 / 5.2 / 7.9           | 0.06             | 2.6   | 182 /s      | 9% / 22%        |
+| 2160p HEVC         | 1.96             | 0.11                       | 6.0 / 9.2 / 10.7           | 5.0              | 8.1   | 98 /s       | 16% / 46%       |
+| 2160p H.264, Spectrogram | 1.95       | 0.15                       | 5.2 / 10.5 / 13.4          | 4.8              | 7.3   | 105 /s      | 22% / 41%       |
+| 2160p HEVC, Spectrogram  | 2.06       | 0.17                       | 7.2 / 11.0 / 14.3          | 6.4              | 9.4   | 98 /s       | 23% / 48%       |
+
+- Our own steps do not grow with the picture: 0.10 ms at 720p, 0.11 ms at 2160p.
+- The visualizer's drawing does not either (it draws at its own size, set into the layout).
+- The encoder does, and at 2160p it is the limit: it turns out about 100 frames a second
+  at most (the "catching up" column), so at 60 a second it is busy 60% of the time,
+  and the picture thread waits about 5 ms of each frame to be asked for the next
+  picture. That is the card's video engine, not a thread of ours: a thread of its own
+  for giving would move the wait, not shorten it.
+- Up to 1440p a frame takes 16-18% of its time at 60 a second; 120 a second would fit.
+  At 2160p it takes 45-55% at the median and reaches the whole frame at the 99th
+  percentile (encoder 10.7-14.3 ms plus 2 ms of drawing).
+
+The encoder's speed setting at 2160p (Codec page: Faster / Balanced / Better), same test:
+
+| 2160p60           | encoder median | of which waiting | the most it can do | card video engine |
+|-------------------|----------------|------------------|--------------------|-------------------|
+| HEVC, Faster      | 0.89 ms        | 0.07 ms          | 154 /s             | 24%               |
+| HEVC, Balanced    | 6.0 ms         | 5.0 ms           | 98 /s              | 46%               |
+| HEVC, Better      | 10.9 ms        | 9.5 ms           | 77 /s              | 64%               |
+| H.264, Faster     | 0.71 ms        | 0.08 ms          | 119 /s             | 37%               |
+| H.264, Balanced   | 0.79 ms        | 0.10 ms          | 112 /s             | 39%               |
+| H.264, Better     | 12.5 ms        | 11.9 ms          | 70 /s              | 67%               |
+
+At 2160p60 "Better" leaves this card 17-28% of headroom (70-77 frames a second at most
+for the 60 wanted); "Faster" halves the HEVC encoder's load against "Balanced". What
+each costs in picture quality at the same bitrate is not measured here.
+
 ## The NV12 shaders on Direct3D 11: how they are used
 
 One vertex shader (a triangle over the target) and two pixel shaders (brightness into
