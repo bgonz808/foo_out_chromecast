@@ -1,0 +1,157 @@
+"""The performance gate's verdict: what our component costs the player, from the state
+audit's table (state_audit.sh's <out>.tsv; runs with the component and without it, taken
+in turns), held against a kept baseline.
+
+    perf_gate.py <table.tsv> [--baseline <baseline.tsv>] [--write-baseline <baseline.tsv>]
+
+Three questions, a figure each (the median over the runs; "noise": how far the runs of
+one kind were apart - a difference smaller than that says nothing):
+  installed   - with the component against without it, never played and playing
+                (what merely having it installed costs);
+  after       - playing 60 s after a cast against playing before it, same run
+                (what a cast leaves behind);
+  casting     - while the picture is made (what a cast costs);
+  start       - the player's start with the component against without it: seconds
+                until it has settled, processor time, page faults, modules.
+With a baseline: a figure that is worse than the baseline's by more than its allowance
+(and more than the noise) is a regression; any regression makes the exit code 1.
+"""
+import statistics
+import sys
+from collections import defaultdict
+
+# metric: (what it is, allowance over the baseline - absolute, and as a share of it)
+METRICS = {
+    "switches_s": ("context switches /s", 15.0, 0.10),
+    "cycles_m_s": ("cycles M/s", 4.0, 0.15),
+    "cpu_pct": ("processor %", 1.0, 0.15),
+    "page_faults_s": ("page faults /s", 25.0, 0.25),
+    "private_mb": ("private MB", 3.0, 0.05),
+    "working_mb": ("working set MB", 5.0, 0.05),
+    "handles": ("handles", 12.0, 0.03),
+    "threads": ("threads", 1.0, 0.0),
+    "gdi": ("GDI objects", 2.0, 0.0),
+    "user": ("USER objects", 2.0, 0.0),
+    "card_shared_mb": ("card MB (shared)", 4.0, 0.05),
+    "card_mb": ("card MB (dedicated)", 4.0, 0.05),
+    "modules": ("modules loaded", 0.0, 0.0),
+    "ours_threads": ("our threads", 0.0, 0.0),
+    "ours_switches_s": ("our switches /s", 5.0, 0.10),
+    "ours_cycles_m_s": ("our cycles M/s", 2.0, 0.15),
+    "startup_s": ("seconds to settle", 0.5, 0.25),
+    "startup_cpu_s": ("processor s", 0.06, 0.25),
+    "startup_page_faults": ("page faults", 1500.0, 0.10),
+    "startup_modules": ("modules loaded", 0.0, 0.0),
+}
+START = "0 start"
+QUESTIONS = ["start", "installed, never played", "installed, playing", "casting", "after a cast"]
+NEVER = "1 never played"
+PLAYING = "2 playing"
+CASTING = "3 casting"
+AFTER = "6 playing, 60 s after the cast"
+AFTER_NONE = "6 playing, as long after"
+
+
+def read(path):
+    """{(kind, run): {state: {metric: value}}}; kind is "none" or "with"."""
+    runs = defaultdict(lambda: defaultdict(dict))
+    with open(path, encoding="utf-8") as table:
+        for line in table:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) != 5 or parts[3].startswith("by:"):
+                continue
+            label, run, state, metric, value = parts
+            runs[(label.split(":")[0], run)][state][metric] = float(value)
+    return runs
+
+
+def spread(values):
+    return max(values) - min(values) if len(values) > 1 else 0.0
+
+
+def figures(runs):
+    """{(question, metric): (median, noise, runs)}."""
+    out = {}
+    of = lambda kind, state, metric: [states[state][metric] for (k, _), states in sorted(runs.items())
+                                      if k == kind and metric in states.get(state, {})]
+    for metric in METRICS:
+        for question, state in (("start", START), ("installed, never played", NEVER), ("installed, playing", PLAYING)):
+            with_it = of("with", state, metric)
+            without = of("none", state, metric)
+            if with_it and without:
+                out[(question, metric)] = (statistics.median(with_it) - statistics.median(without),
+                                           max(spread(with_it), spread(without)), min(len(with_it), len(without)))
+        after = [states[AFTER][metric] - states[PLAYING][metric] for (kind, _), states in sorted(runs.items())
+                 if kind == "with" and metric in states.get(AFTER, {}) and metric in states.get(PLAYING, {})]
+        # What the player does by itself over the same minutes is taken off.
+        drift = [states[AFTER_NONE][metric] - states[PLAYING][metric] for (kind, _), states in sorted(runs.items())
+                 if kind == "none" and metric in states.get(AFTER_NONE, {}) and metric in states.get(PLAYING, {})]
+        if after:
+            base = statistics.median(drift) if drift else 0.0
+            out[("after a cast", metric)] = (statistics.median(after) - base, max(spread(after), spread(drift)), len(after))
+        casting = of("with", CASTING, metric)
+        if casting:
+            out[("casting", metric)] = (statistics.median(casting), spread(casting), len(casting))
+    return out
+
+
+def read_baseline(path):
+    kept = {}
+    with open(path, encoding="utf-8") as table:
+        for line in table:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) >= 3 and not line.startswith("#"):
+                kept[(parts[0], parts[1])] = float(parts[2])
+    return kept
+
+
+def main():
+    arguments = sys.argv[1:]
+    if not arguments:
+        print(__doc__)
+        return 2
+    table = arguments[0]
+    baseline_path = arguments[arguments.index("--baseline") + 1] if "--baseline" in arguments else None
+    write_path = arguments[arguments.index("--write-baseline") + 1] if "--write-baseline" in arguments else None
+    now = figures(read(table))
+    baseline = read_baseline(baseline_path) if baseline_path else {}
+    regressions = []
+    question_before = None
+    ordered = [((question, metric), now[(question, metric)]) for question in QUESTIONS for metric in METRICS
+               if (question, metric) in now]
+    for (question, metric), (value, noise, count) in ordered:
+        if question != question_before:
+            print(f"\n{question} ({count} runs)")
+            print(f"  {'':<22} {'now':>10} {'noise':>8} {'baseline':>10} {'allowed':>9}")
+            question_before = question
+        name, absolute, share = METRICS[metric]
+        line = f"  {name:<22} {value:>+10.2f} {noise:>8.2f}"
+        if (question, metric) in baseline:
+            kept = baseline[(question, metric)]
+            allowed = max(absolute, abs(kept) * share, noise)
+            verdict = ""
+            if value > kept + allowed:
+                verdict = "  REGRESSION"
+                regressions.append(f"{question}: {name} {value:+.1f} against {kept:+.1f} (allowed +{allowed:.1f})")
+            elif value < kept - allowed:
+                verdict = "  better"
+            line += f" {kept:>+10.2f} {allowed:>9.2f}{verdict}"
+        print(line)
+    if write_path:
+        with open(write_path, "w", encoding="utf-8", newline="\n") as out:
+            out.write("# question\tmetric\tvalue\tnoise\truns  (perf_gate.py --write-baseline)\n")
+            for (question, metric), (value, noise, count) in now.items():
+                out.write(f"{question}\t{metric}\t{value:.3f}\t{noise:.3f}\t{count}\n")
+        print(f"\nbaseline written: {write_path}")
+    if regressions:
+        print("\nREGRESSIONS:")
+        for regression in regressions:
+            print("  " + regression)
+        return 1
+    if baseline:
+        print("\nno regression against the baseline")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

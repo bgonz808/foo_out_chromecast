@@ -1,16 +1,22 @@
 #!/bin/bash
 # The state audit: what the player costs the machine in each state - never played,
 # playing, casting (the picture test, no device), playing again 5 s, 30 s and 60 s after
-# the cast, stopped - so that "after a cast" can be held against "never cast", and both
-# against the player without our component. Sandbox foobar2000 on a hidden desktop.
+# the cast - so that "after a cast" can be held against "never cast", and both against
+# the player without our component. Sandbox foobar2000 on a hidden desktop (a minimal
+# player: few components, a small library - what ours adds shows clearly; a player
+# with much configured is read with threads.ps1 and by_component.py instead).
 #
 #   state_audit.sh <component dll | none> <out.txt> [visualizer guid] [on demand 0|1]
 #   none: our component is parked for the run (the player as if it was never installed)
 #   FOC_SANDBOX: the portable foobar2000;  FOC_TRACK: a track longer than three minutes
 #
-# A line a state: context switches and cycles a second (all threads, 8 s), processor,
-# page faults, then what it holds (procstat.ps1: private and working MB, handles,
-# threads, GDI and USER objects, the card's MB). Then what the process is made of that
+# First the start (startup.ps1): how long until the player has settled, and the
+# processor time, page faults and modules that took. Then a line a state (state_line.py): context switches and cycles a second (all threads,
+# 8 s), processor, page faults, what it holds (procstat.ps1: private and working MB,
+# handles, threads, GDI and USER objects, the card's MB), its modules' count, what of
+# it is ours, and the components whose threads cost most (by_component.py). The same
+# figures go to <out>.tsv, which perf_gate.py compares between runs and builds. Then
+# what the process is made of that
 # it was not before the cast: modules loaded since, threads more than then, handles
 # by kind (handles.ps1).
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -54,57 +60,54 @@ PY
 # One state's line: the threads' switches and cycles over 8 s, the processor and the
 # page faults over the same time, and what the process holds at its end.
 sample() {
-  local before after
-  before="$(ps1 procfacts.ps1 -Like "$LIKE" -Counters)"; local t0; t0=$(date +%s.%N)
+  local before after t0 t1 modules
+  before="$(ps1 procfacts.ps1 -Like "$LIKE" -Counters)"; t0=$(date +%s.%N)
   if [ "$before" = "gone" ]; then echo "$LABEL | $1 | not running" >> "$OUT"; return; fi
-  ps1 threads.ps1 -ProcessId "${before%% *}" -Seconds 8 -Top 400 > "$WORK/threads.txt"
-  after="$(ps1 procfacts.ps1 -Like "$LIKE" -Counters)"; local t1; t1=$(date +%s.%N)
-  python -I - "$LABEL" "$1" "$before" "$after" "$t0" "$t1" "$WORK/threads.txt" "$(ps1 procstat.ps1 -Like "$LIKE")" >> "$OUT" <<'PY'
-import re, sys
-label, state, s0, s1, t0, t1, path, held = sys.argv[1:9]
-a = s0.split(); b = s1.split(); dt = float(t1) - float(t0)
-switches = 0.0; cycles = 0.0; top = []
-for line in open(path, errors="replace"):
-    m = re.match(r"^\s*(\d+)\s+([\d.]+)/s\s+([\d.]+) Mcyc/s.*?pri\s+\d+ (\[[^\]]*\]) start (\S+)", line)
-    if m:
-        switches += float(m.group(2)); cycles += float(m.group(3))
-        if len(top) < 4 and float(m.group(2)) >= 1:
-            top.append(f"{float(m.group(2)):.0f}/s {m.group(4) if m.group(4) != '[]' else m.group(5).split('+')[0]}")
-h = held.split()
-names = ["private MB", "working MB", "handles", "threads", "GDI", "USER", "card MB", "card shared MB"]
-holds = " | ".join(f"{n} {v}" for n, v in zip(names, h))
-print(f"{label} | {state} | switches {switches:.0f}/s | cycles {cycles:.0f} M/s | cpu {(float(b[2]) - float(a[2])) / dt * 100:.1f}% | "
-      f"page faults {(int(b[1]) - int(a[1])) / dt:.0f}/s | {holds} | most switches: {', '.join(top)}")
-PY
+  ps1 threads.ps1 -ProcessId "${before%% *}" -Seconds 8 -Top 2000 > "$WORK/threads.txt"
+  after="$(ps1 procfacts.ps1 -Like "$LIKE" -Counters)"; t1=$(date +%s.%N)
+  modules="$(ps1 procfacts.ps1 -Like "$LIKE" | grep -c '^module')"
+  python -I "$(cygpath -m "$HERE/state_line.py")" "$LABEL" "$RUN" "$1" "$before" "$after" "$t0" "$t1" "$WORK/threads.txt" \
+    "$(ps1 procstat.ps1 -Like "$LIKE")" "$modules" "$(cygpath -m "${OUT%.txt}.tsv")" >> "$OUT"
 }
 
-LABEL="$( [ "$DLL" = "none" ] && echo "no component" || sha256sum "$DLL" | cut -c1-12 )"
+LABEL="$( [ "$DLL" = "none" ] && echo "none" || echo "with:$(sha256sum < "$DLL" | cut -c1-12)" )"
+RUN="$(date +%Y%m%d-%H%M%S)"
 echo "# $(date '+%Y-%m-%d %H:%M:%S') $LABEL visualizer $VISUALIZER on demand $STEPPED" >> "$OUT"
 rm -f "$TEMP/foo_out_chromecast-events.txt"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$D" -Desktop foc-audit -Hold 260 > /dev/null 2>&1 &
-sleep 1; desk "/hide"; sleep 10
+# The start: watched from before the player is launched until it has settled.
+ps1 startup.ps1 -Like "$LIKE" > "$WORK/startup.txt" &
+WATCHING=$!
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$D" -Desktop foc-audit -Hold 280 > /dev/null 2>&1 &
+sleep 2; desk "/hide"; wait "$WATCHING"
+read -r s_seconds s_cpu s_faults s_modules < "$WORK/startup.txt"
+if [ -n "$s_modules" ]; then
+  echo "$LABEL | 0 start | settled after $s_seconds s | processor $s_cpu s | page faults $s_faults | modules $s_modules" >> "$OUT"
+  for pair in "startup_s $s_seconds" "startup_cpu_s $s_cpu" "startup_page_faults $s_faults" "startup_modules $s_modules"; do
+    printf '%s\t%s\t0 start\t%s\t%s\n' "$LABEL" "$RUN" "${pair% *}" "${pair#* }" >> "${OUT%.txt}.tsv"
+  done
+else
+  echo "$LABEL | 0 start | not settled within a minute" >> "$OUT"
+fi
+sleep 8
 sample "1 never played"
 desk "\"$(cygpath -w "$TRACK")\""; sleep 8
 sample "2 playing"
 ps1 procfacts.ps1 -Like "$LIKE" > "$WORK/before.txt"
 ps1 handles.ps1 -Like "$LIKE" > "$WORK/handles-before.txt"
+# From here by the clock: so many seconds after the cast's start (a sample takes about
+# 15 s), the same with and without the component.
+STARTED=$(date +%s)
+at() { local wait=$(( STARTED + $1 - $(date +%s) )); [ "$wait" -gt 0 ] && sleep "$wait"; }
 if [ "$DLL" != "none" ]; then
-  desk "\"/command:Chromecast picture test\""; sleep 12
-  sample "3 casting"
-  sleep $((CAST - 12 - 10 + 5))   # (the sample took about 10 s) - to 5 s after the cast's end
-  sample "4 playing, 5 s after the cast"
-  sleep 15
-  sample "5 playing, 30 s after the cast"
-  sleep 20
-  sample "6 playing, 60 s after the cast"
-else
-  sleep 30
-  sample "6 playing, as long after"
+  desk "\"/command:Chromecast picture test\""
+  at 12; sample "3 casting"
+  at $((CAST + 5)); sample "4 playing, 5 s after the cast"
+  at $((CAST + 30)); sample "5 playing, 30 s after the cast"
 fi
+at $((CAST + 60))
+if [ "$DLL" != "none" ]; then sample "6 playing, 60 s after the cast"; else sample "6 playing, as long after"; fi
 ps1 procfacts.ps1 -Like "$LIKE" > "$WORK/after.txt"
 ps1 handles.ps1 -Like "$LIKE" > "$WORK/handles-after.txt"
-desk "/stop"; sleep 5
-sample "7 stopped"
 {
   echo "$LABEL | made of, at the end, what it was not when it first played:"
   comm -13 <(sort -u "$WORK/before.txt") <(sort -u "$WORK/after.txt") | grep '^module' | sed 's/^/    + /'

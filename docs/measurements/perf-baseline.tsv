@@ -1,0 +1,69 @@
+# question	metric	value	noise	runs  (perf_gate.py --write-baseline)
+installed, never played	switches_s	3.000	5.000	3
+installed, playing	switches_s	0.200	14.700	3
+after a cast	switches_s	5.700	22.700	3
+casting	switches_s	1122.500	49.900	3
+installed, never played	cycles_m_s	0.180	0.570	3
+installed, playing	cycles_m_s	1.600	2.910	3
+after a cast	cycles_m_s	-0.820	5.640	3
+casting	cycles_m_s	396.870	49.730	3
+installed, never played	cpu_pct	0.273	0.581	3
+installed, playing	cpu_pct	0.399	0.822	3
+after a cast	cpu_pct	-0.597	1.145	3
+casting	cpu_pct	12.216	3.048	3
+installed, never played	page_faults_s	2.778	7.877	3
+installed, playing	page_faults_s	-0.158	0.967	3
+after a cast	page_faults_s	0.170	15.690	3
+casting	page_faults_s	23.409	20.300	3
+installed, never played	private_mb	0.400	0.300	3
+installed, playing	private_mb	0.000	0.700	3
+after a cast	private_mb	17.900	2.000	3
+casting	private_mb	244.500	1.100	3
+installed, never played	working_mb	2.000	1.000	3
+installed, playing	working_mb	1.000	0.000	3
+after a cast	working_mb	25.000	1.000	3
+casting	working_mb	275.000	1.000	3
+installed, never played	handles	20.000	16.000	3
+installed, playing	handles	9.000	8.000	3
+after a cast	handles	97.000	10.000	3
+casting	handles	1064.000	10.000	3
+installed, never played	threads	8.000	7.000	3
+installed, playing	threads	2.000	3.000	3
+after a cast	threads	7.000	3.000	3
+casting	threads	35.000	3.000	3
+installed, never played	gdi	0.000	0.000	3
+installed, playing	gdi	0.000	0.000	3
+after a cast	gdi	0.000	0.000	3
+casting	gdi	89.000	0.000	3
+installed, never played	user	3.000	4.000	3
+installed, playing	user	0.000	3.000	3
+after a cast	user	6.000	4.000	3
+casting	user	93.000	2.000	3
+installed, never played	card_shared_mb	0.000	0.000	3
+installed, playing	card_shared_mb	0.000	0.000	3
+after a cast	card_shared_mb	0.000	0.000	3
+casting	card_shared_mb	135.000	0.000	3
+installed, never played	card_mb	0.000	0.000	3
+installed, playing	card_mb	0.000	0.000	3
+after a cast	card_mb	0.000	0.000	3
+casting	card_mb	0.000	0.000	3
+installed, never played	modules	4.000	0.000	3
+installed, playing	modules	4.000	0.000	3
+after a cast	modules	14.000	0.000	3
+casting	modules	173.000	0.000	3
+installed, never played	ours_threads	0.000	0.000	3
+installed, playing	ours_threads	0.000	0.000	3
+after a cast	ours_threads	1.000	0.000	3
+casting	ours_threads	5.000	0.000	3
+installed, never played	ours_switches_s	0.000	0.000	3
+installed, playing	ours_switches_s	0.000	0.000	3
+after a cast	ours_switches_s	0.000	0.000	3
+casting	ours_switches_s	596.900	45.400	3
+installed, never played	ours_cycles_m_s	0.000	0.000	3
+installed, playing	ours_cycles_m_s	0.000	0.000	3
+after a cast	ours_cycles_m_s	0.000	0.000	3
+casting	ours_cycles_m_s	337.760	43.200	3
+start	startup_s	0.025	0.010	1
+start	startup_cpu_s	0.045	0.030	1
+start	startup_page_faults	248.000	78.000	1
+start	startup_modules	4.000	0.000	1

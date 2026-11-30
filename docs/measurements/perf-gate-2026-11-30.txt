@@ -1,0 +1,201 @@
+# 2026-11-30 14:54:28 none visualizer 3247C894-E585-4025-A866-C7D4933FB2E3 on demand 1
+none | 0 start | not settled within a minute
+none | 1 never played | switches 29/s | cycles 3 M/s | cpu 0.0% | page faults 6/s | private 45.4 MB | working 78 MB | handles 644 | threads 15 | GDI 79 | USER 75 | card 17 MB | modules 136 | ours: 0 threads 0/s 0.0 Mc | most cycles: foo_out_upnp.dll 21/s 1.6 Mc, msctfmonitor.dll 8/s 1.0 Mc, (thread pool, idle) 0/s 0.0 Mc, duser.dll 0/s 0.0 Mc
+none | 2 playing | switches 237/s | cycles 26 M/s | cpu 1.2% | page faults 1/s | private 54.0 MB | working 97 MB | handles 816 | threads 24 | GDI 85 | USER 83 | card 17 MB | modules 151 | ours: 0 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 141/s 13.3 Mc, foo_ui_std.dll 68/s 10.8 Mc, foo_out_upnp.dll 21/s 1.4 Mc, msctfmonitor.dll 7/s 0.9 Mc
+none | 6 playing, as long after | switches 221/s | cycles 27 M/s | cpu 0.8% | page faults 16/s | private 53.4 MB | working 96 MB | handles 795 | threads 18 | GDI 85 | USER 80 | card 17 MB | modules 151 | ours: 0 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 127/s 14.0 Mc, foo_ui_std.dll 66/s 10.6 Mc, foo_out_upnp.dll 20/s 1.7 Mc, msctfmonitor.dll 9/s 0.7 Mc
+none | made of, at the end, what it was not when it first played:
+    threads then and now: 24 -> 18
+    <      24 thread (unnamed)
+    >      18 thread (unnamed)
+    handles by kind, then -> now (those that changed): ALPC_Port 22->18  Event 192->182  IoCompletion 19->16  Thread 27->23  
+# 2026-11-30 14:58:15 with:d4e465330245 visualizer 3247C894-E585-4025-A866-C7D4933FB2E3 on demand 1
+with:d4e465330245 | 0 start | not settled within a minute
+with:d4e465330245 | 1 never played | switches 30/s | cycles 2 M/s | cpu 0.3% | page faults 6/s | private 45.8 MB | working 79 MB | handles 657 | threads 18 | GDI 79 | USER 77 | card 17 MB | modules 140 | ours: 0 threads 0/s 0.0 Mc | most cycles: foo_out_upnp.dll 20/s 1.6 Mc, msctfmonitor.dll 10/s 0.9 Mc, duser.dll 0/s 0.0 Mc, (thread pool, idle) 0/s 0.0 Mc
+with:d4e465330245 | 2 playing | switches 229/s | cycles 28 M/s | cpu 0.9% | page faults 1/s | private 54.6 MB | working 98 MB | handles 828 | threads 26 | GDI 85 | USER 85 | card 17 MB | modules 155 | ours: 0 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 132/s 15.8 Mc, foo_ui_std.dll 66/s 10.3 Mc, foo_out_upnp.dll 22/s 1.5 Mc, msctfmonitor.dll 8/s 0.9 Mc
+with:d4e465330245 | 3 casting | switches 1122/s | cycles 397 M/s | cpu 12.2% | page faults 8/s | private 244.5 MB | working 275 MB | handles 1058 | threads 33 | GDI 89 | USER 93 | card 135 MB | modules 173 | ours: 5 threads 597/s 337.8 Mc | most cycles: foo_out_chromecast (a visualizer's copy) 138/s 199.5 Mc, foo_out_chromecast 459/s 138.2 Mc, (Media Foundation) 206/s 25.5 Mc, foo_ui_std.dll 103/s 17.7 Mc
+with:d4e465330245 | 4 playing, 5 s after the cast | switches 222/s | cycles 26 M/s | cpu 1.7% | page faults 2/s | private 71.3 MB | working 122 MB | handles 899 | threads 25 | GDI 85 | USER 86 | card 17 MB | modules 169 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 127/s 12.8 Mc, foo_ui_std.dll 68/s 10.6 Mc, foo_out_upnp.dll 20/s 1.4 Mc, msctfmonitor.dll 7/s 0.9 Mc
+with:d4e465330245 | 5 playing, 30 s after the cast | switches 228/s | cycles 24 M/s | cpu 0.8% | page faults 0/s | private 71.3 MB | working 122 MB | handles 897 | threads 25 | GDI 85 | USER 86 | card 17 MB | modules 169 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 128/s 12.7 Mc, foo_ui_std.dll 71/s 9.7 Mc, foo_out_upnp.dll 20/s 1.2 Mc, msctfmonitor.dll 9/s 0.7 Mc
+with:d4e465330245 | 6 playing, 60 s after the cast | switches 232/s | cycles 28 M/s | cpu 0.9% | page faults 1/s | private 71.3 MB | working 122 MB | handles 900 | threads 26 | GDI 85 | USER 86 | card 17 MB | modules 169 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 127/s 14.3 Mc, foo_ui_std.dll 70/s 10.9 Mc, foo_out_upnp.dll 25/s 2.0 Mc, msctfmonitor.dll 9/s 1.1 Mc
+with:d4e465330245 | made of, at the end, what it was not when it first played:
+    + module appxdeploymentclient.dll
+    + module comppkgsup.dll
+    + module cryptbase.dll
+    + module d3d12.dll
+    + module dxva2.dll
+    + module foc-vis-copy-15880-0.dll
+    + module libmfx64-gen.dll
+    + module mfx_media_merit_64.dll
+    + module mfx_mft_h264ve_64.dll
+    + module ntmarta.dll
+    + module setupapi.dll
+    + module version.dll
+    + module windows.applicationmodel.dll
+    + module windows.media.dll
+    threads then and now: 26 -> 26
+    handles by kind, then -> now (those that changed): ALPC_Port 22->19  EtwRegistration 293->334  Event 198->209  File 32->35  IoCompletion 21->20  Key 101->106  Mutant 17->19  Section 31->33  Semaphore 14->22  Thread 30->31  WaitCompletionPacket 36->39  
+    295  Visualizer element started in 11 ms
+    5129  Picture set up: Encoder 145.9 ms, Encoder's thread 0.0 ms, Conversion on the card 0.0 ms, Layout 9.7 ms, Host 0.3 ms, First picture 4884.4 ms, First frame out 5062.4 ms, Picture thread 160.2 ms
+    40035  Picture let go: Encoder 13.0 ms, Encoder's thread 0.7 ms, Conversion on the card 0.0 ms, Layout 0.3 ms, Host 5.6 ms, Picture thread 20.0 ms
+# 2026-11-30 15:02:03 none visualizer 3247C894-E585-4025-A866-C7D4933FB2E3 on demand 1
+none | 0 start | not settled within a minute
+none | 1 never played | switches 24/s | cycles 2 M/s | cpu 0.0% | page faults 6/s | private 45.6 MB | working 78 MB | handles 646 | threads 16 | GDI 79 | USER 76 | card 17 MB | modules 136 | ours: 0 threads 0/s 0.0 Mc | most cycles: foo_out_upnp.dll 18/s 1.2 Mc, msctfmonitor.dll 6/s 0.9 Mc, (Media Foundation) 0/s 0.0 Mc, (thread pool, idle) 0/s 0.0 Mc
+none | 2 playing | switches 225/s | cycles 25 M/s | cpu 0.4% | page faults 1/s | private 54.7 MB | working 97 MB | handles 820 | threads 25 | GDI 85 | USER 85 | card 17 MB | modules 151 | ours: 0 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 131/s 12.8 Mc, foo_ui_std.dll 68/s 10.0 Mc, foo_out_upnp.dll 21/s 1.5 Mc, msctfmonitor.dll 6/s 0.9 Mc
+none | 6 playing, as long after | switches 232/s | cycles 29 M/s | cpu 1.1% | page faults 0/s | private 54.4 MB | working 97 MB | handles 795 | threads 18 | GDI 85 | USER 80 | card 17 MB | modules 151 | ours: 0 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 129/s 14.1 Mc, foo_ui_std.dll 68/s 11.1 Mc, msctfmonitor.dll 14/s 1.9 Mc, foo_out_upnp.dll 20/s 1.9 Mc
+none | made of, at the end, what it was not when it first played:
+    threads then and now: 25 -> 18
+    <      25 thread (unnamed)
+    >      18 thread (unnamed)
+    handles by kind, then -> now (those that changed): ALPC_Port 22->18  Event 194->182  IoCompletion 21->16  Thread 27->23  
+# 2026-11-30 15:05:51 with:d4e465330245 visualizer 3247C894-E585-4025-A866-C7D4933FB2E3 on demand 1
+with:d4e465330245 | 0 start | settled after 0.58 s | processor 0.22 s | page faults 20876 | modules 140
+with:d4e465330245 | 1 never played | switches 27/s | cycles 2 M/s | cpu 0.1% | page faults 14/s | private 46.0 MB | working 80 MB | handles 666 | threads 24 | GDI 79 | USER 79 | card 17 MB | modules 140 | ours: 0 threads 0/s 0.0 Mc | most cycles: foo_out_upnp.dll 18/s 1.4 Mc, msctfmonitor.dll 8/s 0.9 Mc, (Windows network) 0/s 0.0 Mc, (thread pool, idle) 0/s 0.0 Mc
+with:d4e465330245 | 2 playing | switches 222/s | cycles 28 M/s | cpu 0.9% | page faults 0/s | private 54.9 MB | working 98 MB | handles 829 | threads 27 | GDI 85 | USER 84 | card 17 MB | modules 155 | ours: 0 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 130/s 14.7 Mc, foo_ui_std.dll 65/s 11.1 Mc, foo_out_upnp.dll 18/s 1.3 Mc, msctfmonitor.dll 8/s 0.9 Mc
+with:d4e465330245 | 3 casting | switches 1164/s | cycles 445 M/s | cpu 13.4% | page faults 28/s | private 244.6 MB | working 275 MB | handles 1068 | threads 36 | GDI 89 | USER 92 | card 135 MB | modules 173 | ours: 5 threads 635/s 378.6 Mc | most cycles: foo_out_chromecast (a visualizer's copy) 148/s 229.8 Mc, foo_out_chromecast 487/s 148.8 Mc, (Media Foundation) 211/s 28.1 Mc, foo_ui_std.dll 102/s 18.2 Mc
+with:d4e465330245 | 4 playing, 5 s after the cast | switches 222/s | cycles 33 M/s | cpu 0.8% | page faults 3/s | private 73.6 MB | working 123 MB | handles 909 | threads 28 | GDI 85 | USER 85 | card 17 MB | modules 169 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 129/s 17.2 Mc, foo_ui_std.dll 65/s 12.8 Mc, foo_out_upnp.dll 21/s 1.7 Mc, msctfmonitor.dll 8/s 1.3 Mc
+with:d4e465330245 | 5 playing, 30 s after the cast | switches 214/s | cycles 28 M/s | cpu 1.2% | page faults 0/s | private 73.6 MB | working 123 MB | handles 909 | threads 28 | GDI 85 | USER 85 | card 17 MB | modules 169 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 119/s 14.2 Mc, foo_ui_std.dll 66/s 10.8 Mc, foo_out_upnp.dll 21/s 2.1 Mc, msctfmonitor.dll 7/s 0.8 Mc
+with:d4e465330245 | 6 playing, 60 s after the cast | switches 211/s | cycles 26 M/s | cpu 1.0% | page faults 0/s | private 73.6 MB | working 123 MB | handles 909 | threads 28 | GDI 85 | USER 85 | card 17 MB | modules 169 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 117/s 13.3 Mc, foo_ui_std.dll 67/s 10.6 Mc, foo_out_upnp.dll 20/s 1.2 Mc, msctfmonitor.dll 8/s 0.9 Mc
+with:d4e465330245 | made of, at the end, what it was not when it first played:
+    + module appxdeploymentclient.dll
+    + module comppkgsup.dll
+    + module cryptbase.dll
+    + module d3d12.dll
+    + module dxva2.dll
+    + module foc-vis-copy-37584-0.dll
+    + module libmfx64-gen.dll
+    + module mfx_media_merit_64.dll
+    + module mfx_mft_h264ve_64.dll
+    + module ntmarta.dll
+    + module setupapi.dll
+    + module version.dll
+    + module windows.applicationmodel.dll
+    + module windows.media.dll
+    threads then and now: 27 -> 28
+    <      27 thread (unnamed)
+    >      28 thread (unnamed)
+    handles by kind, then -> now (those that changed): ALPC_Port 22->21  EtwRegistration 293->334  Event 198->213  File 32->36  IoCompletion 19->20  Key 101->106  Mutant 17->19  Section 31->33  Semaphore 14->22  Thread 33->36  WaitCompletionPacket 36->39  
+    304  Visualizer element started in 15 ms
+    5109  Picture set up: Encoder 154.6 ms, Encoder's thread 0.0 ms, Conversion on the card 0.0 ms, Layout 7.2 ms, Host 0.3 ms, First picture 4858.3 ms, First frame out 5043.1 ms, Picture thread 167.0 ms
+    40021  Picture let go: Encoder 13.9 ms, Encoder's thread 1.2 ms, Conversion on the card 0.0 ms, Layout 0.2 ms, Host 0.1 ms, Picture thread 15.8 ms
+# 2026-11-30 15:08:44 none visualizer 3247C894-E585-4025-A866-C7D4933FB2E3 on demand 1
+none | 0 start | settled after 0.56 s | processor 0.19 s | page faults 20667 | modules 136
+none | 1 never played | switches 26/s | cycles 2 M/s | cpu 0.6% | page faults 7/s | private 45.7 MB | working 79 MB | handles 659 | threads 21 | GDI 79 | USER 79 | card 17 MB | modules 136 | ours: 0 threads 0/s 0.0 Mc | most cycles: foo_out_upnp.dll 18/s 1.4 Mc, msctfmonitor.dll 8/s 0.8 Mc, (system) 0/s 0.0 Mc, (Media Foundation) 0/s 0.0 Mc
+none | 2 playing | switches 222/s | cycles 28 M/s | cpu 0.5% | page faults 0/s | private 54.6 MB | working 97 MB | handles 824 | threads 27 | GDI 85 | USER 86 | card 17 MB | modules 151 | ours: 0 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 130/s 14.9 Mc, foo_ui_std.dll 66/s 10.9 Mc, foo_out_upnp.dll 18/s 1.2 Mc, msctfmonitor.dll 8/s 1.1 Mc
+none | 6 playing, as long after | switches 215/s | cycles 26 M/s | cpu 1.1% | page faults 0/s | private 53.8 MB | working 96 MB | handles 796 | threads 18 | GDI 85 | USER 79 | card 17 MB | modules 151 | ours: 0 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 123/s 13.8 Mc, foo_ui_std.dll 65/s 10.5 Mc, foo_out_upnp.dll 19/s 1.2 Mc, msctfmonitor.dll 8/s 0.7 Mc
+none | made of, at the end, what it was not when it first played:
+    threads then and now: 27 -> 18
+    <      27 thread (unnamed)
+    >      18 thread (unnamed)
+    handles by kind, then -> now (those that changed): ALPC_Port 22->20  Event 196->182  IoCompletion 21->15  Thread 29->23  
+# 2026-11-30 15:11:36 with:d4e465330245 visualizer 3247C894-E585-4025-A866-C7D4933FB2E3 on demand 1
+with:d4e465330245 | 0 start | settled after 0.59 s | processor 0.25 s | page faults 20954 | modules 140
+with:d4e465330245 | 1 never played | switches 29/s | cycles 3 M/s | cpu 0.3% | page faults 9/s | private 46.1 MB | working 80 MB | handles 673 | threads 25 | GDI 79 | USER 80 | card 17 MB | modules 140 | ours: 0 threads 0/s 0.0 Mc | most cycles: foo_out_upnp.dll 19/s 1.6 Mc, msctfmonitor.dll 8/s 1.2 Mc, (thread pool, idle) 2/s 0.1 Mc, duser.dll 0/s 0.0 Mc
+with:d4e465330245 | 2 playing | switches 226/s | cycles 28 M/s | cpu 1.6% | page faults 1/s | private 54.3 MB | working 98 MB | handles 835 | threads 28 | GDI 85 | USER 87 | card 17 MB | modules 155 | ours: 0 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 135/s 14.4 Mc, foo_ui_std.dll 65/s 11.0 Mc, foo_out_upnp.dll 18/s 1.3 Mc, msctfmonitor.dll 7/s 0.9 Mc
+with:d4e465330245 | 3 casting | switches 1114/s | cycles 395 M/s | cpu 10.4% | page faults 23/s | private 243.5 MB | working 274 MB | handles 1064 | threads 35 | GDI 89 | USER 94 | card 135 MB | modules 173 | ours: 5 threads 590/s 335.4 Mc | most cycles: foo_out_chromecast (a visualizer's copy) 112/s 198.6 Mc, foo_out_chromecast 477/s 136.8 Mc, (Media Foundation) 206/s 26.3 Mc, foo_ui_std.dll 100/s 17.8 Mc
+with:d4e465330245 | 4 playing, 5 s after the cast | switches 227/s | cycles 28 M/s | cpu 0.3% | page faults 2/s | private 70.4 MB | working 122 MB | handles 905 | threads 27 | GDI 85 | USER 87 | card 17 MB | modules 169 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 133/s 15.4 Mc, foo_ui_std.dll 68/s 10.8 Mc, foo_out_upnp.dll 20/s 1.3 Mc, msctfmonitor.dll 6/s 0.7 Mc
+with:d4e465330245 | 5 playing, 30 s after the cast | switches 221/s | cycles 25 M/s | cpu 0.9% | page faults 0/s | private 71.6 MB | working 122 MB | handles 905 | threads 27 | GDI 85 | USER 87 | card 17 MB | modules 169 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 126/s 12.8 Mc, foo_ui_std.dll 68/s 10.1 Mc, foo_out_upnp.dll 21/s 1.9 Mc, msctfmonitor.dll 6/s 0.7 Mc
+with:d4e465330245 | 6 playing, 60 s after the cast | switches 224/s | cycles 28 M/s | cpu 0.7% | page faults 0/s | private 71.6 MB | working 122 MB | handles 905 | threads 27 | GDI 85 | USER 87 | card 17 MB | modules 169 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 129/s 14.6 Mc, foo_ui_std.dll 68/s 10.7 Mc, msctfmonitor.dll 8/s 1.3 Mc, foo_out_upnp.dll 19/s 1.1 Mc
+with:d4e465330245 | made of, at the end, what it was not when it first played:
+    + module appxdeploymentclient.dll
+    + module comppkgsup.dll
+    + module cryptbase.dll
+    + module d3d12.dll
+    + module dxva2.dll
+    + module foc-vis-copy-32100-0.dll
+    + module libmfx64-gen.dll
+    + module mfx_media_merit_64.dll
+    + module mfx_mft_h264ve_64.dll
+    + module ntmarta.dll
+    + module setupapi.dll
+    + module version.dll
+    + module windows.applicationmodel.dll
+    + module windows.media.dll
+    threads then and now: 28 -> 27
+    <      28 thread (unnamed)
+    >      27 thread (unnamed)
+    handles by kind, then -> now (those that changed): ALPC_Port 22->21  EtwRegistration 293->334  Event 201->211  File 32->35  IoCompletion 22->21  Key 101->106  Mutant 17->19  Section 31->33  Semaphore 14->22  Thread 33->31  WaitCompletionPacket 36->39  
+    293  Visualizer element started in 12 ms
+    5107  Picture set up: Encoder 152.5 ms, Encoder's thread 0.0 ms, Conversion on the card 0.0 ms, Layout 7.7 ms, Host 0.3 ms, First picture 4866.0 ms, First frame out 5047.4 ms, Picture thread 164.3 ms
+    40038  Picture let go: Encoder 13.9 ms, Encoder's thread 0.8 ms, Conversion on the card 0.0 ms, Layout 0.3 ms, Host 0.8 ms, Picture thread 16.3 ms
+
+start (1 runs)
+                                now    noise   baseline   allowed
+  seconds to settle           +0.02     0.01
+  processor s                 +0.04     0.03
+  page faults               +248.00    78.00
+  modules loaded              +4.00     0.00
+
+installed, never played (3 runs)
+                                now    noise   baseline   allowed
+  context switches /s         +3.00     5.00
+  cycles M/s                  +0.18     0.57
+  processor %                 +0.27     0.58
+  page faults /s              +2.78     7.88
+  private MB                  +0.40     0.30
+  working set MB              +2.00     1.00
+  handles                    +20.00    16.00
+  threads                     +8.00     7.00
+  GDI objects                 +0.00     0.00
+  USER objects                +3.00     4.00
+  card MB (shared)            +0.00     0.00
+  card MB (dedicated)         +0.00     0.00
+  modules loaded              +4.00     0.00
+  our threads                 +0.00     0.00
+  our switches /s             +0.00     0.00
+  our cycles M/s              +0.00     0.00
+
+installed, playing (3 runs)
+                                now    noise   baseline   allowed
+  context switches /s         +0.20    14.70
+  cycles M/s                  +1.60     2.91
+  processor %                 +0.40     0.82
+  page faults /s              -0.16     0.97
+  private MB                  +0.00     0.70
+  working set MB              +1.00     0.00
+  handles                     +9.00     8.00
+  threads                     +2.00     3.00
+  GDI objects                 +0.00     0.00
+  USER objects                +0.00     3.00
+  card MB (shared)            +0.00     0.00
+  card MB (dedicated)         +0.00     0.00
+  modules loaded              +4.00     0.00
+  our threads                 +0.00     0.00
+  our switches /s             +0.00     0.00
+  our cycles M/s              +0.00     0.00
+
+casting (3 runs)
+                                now    noise   baseline   allowed
+  context switches /s      +1122.50    49.90
+  cycles M/s                +396.87    49.73
+  processor %                +12.22     3.05
+  page faults /s             +23.41    20.30
+  private MB                +244.50     1.10
+  working set MB            +275.00     1.00
+  handles                  +1064.00    10.00
+  threads                    +35.00     3.00
+  GDI objects                +89.00     0.00
+  USER objects               +93.00     2.00
+  card MB (shared)          +135.00     0.00
+  card MB (dedicated)         +0.00     0.00
+  modules loaded            +173.00     0.00
+  our threads                 +5.00     0.00
+  our switches /s           +596.90    45.40
+  our cycles M/s            +337.76    43.20
+
+after a cast (3 runs)
+                                now    noise   baseline   allowed
+  context switches /s         +5.70    22.70
+  cycles M/s                  -0.82     5.64
+  processor %                 -0.60     1.15
+  page faults /s              +0.17    15.69
+  private MB                 +17.90     2.00
+  working set MB             +25.00     1.00
+  handles                    +97.00    10.00
+  threads                     +7.00     3.00
+  GDI objects                 +0.00     0.00
+  USER objects                +6.00     4.00
+  card MB (shared)            +0.00     0.00
+  card MB (dedicated)         +0.00     0.00
+  modules loaded             +14.00     0.00
+  our threads                 +1.00     0.00
+  our switches /s             +0.00     0.00
+  our cycles M/s              +0.00     0.00

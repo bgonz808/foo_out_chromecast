@@ -1,0 +1,121 @@
+"""A process's threads by the component they belong to: what each component's threads
+cost over the sampling window - context switches, cycles, user and kernel time a second.
+
+    threads.ps1 -ProcessId <pid> -Seconds 10 -Top 2000 | python by_component.py [--threads]
+
+Reads threads.ps1's readout. A thread belongs to, in this order: the component its name
+says (ours name theirs "foo_out_chromecast: ..."); its root - the frame nearest its start
+that is a component's (threads.ps1 walks the whole stack); the module it started in,
+unless that is only the C runtime's or the system's thread start; the first module that
+is not the system's on the stack it waits in. What is left is "(thread pool, idle)" - a pool thread
+between two pieces of work, whose owner cannot be told from outside - or "(system)".
+A stack is one look at the end of the window: a pool thread counts for whoever it last
+worked for, so small figures there are rough.
+--threads: every thread under its component, not only the sums.
+"""
+import re
+import sys
+
+LINE = re.compile(
+    r"^\s*(?P<tid>\d+)\s+(?P<switches>[\d.]+)/s\s+(?P<cycles>[\d.]+) Mcyc/s user\s+(?P<user>[\d.]+) kernel\s+(?P<kernel>[\d.]+) ms/s"
+    r" pri\s+(?P<priority>-?\d+) \[(?P<name>[^\]]*)\] start (?P<start>\S+) \| waits in ?(?P<stack>.*?)(?: \| root ?(?P<root>\S*))?$")
+
+# Where a thread only begins or waits: says nothing of whose it is.
+SYSTEM = {
+    "ntdll.dll", "kernel32.dll", "kernelbase.dll", "ucrtbase.dll", "msvcrt.dll", "win32u.dll", "user32.dll",
+    "combase.dll", "rpcrt4.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "sechost.dll",
+    "gdi32.dll", "gdi32full.dll", "ole32.dll", "shcore.dll", "mswsock.dll", "ws2_32.dll", "advapi32.dll",
+    "crypt32.dll", "wow64.dll", "wow64cpu.dll", "wow64win.dll",
+}
+# Modules that are one thing under several names.
+SAME = [
+    (re.compile(r"^foc-vis-copy-.*\.dll$"), "foo_out_chromecast (a visualizer's copy)"),
+    (re.compile(r"^foo_out_chromecast\.dll$"), "foo_out_chromecast"),
+    (re.compile(r"^(igd|igc|nvwgf|nvoglv|nvldumd|nvcuda|atidx|aticf|amdxx|amdxc).*\.dll$"), "(graphics driver)"),
+    (re.compile(r"^(d3d\d+|dxgi|d2d1|dwrite|dcomp|dwmapi|d3d10warp|opengl32|dxcore).*\.dll$"), "(Direct3D / graphics)"),
+    (re.compile(r"^(mf|mfplat|mfreadwrite|mfcore|rtworkq|mfx_|libmfx|msmpeg|mfh264|windows\.media).*"), "(Media Foundation)"),
+    (re.compile(r"^(audioses|mmdevapi|avrt|audioeng|wdmaud).*\.dll$"), "(Windows audio)"),
+    (re.compile(r"^(dnsapi|mdnsnsp|winhttp|wininet|urlmon|iphlpapi|schannel|ncrypt).*\.dll$"), "(Windows network)"),
+]
+
+
+def module_of(where):
+    return where.split("+")[0].split("!")[0].lower()
+
+
+def named(module):
+    for pattern, name in SAME:
+        if pattern.match(module):
+            return name
+    return module
+
+
+def owner_of(name, start, stack, root=""):
+    if name.startswith("foo_out_chromecast"):
+        return "foo_out_chromecast"
+    if root:
+        return named(module_of(root))
+    start_module = module_of(start)
+    if start_module not in SYSTEM and not start_module.startswith("0x") and start_module != "?":
+        return named(start_module)
+    frames = [module_of(frame) for frame in stack.split(" < ") if frame.strip()]
+    for module in frames:
+        if module not in SYSTEM and not module.startswith("0x"):
+            return named(module)
+    if start_module == "ntdll.dll":
+        return "(thread pool, idle)"
+    if start_module == "ucrtbase.dll" or start_module == "msvcrt.dll":
+        return "(a component's own thread, waiting in the system)"
+    return "(system)"
+
+
+def read(lines):
+    """[{owner, tid, switches, cycles, user, kernel, name, start, stack}] of a readout."""
+    threads = []
+    for line in lines:
+        found = LINE.match(line.rstrip("\r\n"))
+        if not found:
+            continue
+        thread = {key: float(found[key]) for key in ("switches", "cycles", "user", "kernel")}
+        thread.update(tid=int(found["tid"]), name=found["name"], start=found["start"], stack=found["stack"].strip())
+        thread["owner"] = owner_of(thread["name"], thread["start"], thread["stack"], found["root"] or "")
+        threads.append(thread)
+    return threads
+
+
+def sums(threads):
+    """{owner: {threads, switches, cycles, user, kernel}}."""
+    owners = {}
+    for thread in threads:
+        owner = owners.setdefault(thread["owner"], {"threads": 0, "switches": 0.0, "cycles": 0.0, "user": 0.0, "kernel": 0.0})
+        owner["threads"] += 1
+        for key in ("switches", "cycles", "user", "kernel"):
+            owner[key] += thread[key]
+    return owners
+
+
+def is_ours(owner):
+    return owner.startswith("foo_out_chromecast")
+
+
+def table(threads, every_thread=False):
+    owners = sums(threads)
+    out = [f"{'component':<52} {'threads':>7} {'switches/s':>11} {'Mcycles/s':>10} {'user ms/s':>10} {'kernel ms/s':>12}"]
+    for owner, figures in sorted(owners.items(), key=lambda item: (-item[1]["cycles"], -item[1]["switches"])):
+        out.append(f"{owner:<52} {figures['threads']:>7} {figures['switches']:>11.1f} {figures['cycles']:>10.2f} "
+                   f"{figures['user']:>10.1f} {figures['kernel']:>12.1f}")
+        if every_thread:
+            for thread in sorted((t for t in threads if t["owner"] == owner), key=lambda t: -t["cycles"]):
+                if thread["switches"] < 0.05 and thread["cycles"] < 0.005:
+                    continue
+                label = thread["name"] or thread["start"]
+                out.append(f"    {thread['tid']:>6} {label[:44]:<44} {thread['switches']:>9.1f} {thread['cycles']:>10.2f}"
+                           f"   waits in {thread['stack'][:90]}")
+    total = {key: sum(figures[key] for figures in owners.values()) for key in ("threads", "switches", "cycles", "user", "kernel")}
+    out.append(f"{'all':<52} {total['threads']:>7} {total['switches']:>11.1f} {total['cycles']:>10.2f} "
+               f"{total['user']:>10.1f} {total['kernel']:>12.1f}")
+    return "\n".join(out)
+
+
+if __name__ == "__main__":
+    print(table(read(sys.stdin), "--threads" in sys.argv[1:]))

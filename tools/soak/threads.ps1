@@ -1,8 +1,11 @@
 # Read-only thread readout of one process: per thread, context switches and cycles per second over
 # a sampling window, base priority, start address, thread description, and where it waits now (the
-# top frames of its stack, as module+offset). Does not suspend, signal or message anything.
-# usage: threads.ps1 -ProcessId <pid> [-Seconds 10] [-Top 25]
-param([int]$ProcessId, [int]$Seconds = 10, [int]$Top = 25, [int]$Detail = 0, [string]$Symbols = '')
+# top frames of its stack, as module+offset) and its root: the frame nearest its start that is a
+# component's, not the system's (whose thread it is). Does not suspend, signal or message anything.
+# The figures are of a window in which the process is not touched; the looks that place pool
+# threads (each makes the thread looked at run once) come after it, for -PlaceSeconds.
+# usage: threads.ps1 -ProcessId <pid> [-Seconds 10] [-Top 25] [-PlaceSeconds 2]
+param([int]$ProcessId, [int]$Seconds = 10, [int]$Top = 25, [int]$Detail = 0, [string]$Symbols = '', [int]$PlaceSeconds = 2)
 
 Add-Type -TypeDefinition @'
 using System;
@@ -92,8 +95,41 @@ public static class ThreadReadout {
     return result;
   }
 
+  // A thread's stack, read as it is (the thread is not stopped for it): the first few
+  // frames that are not the system's (where it waits), and its root - the frame nearest
+  // its start that is a component's, not the system's or a runtime's (whose it is).
+  static void Walk(IntPtr process, IntPtr h, out string stack, out string root) {
+    stack = ""; root = "";
+    IntPtr ctx = Marshal.AllocHGlobal(1232 + 16);
+    IntPtr aligned = new IntPtr((ctx.ToInt64() + 15) & ~15L);
+    for (int z = 0; z < 1232; z += 4) Marshal.WriteInt32(aligned, z, 0);
+    Marshal.WriteInt32(aligned, 0x30, 0x10001F); // CONTEXT_FULL (AMD64)
+    if (GetThreadContext(h, aligned)) {
+      var frame = new STACKFRAME64 { Params = new ulong[4], Reserved = new ulong[3] };
+      frame.KdHelp.Reserved0 = new ulong[2];
+      frame.AddrPC.Offset = (ulong)Marshal.ReadInt64(aligned, 0xF8); frame.AddrPC.Mode = 3;
+      frame.AddrStack.Offset = (ulong)Marshal.ReadInt64(aligned, 0x98); frame.AddrStack.Mode = 3;
+      frame.AddrFrame.Offset = (ulong)Marshal.ReadInt64(aligned, 0xA0); frame.AddrFrame.Mode = 3;
+      var seen = new List<string>();
+      for (int n = 0; n < 96 && StackWalk64(0x8664, process, h, ref frame, aligned, IntPtr.Zero, Marshal.GetFunctionPointerForDelegate(table), Marshal.GetFunctionPointerForDelegate(modbase), IntPtr.Zero); n++) {
+        if (frame.AddrPC.Offset == 0) break;
+        string w = Where(frame.AddrPC.Offset);
+        string mod = w.Split('+')[0].ToLowerInvariant();
+        bool system = mod == "ntdll.dll" || mod == "kernelbase.dll" || mod == "kernel32.dll" || mod == "win32u.dll" || mod == "user32.dll";
+        if (!system && !mod.StartsWith("0x") && Array.IndexOf(runtimes, mod) < 0) root = w;
+        if (seen.Count >= 4) continue;
+        if (system) { if (seen.Count == 0) seen.Add(w); continue; }
+        seen.Add(w);
+      }
+      stack = string.Join(" < ", seen);
+    }
+    Marshal.FreeHGlobal(ctx);
+  }
+
   static IntPtr proc; static string symbols;
-  public static string Run(uint pid, int seconds, int top, uint detail, string symbolPath) {
+  // Modules a thread passes through on its way to someone's code: never its owner.
+  static string[] runtimes = { "ucrtbase.dll", "msvcrt.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "combase.dll", "rpcrt4.dll", "ole32.dll", "mswsock.dll", "ws2_32.dll", "sechost.dll", "gdi32.dll", "gdi32full.dll", "shcore.dll", "rtworkq.dll" };
+  public static string Run(uint pid, int seconds, int top, uint detail, string symbolPath, int placeSeconds) {
     symbols = string.IsNullOrEmpty(symbolPath) ? null : symbolPath;
     IntPtr process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid); proc = process;
     if (process == IntPtr.Zero) return "cannot open process " + pid;
@@ -106,50 +142,52 @@ public static class ThreadReadout {
     }
     var first = Switches(pid); var cycles0 = new Dictionary<uint, ulong>(); var kernel0 = new Dictionary<uint, long>(); var user0 = new Dictionary<uint, long>();
     foreach (var tid in first.Keys) { IntPtr h = OpenThread(THREAD_QUERY_LIMITED, false, tid); ulong c = 0; if (h != IntPtr.Zero) { QueryThreadCycleTime(h, out c); long cr, ex, k, u; if (GetThreadTimes(h, out cr, out ex, out k, out u)) { kernel0[tid] = k; user0[tid] = u; } CloseHandle(h); } cycles0[tid] = c; }
+    SymSetOptions(0x2 | 0x4 | 0x10); SymInitializeW(process, symbols, false); foreach (var m in modules) SymLoadModuleExW(process, IntPtr.Zero, m.Name, null, m.Base, (uint)m.Size, IntPtr.Zero, 0);
+    // The window: nothing of the process is touched while it is counted. (Reading a
+    // thread's context makes that thread run - the kernel has it hand over its own -
+    // so a look would be counted as one of its switches.)
     var watch = Stopwatch.StartNew();
     System.Threading.Thread.Sleep(seconds * 1000);
     var second = Switches(pid); double elapsed = watch.Elapsed.TotalSeconds;
-    SymSetOptions(0x2 | 0x4 | 0x10); SymInitializeW(process, symbols, false); foreach (var m in modules) SymLoadModuleExW(process, IntPtr.Zero, m.Name, null, m.Base, (uint)m.Size, IntPtr.Zero, 0);
+    var cycles1 = new Dictionary<uint, ulong>(); var kernel1 = new Dictionary<uint, long>(); var user1 = new Dictionary<uint, long>();
+    foreach (var tid in second.Keys) { IntPtr h = OpenThread(THREAD_QUERY_LIMITED, false, tid); ulong c = 0; if (h != IntPtr.Zero) { QueryThreadCycleTime(h, out c); long cr, ex, k, u; if (GetThreadTimes(h, out cr, out ex, out k, out u)) { kernel1[tid] = k; user1[tid] = u; } CloseHandle(h); } cycles1[tid] = c; }
+    // After it, for placeSeconds: every thread not yet placed is looked at again and
+    // again - a pool thread is whose work it is seen doing (between two pieces of work
+    // its stack says nothing).
+    var roots = new Dictionary<uint, string>();
+    const int looks = 150;
+    for (int look = 0; look < looks && placeSeconds > 0; look++) {
+      foreach (var tid in second.Keys) {
+        if (roots.ContainsKey(tid)) continue;
+        IntPtr h = OpenThread(THREAD_QUERY_INFORMATION | THREAD_GET_CONTEXT, false, tid);
+        if (h == IntPtr.Zero) continue;
+        string stack, root; Walk(process, h, out stack, out root);
+        if (root != "") roots[tid] = root;
+        CloseHandle(h);
+      }
+      System.Threading.Thread.Sleep(placeSeconds * 1000 / looks);
+    }
     var rows = new List<Tuple<double, string, uint>>();
     foreach (var pair in second) {
       uint tid = pair.Key; Tuple<uint, int, int> before; if (!first.TryGetValue(tid, out before)) continue;
       double wakes = (pair.Value.Item1 - before.Item1) / elapsed;
       IntPtr h = OpenThread(THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED | THREAD_GET_CONTEXT, false, tid);
-      ulong c1 = 0; string description = ""; string start = "?"; string stack = ""; long k1 = 0, u1 = 0;
+      ulong c1 = 0; string description = ""; string start = "?"; string stack = ""; string root = ""; long k1 = 0, u1 = 0;
+      cycles1.TryGetValue(tid, out c1); kernel1.TryGetValue(tid, out k1); user1.TryGetValue(tid, out u1);
       if (h != IntPtr.Zero) {
-        QueryThreadCycleTime(h, out c1);
-        long cr1, ex1; GetThreadTimes(h, out cr1, out ex1, out k1, out u1);
         IntPtr text; if (GetThreadDescription(h, out text) >= 0 && text != IntPtr.Zero) { description = Marshal.PtrToStringUni(text); LocalFree(text); }
         IntPtr address; if (NtQueryInformationThread(h, 9, out address, IntPtr.Size, IntPtr.Zero) == 0) start = Where((ulong)address.ToInt64());
-        // Where it waits: its context (taken while it waits in the kernel) walked up a few frames.
-        IntPtr ctx = Marshal.AllocHGlobal(1232 + 16);
-        IntPtr aligned = new IntPtr((ctx.ToInt64() + 15) & ~15L);
-        for (int z = 0; z < 1232; z += 4) Marshal.WriteInt32(aligned, z, 0);
-        Marshal.WriteInt32(aligned, 0x30, 0x10001F); // CONTEXT_FULL (AMD64)
-        if (GetThreadContext(h, aligned)) {
-          var frame = new STACKFRAME64 { Params = new ulong[4], Reserved = new ulong[3] };
-          frame.KdHelp.Reserved0 = new ulong[2];
-          frame.AddrPC.Offset = (ulong)Marshal.ReadInt64(aligned, 0xF8); frame.AddrPC.Mode = 3;
-          frame.AddrStack.Offset = (ulong)Marshal.ReadInt64(aligned, 0x98); frame.AddrStack.Mode = 3;
-          frame.AddrFrame.Offset = (ulong)Marshal.ReadInt64(aligned, 0xA0); frame.AddrFrame.Mode = 3;
-          var seen = new List<string>();
-          for (int n = 0; n < 24 && StackWalk64(0x8664, process, h, ref frame, aligned, IntPtr.Zero, Marshal.GetFunctionPointerForDelegate(table), Marshal.GetFunctionPointerForDelegate(modbase), IntPtr.Zero); n++) {
-            if (frame.AddrPC.Offset == 0) break;
-            string w = Where(frame.AddrPC.Offset);
-            string mod = w.Split('+')[0].ToLowerInvariant();
-            if (mod == "ntdll.dll" || mod == "kernelbase.dll" || mod == "kernel32.dll" || mod == "win32u.dll" || mod == "user32.dll") { if (seen.Count == 0) seen.Add(w); continue; }
-            seen.Add(w); if (seen.Count >= 4) break;
-          }
-          stack = string.Join(" < ", seen);
-        }
-        Marshal.FreeHGlobal(ctx);
+        // Where it waits now; and whose it is - as seen now, else as seen during the window.
+        Walk(process, h, out stack, out root);
+        if (root == "") roots.TryGetValue(tid, out root);
+        if (root == null) root = "";
         CloseHandle(h);
       }
       ulong c0 = 0; cycles0.TryGetValue(tid, out c0);
       double mcycles = (c1 - c0) / elapsed / 1e6;
       long kb = 0, ub = 0; kernel0.TryGetValue(tid, out kb); user0.TryGetValue(tid, out ub);
       double kernelMs = (k1 - kb) / 10000.0 / elapsed, userMs = (u1 - ub) / 10000.0 / elapsed;
-      rows.Add(Tuple.Create(wakes + mcycles / 1000.0, string.Format("{0,6} {1,7:F1}/s {2,7:F2} Mcyc/s user {7,5:F0} kernel {8,5:F0} ms/s pri {3,2} [{4}] start {5} | waits in {6}", tid, wakes, mcycles, pair.Value.Item2, description, start, stack, userMs, kernelMs), tid));
+      rows.Add(Tuple.Create(wakes + mcycles / 1000.0, string.Format("{0,6} {1,7:F1}/s {2,7:F2} Mcyc/s user {7,5:F0} kernel {8,5:F0} ms/s pri {3,2} [{4}] start {5} | waits in {6} | root {9}", tid, wakes, mcycles, pair.Value.Item2, description, start, stack, userMs, kernelMs, root), tid));
     }
     var detailText = new StringBuilder();
     if (detail == 1 && rows.Count > 0) { rows.Sort((a, b) => b.Item1.CompareTo(a.Item1)); detail = rows[0].Item3; }
@@ -189,4 +227,4 @@ public static class ThreadReadout {
   static ModBase modbase = (p, a) => SymGetModuleBase64(p, a);
 }
 '@
-[ThreadReadout]::Run([uint32]$ProcessId, $Seconds, $Top, [uint32]$Detail, $Symbols)
+[ThreadReadout]::Run([uint32]$ProcessId, $Seconds, $Top, [uint32]$Detail, $Symbols, $PlaceSeconds)
