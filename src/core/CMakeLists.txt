@@ -27,6 +27,8 @@ add_library(foc_core STATIC
   stream_server.cpp
   stream_server.h
   attributes.h
+  diagnostics/holdings.cpp
+  diagnostics/holdings.h
   diagnostics/resource_ledger.cpp
   diagnostics/resource_ledger.h
   sync.cpp
@@ -37,6 +39,8 @@ add_library(foc_core STATIC
   tls_client.h
   trace.cpp
   trace.h
+  timing/delays.cpp
+  timing/delays.h
   timing/life_stages.cpp
   timing/life_stages.h
   timing/start_rules.h

@@ -166,6 +166,15 @@ void stream_gap(std::uint32_t milliseconds) noexcept {
   TraceLoggingWrite(g_provider, "StreamGap", TraceLoggingUInt32(milliseconds, "Milliseconds"));
 }
 
+void holding(std::string_view part, std::string_view from, std::string_view to, std::string_view why,
+             std::uint32_t after_ms) noexcept {
+  TraceLoggingWrite(g_provider, "Holding", TraceLoggingCountedUtf8String(part.data(), length_of(part), "Part"),
+                    TraceLoggingCountedUtf8String(from.data(), length_of(from), "From"),
+                    TraceLoggingCountedUtf8String(to.data(), length_of(to), "To"),
+                    TraceLoggingCountedUtf8String(why.data(), length_of(why), "Why"),
+                    TraceLoggingUInt32(after_ms, "AfterMs"));
+}
+
 void picture_stream(std::uint64_t stream, bool begins) noexcept {
   TraceLoggingWrite(g_provider, "PictureStream", TraceLoggingUInt64(stream, "Stream"),
                     TraceLoggingBool(begins, "Begins"));

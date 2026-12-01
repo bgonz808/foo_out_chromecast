@@ -47,6 +47,7 @@ add_library(foo_out_chromecast SHARED
   pages/live_page.h
   pages/page_ids.h
   pages/render_page.cpp
+  pages/resources_page.cpp
   pages/video_page.cpp
   resume.cpp
   settings.cpp
@@ -55,6 +56,8 @@ add_library(foo_out_chromecast SHARED
   status.h
   video/video_board.cpp
   video/video_board.h
+  video/picture_keeper.cpp
+  video/picture_keeper.h
   video/video_pipeline.cpp
   video/video_pipeline.h
   video/video_preview.cpp

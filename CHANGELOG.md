@@ -2,6 +2,20 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.68
+
+- New page: Preferences > Playback > Output > Chromecast > Debug > Resources. What the
+  component holds right now, part by part and why; the last minute as lanes over one
+  time axis with the process's processor, memory and handles under them; every change
+  as it happened.
+- The waits that decide when a part is let go are on that page and can be changed while
+  it runs: how long the picture is kept with no stream (15 s), how long after playback
+  stopped (none, as before: foobar2000 closes an output at a stop, and the picture went
+  with it), and when the hosted visualizer idles (3 s).
+- A picture kept with nothing to do no longer wakes once a second.
+- For developers: every change of a part's state is an ETW event (Holding);
+  foc_perf.py takes --set NAME=VALUE for any unlisted number (a wait, for one).
+
 ## 0.0.67
 
 - A cast with a picture is told to play when the device has been handed 3 MB of the

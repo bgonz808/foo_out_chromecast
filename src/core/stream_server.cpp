@@ -15,6 +15,7 @@
 #include <string_view>
 #include <utility>
 
+#include "diagnostics/holdings.h"
 #include "log.h"
 #include "thread_name.h"
 #include "timing/start_timeline.h"
@@ -187,9 +188,11 @@ StreamServer::StreamServer(std::uint16_t port) {
   port_ = bound.port();
   accept_thread_ = std::thread([this] { accept_loop(); });
   log(LogLevel::Info, "stream server listening on port {}", port_);
+  holdings::set(holdings::Part::Server, holdings::State::InUse, "an output is open");
 }
 
 StreamServer::~StreamServer() {
+  holdings::set(holdings::Part::Server, holdings::State::None, "no output holds it");
   stop_requested_.store(true);
   stop_event_.set();
   try {

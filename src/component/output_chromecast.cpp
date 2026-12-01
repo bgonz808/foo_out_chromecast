@@ -40,6 +40,7 @@
 #include "settings.h"
 #include "status.h"
 #include "video/compose/seek_watch.h"
+#include "video/picture_keeper.h"
 #include "video/video_board.h"
 #include "video/video_pipeline.h"
 #include "video/video_settings.h"
@@ -204,6 +205,11 @@ class OutputChromecast : public output_impl {
       return;
     }
     drop_streams();
+    // The picture's pipeline outlives this output if its wait says so (picture_keeper.h):
+    // foobar2000 ends an output at every stop, and the next start may want it again.
+    PictureKeeper::instance().keep(std::move(picture_), {.visualiser = picture_visualiser_,
+                                                         .format = picture_format_,
+                                                         .on_demand = picture_on_demand_});
   }
 
   OutputChromecast(const OutputChromecast&) = delete;
@@ -901,6 +907,20 @@ class OutputChromecast : public output_impl {
     // A pipeline that failed is never given another stream: it is replaced.
     const settings::PictureFormat format = settings::picture_format();
     const bool on_demand = settings::picture_on_demand();
+    bool kept = false;
+    if (picture_ == nullptr) {
+      // The one kept from the output before this (a stop, and a start again), if it fits.
+      picture_ = PictureKeeper::instance().take(
+          {.visualiser = visualiser, .format = format, .on_demand = on_demand});
+      if (picture_ != nullptr) {
+        kept = true;
+        picture_visualiser_ = visualiser;
+        picture_format_ = format;
+        picture_on_demand_ = on_demand;
+        picture_failure_told_ = false;
+        picture_->set_track(track_);
+      }
+    }
     const bool fresh = picture_ == nullptr || picture_->failed() || picture_->resting() ||
                        picture_visualiser_ != visualiser || !(picture_format_ == format) ||
                        picture_on_demand_ != on_demand;
@@ -913,7 +933,13 @@ class OutputChromecast : public output_impl {
       picture_failure_told_ = false;
       picture_->set_track(track_);
     }
-    note_picture_decision(fresh ? "sent: picture started" : "sent: picture continues");
+    std::string_view decision = "sent: picture continues";
+    if (fresh) {
+      decision = "sent: picture started";
+    } else if (kept) {
+      decision = "sent: picture kept from before the stop";
+    }
+    note_picture_decision(decision);
     // After a seek the stream starts where the seek went (for the picture's elapsed time).
     constexpr std::chrono::milliseconds kSeekJustNow{3000};
     const double start = recent_seek(track_, kSeekJustNow).value_or(0.0);

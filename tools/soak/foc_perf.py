@@ -102,7 +102,7 @@ MATRIX_CAST = 12      # seconds of each of the matrix's casts
 MATRIX_CYCLE = 24     # from one cast's start to the next, about
 MATRIX_SETTLE = 10    # from a cast's end (its "written" event) to the measurement
 HELD = ["private_mb", "working_mb", "handles", "threads", "gdi", "user", "card_mb", "card_shared_mb"]
-STAGE_LINES = re.compile(r"Picture (set up|let go|started):|Visualizer element|Locks,|Held at|passed over|"
+STAGE_LINES = re.compile(r"Picture (set up|let go|started):|Visualizer element|Locks,|Held at|passed over|Resources: |"
                          r"Picture: (frames on demand|HEVC|H\.264|the picture stopped)|Picture stopped|Dropped with")
 
 
@@ -124,6 +124,27 @@ class Sandbox:
         self.desktop = desktop
         self.like = f"*{self.folder.name}*" if self.folder else "*"
         self.parked = None
+        self.extra = {}
+
+    def set_extra(self, items):
+        """--set NAME=VALUE: numbers of ours a run wants otherwise (a wait: delay.picture_after_output_ms=15000).
+        Set with every configure of this run; taken out again when the player is stopped."""
+        for item in items or []:
+            name, _, value = item.partition("=")
+            self.extra[name if name.startswith("foo_out_chromecast.") else "foo_out_chromecast." + name] = int(value)
+
+    def write_extra(self, config):
+        for name, value in self.extra.items():
+            config.execute("insert or replace into configInts(name,value) values(?,?)", (name, value))
+
+    def clear_extra(self):
+        if not self.extra:
+            return
+        config = sqlite3.connect(self.folder / "profile" / "config.sqlite")
+        with config:
+            for name in self.extra:
+                config.execute("delete from configInts where name = ?", (name,))
+        config.close()
 
     @property
     def ours(self):
@@ -165,6 +186,7 @@ class Sandbox:
         subprocess.run(["powershell.exe", "-NoProfile", "-Command",
                         f"Get-Process foobar2000 -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{self.like}' }}"
                         " | Stop-Process -Force"], capture_output=True, check=False)
+        self.clear_extra()
 
     def install(self, dll):
         """Our component as `dll`, or parked away for the run (None)."""
@@ -212,6 +234,7 @@ class Sandbox:
                                 "foo_out_chromecast.video.picture_test_gl_readback": gl_readback,
                                 "foo_out_chromecast.video.picture_test_gl_direct": gl_direct}.items():
                 config.execute("insert or replace into configInts(name,value) values(?,?)", (name, int(value)))
+            self.write_extra(config)
         config.close()
 
     def configure_cast(self, device, visualizer, picture, kbps, attenuate, vendor="", start_ms=None, autoplay=False):
@@ -234,6 +257,7 @@ class Sandbox:
                 config.execute("delete from configInts where name = 'foo_out_chromecast.start_ms'")
             for name, value in ints.items():
                 config.execute("insert or replace into configInts(name,value) values(?,?)", (name, int(value)))
+            self.write_extra(config)
         config.close()
 
     def back_to_ordinary_output(self):
@@ -365,9 +389,10 @@ def picture_of(text):
     return int(found[1]), int(found[2]), bool(found[3])
 
 
-def audit(dll, out_path, visualizer=VISUALIZERS["sa"], stepped=1, picture=None, kbps=None, vendor=""):
+def audit(dll, out_path, visualizer=VISUALIZERS["sa"], stepped=1, picture=None, kbps=None, vendor="", extra=None):
     """One run of the state audit. 2 if it could not run."""
     sandbox = Sandbox("foc-audit")
+    sandbox.set_extra(extra)
     if sandbox.missing():
         print("\n".join("MISSING " + need for need in sandbox.missing()))
         return 2
@@ -447,6 +472,7 @@ def audit(dll, out_path, visualizer=VISUALIZERS["sa"], stepped=1, picture=None, 
 def cast(arguments):
     """One real cast to a device, audited. 2 if it could not run."""
     sandbox = Sandbox("foc-cast")
+    sandbox.set_extra(getattr(arguments, "set", None))
     needs = sandbox.missing()
     if not Path(arguments.dll).is_file():
         needs.append(f"the component: {arguments.dll}")
@@ -530,7 +556,8 @@ def cast_arguments(arguments, out, **more):
     values = {"dll": arguments.dll, "out": str(out), "device": arguments.device, "seconds": 10,
               "picture": arguments.picture, "kbps": arguments.kbps, "visualizer": arguments.visualizer,
               "attenuate": arguments.attenuate, "then": None, "plan": False, "vendor": "", "quick": True,
-              "start_ms": getattr(arguments, "start_ms", None), "autoplay": getattr(arguments, "autoplay", False)}
+              "start_ms": getattr(arguments, "start_ms", None), "autoplay": getattr(arguments, "autoplay", False),
+              "set": getattr(arguments, "set", None)}
     values.update(more)
     return argparse.Namespace(**values)
 
@@ -883,6 +910,7 @@ def main():
     one.add_argument("--picture")
     one.add_argument("--kbps", type=int)
     one.add_argument("--vendor", default="")
+    one.add_argument("--set", action="append", metavar="NAME=VALUE")
     one.add_argument("--plan", action="store_true")
     one = commands.add_parser("matrix")
     one.add_argument("dll")
@@ -905,6 +933,7 @@ def main():
     one.add_argument("--plan", action="store_true")
     one.add_argument("--quick", action="store_true")
     one.add_argument("--start-ms", type=int)
+    one.add_argument("--set", action="append", metavar="NAME=VALUE")
     for name in ("starts", "seeks"):
         one = commands.add_parser(name)
         one.add_argument("dll")
@@ -915,6 +944,7 @@ def main():
         one.add_argument("--visualizer", default="sa")
         one.add_argument("--attenuate", type=int, default=60)
         one.add_argument("--start-ms", type=int)
+        one.add_argument("--set", action="append", metavar="NAME=VALUE")
         if name == "starts":
             one.add_argument("--autoplay", action="store_true")
             one.add_argument("--keyframe-s", type=int)
@@ -947,7 +977,7 @@ def main():
             return print_plan("The state audit would run once:", AUDIT_SECONDS, needs,
                               ["the start; never played; playing; (with the component) casting, 5 s and 30 s after; 60 s after"])
         return audit(dll, arguments.out, VISUALIZERS.get(arguments.visualizer, arguments.visualizer), 0 if arguments.live else 1,
-                     picture_of(arguments.picture), arguments.kbps, arguments.vendor)
+                     picture_of(arguments.picture), arguments.kbps, arguments.vendor, arguments.set)
     if arguments.command == "matrix":
         return matrix(arguments)
     if arguments.command == "cast":

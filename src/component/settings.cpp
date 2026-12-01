@@ -250,6 +250,19 @@ std::uint32_t device_volume_limit() {
   return static_cast<std::uint32_t>(std::min<std::uint64_t>(g_volume_limit.get(), kMaxVolumePercent));
 }
 
+void load_delays() {
+  auto& store = *fb2k::configStore::get();
+  for (std::size_t index = 0; index < delays::kDelays; ++index) {
+    const auto delay = static_cast<delays::Delay>(index);
+    delays::set(delay, std::chrono::milliseconds(store.getConfigInt(delays::setting_name(delay).c_str(),
+                                                                    delays::about(delay).usual.count())));
+  }
+}
+
+void save_delay(delays::Delay delay, std::chrono::milliseconds value) {
+  fb2k::configStore::get()->setConfigInt(delays::setting_name(delay).c_str(), delays::set(delay, value).count());
+}
+
 bool sixteen_bits() {
   return g_sixteen_bits.get();
 }

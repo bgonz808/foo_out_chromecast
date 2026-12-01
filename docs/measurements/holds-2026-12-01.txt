@@ -1,0 +1,108 @@
+# the quiet states by component (foc_perf.py threads, 12 s each; no device), 2026-12-01
+== another output, never played | 45.9 79 653 20 79 78 0 17
+component                                            threads  switches/s  Mcycles/s  user ms/s  kernel ms/s
+foo_out_upnp.dll                                           3        21.0       1.27        0.0          0.0
+     17072 UPnP Discovery Thread                             11.7       0.76   waits in ntdll.dll+0x166464 < mswsock.dll+0x951a < mswsock.dl
+     17548 UPnPDiscovery multicast worker                     9.3       0.51   waits in ntdll.dll+0x166464 < mswsock.dll+0x951a < mswsock.dl
+msctfmonitor.dll                                           1         9.0       0.72        0.0          0.0
+     34964 msctfmonitor.dll+0x105f0                           9.0       0.72   waits in win32u.dll+0xaf64 < DUser.dll+0x238fc < DUser.dll+0x
+(thread pool, idle)                                        8         0.6       0.06        0.0          0.0
+(Media Foundation)                                         1         0.0       0.00        0.0          0.0
+duser.dll                                                  1         0.0       0.00        0.0          0.0
+foobar2000.exe                                             3         0.0       0.00        0.0          0.0
+msctf.dll                                                  1         0.0       0.00        0.0          0.0
+gdiplus.dll                                                1         0.0       0.00        0.0          0.0
+(system)                                                   1         0.0       0.00        0.0          0.0
+all                                                       20        30.6       2.05        0.0          0.0
+== another output, playing | 55.2 99 826 25 85 86 0 17
+component                                            threads  switches/s  Mcycles/s  user ms/s  kernel ms/s
+foobar2000.exe                                             5       126.0       9.64        1.0          1.0
+     12584 foobar2000.exe+0x340a70                          119.8       5.37   waits in win32u.dll+0x1364 < foobar2000.exe+0x13cf2e < foobar
+     23732 Fb2k Playback Thread                               5.1       2.51   waits in ntdll.dll+0x166f34 < foobar2000.exe+0x2d7b70 < fooba
+     17280 Fb2k Playback Decoding Thread                      1.1       1.76   waits in ntdll.dll+0x166f34 < foobar2000.exe+0x2d7c03 < fooba
+foo_ui_std.dll                                             1        67.0       7.11        0.0          0.0
+     36308 D2D Worker                                        67.0       7.11   waits in ntdll.dll+0x166464 < foo_ui_std.dll+0x17868a < foo_u
+foo_out_upnp.dll                                           3        19.2       0.98        0.0          0.0
+     17072 UPnP Discovery Thread                             10.0       0.54   waits in ntdll.dll+0x166464 < mswsock.dll+0x951a < mswsock.dl
+     17548 UPnPDiscovery multicast worker                     9.2       0.44   waits in ntdll.dll+0x166464 < mswsock.dll+0x951a < mswsock.dl
+msctfmonitor.dll                                           1         8.5       0.82        0.0          1.0
+     34964 msctfmonitor.dll+0x105f0                           8.5       0.82   waits in win32u.dll+0xaf64 < DUser.dll+0x238fc < DUser.dll+0x
+(thread pool, idle)                                        8         0.1       0.01        0.0          0.0
+(system)                                                   3         0.0       0.00        0.0          0.0
+duser.dll                                                  1         0.0       0.00        0.0          0.0
+(Media Foundation)                                         1         0.0       0.00        0.0          0.0
+msctf.dll                                                  1         0.0       0.00        0.0          0.0
+gdiplus.dll                                                1         0.0       0.00        0.0          0.0
+all                                                       25       220.8      18.56        1.0          2.0
+== Chromecast selected, never played | 45.9 80 652 19 96 86 0 17
+component                                            threads  switches/s  Mcycles/s  user ms/s  kernel ms/s
+foo_out_upnp.dll                                           3        20.1       1.45        0.0          0.0
+     22884 UPnP Discovery Thread                             10.6       0.98   waits in ntdll.dll+0x166464 < mswsock.dll+0x951a < mswsock.dl
+      9600 UPnPDiscovery multicast worker                     9.5       0.47   waits in ntdll.dll+0x166464 < mswsock.dll+0x951a < mswsock.dl
+msctfmonitor.dll                                           1         8.4       0.67        0.0          0.0
+      3152 msctfmonitor.dll+0x105f0                           8.4       0.67   waits in win32u.dll+0xaf64 < DUser.dll+0x238fc < DUser.dll+0x
+(thread pool, idle)                                        7         0.5       0.05        0.0          0.0
+foobar2000.exe                                             3         0.0       0.00        0.0          0.0
+duser.dll                                                  1         0.0       0.00        0.0          0.0
+(Media Foundation)                                         1         0.0       0.00        0.0          0.0
+msctf.dll                                                  1         0.0       0.00        0.0          0.0
+(system)                                                   1         0.0       0.00        0.0          0.0
+gdiplus.dll                                                1         0.0       0.00        0.0          0.0
+all                                                       19        29.0       2.17        0.0          0.0
+
+# back to back, the build before (da639b5adc64) and 0.0.68's (bf74e7d1af51), state audit, no device
+# 2026-12-01 09:16:53 with:da639b5adc64 visualizer 3247C894-E585-4025-A866-C7D4933FB2E3 on demand 1
+with:da639b5adc64 | 1 never played | switches 30/s | cycles 2 M/s | cpu 0.0% | page faults 9/s | private 46.1 MB | working 80 MB | handles 666 | threads 23 | GDI 79 | USER 79 | card 17 MB | modules 137 | ours: 0 threads 0/s 0.0 Mc | most cycles: foo_out_upnp.dll 22/s 1.3 Mc, msctfmonitor.dll 8/s 0.8 Mc, (system) 0/s 0.0 Mc, (thread pool, idle) 0/s 0.0 Mc
+with:da639b5adc64 | 2 playing | switches 234/s | cycles 20 M/s | cpu 0.6% | page faults 0/s | private 55.4 MB | working 99 MB | handles 828 | threads 27 | GDI 85 | USER 86 | card 17 MB | modules 152 | ours: 0 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 129/s 10.6 Mc, foo_ui_std.dll 75/s 7.3 Mc, foo_out_upnp.dll 24/s 1.7 Mc, msctfmonitor.dll 7/s 0.6 Mc
+with:da639b5adc64 | 3 casting | switches 2268/s | cycles 442 M/s | cpu 13.5% | page faults 3/s | private 259.8 MB | working 282 MB | handles 1062 | threads 35 | GDI 89 | USER 94 | card 134 MB | modules 170 | ours: 5 threads 917/s 333.5 Mc | most cycles: foo_out_chromecast (a visualizer's copy) 202/s 190.8 Mc, foo_out_chromecast 714/s 142.8 Mc, (graphics driver) 793/s 52.2 Mc, (Media Foundation) 225/s 31.3 Mc
+with:da639b5adc64 | 5 playing, 30 s after the cast | switches 230/s | cycles 19 M/s | cpu 0.4% | page faults 0/s | private 72.0 MB | working 122 MB | handles 901 | threads 26 | GDI 85 | USER 86 | card 17 MB | modules 166 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 126/s 9.9 Mc, foo_ui_std.dll 74/s 7.3 Mc, foo_out_upnp.dll 22/s 1.4 Mc, msctfmonitor.dll 9/s 0.7 Mc
+with:da639b5adc64 | 6 playing, 60 s after the cast | switches 228/s | cycles 18 M/s | cpu 0.3% | page faults 0/s | private 72.0 MB | working 122 MB | handles 901 | threads 26 | GDI 85 | USER 86 | card 17 MB | modules 166 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 132/s 9.5 Mc, foo_ui_std.dll 70/s 6.8 Mc, foo_out_upnp.dll 19/s 1.1 Mc, msctfmonitor.dll 8/s 0.7 Mc
+# 2026-12-01 09:19:47 with:bf74e7d1af51 visualizer 3247C894-E585-4025-A866-C7D4933FB2E3 on demand 1
+with:bf74e7d1af51 | 1 never played | switches 28/s | cycles 2 M/s | cpu 0.1% | page faults 9/s | private 46.2 MB | working 80 MB | handles 663 | threads 22 | GDI 79 | USER 80 | card 17 MB | modules 137 | ours: 0 threads 0/s 0.0 Mc | most cycles: foo_out_upnp.dll 20/s 1.1 Mc, msctfmonitor.dll 8/s 0.8 Mc, duser.dll 0/s 0.0 Mc, (system) 0/s 0.0 Mc
+with:bf74e7d1af51 | 2 playing | switches 219/s | cycles 19 M/s | cpu 1.0% | page faults 0/s | private 54.9 MB | working 98 MB | handles 824 | threads 26 | GDI 85 | USER 86 | card 17 MB | modules 152 | ours: 0 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 121/s 9.8 Mc, foo_ui_std.dll 68/s 6.7 Mc, foo_out_upnp.dll 22/s 1.6 Mc, msctfmonitor.dll 8/s 0.6 Mc
+with:bf74e7d1af51 | 3 casting | switches 2078/s | cycles 443 M/s | cpu 14.6% | page faults 2/s | private 274.2 MB | working 296 MB | handles 1058 | threads 34 | GDI 89 | USER 94 | card 144 MB | modules 170 | ours: 5 threads 792/s 335.8 Mc | most cycles: foo_out_chromecast (a visualizer's copy) 191/s 193.2 Mc, foo_out_chromecast 602/s 142.6 Mc, (graphics driver) 739/s 51.7 Mc, (Media Foundation) 218/s 30.9 Mc
+with:bf74e7d1af51 | 5 playing, 30 s after the cast | switches 232/s | cycles 20 M/s | cpu 0.3% | page faults 0/s | private 73.0 MB | working 123 MB | handles 897 | threads 25 | GDI 85 | USER 86 | card 17 MB | modules 166 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 130/s 10.2 Mc, foo_ui_std.dll 71/s 6.8 Mc, foo_out_upnp.dll 20/s 1.4 Mc, msctfmonitor.dll 10/s 1.1 Mc
+with:bf74e7d1af51 | 6 playing, 60 s after the cast | switches 217/s | cycles 18 M/s | cpu 0.7% | page faults 0/s | private 73.0 MB | working 123 MB | handles 897 | threads 25 | GDI 85 | USER 86 | card 17 MB | modules 166 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 121/s 9.8 Mc, foo_ui_std.dll 68/s 6.7 Mc, foo_out_upnp.dll 19/s 0.9 Mc, msctfmonitor.dll 9/s 0.7 Mc
+# 2026-12-01 09:22:40 with:da639b5adc64 visualizer 3247C894-E585-4025-A866-C7D4933FB2E3 on demand 1
+with:da639b5adc64 | 1 never played | switches 27/s | cycles 2 M/s | cpu 0.2% | page faults 9/s | private 46.1 MB | working 80 MB | handles 663 | threads 22 | GDI 79 | USER 80 | card 17 MB | modules 137 | ours: 0 threads 0/s 0.0 Mc | most cycles: msctfmonitor.dll 8/s 0.8 Mc, foo_out_upnp.dll 19/s 0.8 Mc, (thread pool, idle) 0/s 0.0 Mc, (system) 0/s 0.0 Mc
+with:da639b5adc64 | 2 playing | switches 229/s | cycles 20 M/s | cpu 1.0% | page faults 0/s | private 54.9 MB | working 98 MB | handles 824 | threads 26 | GDI 85 | USER 86 | card 17 MB | modules 152 | ours: 0 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 130/s 10.2 Mc, foo_ui_std.dll 72/s 7.6 Mc, foo_out_upnp.dll 20/s 1.1 Mc, msctfmonitor.dll 8/s 0.6 Mc
+with:da639b5adc64 | 3 casting | switches 1899/s | cycles 458 M/s | cpu 26.8% | page faults 26/s | private 261.9 MB | working 285 MB | handles 1058 | threads 34 | GDI 89 | USER 94 | card 135 MB | modules 170 | ours: 5 threads 660/s 346.2 Mc | most cycles: foo_out_chromecast (a visualizer's copy) 126/s 199.6 Mc, foo_out_chromecast 533/s 146.7 Mc, (graphics driver) 698/s 52.6 Mc, (Media Foundation) 211/s 32.6 Mc
+with:da639b5adc64 | 5 playing, 30 s after the cast | switches 233/s | cycles 28 M/s | cpu 1.5% | page faults 0/s | private 72.4 MB | working 123 MB | handles 899 | threads 25 | GDI 85 | USER 86 | card 17 MB | modules 166 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 136/s 14.1 Mc, foo_ui_std.dll 68/s 10.7 Mc, foo_out_upnp.dll 21/s 1.9 Mc, msctfmonitor.dll 8/s 0.9 Mc
+with:da639b5adc64 | 6 playing, 60 s after the cast | switches 247/s | cycles 155 M/s | cpu 4.9% | page faults 0/s | private 72.4 MB | working 123 MB | handles 899 | threads 25 | GDI 85 | USER 86 | card 17 MB | modules 166 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 146/s 91.7 Mc, foo_ui_std.dll 71/s 52.0 Mc, foo_out_upnp.dll 21/s 6.3 Mc, msctfmonitor.dll 9/s 4.6 Mc
+# 2026-12-01 09:25:43 with:bf74e7d1af51 visualizer 3247C894-E585-4025-A866-C7D4933FB2E3 on demand 1
+with:bf74e7d1af51 | 1 never played | switches 28/s | cycles 3 M/s | cpu 0.0% | page faults 8/s | private 46.2 MB | working 80 MB | handles 668 | threads 23 | GDI 79 | USER 80 | card 17 MB | modules 137 | ours: 0 threads 0/s 0.0 Mc | most cycles: foo_out_upnp.dll 20/s 1.5 Mc, msctfmonitor.dll 9/s 1.3 Mc, (thread pool, idle) 0/s 0.0 Mc, (system) 0/s 0.0 Mc
+with:bf74e7d1af51 | 2 playing | switches 236/s | cycles 21 M/s | cpu 0.5% | page faults 0/s | private 55.1 MB | working 98 MB | handles 828 | threads 27 | GDI 85 | USER 86 | card 17 MB | modules 152 | ours: 0 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 134/s 10.5 Mc, foo_ui_std.dll 72/s 8.3 Mc, foo_out_upnp.dll 19/s 1.1 Mc, msctfmonitor.dll 12/s 0.8 Mc
+with:bf74e7d1af51 | 3 casting | switches 1705/s | cycles 749 M/s | cpu 27.4% | page faults 153/s | private 280.3 MB | working 301 MB | handles 1062 | threads 35 | GDI 89 | USER 94 | card 144 MB | modules 170 | ours: 5 threads 545/s 602.3 Mc | most cycles: foo_out_chromecast (a visualizer's copy) 86/s 374.0 Mc, foo_out_chromecast 458/s 228.3 Mc, (graphics driver) 663/s 63.8 Mc, (Media Foundation) 181/s 39.8 Mc
+with:bf74e7d1af51 | 5 playing, 30 s after the cast | switches 233/s | cycles 20 M/s | cpu 0.8% | page faults 0/s | private 73.9 MB | working 123 MB | handles 900 | threads 26 | GDI 85 | USER 86 | card 17 MB | modules 166 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 134/s 10.4 Mc, foo_ui_std.dll 69/s 7.5 Mc, foo_out_upnp.dll 20/s 1.4 Mc, msctfmonitor.dll 8/s 0.7 Mc
+with:bf74e7d1af51 | 6 playing, 60 s after the cast | switches 233/s | cycles 20 M/s | cpu 0.1% | page faults 0/s | private 73.9 MB | working 123 MB | handles 900 | threads 26 | GDI 85 | USER 86 | card 17 MB | modules 166 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 133/s 10.6 Mc, foo_ui_std.dll 70/s 7.6 Mc, foo_out_upnp.dll 21/s 1.0 Mc, msctfmonitor.dll 9/s 0.8 Mc
+
+# the record of one picture test with 'Kept, no stream' at 10 s (events file)
+56  Resources: Picture thread: none -> setting up after 0 ms (a stream wants a picture)
+57  Resources: Encoder: none -> setting up after 0 ms
+369  Resources: Visualizer: none -> setting up after 0 ms (Spectrum Analyzer)
+370  Resources: Picture thread: setting up -> in use after 313 ms (a stream)
+370  Resources: Encoder: setting up -> in use after 313 ms (Intel® Quick Sync Video H.264 Encoder MFT)
+3068  Resources: Visualizer: setting up -> kept after 2699 ms (no sound: it idles)
+5084  Resources: Visualizer: kept -> in use after 2015 ms (sound again)
+40019  Resources: Encoder: in use -> letting go after 39648 ms
+40033  Resources: Encoder: letting go -> none after 13 ms
+40033  Resources: Picture thread: in use -> letting go after 39663 ms (its owner let it go)
+40033  Resources: Visualizer: in use -> letting go after 34949 ms
+40035  Resources: Visualizer: letting go -> none after 1 ms
+40035  Resources: Picture thread: letting go -> none after 1 ms
+65  Resources: Picture thread: none -> setting up after 0 ms (a stream wants a picture)
+65  Resources: Encoder: none -> setting up after 0 ms
+264  Resources: Visualizer: none -> setting up after 0 ms (Spectrum Analyzer)
+265  Resources: Picture thread: setting up -> in use after 200 ms (a stream)
+265  Resources: Encoder: setting up -> in use after 199 ms (Intel® Quick Sync Video H.264 Encoder MFT)
+3069  Resources: Visualizer: setting up -> kept after 2804 ms (no sound: it idles)
+5096  Resources: Visualizer: kept -> in use after 2027 ms (sound again)
+20018  Resources: Picture thread: in use -> kept after 19752 ms (no stream)
+20018  Resources: Encoder: in use -> kept after 19752 ms (no stream)
+23039  Resources: Visualizer: in use -> kept after 17942 ms (no sound: it idles)
+30033  Resources: Encoder: kept -> letting go after 10014 ms
+30038  Resources: Encoder: letting go -> none after 4 ms
+30038  Resources: Picture thread: kept -> letting go after 10019 ms (its wait is over)
+30038  Resources: Visualizer: kept -> letting go after 6998 ms
+30040  Resources: Visualizer: letting go -> none after 1 ms
+30040  Resources: Picture thread: letting go -> none after 2 ms

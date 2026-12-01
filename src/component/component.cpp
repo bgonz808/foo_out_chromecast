@@ -4,11 +4,14 @@
 #include <string>
 #include <string_view>
 
+#include "core/diagnostics/holdings.h"
 #include "core/log.h"
 #include "core/trace.h"
 #include "device_directory.h"
 #include "foc_version.h"
 #include "settings.h"
+#include "video/picture_keeper.h"
+#include "video/video_board.h"
 
 // The SDK's registration macros expand to code this project's lint rules would
 // reject (static non-const objects, unnamed-namespace classes with virtuals...).
@@ -53,10 +56,18 @@ class Lifetime : public initquit {
       }
     });
     trace::start();
+    settings::load_delays();
+    // Every change of what exists (holdings.h) is an ETW event already; with the events'
+    // file on (a test aid) it is a line there too.
+    holdings::set_listener([](const holdings::Change& change) {
+      VideoBoard::instance().add_to_file("Resources: " + holdings::text(change));
+    });
     DeviceDirectory::instance().start();
   }
 
   void on_quit() override {
+    PictureKeeper::instance().let_go();  // while the visualizer it hosts can still be closed
+    holdings::set_listener(nullptr);
     DeviceDirectory::instance().stop();
     trace::stop();
     // The console is going away; make sure no worker thread logs into it.

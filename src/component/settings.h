@@ -4,8 +4,11 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <string>
+
+#include "core/timing/delays.h"
 
 namespace foc::settings {
 
@@ -57,6 +60,11 @@ namespace foc::settings {
 [[nodiscard]] bool picture_on_demand();
 // The sound goes out in 16 bits instead of 24 (a device that cannot play 24).
 [[nodiscard]] bool sixteen_bits();
+
+// The waits of core/timing/delays.h as the configuration has them (at the start), and
+// one of them changed on the Resources page: in use at once, and kept.
+void load_delays();
+void save_delay(delays::Delay delay, std::chrono::milliseconds value);
 [[nodiscard]] bool debug_logging();
 // A skip (or seek) plays the new stream as an item of the device's playing queue
 // instead of loading it afresh: the device keeps its player, and starts sooner.

@@ -33,15 +33,24 @@ void VideoBoard::publish(const VideoStatus& status) {
   current_.events = std::move(events);
 }
 
+void VideoBoard::add_to_file(std::string_view text) {
+  const MutexLock lock(mutex_);
+  write_to_file(text);
+}
+
+void VideoBoard::write_to_file(std::string_view text) {
+  if (event_file_.empty()) {
+    return;
+  }
+  static const auto began = std::chrono::steady_clock::now();
+  const auto ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
+  std::ofstream(std::filesystem::path(event_file_), std::ios::app) << ms << "  " << text << '\n';
+}
+
 void VideoBoard::add_event(std::string text) {
   const MutexLock lock(mutex_);
-  if (!event_file_.empty()) {
-    static const auto began = std::chrono::steady_clock::now();
-    const auto ms =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began)
-            .count();
-    std::ofstream(std::filesystem::path(event_file_), std::ios::app) << ms << "  " << text << '\n';
-  }
+  write_to_file(text);
   current_.events.push_back(clock_time() + "  " + std::move(text));
   if (current_.events.size() > kMaxEvents) {
     current_.events.erase(current_.events.begin());

@@ -24,10 +24,12 @@
 #include "component/video/compose/layout_painter.h"
 #include "copy_graphics.h"
 #include "core/attributes.h"
+#include "core/diagnostics/holdings.h"
 #include "core/diagnostics/resource_ledger.h"
 #include "core/log.h"
 #include "core/sync.h"
 #include "core/thread_name.h"
+#include "core/timing/delays.h"
 #include "core/timing/life_stages.h"
 #include "core/timing/start_timeline.h"
 #include "core/trace.h"
@@ -40,6 +42,7 @@
 #include "core/video/stream/frames_in_flight.h"
 #include "core/video/stream/picture_clock.h"
 #include "core/video/stream/video_frames.h"
+#include "picture_keeper.h"
 #include "video_board.h"
 #include "video_settings.h"
 #include "vis_host.h"
@@ -50,15 +53,13 @@ namespace {
 // How long the thread sleeps when it has nothing to do: short enough that a frame
 // is never late by much, long enough to cost nothing.
 constexpr std::chrono::milliseconds kIdleWait{4};
-// No sound for this long: nothing is being cast (stopped or paused), the visualizer idles.
-constexpr std::chrono::seconds kQuietBeforeIdle{3};
 // While idle the thread wakes when something arrives, and at least this often (the
 // figures are published once a second).
 constexpr std::chrono::milliseconds kIdleTick{1000};
-// No stream for this long (playback stopped): the pipeline rests - its encoder, layout and
-// hosted visualizer are let go (~70 MB and every cycle). Starting again costs ~100-200 ms,
-// while the device takes several times that to start playing; a pause keeps its stream.
-constexpr std::chrono::seconds kRestAfter{15};
+// The waits are in core/timing/delays.h, asked where each is decided: no sound for
+// Delay::VisualizerQuiet, the visualizer idles; no stream for Delay::PictureRest (its
+// output open) or Delay::PictureAfterOutput (its output closed), the pipeline rests - its
+// encoder, layout and hosted visualizer are let go, and its thread ends.
 // Frames a stream's queue keeps when nobody is taking them.
 constexpr std::size_t kQueuedSeconds = 8;
 // Figures are published this often; the histograms start a new generation every
@@ -156,7 +157,7 @@ class VideoPipeline::Worker {
   Worker(Worker&&) = delete;
   Worker& operator=(Worker&&) = delete;
 
-  // Null if the pipeline is resting (see kRestAfter): a fresh one takes the stream.
+  // Null if the pipeline is resting (see rest_at): a fresh one takes the stream.
   [[nodiscard]] std::shared_ptr<video::VideoFrames> begin_stream(std::uint32_t sample_rate,
                                                                  std::uint32_t channels, double start_seconds)
       FOC_EXCLUDES(mutex_) {
@@ -221,6 +222,20 @@ class VideoPipeline::Worker {
 
   [[nodiscard]] bool failed() const noexcept { return failed_.load(); }
   [[nodiscard]] bool resting() const noexcept { return resting_.load(); }
+
+  // Its output closed (it is the keeper's now), or an output took it again.
+  void orphan(bool orphaned) noexcept FOC_EXCLUDES(mutex_) {
+    {
+      const MutexLock lock(mutex_);
+      if (orphaned) {
+        orphaned_ = Clock::now();
+      } else {
+        orphaned_.reset();
+      }
+    }
+    arrived_.notify_all();  // it reckons again when it is to be let go
+  }
+  void nudge() noexcept { arrived_.notify_all(); }
   [[nodiscard]] std::string problem() const FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
     return problem_;
@@ -249,11 +264,15 @@ class VideoPipeline::Worker {
     // Below the player's own threads: making the picture never takes a processor from
     // its user interface (the sound does not pass through here).
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    holdings::set(holdings::Part::Picture, holdings::State::SettingUp, "a stream wants a picture");
     try {
       work();
     } catch (const std::exception& error) {
       fail(std::string("The picture stopped: ") + error.what());
     }
+    holdings::set(holdings::Part::Picture, holdings::State::LettingGo,
+                  resting_.load() ? "its wait is over" : "its owner let it go");
+    holdings::set(holdings::Part::Visualizer, holdings::State::LettingGo);
     {
       const life_stages::Timed timed(Part::Host, Way::LetGo);
       host_.stop();
@@ -277,16 +296,21 @@ class VideoPipeline::Worker {
       VideoBoard::instance().add_event("Picture let go: " + stages_line(Way::LetGo));
       VideoBoard::instance().add_event("Locks, waited for since the start: " + lock_waits_text());
     }
+    holdings::set(holdings::Part::Visualizer, holdings::State::None);
+    holdings::set(holdings::Part::Picture, holdings::State::None);
     if (resting_.load()) {
-      VideoBoard::instance().add_event("Picture: resting (no stream for " +
-                                       std::to_string(kRestAfter.count()) +
-                                       " s); it starts again with the next stream");
+      VideoBoard::instance().add_event(
+          "Picture: resting (its wait with no stream is over); it starts again with the next stream");
     }
     if (!failed_.load()) {
       status_.state = "stopped";
       VideoBoard::instance().publish(status_);
     }
     write_timings_file();
+    if (rested_orphaned_) {
+      // Kept past its output and now over: what is left of it (this object) is dropped.
+      fb2k::inMainThread([] { PictureKeeper::instance().sweep(); });
+    }
   }
 
   // A test aid (with the seconds file): every timing's exact marks, in microseconds, to
@@ -358,6 +382,7 @@ class VideoPipeline::Worker {
       host_.share_on_card(encoder.card());
     }
     start_layout(encoder);
+    holdings::set(holdings::Part::Visualizer, holdings::State::SettingUp, status_.visualiser);
     const life_stages::Timed timed(Part::Host, Way::SetUp);
     host_started_ = Clock::now();
     host_.start(setup_.visualiser, hosted_.cx, hosted_.cy, static_cast<int>(setup_.frames_per_second));
@@ -403,6 +428,7 @@ class VideoPipeline::Worker {
         if (from) {
           life_stages::took(Part::Encoder, Way::LetGo, time_since(*from));
         }
+        holdings::set(holdings::Part::Encoder, holdings::State::None);
       }
       EncoderEnd(const EncoderEnd&) = delete;
       EncoderEnd& operator=(const EncoderEnd&) = delete;
@@ -442,9 +468,11 @@ class VideoPipeline::Worker {
     status_.stats = video::VideoStats(setup_.frames_per_second, setup_.width, setup_.height);
     status_.state = "starting";
     const Clock::time_point starting = Clock::now();
+    holdings::set(holdings::Part::Encoder, holdings::State::SettingUp);
     const bool encoder_started = start_encoder(encoder, encoding);
     life_stages::took(Part::Encoder, Way::SetUp, time_since(starting));
     if (!encoder_started) {
+      holdings::set(holdings::Part::Encoder, holdings::State::None, "it did not start");
       fail(encoder.problem());
     } else {
       VideoBoard::instance().add_event("Picture: encoder started in " +
@@ -483,6 +511,7 @@ class VideoPipeline::Worker {
         take(piece);
       }
       taken.clear();
+      tell_holding();
       idle_when_quiet();
       if (!failed_.load()) {
         make_frames(frames_allowed());
@@ -510,24 +539,73 @@ class VideoPipeline::Worker {
     feed_ = nullptr;
     feed.reset();
     tell_steps();
+    if (encoder_started) {
+      holdings::set(holdings::Part::Encoder, holdings::State::LettingGo);
+    }
     encoder_end.from = Clock::now();  // (the encoder ends as this function is left)
   }
 
+  // When a pipeline without a stream is let go (core/timing/delays.h): so long after its
+  // last stream while its output is open; so long after its output closed.
+  [[nodiscard]] Clock::time_point rest_at() const FOC_REQUIRES(mutex_) {
+    return orphaned_ ? *orphaned_ + delays::get(delays::Delay::PictureAfterOutput)
+                     : streamless_since_ + delays::get(delays::Delay::PictureRest);
+  }
+
+  // The pipeline's and its encoder's rows (holdings.h): working for a stream, or kept -
+  // why, and until when. Told when one of those changes, not every time round.
+  void tell_holding() FOC_EXCLUDES(mutex_) {
+    if (active_.stream != 0) {
+      if (std::exchange(told_stream_, active_.stream) != active_.stream) {
+        holdings::set(holdings::Part::Picture, holdings::State::InUse, "a stream");
+        if (!failed_.load()) {
+          holdings::set(holdings::Part::Encoder, holdings::State::InUse, status_.encoder);
+        }
+      }
+      return;
+    }
+    told_stream_ = 0;
+    Clock::time_point until;
+    bool orphaned = false;
+    {
+      const MutexLock lock(mutex_);
+      until = rest_at();
+      orphaned = orphaned_.has_value();
+    }
+    if (std::exchange(told_until_, until) == until) {
+      return;
+    }
+    const std::string_view why = orphaned ? "the output closed" : "no stream";
+    holdings::set(holdings::Part::Picture, holdings::State::Kept, why, until);
+    if (!failed_.load()) {
+      holdings::set(holdings::Part::Encoder, holdings::State::Kept, why, until);
+    }
+  }
+
   // Waits for something to do and takes it. False when the thread is to end (stopping,
-  // or resting: see kRestAfter).
+  // or resting: see rest_at).
   [[nodiscard]] bool next_work(std::deque<Piece>& taken) FOC_EXCLUDES(mutex_) {
     MutexLock lock(mutex_);
     if (incoming_.empty() && !stopping_ && !encoder_spoke_) {
-      // Until the next frame is due (or sound, a stream, a track arrives); idle: rarely.
-      (void)arrived_.wait_for(lock, idle_ ? kIdleTick : next_wait_);
+      // Until the next frame is due (or sound, a stream, a track arrives); idle: rarely;
+      // with no stream and the visualizer idling there is nothing to do until the
+      // pipeline is let go, and it is not woken before (a kept pipeline costs no cycle).
+      std::chrono::milliseconds wait = idle_ ? kIdleTick : next_wait_;
+      if (active_.stream == 0) {
+        const std::chrono::milliseconds to_rest = std::max(
+            std::chrono::milliseconds(1), std::chrono::ceil<std::chrono::milliseconds>(rest_at() - Clock::now()));
+        wait = idle_ ? to_rest : std::min(wait, to_rest);
+      }
+      (void)arrived_.wait_for(lock, wait);
     }
     encoder_spoke_ = false;
     if (stopping_) {
       return false;
     }
     // Decided under the lock begin_stream takes: no stream can slip in meanwhile.
-    if (incoming_.empty() && active_.stream == 0 && Clock::now() - streamless_since_ >= kRestAfter) {
+    if (incoming_.empty() && active_.stream == 0 && Clock::now() >= rest_at()) {
       resting_.store(true);
+      rested_orphaned_ = orphaned_.has_value();
       return false;
     }
     taken.swap(incoming_);
@@ -634,6 +712,7 @@ class VideoPipeline::Worker {
     if (std::exchange(idle_, false)) {
       host_.set_idle(false);  // sound again: the visualizer draws in earnest
       resumed_at_ = Clock::now();
+      holdings::set(holdings::Part::Visualizer, holdings::State::InUse, "sound again");
     }
     host_.feed(piece.samples, active_.sample_rate, active_.channels,
                static_cast<double>(sound_frames_) / active_.sample_rate);
@@ -858,6 +937,9 @@ class VideoPipeline::Worker {
     ++second_.pictures;
     if (!seen_picture_) {
       seen_picture_ = true;
+      if (!idle_) {
+        holdings::set(holdings::Part::Visualizer, holdings::State::InUse, "its first picture came");
+      }
       life_stages::took(Part::FirstPicture, Way::SetUp, time_since(host_started_));
       VideoBoard::instance().add_event("Picture: first picture after " +
                                        std::to_string(millis_since(began_)) + " ms");
@@ -938,9 +1020,10 @@ class VideoPipeline::Worker {
   // No sound for a while (stopped, paused, nothing cast yet): the visualizer idles and
   // this thread sleeps, until sound comes again.
   void idle_when_quiet() {
-    if (!idle_ && Clock::now() - last_sound_ >= kQuietBeforeIdle) {
+    if (!idle_ && Clock::now() - last_sound_ >= delays::get(delays::Delay::VisualizerQuiet)) {
       idle_ = true;
       host_.set_idle(true);
+      holdings::set(holdings::Part::Visualizer, holdings::State::Kept, "no sound: it idles");
     }
   }
 
@@ -1335,11 +1418,15 @@ class VideoPipeline::Worker {
   bool encoder_spoke_ FOC_GUARDED_BY(mutex_) = false;  // its thread has frames to take (encoder_spoke)
   std::string problem_ FOC_GUARDED_BY(mutex_);
   std::atomic<bool> failed_{false};
-  std::atomic<bool> resting_{false};  // see kRestAfter: the thread has ended
+  std::atomic<bool> resting_{false};  // see rest_at: the thread has ended
   // The codec in use: as set up, or H.264 when HEVC would not start. Changed under
   // mutex_ with the queued streams.
   std::atomic<video::Codec> codec_{setup_.codec};
   Clock::time_point streamless_since_ = Clock::now();  // this thread only
+  // Its output closed then, and the keeper has it (picture_keeper.h); none: an output has.
+  std::optional<Clock::time_point> orphaned_ FOC_GUARDED_BY(mutex_);
+  std::uint64_t told_stream_ = 0;  // what tell_holding last said: the stream it works for,
+  Clock::time_point told_until_;   // or until when it is kept
 
   // The thread's own:
   VisualiserHost host_;
@@ -1402,6 +1489,7 @@ class VideoPipeline::Worker {
   bool catching_up_ = false;
   bool layout_changed_ = false;
   bool idle_ = false;  // no sound for a while (see idle_when_quiet); this thread only
+  bool rested_orphaned_ = false;  // it came to rest while kept past its output; this thread only
   // Figures, published once a second.
   VideoStatus status_;
   trace::PictureSecond second_;
@@ -1456,6 +1544,15 @@ void VideoPipeline::set_track(const metadb_handle_ptr& track) {
 }
 bool VideoPipeline::resting() const {
   return worker_->resting();
+}
+void VideoPipeline::orphan() noexcept {
+  worker_->orphan(true);
+}
+void VideoPipeline::adopt() noexcept {
+  worker_->orphan(false);
+}
+void VideoPipeline::nudge() noexcept {
+  worker_->nudge();
 }
 
 bool VideoPipeline::failed() const {

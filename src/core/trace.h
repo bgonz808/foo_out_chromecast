@@ -139,5 +139,10 @@ void picture_second(const PictureSecond& second) noexcept;
 void life_stage(std::string_view part, bool set_up, std::uint32_t micros) noexcept;
 // A stream's picture began this long after the one before it ended.
 void stream_gap(std::uint32_t milliseconds) noexcept;
+// A part of ours changed state (core/diagnostics/holdings.h): which, from what to what
+// (the same: something happened to it), why, and how long it had been in the state
+// before. With LifeStage beside it: what waited for what, and for how long.
+void holding(std::string_view part, std::string_view from, std::string_view to, std::string_view why,
+             std::uint32_t after_ms) noexcept;
 
 }  // namespace foc::trace

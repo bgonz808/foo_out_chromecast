@@ -14,6 +14,7 @@
 
 #include "cast/media_messages.h"
 #include "cast_message.h"
+#include "diagnostics/holdings.h"
 #include "json.h"
 #include "log.h"
 #include "net.h"
@@ -223,6 +224,7 @@ class CastSession::Worker {
       (void)CancelMibChangeNotify2(interface_changes);  // waits for a call under way
     }
     socket_.reset();
+    holdings::set(holdings::Part::Session, holdings::State::None, "closed with its output");
   }
 
   // On a system thread: only a flag and a wake.
@@ -339,10 +341,34 @@ class CastSession::Worker {
     rejoining_ = true;
   }
 
+  // The session's row (holdings.h): being set up until the receiver is ready - when it
+  // connected is a note on the way, so that both waits can be read.
+  static void tell_holding(SessionPhase phase) noexcept {
+    switch (phase) {
+      case SessionPhase::Connecting:
+        holdings::set(holdings::Part::Session, holdings::State::SettingUp, "connecting");
+        break;
+      case SessionPhase::Launching:
+        holdings::set(holdings::Part::Session, holdings::State::SettingUp, "launching the receiver");
+        holdings::note(holdings::Part::Session, "connected; launching the receiver");
+        break;
+      case SessionPhase::Ready:
+        holdings::set(holdings::Part::Session, holdings::State::InUse, "the receiver is ready");
+        break;
+      case SessionPhase::Reconnecting:
+        holdings::set(holdings::Part::Session, holdings::State::SettingUp, "reconnecting");
+        break;
+      case SessionPhase::Failed:
+        holdings::set(holdings::Part::Session, holdings::State::None, "failed");
+        break;
+    }
+  }
+
   void publish() {
     if (traced_phase_ != local_.phase) {
       traced_phase_ = local_.phase;
       trace::session_phase(endpoint_.host, phase_name(local_.phase));
+      tell_holding(local_.phase);
     }
     const MutexLock lock(shared_->mutex);
     shared_->snapshot = local_;
@@ -919,6 +945,7 @@ class CastSession::Worker {
     }
     trace::load(endpoint_.host, request.path);
     start_timeline::loaded();
+    holdings::note(holdings::Part::Session, "LOAD sent");
     last_noted_state_.clear();
     if (active_input_) {
       start_timeline::note(*active_input_ ? "TV: the device is its active input"

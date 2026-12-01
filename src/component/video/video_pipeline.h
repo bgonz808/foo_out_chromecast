@@ -95,6 +95,12 @@ class VideoPipeline {
   // No stream for a while: everything is let go and the thread has ended. A new stream
   // needs a fresh pipeline (begin_stream gives null).
   [[nodiscard]] bool resting() const;
+  // Its output closed and it is kept for the next one (picture_keeper.h): from now it is
+  // let go after Delay::PictureAfterOutput. adopt(): an output took it again.
+  void orphan() noexcept;
+  void adopt() noexcept;
+  // A wait was changed (delays.h): it reckons again when it is to be let go.
+  void nudge() noexcept;
   [[nodiscard]] std::string problem() const;
 
  private:
