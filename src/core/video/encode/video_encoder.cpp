@@ -84,15 +84,20 @@ constexpr GUID kAVEncVideoForceKeyFrame = {.Data1 = 0x398c1b98,
                                            .Data3 = 0x475a,
                                            .Data4 = {0x9e, 0xf2, 0x8f, 0x26, 0x5d, 0x26, 0x03, 0x45}};
 
-std::string name_of(IMFActivate& candidate) {
+// A string attribute of an encoder's entry.
+std::string text_of(IMFActivate& candidate, const GUID& which) {
   wchar_t* text = nullptr;
   UINT32 length = 0;
   std::string result;
-  if (candidate.GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &text, &length) >= 0 && text != nullptr) {
+  if (candidate.GetAllocatedString(which, &text, &length) >= 0 && text != nullptr) {
     result = to_utf8(std::wstring_view(text, length));
   }
   CoTaskMemFree(text);
   return result;
+}
+
+std::string name_of(IMFActivate& candidate) {
+  return text_of(candidate, MFT_FRIENDLY_NAME_Attribute);
 }
 
 using Activations = std::vector<ComPtr<IMFActivate>>;
@@ -253,6 +258,7 @@ class VideoEncoder::Impl {
 
   [[nodiscard]] bool start(const Setup& setup) {
     problem_.clear();
+    passed_over_.clear();
     setup_ = setup;
     fed_ = 0;
     wanted_ = 0;
@@ -282,6 +288,9 @@ class VideoEncoder::Impl {
   [[nodiscard]] const std::string& gpu_note() const noexcept FOC_LIFETIMEBOUND { return gpu_note_; }
   [[nodiscard]] std::span<const SettingNote> settings_taken() const noexcept FOC_LIFETIMEBOUND {
     return notes_;
+  }
+  [[nodiscard]] std::span<const std::string> passed_over() const noexcept FOC_LIFETIMEBOUND {
+    return passed_over_;
   }
 
   [[nodiscard]] bool retune(const EncoderSettings& settings) {
@@ -477,21 +486,39 @@ class VideoEncoder::Impl {
   // Tries the hardware encoders, or the software ones, in Windows' order of
   // preference, until one starts and takes our settings.
   [[nodiscard]] bool open(bool hardware) {
-    for (const ComPtr<IMFActivate>& candidate : encoders_found(setup_.codec, hardware)) {
+    // In Windows' order - or, asked for, those of one vendor first.
+    Activations candidates;
+    Activations others;
+    for (const ComPtr<IMFActivate>& found : encoders_found(setup_.codec, hardware)) {
+      const bool preferred =
+          hardware && !setup_.prefer_vendor.empty() &&
+          text_of(*found.Get(), MFT_ENUM_HARDWARE_VENDOR_ID_Attribute).find(setup_.prefer_vendor) != std::string::npos;
+      (preferred || setup_.prefer_vendor.empty() ? candidates : others).push_back(found);
+    }
+    candidates.insert(candidates.end(), others.begin(), others.end());
+    for (const ComPtr<IMFActivate>& candidate : candidates) {
+      // Its card's device first: a card that is asleep (the second one of a laptop) is
+      // woken by it, and its encoder cannot be created before that.
+      if (setup_.on_gpu && hardware) {
+        make_device(*candidate.Get());
+      }
       void* created = nullptr;
-      if (candidate->ActivateObject(IID_IMFTransform, &created) < 0 || created == nullptr) {
+      if (const HRESULT activated = candidate->ActivateObject(IID_IMFTransform, &created);
+          activated < 0 || created == nullptr) {
+        passed_over_.push_back(std::format("{} could not be created (0x{:08X})", name_of(*candidate.Get()),
+                                           static_cast<std::uint32_t>(activated)));
         continue;
       }
       encoder_.Attach(static_cast<IMFTransform*>(created));
       activation_ = candidate;
-      if (setup_.on_gpu && hardware) {
-        make_device(*candidate.Get());
-      }
+      refusal_.clear();
       if (configure()) {
         name_ = name_of(*candidate.Get());
         hardware_ = hardware;
         return true;
       }
+      passed_over_.push_back(std::format("{} {}", name_of(*candidate.Get()),
+                                         refusal_.empty() ? std::string("could not be set up") : refusal_));
       close();
     }
     return false;
@@ -544,7 +571,13 @@ class VideoEncoder::Impl {
     }
     output->SetUINT32(MF_MT_AVG_BITRATE, bits);
     output->SetUINT32(MF_MT_MPEG2_PROFILE, hevc ? kMainProfile : kHighProfile);
-    if (encoder_->SetOutputType(0, output.Get(), 0) < 0 || encoder_->SetInputType(0, input.Get(), 0) < 0) {
+    if (const HRESULT taken = encoder_->SetOutputType(0, output.Get(), 0); taken < 0) {
+      refusal_ = std::format("did not take the picture's format as its output (0x{:08X})",
+                             static_cast<std::uint32_t>(taken));
+      return false;
+    }
+    if (const HRESULT taken = encoder_->SetInputType(0, input.Get(), 0); taken < 0) {
+      refusal_ = std::format("did not take NV12 pictures as its input (0x{:08X})", static_cast<std::uint32_t>(taken));
       return false;
     }
     read_back();
@@ -909,6 +942,8 @@ class VideoEncoder::Impl {
   HRESULT last_failure_ = S_OK;     // why the encoder last stopped answering
   std::string gpu_note_;            // how setting up the graphics device went
   std::vector<SettingNote> notes_;  // the settings asked for and what became of them
+  std::vector<std::string> passed_over_;  // encoders tried before the one in use, and why not each
+  std::string refusal_;                   // why configure() last failed
   std::vector<GUID> note_ids_;      // which setting each note is
   bool drained_ = false;
   HandOver hand_over_;  // the last encode()'s, step by step
@@ -934,6 +969,9 @@ bool VideoEncoder::gpu() const noexcept {
 }
 bool VideoEncoder::retune(const EncoderSettings& settings) {
   return impl_->retune(settings);
+}
+std::span<const std::string> VideoEncoder::passed_over() const noexcept {
+  return impl_->passed_over();
 }
 std::span<const SettingNote> VideoEncoder::settings_taken() const noexcept {
   return impl_->settings_taken();

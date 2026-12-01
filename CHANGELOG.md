@@ -2,6 +2,20 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.64
+
+- The Video and Render pages say which encoders were passed over and why ("Picture:
+  passed over - NVIDIA HEVC Encoder MFT could not be created (0x...)"), beside the one
+  in use: a picture that quietly went as H.264 because no HEVC encoder started can be
+  seen for what it is.
+- A graphics card's device is made before its encoder is asked for (a second card that
+  is asleep is woken first).
+- With a picture, "Update screen on track change" no longer starts a new stream at
+  every track: the picture is the screen.
+- Every dropped stream says what was thrown away with it ("Dropped with the stream: 20.1
+  s of sound and picture made and not yet played").
+- For developers: foc_perf.py cast - a real cast to a device, near-silent, audited.
+
 ## 0.0.63
 
 - The first cast of a run no longer waits about 22 ms between its header and its first

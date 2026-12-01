@@ -78,6 +78,9 @@ class VideoEncoder {
     // A hardware encoder takes its pictures as textures on its own graphics device
     // (see gpu()), so that pictures on the graphics card need not come back to memory.
     bool on_gpu = false;
+    // Of the hardware encoders, those of this vendor are tried first ("VEN_10DE": NVIDIA,
+    // "VEN_8086": Intel, "VEN_1002": AMD); empty: in Windows' order of graphics cards.
+    std::string prefer_vendor;
   };
 
   VideoEncoder();
@@ -100,6 +103,9 @@ class VideoEncoder {
   [[nodiscard]] const std::string& gpu_note() const noexcept FOC_LIFETIMEBOUND;
   // The settings asked for, in the order they were given, and what became of each.
   [[nodiscard]] std::span<const SettingNote> settings_taken() const noexcept FOC_LIFETIMEBOUND;
+  // The encoders tried before the one in use (or before giving up), each with why it
+  // was passed over: "NVIDIA HEVC Encoder MFT could not be created (0x...)".
+  [[nodiscard]] std::span<const std::string> passed_over() const noexcept FOC_LIFETIMEBOUND;
 
   // Changes how the running encoder spends its bits: rate control, bitrate, quality,
   // speed and keyframe interval (the rest of `settings` would change the stream's shape

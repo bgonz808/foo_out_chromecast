@@ -381,6 +381,9 @@ class VideoPipeline::Worker {
     trace::picture_start(status_.visualiser, encoder.name(), encoder.hardware(), setup_.width, setup_.height,
                          setup_.frames_per_second, setup_.kbps);
     VideoBoard::instance().add_event("Picture started: " + status_.visualiser + ", " + encoder.name());
+    for (const std::string& other : encoder.passed_over()) {
+      VideoBoard::instance().add_event("Picture: passed over - " + other);
+    }
     // Google's limits (developers.google.com/cast/docs/media): H.264 to 1080p60 on
     // Chromecast Ultra and 3rd gen, 4K30 with Google TV; HEVC to 4K60 on both.
     constexpr std::uint32_t kH264Tallest = 1080;
@@ -422,6 +425,10 @@ class VideoPipeline::Worker {
     encoding.settings.low_latency = true;
     // Pictures go to a hardware encoder as textures on its own graphics card.
     encoding.on_gpu = setup_.zero_copy;
+    // (Unlisted, for tests and for finding out: the encoders of one vendor first -
+    // "VEN_10DE" NVIDIA, "VEN_8086" Intel, "VEN_1002" AMD.)
+    encoding.prefer_vendor =
+        fb2k::configStore::get()->getConfigString("foo_out_chromecast.video.encoder_vendor", "")->c_str();
     encoding.codec = codec_.load();
     pfc::string8 visualiser;
     if (!ui_element::g_get_name(visualiser, setup_.visualiser)) {

@@ -8,6 +8,7 @@ any process.
             The regression test: the audit without the component and with it, in turns,
             and the verdict against a kept baseline (exit code 1: a regression).
     audit   <dll | none> <out.txt> [--visualizer GUID] [--live] [--plan]
+            [--picture HEIGHTxFPS[:hevc]] [--kbps N] [--vendor VEN_10DE]
             One run: a line a state - the start, never played, playing, casting (the
             picture test: no device), 5, 30 and 60 s after - and what the process
             gained. "none": the component is parked for the run.
@@ -15,6 +16,15 @@ any process.
             The leak matrix: for every visualizer, route and mode, casts in a row, with
             what the process holds after each. Appends as it goes; resumes where a
             stopped run left off; never runs past the deadline (HH:MM, +90m, +2h).
+    cast    <dll> <out.txt> --device ID [--seconds N] [--picture HEIGHTxFPS[:hevc]] [--kbps N]
+            [--visualizer NAME] [--attenuate DB] [--then COMMAND@SECONDS ...] [--plan]
+            The audit with a real cast: the sandbox plays to the Cast device with that
+            id (32 hex digits: cast_probe discover) - never played, casting, and 5, 30
+            and 60 s after it stopped - with every event the cast wrote (its start's
+            times, the picture's decisions, stage times, what was held). The stream is
+            sent 60 dB down unless told otherwise (near-silent on the device; its own
+            volume is not touched). --then: a foobar2000 command at so many seconds
+            into the cast ("Ahead by 30 seconds@20", "Next@30").
     threads <pid | sandbox | player> [--seconds N] [--each]
             Whose threads: every thread of a process placed with its component and
             summed (read-only; "player": the foobar2000 that is not the sandbox).
@@ -59,19 +69,23 @@ HERE = Path(__file__).resolve().parent
 EVENTS = Path(os.environ.get("TEMP", tempfile.gettempdir())) / "foo_out_chromecast-events.txt"
 TEST_STREAM = Path(os.environ.get("TEMP", tempfile.gettempdir())) / "foo_out_chromecast-picture-test.mp4"
 WASAPI = "D41D2423-FBB0-4635-B233-7054F79814AB"
+CHROMECAST = "76F9D752-6C4E-4FDD-993B-65618DE2094C"   # our output
 DEFAULT_DEVICE = "00000000-0000-0000-0000-000000000000"
 VISUALIZERS = {
     "sa": "3247C894-E585-4025-A866-C7D4933FB2E3", "spectrogram": "709234F8-4114-48B6-82EA-1C7AF29592C7",
     "peak": "AABC24D4-5AA2-4BE4-B38A-E93719EA56A8", "scope": "5B6DBE39-18FB-4122-B7D1-12A2FE46B26E",
     "spectrum": "A66E6BA8-CA39-441A-8596-331117FC79A7", "projectm": "489C7F0E-2073-442B-AF4A-00519912AF70",
 }
+DEFAULT_PICTURE = (1080, 60, False)   # height, pictures a second, HEVC
+DEFAULT_KBPS = 8000
 AUDIT_SECONDS = 175   # one audit, with or without the component (measured 2026-11-30)
 AUDIT_CAST = 40       # seconds of the audit's cast: long enough to sample its middle
 MATRIX_CAST = 12      # seconds of each of the matrix's casts
 MATRIX_CYCLE = 24     # from one cast's start to the next, about
 MATRIX_SETTLE = 10    # from a cast's end (its "written" event) to the measurement
 HELD = ["private_mb", "working_mb", "handles", "threads", "gdi", "user", "card_mb", "card_shared_mb"]
-STAGE_LINES = re.compile(r"Picture (set up|let go):|Visualizer element|Locks,|Held at")
+STAGE_LINES = re.compile(r"Picture (set up|let go|started):|Visualizer element|Locks,|Held at|passed over|"
+                         r"Picture: (frames on demand|HEVC|H\.264|the picture stopped)|Picture stopped|Dropped with")
 
 
 def ps(script, *arguments):
@@ -148,10 +162,23 @@ class Sandbox:
             shutil.rmtree(self.parked.parent, ignore_errors=True)
             self.parked = None
 
-    def configure(self, visualizer, seconds, stepped=1, zero_copy=1, canvas_in_memory=0, gl_readback=0, gl_direct=0):
+    def set_picture(self, config, picture, kbps, vendor):
+        """The picture's format and the encoders' vendor to try first, set outright: a run
+        never inherits the one before it. picture: (height, a second, HEVC) or None."""
+        height, rate, hevc = picture or DEFAULT_PICTURE
+        for name, value in {"foo_out_chromecast.picture_height": height, "foo_out_chromecast.picture_rate": rate,
+                            "foo_out_chromecast.picture_hevc": 1 if hevc else 0,
+                            "foo_out_chromecast.picture_kbps": kbps or DEFAULT_KBPS}.items():
+            config.execute("insert or replace into configInts(name,value) values(?,?)", (name, int(value)))
+        config.execute("insert or replace into configStrings(name,value) values(?,?)",
+                       ("foo_out_chromecast.video.encoder_vendor", vendor or ""))
+
+    def configure(self, visualizer, seconds, stepped=1, zero_copy=1, canvas_in_memory=0, gl_readback=0, gl_direct=0,
+                  picture=None, kbps=None, vendor=""):
         """An ordinary output at no volume, and the picture test as this run wants it."""
         config = sqlite3.connect(self.folder / "profile" / "config.sqlite")
         with config:
+            self.set_picture(config, picture, kbps, vendor)
             for name, value in {"core.output.mode": WASAPI, "core.output.device": DEFAULT_DEVICE,
                                 "foo_out_chromecast.video.visualiser": visualizer}.items():
                 config.execute("insert or replace into configStrings(name,value) values(?,?)", (name, value))
@@ -167,6 +194,37 @@ class Sandbox:
                                 "foo_out_chromecast.video.picture_test_gl_readback": gl_readback,
                                 "foo_out_chromecast.video.picture_test_gl_direct": gl_direct}.items():
                 config.execute("insert or replace into configInts(name,value) values(?,?)", (name, int(value)))
+        config.close()
+
+    def configure_cast(self, device, visualizer, picture, kbps, attenuate, vendor=""):
+        """Our output to that device; the picture as asked (None: sound alone)."""
+        raw = bytes.fromhex(device)
+        guid = (f"{int.from_bytes(raw[0:4], 'little'):08X}-{int.from_bytes(raw[4:6], 'little'):04X}-"
+                f"{int.from_bytes(raw[6:8], 'little'):04X}-{raw[8:10].hex().upper()}-{raw[10:16].hex().upper()}")
+        config = sqlite3.connect(self.folder / "profile" / "config.sqlite")
+        with config:
+            for name, value in {"core.output.mode": CHROMECAST, "core.output.device": guid,
+                                "foo_out_chromecast.video.visualiser": visualizer}.items():
+                config.execute("insert or replace into configStrings(name,value) values(?,?)", (name, value))
+            self.set_picture(config, picture, kbps, vendor)
+            ints = {"foo_out_chromecast.video.send_picture": 1 if picture else 0, "foo_out_chromecast.video.start_file": 1,
+                    "foo_out_chromecast.attenuation_db": attenuate}
+            for name, value in ints.items():
+                config.execute("insert or replace into configInts(name,value) values(?,?)", (name, int(value)))
+        config.close()
+
+    def back_to_ordinary_output(self):
+        """So that no later run plays to a device by accident."""
+        config = sqlite3.connect(self.folder / "profile" / "config.sqlite")
+        with config:
+            self.set_picture(config, None, None, "")
+            config.execute("insert or replace into configStrings(name,value) values(?,?)", ("core.output.mode", WASAPI))
+            config.execute("insert or replace into configStrings(name,value) values(?,?)",
+                           ("core.output.device", DEFAULT_DEVICE))
+            config.execute("insert or replace into configInts(name,value) values(?,?)",
+                           ("foo_out_chromecast.video.send_picture", 0))
+            config.execute("insert or replace into configInts(name,value) values(?,?)",
+                           ("foo_out_chromecast.attenuation_db", 0))
         config.close()
 
     def held(self):
@@ -272,7 +330,17 @@ def sample(sandbox, label, run, state, out, table):
     table.flush()
 
 
-def audit(dll, out_path, visualizer=VISUALIZERS["sa"], stepped=1):
+def picture_of(text):
+    """(height, a second, HEVC) of "2160x60:hevc"; None for nothing; raises on anything else."""
+    if not text:
+        return None
+    found = re.fullmatch(r"(\d+)x(\d+)(:hevc)?", text)
+    if not found:
+        raise SystemExit("--picture as HEIGHTxFPS or HEIGHTxFPS:hevc (2160x60:hevc)")
+    return int(found[1]), int(found[2]), bool(found[3])
+
+
+def audit(dll, out_path, visualizer=VISUALIZERS["sa"], stepped=1, picture=None, kbps=None, vendor=""):
     """One run of the state audit. 2 if it could not run."""
     sandbox = Sandbox("foc-audit")
     if sandbox.missing():
@@ -283,7 +351,7 @@ def audit(dll, out_path, visualizer=VISUALIZERS["sa"], stepped=1):
     run = f"{datetime.datetime.now():%Y%m%d-%H%M%S}"
     sandbox.install(dll)
     try:
-        sandbox.configure(visualizer, AUDIT_CAST, stepped=stepped)
+        sandbox.configure(visualizer, AUDIT_CAST, stepped=stepped, picture=picture, kbps=kbps, vendor=vendor)
         EVENTS.unlink(missing_ok=True)
         with open(out_path, "a", encoding="utf-8", newline="\n") as out, \
                 open(out_path.with_suffix(".tsv"), "a", encoding="utf-8", newline="\n") as table:
@@ -346,6 +414,84 @@ def audit(dll, out_path, visualizer=VISUALIZERS["sa"], stepped=1):
         sandbox.stop()
         sandbox.restore()
         TEST_STREAM.unlink(missing_ok=True)
+    return 0
+
+
+# ---- cast
+
+def cast(arguments):
+    """One real cast to a device, audited. 2 if it could not run."""
+    sandbox = Sandbox("foc-cast")
+    needs = sandbox.missing()
+    if not Path(arguments.dll).is_file():
+        needs.append(f"the component: {arguments.dll}")
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", arguments.device):
+        needs.append("the device's id, 32 hex digits (cast_probe discover)")
+    picture = picture_of(arguments.picture)
+    then = []
+    for item in arguments.then or []:
+        command, _, seconds = item.rpartition("@")
+        then.append((float(seconds), command))
+    total = arguments.seconds + 60 + 50
+    if arguments.plan:
+        return print_plan("A real cast would run:", total, needs, [
+            f"to the device {arguments.device}: {'sound alone' if not picture else arguments.picture + ' picture'}, "
+            f"{arguments.seconds} s, the stream {arguments.attenuate} dB down",
+            "never played; casting; 5, 30 and 60 s after it stopped",
+            *[f"at {seconds:.0f} s: {command}" for seconds, command in sorted(then)]])
+    if needs:
+        print("\n".join("MISSING " + need for need in needs))
+        return 2
+    out_path = Path(arguments.out)
+    label = "cast:" + hashlib.sha256(Path(arguments.dll).read_bytes()).hexdigest()[:12]
+    run = f"{datetime.datetime.now():%Y%m%d-%H%M%S}"
+    sandbox.install(arguments.dll)
+    try:
+        sandbox.configure_cast(arguments.device, VISUALIZERS.get(arguments.visualizer, arguments.visualizer), picture,
+                               arguments.kbps, arguments.attenuate, arguments.vendor)
+        EVENTS.unlink(missing_ok=True)
+        with open(out_path, "a", encoding="utf-8", newline="\n") as out, \
+                open(out_path.with_suffix(".tsv"), "a", encoding="utf-8", newline="\n") as table:
+            out.write(f"# {datetime.datetime.now():%Y-%m-%d %H:%M:%S} {label} device {arguments.device} "
+                      f"{arguments.picture or 'sound alone'} {arguments.seconds} s\n")
+            sandbox.hold(total + 60)
+            time.sleep(2)
+            sandbox.tell("/hide")
+            time.sleep(10)
+            sample(sandbox, label, run, "1 never played", out, table)
+            kinds_before = sandbox.kinds()
+            sandbox.play()
+            started = time.time()
+
+            def at(seconds):
+                time.sleep(max(0.0, started + seconds - time.time()))
+
+            sampled = False
+            for seconds, command in sorted(then) + [(float(arguments.seconds), None)]:
+                if not sampled and seconds >= 30:
+                    at(15)
+                    sample(sandbox, label, run, "3 casting", out, table)
+                    sampled = True
+                at(seconds)
+                if command:
+                    sandbox.tell(f'"/command:{command}"')
+                    out.write(f"{label} | at {seconds:.0f} s: {command}\n")
+            if not sampled:
+                sample(sandbox, label, run, "3 casting", out, table)
+            sandbox.tell("/stop")
+            stopped = time.time()
+            for after in (5, 30, 60):
+                time.sleep(max(0.0, stopped + after - time.time()))
+                sample(sandbox, label, run, f"{4 + (after > 5) + (after > 30)} stopped, {after} s after the cast", out, table)
+            out.write(f"    handles by kind, before the cast -> 60 s after it: {kinds_changed(kinds_before, sandbox.kinds())}\n")
+            try:
+                for line in EVENTS.read_text(errors="replace").splitlines():
+                    out.write(f"    {line}\n")
+            except OSError:
+                out.write("    (no events were written)\n")
+    finally:
+        sandbox.stop()
+        sandbox.back_to_ordinary_output()
     return 0
 
 
@@ -547,6 +693,9 @@ def main():
     one.add_argument("out")
     one.add_argument("--visualizer", default=VISUALIZERS["sa"])
     one.add_argument("--live", action="store_true")
+    one.add_argument("--picture")
+    one.add_argument("--kbps", type=int)
+    one.add_argument("--vendor", default="")
     one.add_argument("--plan", action="store_true")
     one = commands.add_parser("matrix")
     one.add_argument("dll")
@@ -554,6 +703,18 @@ def main():
     one.add_argument("--deadline", required=True)
     one.add_argument("--casts", type=int, default=14)
     one.add_argument("--cells", default=".")
+    one.add_argument("--plan", action="store_true")
+    one = commands.add_parser("cast")
+    one.add_argument("dll")
+    one.add_argument("out")
+    one.add_argument("--device", required=True)
+    one.add_argument("--seconds", type=int, default=45)
+    one.add_argument("--picture")
+    one.add_argument("--kbps", type=int, default=8000)
+    one.add_argument("--visualizer", default="sa")
+    one.add_argument("--attenuate", type=int, default=60)
+    one.add_argument("--vendor", default="")
+    one.add_argument("--then", action="append")
     one.add_argument("--plan", action="store_true")
     one = commands.add_parser("threads")
     one.add_argument("process")
@@ -576,9 +737,12 @@ def main():
             needs = Sandbox("foc-audit").missing() + ([] if dll is None or Path(dll).is_file() else [f"the component: {dll}"])
             return print_plan("The state audit would run once:", AUDIT_SECONDS, needs,
                               ["the start; never played; playing; (with the component) casting, 5 s and 30 s after; 60 s after"])
-        return audit(dll, arguments.out, VISUALIZERS.get(arguments.visualizer, arguments.visualizer), 0 if arguments.live else 1)
+        return audit(dll, arguments.out, VISUALIZERS.get(arguments.visualizer, arguments.visualizer), 0 if arguments.live else 1,
+                     picture_of(arguments.picture), arguments.kbps, arguments.vendor)
     if arguments.command == "matrix":
         return matrix(arguments)
+    if arguments.command == "cast":
+        return cast(arguments)
     if arguments.command == "threads":
         return threads(arguments)
     if arguments.command == "verdict":

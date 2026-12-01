@@ -240,7 +240,9 @@ class OutputChromecast : public output_impl {
     // foobar2000 may announce the same track more than once; only a different
     // track is a boundary, and only then is the cover looked up again.
     const bool changed = track_ != track;
-    if (per_track_ && changed && track_.is_valid() && !segments_.empty()) {
+    // (With a picture the screen is the picture, and its layout shows the track itself:
+    // nothing on the device's own screen needs a new stream, so the stream goes on.)
+    if (per_track_ && !picture_sent_ && changed && track_.is_valid() && !segments_.empty()) {
       boundary_pending_ = true;
     }
     track_ = track;
@@ -816,6 +818,7 @@ class OutputChromecast : public output_impl {
     }
     if (!why_not.empty()) {
       picture_.reset();
+      picture_sent_ = false;
       note_picture_decision(why_not);
       return nullptr;
     }
@@ -847,6 +850,7 @@ class OutputChromecast : public output_impl {
       picture_->set_track(track_);
       frames = picture_->begin_stream(format_.sample_rate, format_.channels, start);
     }
+    picture_sent_ = frames != nullptr;
     return frames;
   }
 
@@ -878,6 +882,22 @@ class OutputChromecast : public output_impl {
         device_name_, picture_->problem());
   }
 
+  // What dropping the streams throws away: everything handed over that the device has
+  // not played yet - what it holds ahead, and what was still on the way to it. (The
+  // price of a seek, a skip or a stop: said, so that it can be seen and brought down.)
+  void note_dropped() noexcept {
+    if (format_.sample_rate == 0) {
+      return;
+    }
+    try {
+      const double ahead =
+          static_cast<double>(get_latency_samples_v2().soft) / static_cast<double>(format_.sample_rate);
+      VideoBoard::instance().add_event(std::format("Dropped with the stream: {:.1f} s of sound{} made and not yet played",
+                                                   ahead, picture_sent_ ? " and picture" : ""));
+    } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a note only; the streams are dropped all the same
+    }
+  }
+
   void drop_streams() {
     if (picture_) {
       picture_->end_streams();
@@ -888,6 +908,7 @@ class OutputChromecast : public output_impl {
     if (segments_.empty()) {
       return;
     }
+    note_dropped();
     for (const Segment& segment : segments_) {
       segment.stream->abort();
       server_->withdraw(segment.path);
@@ -931,6 +952,7 @@ class OutputChromecast : public output_impl {
   std::deque<Segment> segments_;
   // A different track was announced; the next write starts its stream.
   bool boundary_pending_ = false;
+  bool picture_sent_ = false;  // the stream being written carries a picture
 
   bool paused_ = false;
   settings::PictureFormat picture_format_;  // the running pipeline's (see Advanced)

@@ -1,0 +1,107 @@
+# 2026-11-30 17:07:29 cast:12d3b49d0671 device 0123456789abcdef0123456789abcdef sound alone 40 s
+cast:12d3b49d0671 | 1 never played | switches 30/s | cycles 3 M/s | cpu 0.4% | page faults 8/s | private 46.1 MB | working 81 MB | handles 662 | threads 21 | GDI 96 | USER 87 | card 17 MB | modules 138 | ours: 0 threads 0/s 0.0 Mc | most cycles: foo_out_upnp.dll 21/s 1.6 Mc, msctfmonitor.dll 8/s 0.9 Mc, (Media Foundation) 0/s 0.0 Mc, (thread pool, idle) 0/s 0.0 Mc
+cast:12d3b49d0671 | 3 casting | switches 235/s | cycles 37 M/s | cpu 1.3% | page faults 10/s | private 69.8 MB | working 113 MB | handles 897 | threads 30 | GDI 107 | USER 94 | card 17 MB | modules 159 | ours: 3 threads 6/s 8.5 Mc | most cycles: foobar2000.exe 129/s 14.2 Mc, foo_ui_std.dll 72/s 11.2 Mc, foo_out_chromecast 6/s 8.5 Mc, foo_out_upnp.dll 22/s 1.6 Mc
+cast:12d3b49d0671 | 4 stopped, 5 s after the cast | switches 18034/s | cycles 2430 M/s | cpu 81.9% | page faults 1/s | private 48.9 MB | working 93 MB | handles 836 | threads 24 | GDI 107 | USER 88 | card 17 MB | modules 159 | ours: 0 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 18003/s 2428.6 Mc, foo_out_upnp.dll 21/s 1.1 Mc, msctfmonitor.dll 10/s 0.6 Mc, duser.dll 0/s 0.0 Mc
+cast:12d3b49d0671 | 5 stopped, 30 s after the cast | switches 15667/s | cycles 2491 M/s | cpu 84.7% | page faults 0/s | private 48.9 MB | working 93 MB | handles 836 | threads 24 | GDI 107 | USER 88 | card 17 MB | modules 159 | ours: 0 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 15635/s 2488.4 Mc, foo_out_upnp.dll 22/s 1.6 Mc, msctfmonitor.dll 10/s 0.6 Mc, duser.dll 0/s 0.0 Mc
+cast:12d3b49d0671 | 6 stopped, 60 s after the cast | switches 15440/s | cycles 2222 M/s | cpu 76.0% | page faults 0/s | private 48.9 MB | working 93 MB | handles 836 | threads 24 | GDI 107 | USER 88 | card 17 MB | modules 159 | ours: 0 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 15409/s 2219.9 Mc, foo_out_upnp.dll 22/s 1.3 Mc, msctfmonitor.dll 9/s 0.9 Mc, (system) 0/s 0.0 Mc
+    handles by kind, before the cast -> 60 s after it: ALPC_Port 19->20  EtwRegistration 273->303  Event 156->183  File 24->30  IoCompletion 15->16  Key 41->101  Mutant 15->17  Section 24->31  Semaphore 10->40  Thread 24->30  WaitCompletionPacket 32->36
+    0  Living Room TV Ultra: not sent: switched off
+    2334  Start: request 236, header 236, sound 238, picture -, drawn -, playing 640 ms
+# 2026-11-30 17:10:15 cast:12d3b49d0671 device 0123456789abcdef0123456789abcdef 1080x60 40 s
+cast:12d3b49d0671 | 1 never played | switches 29/s | cycles 3 M/s | cpu 0.1% | page faults 8/s | private 46.3 MB | working 81 MB | handles 672 | threads 24 | GDI 96 | USER 89 | card 17 MB | modules 138 | ours: 0 threads 0/s 0.0 Mc | most cycles: foo_out_upnp.dll 23/s 1.7 Mc, msctfmonitor.dll 6/s 0.8 Mc, (thread pool, idle) 0/s 0.0 Mc, duser.dll 0/s 0.0 Mc
+cast:12d3b49d0671 | 3 casting | switches 1907/s | cycles 779 M/s | cpu 18.2% | page faults 159/s | private 253.3 MB | working 285 MB | handles 1144 | threads 39 | GDI 111 | USER 107 | card 144 MB | modules 177 | ours: 7 threads 1057/s 661.9 Mc | most cycles: foo_out_chromecast (a visualizer's copy) 254/s 404.1 Mc, foo_out_chromecast 804/s 257.8 Mc, (Media Foundation) 451/s 78.5 Mc, foo_ui_std.dll 100/s 16.1 Mc
+cast:12d3b49d0671 | 4 stopped, 5 s after the cast | switches 15845/s | cycles 2489 M/s | cpu 83.6% | page faults 4/s | private 66.9 MB | working 117 MB | handles 924 | threads 25 | GDI 107 | USER 93 | card 17 MB | modules 173 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 15814/s 2486.4 Mc, foo_out_upnp.dll 21/s 1.8 Mc, msctfmonitor.dll 9/s 0.6 Mc, duser.dll 0/s 0.0 Mc
+cast:12d3b49d0671 | 5 stopped, 30 s after the cast | switches 15912/s | cycles 2507 M/s | cpu 81.1% | page faults 0/s | private 67.5 MB | working 117 MB | handles 924 | threads 26 | GDI 107 | USER 93 | card 17 MB | modules 173 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 15880/s 2504.9 Mc, foo_out_upnp.dll 21/s 1.3 Mc, msctfmonitor.dll 11/s 0.7 Mc, duser.dll 0/s 0.0 Mc
+cast:12d3b49d0671 | 6 stopped, 60 s after the cast | switches 16640/s | cycles 2488 M/s | cpu 79.5% | page faults 0/s | private 67.4 MB | working 117 MB | handles 924 | threads 25 | GDI 107 | USER 93 | card 17 MB | modules 173 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 16609/s 2486.5 Mc, foo_out_upnp.dll 19/s 0.9 Mc, msctfmonitor.dll 12/s 0.7 Mc, duser.dll 0/s 0.0 Mc
+    handles by kind, before the cast -> 60 s after it: ALPC_Port 19->21  EtwRegistration 273->344  Event 162->202  File 24->33  IoCompletion 17->19  Key 41->106  Mutant 15->19  Section 24->32  Semaphore 10->48  Thread 26->32  WaitCompletionPacket 32->39
+    0  Living Room TV Ultra: sent: picture started
+    180  Picture: encoder started in 180 ms
+    180  Picture started: Spectrum Analyzer, IntelÂ® Quick Sync Video H.264 Encoder MFT
+    180  Held at a cast's start: nothing
+    192  Picture: the conversion sets the visualizer into the layout
+    232  Picture: encoder ready after 232 ms
+    253  Visualizer copy loaded in 59 ms
+    269  Visualizer element started in 15 ms
+    305  Picture: first picture after 305 ms
+    306  Picture set up: Encoder 180.3 ms, Encoder's thread 0.0 ms, Conversion on the card 0.0 ms, Layout 8.3 ms, Host 0.4 ms, First picture 112.0 ms, First frame out 306.9 ms, Picture thread 193.8 ms
+    2993  Start: request 272, header 272, sound 310, picture 274, drawn 567, playing 1244 ms
+    3438  Device stalled 1688 ms after the start (1 so far)
+    39426  Picture: frames on demand - 3407 asked for, 3371 drawn, 2023 us each
+    39442  Picture let go: Encoder 14.1 ms, Encoder's thread 0.3 ms, Conversion on the card 0.0 ms, Layout 0.3 ms, Host 0.0 ms, Picture thread 15.4 ms
+    39442  Locks, waited for since the start: 137 times, 4.9 ms in all, longest 0.27 ms; to 50 us: 99; to 200 us: 36; to 1 ms: 2
+# 2026-11-30 17:12:45 cast:12d3b49d0671 device 0123456789abcdef0123456789abcdef 2160x30:hevc 40 s
+cast:12d3b49d0671 | 1 never played | switches 26/s | cycles 3 M/s | cpu 0.2% | page faults 7/s | private 46.2 MB | working 81 MB | handles 674 | threads 24 | GDI 96 | USER 89 | card 17 MB | modules 138 | ours: 0 threads 0/s 0.0 Mc | most cycles: foo_out_upnp.dll 18/s 1.5 Mc, msctfmonitor.dll 8/s 1.1 Mc, (thread pool, idle) 0/s 0.0 Mc, (system) 0/s 0.0 Mc
+cast:12d3b49d0671 | 3 casting | switches 930/s | cycles 265 M/s | cpu 6.9% | page faults 1019/s | private 586.6 MB | working 602 MB | handles 1147 | threads 39 | GDI 111 | USER 106 | card 442 MB | modules 177 | ours: 7 threads 563/s 222.1 Mc | most cycles: foo_out_chromecast (a visualizer's copy) 293/s 116.1 Mc, foo_out_chromecast 269/s 105.9 Mc, foo_ui_std.dll 99/s 17.0 Mc, (Media Foundation) 86/s 13.3 Mc
+cast:12d3b49d0671 | 4 stopped, 5 s after the cast | switches 16658/s | cycles 2393 M/s | cpu 84.1% | page faults 4/s | private 66.8 MB | working 119 MB | handles 921 | threads 26 | GDI 107 | USER 92 | card 17 MB | modules 173 | ours: 1 threads 3/s 0.1 Mc | most cycles: foobar2000.exe 16612/s 2390.8 Mc, msctfmonitor.dll 18/s 1.1 Mc, foo_out_upnp.dll 20/s 1.0 Mc, (thread pool, idle) 2/s 0.1 Mc
+cast:12d3b49d0671 | 5 stopped, 30 s after the cast | switches 16020/s | cycles 2495 M/s | cpu 82.8% | page faults 0/s | private 66.7 MB | working 119 MB | handles 921 | threads 25 | GDI 107 | USER 92 | card 17 MB | modules 173 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 15990/s 2492.7 Mc, foo_out_upnp.dll 20/s 1.4 Mc, msctfmonitor.dll 10/s 0.7 Mc, (thread pool, idle) 0/s 0.0 Mc
+cast:12d3b49d0671 | 6 stopped, 60 s after the cast | switches 16387/s | cycles 2400 M/s | cpu 78.8% | page faults 0/s | private 66.7 MB | working 119 MB | handles 923 | threads 25 | GDI 107 | USER 93 | card 17 MB | modules 173 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 16353/s 2398.0 Mc, foo_out_upnp.dll 23/s 1.2 Mc, msctfmonitor.dll 11/s 0.7 Mc, (thread pool, idle) 0/s 0.0 Mc
+    handles by kind, before the cast -> 60 s after it: ALPC_Port 19->21  EtwRegistration 273->344  Event 163->202  File 24->33  IoCompletion 17->19  Key 41->106  Mutant 15->19  Section 24->32  Semaphore 10->48  Thread 27->31  WaitCompletionPacket 32->39
+    0  Living Room TV Ultra: sent: picture started
+    409  Picture: encoder started in 408 ms
+    409  Picture started: Spectrum Analyzer, IntelÂ® Hardware H265 Encoder MFT
+    409  Held at a cast's start: nothing
+    434  Picture: the conversion sets the visualizer into the layout
+    492  Visualizer copy loaded in 57 ms
+    509  Picture: encoder ready after 509 ms
+    510  Visualizer element started in 17 ms
+    542  Picture set up: Encoder 408.9 ms, Encoder's thread 0.1 ms, Conversion on the card 0.0 ms, Layout 16.0 ms, Host 0.4 ms, First frame out 542.8 ms, Picture thread 435.0 ms
+    550  Picture: first picture after 550 ms
+    2499  Start: request 221, header 221, sound 264, picture 223, drawn 413, playing 888 ms
+    20311  Picture: after idling, the first new picture 2 ms after the sound
+    27153  Picture: after idling, the first new picture 1 ms after the sound
+    33856  Picture: after idling, the first new picture 34 ms after the sound
+    39459  Picture: frames on demand - 1188 asked for, 867 drawn, 28063 us each
+    39477  Picture let go: Encoder 16.1 ms, Encoder's thread 0.5 ms, Conversion on the card 0.0 ms, Layout 0.6 ms, Host 0.1 ms, Picture thread 18.4 ms
+    39477  Locks, waited for since the start: 65 times, 2.8 ms in all, longest 0.44 ms; to 50 us: 47; to 200 us: 15; to 1 ms: 3
+# 2026-11-30 17:15:14 cast:12d3b49d0671 device 0123456789abcdef0123456789abcdef 2160x60:hevc 40 s
+cast:12d3b49d0671 | 1 never played | switches 26/s | cycles 2 M/s | cpu 0.1% | page faults 8/s | private 46.2 MB | working 81 MB | handles 669 | threads 22 | GDI 96 | USER 89 | card 17 MB | modules 138 | ours: 0 threads 0/s 0.0 Mc | most cycles: foo_out_upnp.dll 20/s 1.5 Mc, msctfmonitor.dll 6/s 0.9 Mc, (Media Foundation) 0/s 0.0 Mc, foobar2000.exe 0/s 0.0 Mc
+cast:12d3b49d0671 | 3 casting | switches 1332/s | cycles 786 M/s | cpu 24.2% | page faults 900/s | private 519.9 MB | working 535 MB | handles 1145 | threads 38 | GDI 111 | USER 106 | card 388 MB | modules 177 | ours: 7 threads 795/s 693.3 Mc | most cycles: foo_out_chromecast (a visualizer's copy) 183/s 380.9 Mc, foo_out_chromecast 613/s 312.4 Mc, (Media Foundation) 216/s 51.8 Mc, foo_ui_std.dll 98/s 19.3 Mc
+cast:12d3b49d0671 | 4 stopped, 5 s after the cast | switches 17329/s | cycles 2477 M/s | cpu 82.4% | page faults 3/s | private 68.0 MB | working 119 MB | handles 919 | threads 25 | GDI 107 | USER 92 | card 17 MB | modules 173 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 17298/s 2475.3 Mc, foo_out_upnp.dll 22/s 1.1 Mc, msctfmonitor.dll 10/s 0.8 Mc, (thread pool, idle) 0/s 0.0 Mc
+cast:12d3b49d0671 | 5 stopped, 30 s after the cast | switches 15870/s | cycles 2495 M/s | cpu 82.9% | page faults 0/s | private 68.0 MB | working 119 MB | handles 921 | threads 25 | GDI 107 | USER 92 | card 17 MB | modules 173 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 15842/s 2493.2 Mc, foo_out_upnp.dll 20/s 1.4 Mc, msctfmonitor.dll 8/s 0.7 Mc, (thread pool, idle) 0/s 0.0 Mc
+cast:12d3b49d0671 | 6 stopped, 60 s after the cast | switches 17357/s | cycles 2459 M/s | cpu 81.8% | page faults 0/s | private 68.0 MB | working 119 MB | handles 921 | threads 25 | GDI 107 | USER 92 | card 17 MB | modules 173 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 17328/s 2457.6 Mc, foo_out_upnp.dll 19/s 1.1 Mc, msctfmonitor.dll 10/s 0.8 Mc, (thread pool, idle) 0/s 0.0 Mc
+    handles by kind, before the cast -> 60 s after it: ALPC_Port 19->21  EtwRegistration 273->344  Event 160->201  File 24->33  IoCompletion 17->18  Key 41->106  Mutant 15->19  Section 24->32  Semaphore 10->48  Thread 25->31  WaitCompletionPacket 32->39
+    0  Living Room TV Ultra: sent: picture started
+    439  Picture: encoder started in 439 ms
+    440  Picture started: Spectrum Analyzer, IntelÂ® Hardware H265 Encoder MFT
+    440  Held at a cast's start: nothing
+    469  Picture: the conversion sets the visualizer into the layout
+    501  Visualizer copy loaded in 30 ms
+    510  Picture: encoder ready after 511 ms
+    532  Visualizer element started in 30 ms
+    557  Picture: first picture after 557 ms
+    557  Picture set up: Encoder 439.6 ms, Encoder's thread 0.0 ms, Conversion on the card 0.0 ms, Layout 18.8 ms, Host 0.4 ms, First picture 86.7 ms, First frame out 557.5 ms, Picture thread 470.8 ms
+    2449  Start: request 233, header 233, sound 260, picture 235, drawn 489, playing 818 ms
+    39452  Picture: frames on demand - 2864 asked for, 2848 drawn, 2200 us each
+    39472  Picture let go: Encoder 18.6 ms, Encoder's thread 14.7 ms, Conversion on the card 0.0 ms, Layout 0.3 ms, Host 0.0 ms, Picture thread 34.9 ms
+    39472  Locks, waited for since the start: 84 times, 4.9 ms in all, longest 0.37 ms; to 50 us: 51; to 200 us: 26; to 1 ms: 7
+# 2026-11-30 17:32:06 cast:f08f664c610e device 0123456789abcdef0123456789abcdef 1080x60 75 s
+cast:f08f664c610e | 1 never played | switches 28/s | cycles 5 M/s | cpu 0.2% | page faults 8/s | private 46.1 MB | working 81 MB | handles 665 | threads 22 | GDI 96 | USER 88 | card 17 MB | modules 138 | ours: 0 threads 0/s 0.0 Mc | most cycles: msctfmonitor.dll 8/s 2.4 Mc, foo_out_upnp.dll 19/s 2.4 Mc, (thread pool, idle) 0/s 0.0 Mc, (Media Foundation) 0/s 0.0 Mc
+cast:f08f664c610e | 3 casting | switches 2887/s | cycles 788 M/s | cpu 26.8% | page faults 153/s | private 274.7 MB | working 298 MB | handles 1141 | threads 40 | GDI 111 | USER 106 | card 144 MB | modules 177 | ours: 7 threads 1126/s 565.6 Mc | most cycles: foo_out_chromecast (a visualizer's copy) 280/s 330.2 Mc, foo_out_chromecast 847/s 235.4 Mc, (graphics driver) 1001/s 96.9 Mc, (Media Foundation) 400/s 83.1 Mc
+cast:f08f664c610e | at 30 s: Ahead by 30 seconds
+cast:f08f664c610e | at 52 s: Back by 10 seconds
+cast:f08f664c610e | 4 stopped, 5 s after the cast | switches 17890/s | cycles 2512 M/s | cpu 83.5% | page faults 0/s | private 66.8 MB | working 118 MB | handles 928 | threads 25 | GDI 107 | USER 92 | card 17 MB | modules 173 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 17859/s 2510.2 Mc, foo_out_upnp.dll 21/s 1.0 Mc, msctfmonitor.dll 10/s 0.6 Mc, foo_out_chromecast 0/s 0.0 Mc
+cast:f08f664c610e | 5 stopped, 30 s after the cast | switches 17848/s | cycles 2498 M/s | cpu 81.2% | page faults 0/s | private 67.1 MB | working 118 MB | handles 928 | threads 25 | GDI 107 | USER 92 | card 17 MB | modules 173 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 17816/s 2496.6 Mc, foo_out_upnp.dll 20/s 0.9 Mc, msctfmonitor.dll 10/s 0.6 Mc, (thread pool, idle) 2/s 0.1 Mc
+cast:f08f664c610e | 6 stopped, 60 s after the cast | switches 18089/s | cycles 2414 M/s | cpu 81.6% | page faults 0/s | private 67.1 MB | working 118 MB | handles 930 | threads 25 | GDI 107 | USER 93 | card 17 MB | modules 173 | ours: 1 threads 0/s 0.0 Mc | most cycles: foobar2000.exe 18049/s 2411.3 Mc, foo_out_upnp.dll 23/s 1.6 Mc, msctfmonitor.dll 17/s 1.2 Mc, (thread pool, idle) 0/s 0.0 Mc
+    handles by kind, before the cast -> 60 s after it: ALPC_Port 19->21  EtwRegistration 273->344  Event 158->205  File 24->33  IoCompletion 16->19  Key 41->106  Mutant 15->19  Section 24->32  Semaphore 10->48  Thread 24->35  WaitCompletionPacket 32->39
+    0  Living Room TV Ultra: sent: picture started
+    174  Picture: encoder started in 174 ms
+    175  Picture started: Spectrum Analyzer, IntelÂ® Quick Sync Video H.264 Encoder MFT
+    175  Held at a cast's start: nothing
+    188  Picture: the conversion sets the visualizer into the layout
+    226  Picture: encoder ready after 226 ms
+    243  Visualizer copy loaded in 54 ms
+    256  Visualizer element started in 12 ms
+    279  Picture: first picture after 279 ms
+    281  Picture set up: Encoder 174.7 ms, Encoder's thread 0.0 ms, Conversion on the card 0.0 ms, Layout 10.6 ms, Host 0.3 ms, First picture 90.8 ms, First frame out 281.5 ms, Picture thread 189.4 ms
+    3041  Start: request 219, header 219, sound 241, picture 222, drawn 331, playing 1261 ms
+    3344  Device stalled 1565 ms after the start (1 so far)
+    29910  Dropped with the stream: 20.1 s of sound and picture made and not yet played
+    29911  Living Room TV Ultra: sent: picture continues
+    31511  Start: request 177, header 178, sound 235, picture 180, drawn 100, playing 1599 ms
+    31893  Device stalled 1981 ms after the start (1 so far)
+    51319  Dropped with the stream: 21.1 s of sound and picture made and not yet played
+    53002  Start: request 255, header 255, sound 286, picture 256, drawn 101, playing 1680 ms
+    74320  Dropped with the stream: 21.5 s of sound and picture made and not yet played
+    74362  Picture: frames on demand - 7728 asked for, 7658 drawn, 1873 us each
+    74377  Picture let go: Encoder 14.2 ms, Encoder's thread 10.5 ms, Conversion on the card 0.0 ms, Layout 0.3 ms, Host 0.0 ms, Picture thread 25.6 ms
+    74377  Locks, waited for since the start: 515 times, 12.3 ms in all, longest 0.41 ms; to 50 us: 442; to 200 us: 69; to 1 ms: 4
