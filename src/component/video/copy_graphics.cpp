@@ -31,6 +31,7 @@
 #include "capture/gl_readback.h"
 #include "component/video/video_board.h"
 #include "core/attributes.h"
+#include "core/diagnostics/resource_ledger.h"
 #include "core/sync.h"
 #include "core/video/gpu/shared_pictures.h"
 #include "core/video/host/import_redirect.h"
@@ -93,6 +94,7 @@ class Wake {
  private:
   HANDLE event_;
   std::atomic<bool> idle_{false};
+  resources::Counted<resources::Kind::Wake> counted_;
 };
 
 // Frames on demand (a stepped sink): its visualizer draws one picture for each one asked
@@ -147,6 +149,7 @@ class Steps {
   std::atomic<bool> on_{false};
   std::atomic<std::uint64_t> asked_{0};
   std::atomic<std::uint64_t> answered_{0};
+  resources::Counted<resources::Kind::Steps> counted_;
 };
 
 struct Sink {
@@ -202,11 +205,14 @@ struct Chain {
   std::optional<std::uint64_t> card;  // the card the swap chain's device is on
   bool card_known = false;
   bool cannot_share = false;  // its device could not make shared textures
+  resources::Counted<resources::Kind::Surface> counted;
 };
 
 // Where a hosted window's painting goes instead of the screen: a memory device context
 // over a bitmap of ours, kept from one paint to the next (a paint may redraw only part).
 class Canvas {
+  resources::Counted<resources::Kind::Canvas> counted_;
+
  public:
   Canvas() = default;
   Canvas(const Canvas&) = delete;
@@ -318,6 +324,7 @@ class Registry {
     int pixel_format = 0;                // and that window's pixel format
     std::unique_ptr<GlInterop> interop;  // the texture its pictures go into
     bool failed = false;                 // the interop cannot be had (said once)
+    resources::Counted<resources::Kind::GlTarget> counted;
     // Without the interop: its pictures read into memory through pixel buffers.
     std::unique_ptr<GlReadback> readback;
     bool unreadable = false;  // nor that (said once): its window is read
@@ -750,6 +757,7 @@ class ThreadTimer {
 
  private:
   HANDLE handle_;
+  resources::Counted<resources::Kind::Timer> counted_;
 };
 
 HANDLE precise_timer() noexcept {

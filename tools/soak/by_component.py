@@ -1,9 +1,8 @@
 """A process's threads by the component they belong to: what each component's threads
 cost over the sampling window - context switches, cycles, user and kernel time a second.
 
-    threads.ps1 -ProcessId <pid> -Seconds 10 -Top 2000 | python by_component.py [--threads]
-
-Reads threads.ps1's readout. A thread belongs to, in this order: the component its name
+A part of foc_perf.py (its "threads", and every state's line of its "audit"). Reads
+threads.ps1's readout. A thread belongs to, in this order: the component its name
 says (ours name theirs "foo_out_chromecast: ..."); the module it started in, unless that
 is only the C runtime's or the system's thread start; its root - the frame nearest its
 start that is a component's (threads.ps1 walks the whole stack); the first module that
@@ -11,10 +10,8 @@ is not the system's on the stack it waits in. What is left is "(thread pool, idl
 between two pieces of work, whose owner cannot be told from outside - or "(system)".
 A stack is one look at the end of the window: a pool thread counts for whoever it last
 worked for, so small figures there are rough.
---threads: every thread under its component, not only the sums.
 """
 import re
-import sys
 
 LINE = re.compile(
     r"^\s*(?P<tid>\d+)\s+(?P<switches>[\d.]+)/s\s+(?P<cycles>[\d.]+) Mcyc/s user\s+(?P<user>[\d.]+) kernel\s+(?P<kernel>[\d.]+) ms/s"
@@ -119,6 +116,3 @@ def table(threads, every_thread=False):
                f"{total['user']:>10.1f} {total['kernel']:>12.1f}")
     return "\n".join(out)
 
-
-if __name__ == "__main__":
-    print(table(read(sys.stdin), "--threads" in sys.argv[1:]))

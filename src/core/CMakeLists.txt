@@ -27,6 +27,8 @@ add_library(foc_core STATIC
   stream_server.cpp
   stream_server.h
   attributes.h
+  diagnostics/resource_ledger.cpp
+  diagnostics/resource_ledger.h
   sync.cpp
   sync.h
   thread_name.cpp

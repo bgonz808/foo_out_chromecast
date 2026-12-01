@@ -335,6 +335,9 @@ void StreamServer::reap_finished(bool all) {
 
 void StreamServer::accept_loop() {
   name_this_thread(L"foo_out_chromecast: stream server");
+  // Before the device asks for anything (it is still being connected to): nothing
+  // waits for this here, and the first stream then does not.
+  prepare_media_marking();
   const Event accept_event(Event::Reset::Auto);
   if (!accept_event.valid() || WSAEventSelect(listener_.get(), accept_event.get(), FD_ACCEPT) != 0) {
     log(LogLevel::Error, "stream server: cannot watch the listening socket: {}", last_socket_error_text());

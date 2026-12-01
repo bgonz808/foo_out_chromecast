@@ -26,6 +26,7 @@
 
 #include "copy_graphics.h"
 #include "core/attributes.h"
+#include "core/diagnostics/resource_ledger.h"
 #include "core/sync.h"
 #include "core/thread_name.h"
 #include "core/timing/life_stages.h"
@@ -1569,6 +1570,7 @@ class VisualiserHost::Session : public OnCopyThread,
   }
 
   LoadedCopy* copy_;
+  resources::Counted<resources::Kind::Session> counted_;
   GUID which_;
   int width_;
   int height_;

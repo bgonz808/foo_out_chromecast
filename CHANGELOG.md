@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.63
+
+- The first cast of a run no longer waits about 22 ms between its header and its first
+  sound: Windows' QoS library is loaded as the stream server starts, not when the
+  first stream marks its connection.
+- Render page: "Held now" - what the component holds of a cast's things (hosted
+  visualizers, shared textures, watched surfaces and so on); after a cast, nothing.
+- For developers: one tool, tools/soak/foc_perf.py (gate, audit, matrix, threads,
+  verdict, summary; --plan, --dry-run) in place of the bash scripts; a cast's start
+  says what is still held from before ("Held at a cast's start: ...").
+
 ## 0.0.62
 
 - Sound: FLAC and 24 bits are the defaults. 16-bit music costs no more in the 24-bit

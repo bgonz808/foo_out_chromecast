@@ -81,14 +81,17 @@ std::optional<TcpSendInfo> query_tcp_send_info(SOCKET socket) noexcept {
                      .network_limited_ms = info.SndLimTimeCwnd};
 }
 
-bool mark_as_media_traffic(SOCKET socket) noexcept {
-  // Windows' QoS library (qwave.dll, and two more behind it) is loaded here, when the
-  // first stream connects, and kept - not with the component: a player that never
-  // casts starts without them. One QoS handle for the process.
-  struct Qos {
-    HANDLE handle = nullptr;
-    decltype(&QOSAddSocketToFlow) add_socket = nullptr;
-  };
+namespace {
+
+// Windows' QoS library (qwave.dll, and two more behind it) is loaded at first use and
+// kept - not with the component: a player that never casts starts without them. One
+// QoS handle for the process.
+struct Qos {
+  HANDLE handle = nullptr;
+  decltype(&QOSAddSocketToFlow) add_socket = nullptr;
+};
+
+const Qos& media_marking() noexcept {
   static const Qos qos = [] {
     Qos made;
     HMODULE library = LoadLibraryExW(L"qwave.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -108,6 +111,17 @@ bool mark_as_media_traffic(SOCKET socket) noexcept {
     }
     return made;
   }();
+  return qos;
+}
+
+}  // namespace
+
+void prepare_media_marking() noexcept {
+  (void)media_marking();
+}
+
+bool mark_as_media_traffic(SOCKET socket) noexcept {
+  const Qos& qos = media_marking();
   if (qos.handle == nullptr) {
     return false;
   }

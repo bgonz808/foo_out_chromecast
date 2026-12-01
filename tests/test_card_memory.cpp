@@ -24,6 +24,7 @@
 #include <Psapi.h>
 #include <d3d11_1.h>
 #include <dxgi1_4.h>
+#include <mfapi.h>
 #include <wrl/client.h>
 
 #include <array>
@@ -560,6 +561,12 @@ FOC_TEST(what_a_cast_leaves_on_the_card) {
   g_by_hand = ByHand{.keyed = false};
   (void)rounds("by hand: the same without a keyed mutex (known: the same)", *adapter.Get(), by_hand_round);
   (void)rounds("the encoder alone (known: 3 handles a start)", *adapter.Get(), encoder_round);
+  // The same with Media Foundation kept started over the rounds (each encoder starts and
+  // shuts it down for itself otherwise): whose the 3 handles are.
+  if (MFStartup(MF_VERSION) >= 0) {
+    (void)rounds("the encoder alone, Media Foundation kept started", *adapter.Get(), encoder_round);
+    MFShutdown();
+  }
   g_readers_ring = false;
   (void)rounds("drawn, shared, converted, encoded - the ring made by the drawing device (known: its textures stay)",
                *adapter.Get(), whole_round);

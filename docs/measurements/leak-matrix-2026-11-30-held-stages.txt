@@ -1,0 +1,52 @@
+projectm-demand	228  Held at a cast's start: nothing
+projectm-demand	405  Visualizer element started in 92 ms
+projectm-demand	5121  Picture set up: Encoder 170.9 ms, Encoder's thread 0.0 ms, Conversion on the card 0.0 ms, Layout 9.7 ms, Host 0.3 ms, First picture 4856.0 ms, First frame out 5064.9 ms, Picture thread 185.6 ms
+projectm-demand	12031  Picture let go: Encoder 13.3 ms, Encoder's thread 2.6 ms, Conversion on the card 0.0 ms, Layout 0.2 ms, Host 0.1 ms, Picture thread 16.7 ms
+projectm-demand	12032  Locks, waited for since the start: 11 times, 2.0 ms in all, longest 1.92 ms; to 50 us: 10; to 5 ms: 1
+projectm-demand	24663  Held at a cast's start: idle markers 1, on-demand states 1
+projectm-demand	24680  Visualizer element started in 6 ms
+projectm-demand	29598  Picture set up: Encoder 110.9 ms, Encoder's thread 0.0 ms, Conversion on the card 0.0 ms, Layout 7.2 ms, Host 0.1 ms, First picture 4911.5 ms, First frame out 5047.7 ms, Picture thread 123.2 ms
+projectm-demand	36509  Picture let go: Encoder 13.2 ms, Encoder's thread 0.8 ms, Conversion on the card 0.0 ms, Layout 0.2 ms, Host 0.0 ms, Picture thread 14.7 ms
+projectm-demand	36510  Locks, waited for since the start: 26 times, 2.5 ms in all, longest 1.92 ms; to 50 us: 24; to 1 ms: 1; to 5 ms: 1
+projectm-demand	48697  Held at a cast's start: idle markers 1, on-demand states 1
+projectm-demand	48718  Visualizer element started in 6 ms
+projectm-demand	53616  Picture set up: Encoder 113.8 ms, Encoder's thread 0.1 ms, Conversion on the card 0.0 ms, Layout 10.1 ms, Host 0.1 ms, First picture 4890.5 ms, First frame out 5034.0 ms, Picture thread 128.8 ms
+projectm-demand	60543  Picture let go: Encoder 13.4 ms, Encoder's thread 4.0 ms, Conversion on the card 0.0 ms, Layout 0.2 ms, Host 0.0 ms, Picture thread 18.2 ms
+projectm-demand	60543  Locks, waited for since the start: 46 times, 3.6 ms in all, longest 1.92 ms; to 50 us: 41; to 200 us: 2; to 1 ms: 2; to 5 ms: 1
+projectm-demand	72768  Held at a cast's start: idle markers 1, on-demand states 1
+projectm-demand	72785  Visualizer element started in 5 ms
+projectm-demand	77697  Picture set up: Encoder 113.9 ms, Encoder's thread 0.1 ms, Conversion on the card 0.0 ms, Layout 7.3 ms, Host 0.1 ms, First picture 4905.0 ms, First frame out 5044.3 ms, Picture thread 125.8 ms
+projectm-demand	84613  Picture let go: Encoder 13.8 ms, Encoder's thread 0.8 ms, Conversion on the card 0.0 ms, Layout 0.2 ms, Host 0.1 ms, Picture thread 15.4 ms
+projectm-demand	84613  Locks, waited for since the start: 59 times, 4.0 ms in all, longest 1.92 ms; to 50 us: 53; to 200 us: 2; to 1 ms: 3; to 5 ms: 1
+projectm-demand	96795  Held at a cast's start: idle markers 1, on-demand states 1
+projectm-demand	96814  Visualizer element started in 6 ms
+projectm-demand	101697  Picture set up: Encoder 124.2 ms, Encoder's thread 0.0 ms, Conversion on the card 0.0 ms, Layout 8.3 ms, Host 0.1 ms, First picture 4873.1 ms, First frame out 5026.8 ms, Picture thread 137.9 ms
+projectm-demand	108629  Picture let go: Encoder 13.4 ms, Encoder's thread 0.9 ms, Conversion on the card 0.0 ms, Layout 0.2 ms, Host 0.1 ms, Picture thread 14.9 ms
+projectm-demand	108629  Locks, waited for since the start: 83 times, 4.6 ms in all, longest 1.92 ms; to 50 us: 75; to 200 us: 3; to 1 ms: 4; to 5 ms: 1
+projectm-demand	handles by kind, after cast 1 -> after cast 5: ALPC_Port 24->22  Event 216->243  IoCompletion 23->24  Key 108->112  Section 38->34  Thread 32->36  WaitCompletionPacket 39->43
+sa-demand	229  Held at a cast's start: nothing
+sa-demand	312  Visualizer element started in 17 ms
+sa-demand	5102  Picture set up: Encoder 172.9 ms, Encoder's thread 0.0 ms, Conversion on the card 0.0 ms, Layout 7.2 ms, Host 0.3 ms, First picture 4848.2 ms, First frame out 5047.3 ms, Picture thread 185.0 ms
+sa-demand	12028  Picture let go: Encoder 13.9 ms, Encoder's thread 0.8 ms, Conversion on the card 0.0 ms, Layout 0.3 ms, Host 0.0 ms, Picture thread 15.8 ms
+sa-demand	12028  Locks, waited for since the start: 35 times, 3.1 ms in all, longest 1.04 ms; to 50 us: 25; to 200 us: 8; to 1 ms: 1; to 5 ms: 1
+sa-demand	24660  Held at a cast's start: nothing
+sa-demand	24701  Visualizer element started in 30 ms
+sa-demand	29608  Picture set up: Encoder 116.8 ms, Encoder's thread 0.0 ms, Conversion on the card 0.0 ms, Layout 7.2 ms, Host 0.1 ms, First picture 4922.1 ms, First frame out 5065.7 ms, Picture thread 128.5 ms
+sa-demand	36519  Picture let go: Encoder 13.4 ms, Encoder's thread 5.9 ms, Conversion on the card 0.0 ms, Layout 0.2 ms, Host 0.0 ms, Picture thread 20.0 ms
+sa-demand	36519  Locks, waited for since the start: 73 times, 4.9 ms in all, longest 1.04 ms; to 50 us: 56; to 200 us: 13; to 1 ms: 3; to 5 ms: 1
+sa-demand	48730  Held at a cast's start: nothing
+sa-demand	48774  Visualizer element started in 33 ms
+sa-demand	53676  Picture set up: Encoder 114.7 ms, Encoder's thread 0.0 ms, Conversion on the card 0.0 ms, Layout 7.0 ms, Host 0.3 ms, First picture 4921.5 ms, First frame out 5061.9 ms, Picture thread 126.4 ms
+sa-demand	60568  Picture let go: Encoder 13.5 ms, Encoder's thread 0.8 ms, Conversion on the card 0.0 ms, Layout 0.2 ms, Host 0.0 ms, Picture thread 14.9 ms
+sa-demand	60569  Locks, waited for since the start: 105 times, 6.6 ms in all, longest 1.04 ms; to 50 us: 79; to 200 us: 20; to 1 ms: 5; to 5 ms: 1
+sa-demand	72768  Held at a cast's start: nothing
+sa-demand	72810  Visualizer element started in 30 ms
+sa-demand	77711  Picture set up: Encoder 112.4 ms, Encoder's thread 0.0 ms, Conversion on the card 0.0 ms, Layout 7.9 ms, Host 0.2 ms, First picture 4915.1 ms, First frame out 5056.0 ms, Picture thread 124.9 ms
+sa-demand	84630  Picture let go: Encoder 13.2 ms, Encoder's thread 0.8 ms, Conversion on the card 0.0 ms, Layout 0.2 ms, Host 0.1 ms, Picture thread 14.9 ms
+sa-demand	84630  Locks, waited for since the start: 137 times, 8.6 ms in all, longest 1.04 ms; to 50 us: 103; to 200 us: 26; to 1 ms: 7; to 5 ms: 1
+sa-demand	97231  Held at a cast's start: nothing
+sa-demand	97271  Visualizer element started in 28 ms
+sa-demand	102174  Picture set up: Encoder 107.3 ms, Encoder's thread 0.0 ms, Conversion on the card 0.0 ms, Layout 8.0 ms, Host 0.1 ms, First picture 4914.3 ms, First frame out 5051.7 ms, Picture thread 119.8 ms
+sa-demand	109095  Picture let go: Encoder 13.7 ms, Encoder's thread 5.3 ms, Conversion on the card 0.0 ms, Layout 0.2 ms, Host 0.0 ms, Picture thread 19.8 ms
+sa-demand	109095  Locks, waited for since the start: 169 times, 10.7 ms in all, longest 1.04 ms; to 50 us: 127; to 200 us: 32; to 1 ms: 9; to 5 ms: 1
+sa-demand	handles by kind, after cast 1 -> after cast 5: ALPC_Port 23->21  Event 206->247  Key 106->110  Thread 29->31  WaitCompletionPacket 39->43

@@ -132,6 +132,10 @@ struct TcpSendInfo {
 // Asks Windows to treat what this connected socket sends as audio/video: priority
 // over bulk traffic on Wi-Fi (WMM) and a matching DSCP mark. Best effort.
 bool mark_as_media_traffic(SOCKET socket) noexcept;
+// Loads what mark_as_media_traffic() needs (Windows' QoS library: some 20 ms the first
+// time), so that the first stream does not wait for it between its header and its
+// first sound. Call where nothing waits: the stream server does, as its thread starts.
+void prepare_media_marking() noexcept;
 
 // A resolved IPv4/IPv6 endpoint.
 class SocketAddress {

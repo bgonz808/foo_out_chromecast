@@ -1,0 +1,591 @@
+"""The one door to the performance tools: what the component costs the player, measured
+end to end in a sandbox foobar2000 on a hidden desktop, and whose threads cost what in
+any process.
+
+    python foc_perf.py <command> ...
+
+    gate    <dll> <folder> [--rounds N] [--baseline FILE] [--plan | --dry-run]
+            The regression test: the audit without the component and with it, in turns,
+            and the verdict against a kept baseline (exit code 1: a regression).
+    audit   <dll | none> <out.txt> [--visualizer GUID] [--live] [--plan]
+            One run: a line a state - the start, never played, playing, casting (the
+            picture test: no device), 5, 30 and 60 s after - and what the process
+            gained. "none": the component is parked for the run.
+    matrix  <dll> <results.tsv> --deadline WHEN [--casts N] [--cells REGEX] [--plan]
+            The leak matrix: for every visualizer, route and mode, casts in a row, with
+            what the process holds after each. Appends as it goes; resumes where a
+            stopped run left off; never runs past the deadline (HH:MM, +90m, +2h).
+    threads <pid | sandbox | player> [--seconds N] [--each]
+            Whose threads: every thread of a process placed with its component and
+            summed (read-only; "player": the foobar2000 that is not the sandbox).
+    verdict <table.tsv> [--baseline FILE] [--write-baseline FILE]
+            A gate's table against a baseline, or kept as the next one.
+    summary <matrix.tsv>
+            A line a cell of a leak matrix: what grows from cast to cast.
+
+    --plan      what would run, how long, done by when, and whether all it needs is
+                there. Nothing is run.
+    --dry-run   (gate) the verdict's whole way without the player, in seconds: a kept
+                table, the same (must pass) and made worse (must fail).
+
+    FOC_SANDBOX  the portable foobar2000 (profile/ with our component installed)
+    FOC_TRACK    a track longer than the run (three minutes; a matrix cell: its casts)
+
+Python runs the player and the clock and reckons; PowerShell reads Windows (the .ps1
+files beside this: threads, handles, counters, the hidden desktop). Nothing may build
+or measure beside a run. The sandbox is a minimal player - few components, a small
+library - so that what ours adds shows; a player with much configured is read in place
+with "threads".
+"""
+import argparse
+import datetime
+import hashlib
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # (python -I leaves the script's folder out)
+import by_component  # noqa: E402
+import leak_summary  # noqa: E402
+import perf_gate  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+EVENTS = Path(os.environ.get("TEMP", tempfile.gettempdir())) / "foo_out_chromecast-events.txt"
+TEST_STREAM = Path(os.environ.get("TEMP", tempfile.gettempdir())) / "foo_out_chromecast-picture-test.mp4"
+WASAPI = "D41D2423-FBB0-4635-B233-7054F79814AB"
+DEFAULT_DEVICE = "00000000-0000-0000-0000-000000000000"
+VISUALIZERS = {
+    "sa": "3247C894-E585-4025-A866-C7D4933FB2E3", "spectrogram": "709234F8-4114-48B6-82EA-1C7AF29592C7",
+    "peak": "AABC24D4-5AA2-4BE4-B38A-E93719EA56A8", "scope": "5B6DBE39-18FB-4122-B7D1-12A2FE46B26E",
+    "spectrum": "A66E6BA8-CA39-441A-8596-331117FC79A7", "projectm": "489C7F0E-2073-442B-AF4A-00519912AF70",
+}
+AUDIT_SECONDS = 175   # one audit, with or without the component (measured 2026-11-30)
+AUDIT_CAST = 40       # seconds of the audit's cast: long enough to sample its middle
+MATRIX_CAST = 12      # seconds of each of the matrix's casts
+MATRIX_CYCLE = 24     # from one cast's start to the next, about
+MATRIX_SETTLE = 10    # from a cast's end (its "written" event) to the measurement
+HELD = ["private_mb", "working_mb", "handles", "threads", "gdi", "user", "card_mb", "card_shared_mb"]
+STAGE_LINES = re.compile(r"Picture (set up|let go):|Visualizer element|Locks,|Held at")
+
+
+def ps(script, *arguments):
+    """A PowerShell reader's output."""
+    done = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(HERE / script),
+                           *[str(argument) for argument in arguments]], capture_output=True, text=True, check=False)
+    return done.stdout.replace("\r", "").strip()
+
+
+class Sandbox:
+    """The portable foobar2000 the runs use, on a desktop of its own that is never shown."""
+
+    def __init__(self, desktop):
+        folder = os.environ.get("FOC_SANDBOX")
+        self.folder = Path(folder) if folder else None
+        track = os.environ.get("FOC_TRACK")
+        self.track = Path(track) if track else None
+        self.desktop = desktop
+        self.like = f"*{self.folder.name}*" if self.folder else "*"
+        self.parked = None
+
+    @property
+    def ours(self):
+        return self.folder / "profile" / "user-components-x64" / "foo_out_chromecast" / "foo_out_chromecast.dll"
+
+    def missing(self):
+        """What a run needs and has not got."""
+        wants = []
+        if not self.folder or not (self.folder / "foobar2000.exe").is_file():
+            wants.append(f"FOC_SANDBOX, a portable foobar2000: {self.folder or 'not set'}")
+        if not self.track or not self.track.is_file():
+            wants.append(f"FOC_TRACK, a long track: {self.track or 'not set'}")
+        if not wants and self.running():
+            wants.append("the sandbox not running (it is)")
+        return wants
+
+    def running(self):
+        return ps("procstat.ps1", "-Like", self.like) != "gone"
+
+    def hold(self, seconds):
+        """Keeps the desktop open that long (so that it cannot vanish under the player)."""
+        subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(HERE / "desk.ps1"),
+                          "-Desktop", self.desktop, "-Hold", str(int(seconds))],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def tell(self, arguments):
+        """Starts the player, or hands a running one a command line."""
+        ps("desk.ps1", "-Desktop", self.desktop, "-Exe", self.folder / "foobar2000.exe", "-Arguments", arguments)
+
+    def play(self):
+        self.tell(f'"{self.track}"')
+
+    def cast(self):
+        self.tell('"/command:Chromecast picture test"')
+
+    def stop(self):
+        self.tell("/exit")
+        time.sleep(4)
+        subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+                        f"Get-Process foobar2000 -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{self.like}' }}"
+                        " | Stop-Process -Force"], capture_output=True, check=False)
+
+    def install(self, dll):
+        """Our component as `dll`, or parked away for the run (None)."""
+        if dll is None:
+            self.parked = Path(tempfile.mkdtemp()) / "parked.dll"
+            shutil.move(self.ours, self.parked)
+        else:
+            shutil.copyfile(dll, self.ours)
+
+    def restore(self):
+        if self.parked:
+            shutil.move(self.parked, self.ours)
+            shutil.rmtree(self.parked.parent, ignore_errors=True)
+            self.parked = None
+
+    def configure(self, visualizer, seconds, stepped=1, zero_copy=1, canvas_in_memory=0, gl_readback=0, gl_direct=0):
+        """An ordinary output at no volume, and the picture test as this run wants it."""
+        config = sqlite3.connect(self.folder / "profile" / "config.sqlite")
+        with config:
+            for name, value in {"core.output.mode": WASAPI, "core.output.device": DEFAULT_DEVICE,
+                                "foo_out_chromecast.video.visualiser": visualizer}.items():
+                config.execute("insert or replace into configStrings(name,value) values(?,?)", (name, value))
+            config.execute("insert or replace into configReals(name,value) values(?,?)",
+                           (f"core.output.{WASAPI}.{DEFAULT_DEVICE}.volume", -100.0))
+            for name, value in {"foo_out_chromecast.video.send_picture": 0, "foo_out_chromecast.video.start_file": 1,
+                                "foo_out_chromecast.video.picture_test_seconds": seconds,
+                                "foo_out_chromecast.video.picture_test_idle_seconds": 0,
+                                "foo_out_chromecast.video.picture_test_burst": 1,
+                                "foo_out_chromecast.video.picture_test_stepped": stepped,
+                                "foo_out_chromecast.picture_zero_copy": zero_copy,
+                                "foo_out_chromecast.video.picture_test_canvas_in_memory": canvas_in_memory,
+                                "foo_out_chromecast.video.picture_test_gl_readback": gl_readback,
+                                "foo_out_chromecast.video.picture_test_gl_direct": gl_direct}.items():
+                config.execute("insert or replace into configInts(name,value) values(?,?)", (name, int(value)))
+        config.close()
+
+    def held(self):
+        """procstat.ps1's line, or "gone"."""
+        return ps("procstat.ps1", "-Like", self.like)
+
+    def kinds(self):
+        """{kind: count} of its handles."""
+        return {kind: int(count) for kind, count in
+                (line.split() for line in ps("handles.ps1", "-Like", self.like).splitlines() if len(line.split()) == 2)}
+
+    def facts(self):
+        """Its modules and its threads' names, as lines."""
+        return ps("procfacts.ps1", "-Like", self.like).splitlines()
+
+
+def kinds_changed(before, after):
+    return "  ".join(f"{kind} {before.get(kind, 0)}->{after.get(kind, 0)}"
+                     for kind in sorted(set(before) | set(after)) if before.get(kind, 0) != after.get(kind, 0))
+
+
+def stage_lines():
+    try:
+        return [line.rstrip("\n") for line in EVENTS.read_text(errors="replace").splitlines() if STAGE_LINES.search(line)]
+    except OSError:
+        return []
+
+
+def when(text):
+    """A deadline: HH:MM (today, or tomorrow if that has passed), +90m, +2h, or a date and time."""
+    now = datetime.datetime.now()
+    relative = re.fullmatch(r"\+(\d+)([mh])", text)
+    if relative:
+        return now + datetime.timedelta(minutes=int(relative[1]) * (60 if relative[2] == "h" else 1))
+    clock = re.fullmatch(r"(\d{1,2}):(\d{2})", text)
+    if clock:
+        at = now.replace(hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0)
+        return at if at > now else at + datetime.timedelta(days=1)
+    return datetime.datetime.fromisoformat(text)
+
+
+def print_plan(what, seconds, needs, more=()):
+    print(what)
+    for line in more:
+        print("  " + line)
+    done = datetime.datetime.now() + datetime.timedelta(seconds=seconds)
+    print(f"  about {int(seconds // 60)} min {int(seconds % 60)} s; started now, done by {done:%H:%M}")
+    print("It needs:")
+    for need in needs:
+        print("  MISSING " + need)
+    if not needs:
+        print("  everything is there")
+    print("  (and nothing building or measuring beside it: not checked)")
+    return 2 if needs else 0
+
+
+# ---- audit
+
+def sample(sandbox, label, run, state, out, table):
+    """One state's line: the threads' switches and cycles over 8 s (by component), the
+    processor and the page faults over the same time, and what the process holds."""
+    before = ps("procfacts.ps1", "-Like", sandbox.like, "-Counters").split()
+    if len(before) != 3:
+        out.write(f"{label} | {state} | not running\n")
+        return
+    began = time.time()
+    threads = by_component.read(ps("threads.ps1", "-ProcessId", before[0], "-Seconds", 8, "-Top", 2000).splitlines())
+    after = ps("procfacts.ps1", "-Like", sandbox.like, "-Counters").split()
+    seconds = time.time() - began
+    if len(after) != 3:
+        out.write(f"{label} | {state} | gone meanwhile\n")
+        return
+    owners = by_component.sums(threads)
+    ours = [figures for owner, figures in owners.items() if by_component.is_ours(owner)]
+    figures = {
+        "switches_s": sum(thread["switches"] for thread in threads),
+        "cycles_m_s": sum(thread["cycles"] for thread in threads),
+        "cpu_pct": (float(after[2]) - float(before[2])) / seconds * 100.0,
+        "page_faults_s": (int(after[1]) - int(before[1])) / seconds,
+        "modules": float(sum(1 for line in sandbox.facts() if line.startswith("module"))),
+        "ours_threads": float(sum(figure["threads"] for figure in ours)),
+        "ours_switches_s": sum(figure["switches"] for figure in ours),
+        "ours_cycles_m_s": sum(figure["cycles"] for figure in ours),
+    }
+    for name, value in zip(HELD, sandbox.held().split()):
+        figures[name] = float(value)
+    top = sorted(owners.items(), key=lambda item: -item[1]["cycles"])[:4]
+    most = ", ".join(f"{owner} {figure['switches']:.0f}/s {figure['cycles']:.1f} Mc" for owner, figure in top)
+    out.write(f"{label} | {state} | switches {figures['switches_s']:.0f}/s | cycles {figures['cycles_m_s']:.0f} M/s | "
+              f"cpu {figures['cpu_pct']:.1f}% | page faults {figures['page_faults_s']:.0f}/s | "
+              f"private {figures.get('private_mb', 0):.1f} MB | working {figures.get('working_mb', 0):.0f} MB | "
+              f"handles {figures.get('handles', 0):.0f} | threads {figures.get('threads', 0):.0f} | "
+              f"GDI {figures.get('gdi', 0):.0f} | USER {figures.get('user', 0):.0f} | "
+              f"card {figures.get('card_mb', 0) + figures.get('card_shared_mb', 0):.0f} MB | modules {figures['modules']:.0f} | "
+              f"ours: {figures['ours_threads']:.0f} threads {figures['ours_switches_s']:.0f}/s "
+              f"{figures['ours_cycles_m_s']:.1f} Mc | most cycles: {most}\n")
+    out.flush()
+    for name, value in figures.items():
+        table.write(f"{label}\t{run}\t{state}\t{name}\t{value:.3f}\n")
+    for owner, figure in owners.items():
+        table.write(f"{label}\t{run}\t{state}\tby:{owner}:switches_s\t{figure['switches']:.3f}\n")
+        table.write(f"{label}\t{run}\t{state}\tby:{owner}:cycles_m_s\t{figure['cycles']:.3f}\n")
+    table.flush()
+
+
+def audit(dll, out_path, visualizer=VISUALIZERS["sa"], stepped=1):
+    """One run of the state audit. 2 if it could not run."""
+    sandbox = Sandbox("foc-audit")
+    if sandbox.missing():
+        print("\n".join("MISSING " + need for need in sandbox.missing()))
+        return 2
+    out_path = Path(out_path)
+    label = "none" if dll is None else "with:" + hashlib.sha256(Path(dll).read_bytes()).hexdigest()[:12]
+    run = f"{datetime.datetime.now():%Y%m%d-%H%M%S}"
+    sandbox.install(dll)
+    try:
+        sandbox.configure(visualizer, AUDIT_CAST, stepped=stepped)
+        EVENTS.unlink(missing_ok=True)
+        with open(out_path, "a", encoding="utf-8", newline="\n") as out, \
+                open(out_path.with_suffix(".tsv"), "a", encoding="utf-8", newline="\n") as table:
+            out.write(f"# {datetime.datetime.now():%Y-%m-%d %H:%M:%S} {label} visualizer {visualizer} on demand {stepped}\n")
+            # The start: watched from before the player is launched until it has settled.
+            watching = subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                         str(HERE / "startup.ps1"), "-Like", sandbox.like],
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            sandbox.hold(AUDIT_SECONDS + 110)
+            time.sleep(2)
+            sandbox.tell("/hide")
+            start = watching.communicate()[0].split()
+            if len(start) == 4:
+                out.write(f"{label} | 0 start | settled after {start[0]} s | processor {start[1]} s | "
+                          f"page faults {start[2]} | modules {start[3]}\n")
+                for name, value in zip(("startup_s", "startup_cpu_s", "startup_page_faults", "startup_modules"), start):
+                    table.write(f"{label}\t{run}\t0 start\t{name}\t{float(value):.3f}\n")
+            else:
+                out.write(f"{label} | 0 start | not settled within a minute\n")
+            time.sleep(8)
+            sample(sandbox, label, run, "1 never played", out, table)
+            sandbox.play()
+            time.sleep(8)
+            sample(sandbox, label, run, "2 playing", out, table)
+            facts_before = sandbox.facts()
+            kinds_before = sandbox.kinds()
+            # From here by the clock: so many seconds after the cast's start (a sample
+            # takes about 15 s), the same with and without the component.
+            started = time.time()
+
+            def at(seconds):
+                time.sleep(max(0.0, started + seconds - time.time()))
+
+            if dll is not None:
+                sandbox.cast()
+                at(12)
+                sample(sandbox, label, run, "3 casting", out, table)
+                at(AUDIT_CAST + 5)
+                sample(sandbox, label, run, "4 playing, 5 s after the cast", out, table)
+                at(AUDIT_CAST + 30)
+                sample(sandbox, label, run, "5 playing, 30 s after the cast", out, table)
+            at(AUDIT_CAST + 60)
+            sample(sandbox, label, run, "6 playing, 60 s after the cast" if dll is not None else "6 playing, as long after",
+                   out, table)
+            facts_after = sandbox.facts()
+            kinds_after = sandbox.kinds()
+            out.write(f"{label} | made of, at the end, what it was not when it first played:\n")
+            for module in sorted(set(line for line in facts_after if line.startswith("module")) - set(facts_before)):
+                out.write(f"    + {module}\n")
+            threads_before = [line for line in facts_before if line.startswith("thread")]
+            threads_after = [line for line in facts_after if line.startswith("thread")]
+            out.write(f"    threads then and now: {len(threads_before)} -> {len(threads_after)}\n")
+            for name in sorted(set(threads_before) | set(threads_after)):
+                if threads_before.count(name) != threads_after.count(name):
+                    out.write(f"      {name}: {threads_before.count(name)} -> {threads_after.count(name)}\n")
+            out.write(f"    handles by kind, then -> now (those that changed): {kinds_changed(kinds_before, kinds_after)}\n")
+            for line in stage_lines():
+                out.write(f"    {line}\n")
+    finally:
+        sandbox.stop()
+        sandbox.restore()
+        TEST_STREAM.unlink(missing_ok=True)
+    return 0
+
+
+# ---- gate
+
+def gate_dry_run():
+    """The verdict's whole way without the player: the same must pass, the worse must fail."""
+    sample_table = HERE / "fixtures" / "perf-gate-sample.tsv"
+    work = Path(tempfile.mkdtemp())
+    try:
+        perf_gate.verdict(sample_table, write=work / "same.tsv", quiet=True)
+        print("== the sample against a baseline of itself (must pass) ==")
+        same = perf_gate.verdict(sample_table, baseline=work / "same.tsv", tail=22)
+        # The same table, worse: 60 handles more after a cast, and a thread of ours awake when idle.
+        with open(sample_table, encoding="utf-8") as table, open(work / "worse.tsv", "w", encoding="utf-8", newline="\n") as out:
+            for line in table:
+                label, run, state, metric, value = line.rstrip("\n").split("\t")
+                if label.startswith("with") and state.startswith("6 ") and metric == "handles":
+                    value = f"{float(value) + 60:.3f}"
+                if label.startswith("with") and state.startswith("1 ") and metric == "ours_switches_s":
+                    value = f"{float(value) + 20:.3f}"
+                out.write("\t".join((label, run, state, metric, value)) + "\n")
+        print("\n== the sample made worse against that baseline (must fail, naming both) ==")
+        worse = perf_gate.verdict(work / "worse.tsv", baseline=work / "same.tsv", only_regressions=True)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if same == 0 and worse == 1:
+        print("\ndry run: ok (passes what is the same, catches what is worse)")
+        return 0
+    print(f"\ndry run: FAILED (the same: exit {same}, expected 0; the worse: exit {worse}, expected 1)")
+    return 3
+
+
+def gate(arguments):
+    if arguments.dry_run:
+        return gate_dry_run()
+    needs = Sandbox("foc-audit").missing()
+    if not Path(arguments.dll).is_file():
+        needs.append(f"the component: {arguments.dll}")
+    if arguments.baseline and not Path(arguments.baseline).is_file():
+        needs.append(f"the baseline: {arguments.baseline}")
+    if arguments.plan:
+        return print_plan("The performance gate would run:", arguments.rounds * 2 * AUDIT_SECONDS + 5, needs, [
+            f"the state audit {arguments.rounds} times without the component and {arguments.rounds} times with it, in turns",
+            f"  each: the start; never played; playing; (with it) casting, 5 s and 30 s after; 60 s after - about {AUDIT_SECONDS} s",
+            f"then the verdict against: {arguments.baseline or 'no baseline (figures only)'}",
+            f"results in: {arguments.folder}"])
+    if needs:
+        print("\n".join("MISSING " + need for need in needs))
+        return 2
+    folder = Path(arguments.folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    out = folder / f"perf-gate-{datetime.datetime.now():%Y%m%d-%H%M%S}.txt"
+    for _ in range(arguments.rounds):
+        for dll in (None, arguments.dll):
+            if audit(dll, out) != 0:
+                return 2
+    return perf_gate.verdict(out.with_suffix(".tsv"), baseline=arguments.baseline, also=out)
+
+
+# ---- matrix
+
+# name: visualizer, on demand, zero copy, GDI canvas in memory, OpenGL by pixel buffers, OpenGL direct
+CELLS = {
+    **{f"{name}-demand": (name, 1, 1, 0, 0, 0) for name in ("projectm", "sa", "spectrogram", "peak", "scope", "spectrum")},
+    **{f"{name}-live": (name, 0, 1, 0, 0, 0) for name in ("projectm", "sa", "spectrogram", "peak", "scope", "spectrum")},
+    "projectm-demand-pixelbuffers": ("projectm", 1, 1, 0, 1, 0),
+    "sa-demand-memory": ("sa", 1, 0, 0, 0, 0),
+    "spectrogram-demand-canvasmemory": ("spectrogram", 1, 1, 1, 0, 0),
+    "projectm-demand-memory": ("projectm", 1, 0, 0, 0, 0),
+    "peak-demand-memory": ("peak", 1, 0, 0, 0, 0),
+}
+
+
+def casts_ended():
+    try:
+        return len(re.findall(r"Picture test: (\d+ KB written|nothing was playing)", EVENTS.read_text(errors="replace")))
+    except OSError:
+        return 0
+
+
+def matrix(arguments):
+    results = Path(arguments.results)
+    stages = results.with_name(results.stem + "-stages.txt")
+    deadline = when(arguments.deadline)
+    done = set(re.findall(r"^# done (\S+)$", results.read_text(encoding="utf-8"), re.M)) if results.is_file() else set()
+    cells = [name for name in CELLS if name not in done and re.search(arguments.cells, name)]
+    cell_seconds = arguments.casts * MATRIX_CYCLE + 40
+    sandbox = Sandbox("foc-leak")
+    needs = sandbox.missing()
+    if not Path(arguments.dll).is_file():
+        needs.append(f"the component: {arguments.dll}")
+    if arguments.plan:
+        fit = int(max(0.0, (deadline - datetime.datetime.now()).total_seconds()) // cell_seconds)
+        return print_plan("The leak matrix would run:", min(len(cells), fit) * cell_seconds, needs, [
+            f"{len(cells)} cells of {arguments.casts} casts ({cell_seconds} s a cell): {', '.join(cells) or 'none left'}",
+            f"already done in {results.name}: {len(done)}",
+            f"before the deadline ({deadline:%H:%M}) fit: {min(len(cells), fit)} of them" +
+            ("" if fit >= len(cells) else " - the rest would be left for a later run")])
+    if needs:
+        print("\n".join("MISSING " + need for need in needs))
+        return 2
+    shutil.copyfile(arguments.dll, sandbox.ours)
+    with open(results, "a", encoding="utf-8", newline="\n") as out, open(stages, "a", encoding="utf-8", newline="\n") as staged:
+        if results.stat().st_size == 0:
+            out.write("# cell\trun\tcast\tprivate_mb\tworking_mb\thandles\tthreads\tgdi\tuser\tcard_mb\tcard_shared_mb\n")
+        out.write(f"# started {datetime.datetime.now():%Y-%m-%d %H:%M:%S} dll "
+                  f"{hashlib.sha256(Path(arguments.dll).read_bytes()).hexdigest()[:16]} casts {arguments.casts} "
+                  f"deadline {deadline:%H:%M}\n")
+        for name in cells:
+            if datetime.datetime.now() + datetime.timedelta(seconds=cell_seconds) > deadline:
+                out.write(f"# not started {name}: it could not finish by the deadline\n")
+                continue
+            visualizer, stepped, zero_copy, canvas, pixel_buffers, direct = CELLS[name]
+            sandbox.configure(VISUALIZERS[visualizer], MATRIX_CAST, stepped, zero_copy, canvas, pixel_buffers, direct)
+            shutil.rmtree(sandbox.folder / "profile" / "crash reports", ignore_errors=True)
+            EVENTS.unlink(missing_ok=True)
+            run = f"{datetime.datetime.now():%H%M%S}"
+            sandbox.hold(arguments.casts * (MATRIX_CYCLE + 6) + 40)
+            time.sleep(1)
+            sandbox.play()
+            time.sleep(8)
+            out.write(f"{name}\t{run}\t0\t" + "\t".join(sandbox.held().split()) + "\n")
+            ended = "done"
+            first = {}
+            for cast in range(1, arguments.casts + 1):
+                if datetime.datetime.now() + datetime.timedelta(seconds=MATRIX_CYCLE + 20) > deadline:
+                    ended = f"stopped at the deadline: {name} after {cast - 1} casts"
+                    break
+                sandbox.cast()
+                time.sleep(MATRIX_CAST)
+                waited = time.time()
+                while casts_ended() < cast and time.time() - waited < 45:
+                    time.sleep(0.5)
+                if casts_ended() < cast:
+                    out.write(f"# late {name}: cast {cast} had not ended 45 s after its time\n")
+                time.sleep(MATRIX_SETTLE)
+                held = sandbox.held()
+                if held == "gone":
+                    ended = f"died {name} in cast {cast}"
+                    break
+                out.write(f"{name}\t{run}\t{cast}\t" + "\t".join(held.split()) + "\n")
+                out.flush()
+                if cast == 1:
+                    first = sandbox.kinds()   # (what a first cast loads once is then in)
+            # What each part took to set up and to let go of, cast by cast; and the
+            # handles by kind, after the first cast and after the last.
+            for line in stage_lines():
+                staged.write(f"{name}\t{line}\n")
+            staged.write(f"{name}\thandles by kind, after cast 1 -> after cast {arguments.casts}: "
+                         f"{kinds_changed(first, sandbox.kinds())}\n")
+            staged.flush()
+            sandbox.stop()
+            crashes = sorted((sandbox.folder / "profile" / "crash reports").glob("*.txt"))
+            if crashes:
+                head = " ".join(crashes[0].read_text(errors="replace").splitlines()[:3])[:200]
+                out.write(f"# crash {name}: {head}\n")
+            out.write(f"# {ended if ended != 'done' else 'done ' + name}\n")
+            out.flush()
+        out.write(f"# finished {datetime.datetime.now():%Y-%m-%d %H:%M:%S}\n")
+    sandbox.configure(VISUALIZERS["sa"], 30)
+    TEST_STREAM.unlink(missing_ok=True)
+    leak_summary.summary(results)
+    return 0
+
+
+# ---- threads
+
+def threads(arguments):
+    target = arguments.process
+    if not target.isdigit():
+        sandbox = os.environ.get("FOC_SANDBOX")
+        name = Path(sandbox).name if sandbox else "fb2k-helper"
+        choose = "-like" if target == "sandbox" else "-notlike"
+        found = subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+                                f"(Get-Process foobar2000 -ErrorAction SilentlyContinue | Where-Object {{ $_.Path {choose} '*{name}*' }}"
+                                " | Select-Object -First 1).Id"], capture_output=True, text=True, check=False).stdout.strip()
+        if not found:
+            print(f"no foobar2000 found ({target})")
+            return 2
+        target = found
+    readout = ps("threads.ps1", "-ProcessId", target, "-Seconds", arguments.seconds, "-Top", 2000)
+    print(by_component.table(by_component.read(readout.splitlines()), arguments.each))
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    one = commands.add_parser("gate")
+    one.add_argument("dll", nargs="?", default="")
+    one.add_argument("folder", nargs="?", default="")
+    one.add_argument("--rounds", type=int, default=2)
+    one.add_argument("--baseline")
+    one.add_argument("--plan", action="store_true")
+    one.add_argument("--dry-run", action="store_true")
+    one = commands.add_parser("audit")
+    one.add_argument("dll")
+    one.add_argument("out")
+    one.add_argument("--visualizer", default=VISUALIZERS["sa"])
+    one.add_argument("--live", action="store_true")
+    one.add_argument("--plan", action="store_true")
+    one = commands.add_parser("matrix")
+    one.add_argument("dll")
+    one.add_argument("results")
+    one.add_argument("--deadline", required=True)
+    one.add_argument("--casts", type=int, default=14)
+    one.add_argument("--cells", default=".")
+    one.add_argument("--plan", action="store_true")
+    one = commands.add_parser("threads")
+    one.add_argument("process")
+    one.add_argument("--seconds", type=int, default=10)
+    one.add_argument("--each", action="store_true")
+    one = commands.add_parser("verdict")
+    one.add_argument("table")
+    one.add_argument("--baseline")
+    one.add_argument("--write-baseline")
+    one = commands.add_parser("summary")
+    one.add_argument("results")
+    arguments = parser.parse_args()
+    if arguments.command == "gate":
+        if not arguments.dry_run and not (arguments.dll and arguments.folder):
+            parser.error("gate: the component and a results folder (or --dry-run)")
+        return gate(arguments)
+    if arguments.command == "audit":
+        dll = None if arguments.dll == "none" else arguments.dll
+        if arguments.plan:
+            needs = Sandbox("foc-audit").missing() + ([] if dll is None or Path(dll).is_file() else [f"the component: {dll}"])
+            return print_plan("The state audit would run once:", AUDIT_SECONDS, needs,
+                              ["the start; never played; playing; (with the component) casting, 5 s and 30 s after; 60 s after"])
+        return audit(dll, arguments.out, VISUALIZERS.get(arguments.visualizer, arguments.visualizer), 0 if arguments.live else 1)
+    if arguments.command == "matrix":
+        return matrix(arguments)
+    if arguments.command == "threads":
+        return threads(arguments)
+    if arguments.command == "verdict":
+        return perf_gate.verdict(arguments.table, baseline=arguments.baseline, write=arguments.write_baseline)
+    leak_summary.summary(arguments.results)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

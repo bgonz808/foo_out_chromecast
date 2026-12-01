@@ -31,6 +31,8 @@
 #include <memory>
 #include <optional>
 
+#include "core/diagnostics/resource_ledger.h"
+
 namespace foc::video {
 
 inline constexpr std::size_t kSharedSlots = 3;
@@ -52,6 +54,7 @@ struct SharedRing {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;  // B8G8R8A8_UNORM or R8G8B8A8_UNORM
+  resources::Counted<resources::Kind::Ring> counted;
 };
 
 // A finished picture, in slot `slot` of `ring`.

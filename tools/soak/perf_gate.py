@@ -1,8 +1,6 @@
 """The performance gate's verdict: what our component costs the player, from the state
-audit's table (state_audit.sh's <out>.tsv; runs with the component and without it, taken
-in turns), held against a kept baseline.
-
-    perf_gate.py <table.tsv> [--baseline <baseline.tsv>] [--write-baseline <baseline.tsv>]
+audit's table (runs with the component and without it, taken in turns), held against a
+kept baseline. A part of foc_perf.py (its "gate" and "verdict").
 
 Three questions, a figure each (the median over the runs; "noise": how far the runs of
 one kind were apart - a difference smaller than that says nothing):
@@ -18,7 +16,6 @@ With a baseline: a figure that is worse than the baseline's by more than its all
 regression makes the exit code 1.
 """
 import statistics
-import sys
 from collections import defaultdict
 
 # metric: (what it is, allowance over the baseline - absolute, and as a share of it)
@@ -106,54 +103,55 @@ def read_baseline(path):
     return kept
 
 
-def main():
-    arguments = sys.argv[1:]
-    if not arguments:
-        print(__doc__)
-        return 2
-    table = arguments[0]
-    baseline_path = arguments[arguments.index("--baseline") + 1] if "--baseline" in arguments else None
-    write_path = arguments[arguments.index("--write-baseline") + 1] if "--write-baseline" in arguments else None
+def verdict(table, baseline=None, write=None, quiet=False, tail=None, only_regressions=False, also=None):
+    """The figures of `table`, held against `baseline` if there is one (1: a regression),
+    kept as a baseline in `write` if asked. What is printed can be held back (`quiet`),
+    cut to its last lines (`tail`) or to the regressions, and written to `also` as well."""
     now = figures(read(table))
-    baseline = read_baseline(baseline_path) if baseline_path else {}
+    kept_figures = read_baseline(baseline) if baseline else {}
+    lines = []
     regressions = []
     question_before = None
     ordered = [((question, metric), now[(question, metric)]) for question in QUESTIONS for metric in METRICS
                if (question, metric) in now]
     for (question, metric), (value, noise, count) in ordered:
         if question != question_before:
-            print(f"\n{question} ({count} runs)")
-            print(f"  {'':<22} {'now':>10} {'noise':>8} {'baseline':>10} {'allowed':>9}")
+            lines.append(f"\n{question} ({count} runs)")
+            lines.append(f"  {'':<22} {'now':>10} {'noise':>8} {'baseline':>10} {'allowed':>9}")
             question_before = question
         name, absolute, share = METRICS[metric]
         line = f"  {name:<22} {value:>+10.2f} {noise:>8.2f}"
-        if (question, metric) in baseline:
-            kept, kept_noise = baseline[(question, metric)]
+        if (question, metric) in kept_figures:
+            kept, kept_noise = kept_figures[(question, metric)]
             # (The baseline's own runs were this far apart too: within that, nothing is said.)
             allowed = max(absolute, abs(kept) * share, noise, kept_noise)
-            verdict = ""
+            mark = ""
             if value > kept + allowed:
-                verdict = "  REGRESSION"
+                mark = "  REGRESSION"
                 regressions.append(f"{question}: {name} {value:+.1f} against {kept:+.1f} (allowed +{allowed:.1f})")
             elif value < kept - allowed:
-                verdict = "  better"
-            line += f" {kept:>+10.2f} {allowed:>9.2f}{verdict}"
-        print(line)
-    if write_path:
-        with open(write_path, "w", encoding="utf-8", newline="\n") as out:
-            out.write("# question\tmetric\tvalue\tnoise\truns  (perf_gate.py --write-baseline)\n")
+                mark = "  better"
+            line += f" {kept:>+10.2f} {allowed:>9.2f}{mark}"
+        lines.append(line)
+    if tail:
+        lines = lines[-tail:]
+    if only_regressions:
+        lines = []
+    if write:
+        with open(write, "w", encoding="utf-8", newline="\n") as out:
+            out.write("# question\tmetric\tvalue\tnoise\truns  (foc_perf.py verdict --write-baseline)\n")
             for (question, metric), (value, noise, count) in now.items():
                 out.write(f"{question}\t{metric}\t{value:.3f}\t{noise:.3f}\t{count}\n")
-        print(f"\nbaseline written: {write_path}")
+        lines.append(f"\nbaseline written: {write}")
     if regressions:
-        print("\nREGRESSIONS:")
-        for regression in regressions:
-            print("  " + regression)
-        return 1
-    if baseline:
-        print("\nno regression against the baseline")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+        lines.append("\nREGRESSIONS:")
+        lines.extend("  " + regression for regression in regressions)
+    elif kept_figures:
+        lines.append("\nno regression against the baseline")
+    text = "\n".join(lines)
+    if not quiet:
+        print(text)
+    if also:
+        with open(also, "a", encoding="utf-8", newline="\n") as out:
+            out.write(text + "\n")
+    return 1 if regressions else 0

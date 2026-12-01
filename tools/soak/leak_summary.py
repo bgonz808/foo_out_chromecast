@@ -1,7 +1,6 @@
 """The leak matrix's results, a line a cell: what a cast leaves behind (the slope over the
 casts after the second, by least squares) in private memory, handles, GDI and USER
-objects, threads and the card's memory. usage: leak_summary.py <results.tsv>"""
-import sys
+objects, threads and the card's memory. A part of foc_perf.py (its "matrix" and "summary")."""
 from collections import defaultdict
 
 LIMITS = {"private_mb": 0.5, "handles": 1.0, "gdi": 0.5, "user": 0.5, "threads": 0.2, "card_mb": 1.0,
@@ -19,11 +18,11 @@ def slope(values: list[float]) -> float:
     return sum((x - mean_x) * (y - mean_y) for x, y in enumerate(values)) / below
 
 
-def main() -> None:
+def summary(path) -> None:
     runs: dict[str, dict[str, list[tuple[int, list[float]]]]] = defaultdict(lambda: defaultdict(list))
     notes: dict[str, list[str]] = defaultdict(list)
     order: list[str] = []
-    with open(sys.argv[1], encoding="utf-8") as results:
+    with open(path, encoding="utf-8") as results:
         for line in results:
             line = line.rstrip("\n")
             if line.startswith("#"):
@@ -58,6 +57,3 @@ def main() -> None:
               f"  {casts[0][2]:5.0f}/{casts[-1][2]:5.0f}  {slopes['handles']:+6.2f} | {slopes['gdi']:+5.2f} {slopes['user']:+5.2f}"
               f"  {slopes['threads']:+5.2f}  {slopes['card_mb']:+6.2f} / {casts[-1][7]:4.0f} {slopes['card_shared_mb']:+6.2f} | {verdict}")
 
-
-if __name__ == "__main__":
-    main()

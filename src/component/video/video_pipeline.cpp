@@ -24,6 +24,7 @@
 #include "component/video/compose/layout_painter.h"
 #include "copy_graphics.h"
 #include "core/attributes.h"
+#include "core/diagnostics/resource_ledger.h"
 #include "core/log.h"
 #include "core/sync.h"
 #include "core/thread_name.h"
@@ -444,6 +445,8 @@ class VideoPipeline::Worker {
       started(encoder);
     }
     VideoBoard::instance().publish(status_);
+    // What is still held from before this cast (see core/diagnostics/resource_ledger.h): to be nothing.
+    VideoBoard::instance().add_event("Held at a cast's start: " + resources::text());
     second_started_ = Clock::now();
     open_seconds_file();
     blank();
