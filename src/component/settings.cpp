@@ -28,6 +28,8 @@ constexpr GUID kAdaptiveLeadGuid = {
     0x04f2f695, 0x0351, 0x4bc7, {0xb8, 0xff, 0xee, 0x70, 0x81, 0x49, 0x8c, 0x94}};
 constexpr GUID kResumeGuid = {0x87eedb46, 0x35be, 0x40c7, {0x8b, 0x9a, 0x0b, 0xf0, 0x15, 0xa0, 0xb2, 0x16}};
 constexpr GUID kFlacGuid = {0x5868453f, 0x2033, 0x4a04, {0xa3, 0xbd, 0x8f, 0x55, 0x91, 0xca, 0x1f, 0xc0}};
+constexpr GUID kSixteenBitsGuid = {
+    0x5f586d49, 0x46e6, 0x46ef, {0xbf, 0x2d, 0xac, 0x16, 0xb7, 0x8d, 0x53, 0xeb}};
 constexpr GUID kPerTrackGuid = {0x23972972, 0x03cc, 0x42e6, {0xb5, 0x9b, 0xaf, 0x5f, 0x5d, 0x68, 0x2a, 0x78}};
 constexpr GUID kSendIntervalGuid = {
     0x62121c48, 0x1eb6, 0x45c8, {0x99, 0xfe, 0xb6, 0x99, 0xbc, 0x66, 0xa4, 0x3e}};
@@ -77,6 +79,7 @@ constexpr double kPriorityAlbum = 8;
 constexpr double kPriorityCoverArt = 9;
 constexpr double kPriorityPerTrack = 10;
 constexpr double kPriorityFlac = 3.5;
+constexpr double kPrioritySixteenBits = 3.6;
 constexpr double kPriorityResume = 5.5;
 constexpr double kPriorityAdaptiveLead = 2.2;
 constexpr double kPriorityAppId = 11;
@@ -104,9 +107,11 @@ advconfig_integer_factory g_send_interval("Send interval (ms, 10-1000)",
                                           "foo_out_chromecast.send_interval_ms", kSendIntervalGuid,
                                           kBranchGuid, kPrioritySendInterval, kDefaultSendIntervalMs,
                                           kMinSendIntervalMs, kMaxSendIntervalMs);
+// On unless switched off (0.0.62): the stream stays exact - the slider does not scale
+// its samples - and a change acts at once instead of after the device's buffer.
 advconfig_checkbox_factory g_device_volume("Volume slider sets device volume",
                                            "foo_out_chromecast.device_volume", kDeviceVolumeGuid, kBranchGuid,
-                                           kPriorityDeviceVolume, false);
+                                           kPriorityDeviceVolume, true);
 advconfig_integer_factory g_volume_limit("Device volume limit (step, 0-100)",
                                          "foo_out_chromecast.device_volume_limit", kVolumeLimitGuid,
                                          kBranchGuid, kPriorityVolumeLimit, kMaxVolumePercent, 0,
@@ -139,8 +144,14 @@ advconfig_checkbox_factory g_adaptive_lead("Deepen the device buffer when the ne
 advconfig_checkbox_factory g_resume("Keep the device playing when foobar2000 closes, and resume on restart",
                                     "foo_out_chromecast.resume_on_restart", kResumeGuid, kBranchGuid,
                                     kPriorityResume, true);
+// On unless switched off (0.0.62).
 advconfig_checkbox_factory g_flac("Send FLAC instead of WAV (lossless, about a third fewer bytes)",
-                                  "foo_out_chromecast.flac", kFlacGuid, kBranchGuid, kPriorityFlac, false);
+                                  "foo_out_chromecast.flac", kFlacGuid, kBranchGuid, kPriorityFlac, true);
+// 24 bits unless switched on: 16-bit sound costs no more in a 24-bit FLAC stream (its
+// unused bits are left out), so one depth serves every file exactly.
+advconfig_checkbox_factory g_sixteen_bits("Send 16 bits (for a device that cannot play 24)",
+                                          "foo_out_chromecast.sixteen_bits", kSixteenBitsGuid, kBranchGuid,
+                                          kPrioritySixteenBits, false);
 advconfig_checkbox_factory g_per_track("Update screen on track change (~0.5s silence between tracks)",
                                        "foo_out_chromecast.per_track", kPerTrackGuid, kBranchGuid,
                                        kPriorityPerTrack, false);
@@ -237,6 +248,10 @@ std::uint32_t stream_attenuation_db() {
 
 std::uint32_t device_volume_limit() {
   return static_cast<std::uint32_t>(std::min<std::uint64_t>(g_volume_limit.get(), kMaxVolumePercent));
+}
+
+bool sixteen_bits() {
+  return g_sixteen_bits.get();
 }
 
 bool picture_on_demand() {

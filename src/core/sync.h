@@ -4,9 +4,12 @@
 // hence the thin wrappers.
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <mutex>
+#include <string>
 
 // NOLINTBEGIN(cppcoreguidelines-macro-usage): attributes cannot be spelled any other way.
 #ifdef __clang__
@@ -30,6 +33,27 @@ namespace foc {
 
 class CondVar;
 
+// How often a thread found a lock of ours held by another and had to wait, and for how
+// long, since the process started: whether our threads - and a visualizer's, where it
+// runs our hooks - keep each other from working. (A lock that is free costs what it
+// did; only a wait is timed.)
+// Waits are also counted by length: up to each of these (microseconds; the last is a
+// frame at 60 a second), and longer.
+inline constexpr std::array<std::uint32_t, 5> kLockWaitLimitsUs{50, 200, 1000, 5000, 16667};
+struct LockWaits {
+  std::uint64_t times = 0;
+  std::uint64_t total_us = 0;
+  std::uint32_t longest_us = 0;
+  std::array<std::uint64_t, kLockWaitLimitsUs.size() + 1> by_length{};
+};
+[[nodiscard]] LockWaits lock_waits() noexcept;
+// The same in words: "12 times, 1.3 ms in all, longest 0.41 ms; to 50 us: 9, to 200 us: 2, ...".
+[[nodiscard]] std::string lock_waits_text();
+
+namespace detail {
+void lock_waited(std::chrono::steady_clock::duration time) noexcept;
+}  // namespace detail
+
 class FOC_CAPABILITY("mutex") Mutex {
  public:
   Mutex() = default;
@@ -50,7 +74,17 @@ class FOC_CAPABILITY("mutex") Mutex {
 // Scoped lock. Also the handle a CondVar waits on.
 class FOC_SCOPED_CAPABILITY MutexLock {
  public:
-  explicit MutexLock(Mutex& mutex) FOC_ACQUIRE(mutex) : lock_(mutex.impl_) {}
+  explicit MutexLock(Mutex& mutex) FOC_ACQUIRE(mutex) : lock_(mutex.impl_, std::try_to_lock) {
+    if (!lock_.owns_lock()) {
+      // Held by another thread: waited for, and the wait counted (lock_waits()).
+      // (The mutex itself is locked and then adopted: unique_lock's own lock() checks
+      // and may throw, which a destructor that locks must not.)
+      const std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+      mutex.impl_.lock();
+      lock_ = std::unique_lock<std::mutex>(mutex.impl_, std::adopt_lock);
+      detail::lock_waited(std::chrono::steady_clock::now() - began);
+    }
+  }
   ~MutexLock() FOC_RELEASE() = default;
   MutexLock(const MutexLock&) = delete;
   MutexLock& operator=(const MutexLock&) = delete;

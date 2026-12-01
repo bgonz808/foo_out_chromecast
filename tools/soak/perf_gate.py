@@ -14,7 +14,8 @@ one kind were apart - a difference smaller than that says nothing):
   start       - the player's start with the component against without it: seconds
                 until it has settled, processor time, page faults, modules.
 With a baseline: a figure that is worse than the baseline's by more than its allowance
-(and more than the noise) is a regression; any regression makes the exit code 1.
+(and more than the noise of these runs and of the baseline's own) is a regression; any
+regression makes the exit code 1.
 """
 import statistics
 import sys
@@ -29,7 +30,7 @@ METRICS = {
     "private_mb": ("private MB", 3.0, 0.05),
     "working_mb": ("working set MB", 5.0, 0.05),
     "handles": ("handles", 12.0, 0.03),
-    "threads": ("threads", 1.0, 0.0),
+    "threads": ("threads", 3.0, 0.0),  # (the pool's come and go; "our threads" is the exact one)
     "gdi": ("GDI objects", 2.0, 0.0),
     "user": ("USER objects", 2.0, 0.0),
     "card_shared_mb": ("card MB (shared)", 4.0, 0.05),
@@ -101,7 +102,7 @@ def read_baseline(path):
         for line in table:
             parts = line.rstrip("\n").split("\t")
             if len(parts) >= 3 and not line.startswith("#"):
-                kept[(parts[0], parts[1])] = float(parts[2])
+                kept[(parts[0], parts[1])] = (float(parts[2]), float(parts[3]) if len(parts) > 3 else 0.0)
     return kept
 
 
@@ -127,8 +128,9 @@ def main():
         name, absolute, share = METRICS[metric]
         line = f"  {name:<22} {value:>+10.2f} {noise:>8.2f}"
         if (question, metric) in baseline:
-            kept = baseline[(question, metric)]
-            allowed = max(absolute, abs(kept) * share, noise)
+            kept, kept_noise = baseline[(question, metric)]
+            # (The baseline's own runs were this far apart too: within that, nothing is said.)
+            allowed = max(absolute, abs(kept) * share, noise, kept_noise)
             verdict = ""
             if value > kept + allowed:
                 verdict = "  REGRESSION"

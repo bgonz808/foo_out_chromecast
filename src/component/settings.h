@@ -55,6 +55,8 @@ namespace foc::settings {
 // The cast picture's frames are asked of the visualizer one by one, each drawn for its
 // own time (VideoPipeline::Setup::stepped), instead of taken as it draws them.
 [[nodiscard]] bool picture_on_demand();
+// The sound goes out in 16 bits instead of 24 (a device that cannot play 24).
+[[nodiscard]] bool sixteen_bits();
 [[nodiscard]] bool debug_logging();
 // A skip (or seek) plays the new stream as an item of the device's playing queue
 // instead of loading it afresh: the device keeps its player, and starts sooner.

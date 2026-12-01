@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "../video/video_board.h"
+#include "core/sync.h"
 #include "core/timing/life_stages.h"
 #include "charts.h"
 #include "live_page.h"
@@ -194,6 +195,8 @@ void draw_stages(Canvas& canvas) {
                         now.gaps.at(bucket));
   }
   canvas.text("Gaps between streams - " + (gaps.empty() ? std::string("none yet") : gaps), true);
+  // Whether our threads (and a visualizer's, in our hooks) keep each other from working.
+  canvas.text("Waits for each other's locks, since foobar2000 started - " + lock_waits_text(), true);
 }
 
 void draw_hooks(Canvas& canvas, const VideoStatus& status) {

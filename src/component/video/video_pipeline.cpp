@@ -274,6 +274,7 @@ class VideoPipeline::Worker {
     if (ending_) {
       life_stages::took(Part::All, Way::LetGo, time_since(*ending_));
       VideoBoard::instance().add_event("Picture let go: " + stages_line(Way::LetGo));
+      VideoBoard::instance().add_event("Locks, waited for since the start: " + lock_waits_text());
     }
     if (resting_.load()) {
       VideoBoard::instance().add_event("Picture: resting (no stream for " +

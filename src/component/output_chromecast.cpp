@@ -56,7 +56,8 @@ constexpr auto kDeviceWait = 3s;
 constexpr auto kFetchTimeout = 10s;
 constexpr double kMinBufferSeconds = 0.25;
 constexpr double kMaxBufferSeconds = 10.0;
-constexpr unsigned kDefaultBitDepth = 16;
+constexpr unsigned kLeastBitDepth = 16;
+constexpr unsigned kDefaultBitDepth = 24;
 constexpr unsigned kMaxBitDepth = 24;
 constexpr unsigned kMaxChannels = 2;
 // foobar2000 treats this and anything below as silence.
@@ -150,9 +151,11 @@ class LinkProfile {
 
 class OutputChromecast : public output_impl {
  public:
-  OutputChromecast(const GUID& device, double buffer_length, bool /*dither*/, t_uint32 bit_depth)
+  // (The depth is ours to choose - 24 bits, or 16 by the setting - not foobar2000's
+  // per-device one: see device_property().)
+  OutputChromecast(const GUID& device, double buffer_length, bool /*dither*/, t_uint32 /*bit_depth*/)
       : buffer_seconds_(std::clamp(buffer_length, kMinBufferSeconds, kMaxBufferSeconds)),
-        bits_per_sample_(bit_depth > kDefaultBitDepth ? kMaxBitDepth : kDefaultBitDepth) {
+        bits_per_sample_(settings::sixteen_bits() ? kLeastBitDepth : kDefaultBitDepth) {
     DeviceDirectory& directory = DeviceDirectory::instance();
     directory.refresh_manual_devices();
     const std::optional<DeviceInfo> info =
@@ -1029,8 +1032,10 @@ class OutputEntry : public output_entry_v4 {
     if (property == output_props::max_bit_depth) {
       return kMaxBitDepth;
     }
+    // Not foobar2000's to offer: the stream is 24 bits (16-bit sound costs no more in
+    // it), or 16 by our own setting for a device that cannot play 24.
     if (property == output_props::user_bit_depth) {
-      return 1;
+      return 0;
     }
     return 0;
   }

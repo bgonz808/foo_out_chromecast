@@ -114,7 +114,7 @@ ps1 handles.ps1 -Like "$LIKE" > "$WORK/handles-after.txt"
   echo "    threads then and now: $(grep -c '^thread' "$WORK/before.txt") -> $(grep -c '^thread' "$WORK/after.txt")"
   diff <(grep '^thread' "$WORK/before.txt" | sort | uniq -c) <(grep '^thread' "$WORK/after.txt" | sort | uniq -c) | grep '^[<>]' | sed 's/^/    /'
   echo "    handles by kind, then -> now (those that changed): $(join <(sort "$WORK/handles-before.txt") <(sort "$WORK/handles-after.txt") -a 1 -a 2 -e 0 -o 0,1.2,2.2 | awk '$2 != $3 { printf "%s %s->%s  ", $1, $2, $3 }')"
-  grep -E 'Picture (set up|let go):|Visualizer element' "$TEMP/foo_out_chromecast-events.txt" 2>/dev/null | sed 's/^/    /'
+  grep -E 'Picture (set up|let go):|Visualizer element|Locks,' "$TEMP/foo_out_chromecast-events.txt" 2>/dev/null | sed 's/^/    /'
 } >> "$OUT"
 desk "/exit"; sleep 4; stop_sandbox
 if [ "$DLL" = "none" ]; then mv "$WORK/parked.dll" "$OURS"; fi

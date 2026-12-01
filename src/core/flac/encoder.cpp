@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -789,37 +790,89 @@ void write_residual(BitWriter& bits, const Subframe& subframe, std::size_t block
   }
 }
 
+// How many low bits are zero in every one of `samples`: bits the format lets a subframe
+// leave out ("wasted bits"). 16-bit sound in a 24-bit stream has eight; so has sound
+// turned down by a power of two. None if all samples are zero (a constant says that
+// in fewer bits still).
+unsigned wasted_bits(std::span<const std::int32_t> samples) noexcept {
+  std::uint32_t any = 0;
+  for (const std::int32_t sample : samples) {
+    any |= static_cast<std::uint32_t>(sample);
+  }
+  return any == 0 ? 0U : static_cast<unsigned>(std::countr_zero(any));
+}
+
+// A channel a block may be encoded as (left, right, mid or side).
+struct CandidateChannel {
+  std::span<const std::int32_t> samples;
+  unsigned bits_per_sample = 0;
+  unsigned wasted = 0;  // low bits left out of `samples` (and of `bits_per_sample`)
+};
+
+// Low bits that are zero throughout a channel are left out of it: it is encoded as the
+// narrower sound it is, from a copy in `narrow` (one a channel).
+void leave_out_wasted_bits(std::span<CandidateChannel> channels,
+                           std::span<std::vector<std::int32_t>> narrow) {
+  for (std::size_t index = 0; index < channels.size(); ++index) {
+    CandidateChannel& channel = channels[index];
+    const unsigned wasted = wasted_bits(channel.samples);
+    if (wasted == 0 || wasted >= channel.bits_per_sample) {
+      continue;
+    }
+    std::vector<std::int32_t>& without = narrow[index];
+    without.resize(channel.samples.size());
+    std::ranges::transform(channel.samples, without.begin(), [wasted](std::int32_t sample) {
+      return sample >> wasted;  // NOLINT(bugprone-signed-bitwise): an arithmetic shift
+    });
+    channel = {.samples = std::span<const std::int32_t>(without),
+               .bits_per_sample = channel.bits_per_sample - wasted,
+               .wasted = wasted};
+  }
+}
+
+// `samples` are the subframe's as encoded: without their `wasted` low bits, in
+// `bits_per_sample` bits each.
 void write_subframe(BitWriter& bits, const Subframe& subframe, std::span<const std::int32_t> samples,
-                    unsigned bits_per_sample) {
+                    unsigned bits_per_sample, unsigned wasted) {
   constexpr unsigned kTypeConstant = 0;
   constexpr unsigned kTypeVerbatim = 1;
   constexpr unsigned kTypeFixed = 8;
   constexpr unsigned kTypeLpc = 32;
   constexpr unsigned kTypeBits = 6;
+  // After the type: no wasted bits (0), or 1 and their number, counted out - that many
+  // bits, the last of them 1.
+  const auto wasted_flag = [&bits, wasted] {
+    if (wasted == 0) {
+      bits.put(0, 1);
+      return;
+    }
+    bits.put(1, 1);
+    bits.put(1, wasted);
+  };
   bits.put(0, 1);  // padding
   switch (subframe.kind) {
     case Kind::Constant:
       bits.put(kTypeConstant, kTypeBits);
-      bits.put(0, 1);  // no wasted bits
+      wasted_flag();
       bits.put_signed(samples.front(), bits_per_sample);
       return;
     case Kind::Verbatim:
       bits.put(kTypeVerbatim, kTypeBits);
-      bits.put(0, 1);
+      wasted_flag();
       for (const std::int32_t sample : samples) {
         bits.put_signed(sample, bits_per_sample);
       }
       return;
     case Kind::Fixed:
       bits.put(kTypeFixed | subframe.order, kTypeBits);
-      bits.put(0, 1);
+      wasted_flag();
       for (const std::int32_t sample : samples.first(subframe.order)) {
         bits.put_signed(sample, bits_per_sample);
       }
       break;
     case Kind::Lpc:
       bits.put(kTypeLpc | (subframe.order - 1), kTypeBits);
-      bits.put(0, 1);
+      wasted_flag();
       for (const std::int32_t sample : samples.first(subframe.order)) {
         bits.put_signed(sample, bits_per_sample);
       }
@@ -883,6 +936,8 @@ constexpr std::size_t kMaxCandidates = 4;
 struct FlacEncoder::Workspace {
   std::vector<std::int32_t> mid;
   std::vector<std::int32_t> side;
+  // A candidate channel without its wasted bits (see wasted_bits()), when it has any.
+  std::array<std::vector<std::int32_t>, kMaxCandidates> shifted;
   std::array<Subframe, kMaxCandidates> subframes;
   Scratch scratch;
 };
@@ -1034,10 +1089,7 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
 
   // Candidate channels. For stereo: left, right, mid and side; the frame uses the
   // cheapest pair that still lets the decoder rebuild left and right.
-  struct Channel {
-    std::span<const std::int32_t> samples;
-    unsigned bits_per_sample = 0;
-  };
+  using Channel = CandidateChannel;
   Workspace& work = *workspace_;
   std::array<Channel, kMaxCandidates> channels{};
   std::size_t candidates = 0;
@@ -1066,10 +1118,12 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
     channels.at(candidates++) = {.samples = std::span<const std::int32_t>(work.side),
                                  .bits_per_sample = bits_per_sample + 1};
   }
+  leave_out_wasted_bits(std::span(channels).first(candidates), work.shifted);
   const Kernels& arithmetic = kernels();
   for (std::size_t index = 0; index < candidates; ++index) {
     best_subframe(channels.at(index).samples, window, channels.at(index).bits_per_sample, arithmetic,
                   work.scratch, work.subframes.at(index));
+    work.subframes.at(index).bits += channels.at(index).wasted;  // (counted out in the subframe's header)
   }
   std::array<std::size_t, 2> chosen{0, 1};
   if (format_.channels == 2) {
@@ -1132,7 +1186,7 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   for (std::size_t index = 0; index < count; ++index) {
     const std::size_t which = format_.channels == 2 ? chosen.at(index) : index;
     write_subframe(bits, work.subframes.at(which), channels.at(which).samples,
-                   channels.at(which).bits_per_sample);
+                   channels.at(which).bits_per_sample, channels.at(which).wasted);
   }
   bits.align();
   bits.put(crc16(std::span<const std::byte>(out).subspan(start)), kSixteen);

@@ -2,6 +2,23 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.62
+
+- Sound: FLAC and 24 bits are the defaults. 16-bit music costs no more in the 24-bit
+  stream - the encoder leaves its unused bits out (a minute of it: 5.4 MB before,
+  2.8 MB now, as in a 16-bit stream) - and files of either depth at one sample rate
+  play on in one stream, each exact. "Send 16 bits" (Advanced) is for a device that
+  cannot play 24; foobar2000's own "Output format" no longer applies to the device.
+- The volume slider sets the device's volume by default: the stream is not scaled, and
+  a change acts at once. (Advanced, as before, to have the slider scale the stream.)
+- Lighter at the player's start: Windows' QoS library is loaded when a stream first
+  connects (three libraries fewer for a player that does not cast).
+- Render page: how often and how long threads waited for each other's locks.
+- For developers: the performance gate (tools/soak/perf_gate.sh, --plan, --dry-run) -
+  what the component costs at the start, installed, casting and after a cast, with
+  and without it, against a kept baseline; whose threads cost what, by component
+  (threads.ps1 | by_component.py).
+
 ## 0.0.61
 
 - Fixed: every cast whose pictures stay on the graphics card ("zero copy") left 12-16 MB

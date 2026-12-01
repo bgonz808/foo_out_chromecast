@@ -1,0 +1,680 @@
+none	20261130-153757	0 start	startup_s	0.57
+none	20261130-153757	0 start	startup_cpu_s	0.22
+none	20261130-153757	0 start	startup_page_faults	20650
+none	20261130-153757	0 start	startup_modules	136
+none	20261130-153757	1 never played	switches_s	31.200
+none	20261130-153757	1 never played	cycles_m_s	2.940
+none	20261130-153757	1 never played	cpu_pct	0.000
+none	20261130-153757	1 never played	page_faults_s	7.746
+none	20261130-153757	1 never played	modules	136.000
+none	20261130-153757	1 never played	ours_threads	0.000
+none	20261130-153757	1 never played	ours_switches_s	0.000
+none	20261130-153757	1 never played	ours_cycles_m_s	0.000
+none	20261130-153757	1 never played	private_mb	45.600
+none	20261130-153757	1 never played	working_mb	78.000
+none	20261130-153757	1 never played	handles	654.000
+none	20261130-153757	1 never played	threads	20.000
+none	20261130-153757	1 never played	gdi	79.000
+none	20261130-153757	1 never played	user	78.000
+none	20261130-153757	1 never played	card_mb	0.000
+none	20261130-153757	1 never played	card_shared_mb	17.000
+none	20261130-153757	1 never played	by:foo_out_upnp.dll:switches_s	22.200
+none	20261130-153757	1 never played	by:foo_out_upnp.dll:cycles_m_s	1.670
+none	20261130-153757	1 never played	by:msctfmonitor.dll:switches_s	9.000
+none	20261130-153757	1 never played	by:msctfmonitor.dll:cycles_m_s	1.270
+none	20261130-153757	1 never played	by:(thread pool, idle):switches_s	0.000
+none	20261130-153757	1 never played	by:(thread pool, idle):cycles_m_s	0.000
+none	20261130-153757	1 never played	by:(Media Foundation):switches_s	0.000
+none	20261130-153757	1 never played	by:(Media Foundation):cycles_m_s	0.000
+none	20261130-153757	1 never played	by:(system):switches_s	0.000
+none	20261130-153757	1 never played	by:(system):cycles_m_s	0.000
+none	20261130-153757	1 never played	by:duser.dll:switches_s	0.000
+none	20261130-153757	1 never played	by:duser.dll:cycles_m_s	0.000
+none	20261130-153757	1 never played	by:foobar2000.exe:switches_s	0.000
+none	20261130-153757	1 never played	by:foobar2000.exe:cycles_m_s	0.000
+none	20261130-153757	1 never played	by:gdiplus.dll:switches_s	0.000
+none	20261130-153757	1 never played	by:gdiplus.dll:cycles_m_s	0.000
+none	20261130-153757	1 never played	by:msctf.dll:switches_s	0.000
+none	20261130-153757	1 never played	by:msctf.dll:cycles_m_s	0.000
+none	20261130-153757	2 playing	switches_s	243.300
+none	20261130-153757	2 playing	cycles_m_s	25.030
+none	20261130-153757	2 playing	cpu_pct	0.692
+none	20261130-153757	2 playing	page_faults_s	0.446
+none	20261130-153757	2 playing	modules	151.000
+none	20261130-153757	2 playing	ours_threads	0.000
+none	20261130-153757	2 playing	ours_switches_s	0.000
+none	20261130-153757	2 playing	ours_cycles_m_s	0.000
+none	20261130-153757	2 playing	private_mb	54.600
+none	20261130-153757	2 playing	working_mb	97.000
+none	20261130-153757	2 playing	handles	820.000
+none	20261130-153757	2 playing	threads	26.000
+none	20261130-153757	2 playing	gdi	85.000
+none	20261130-153757	2 playing	user	85.000
+none	20261130-153757	2 playing	card_mb	0.000
+none	20261130-153757	2 playing	card_shared_mb	17.000
+none	20261130-153757	2 playing	by:foobar2000.exe:switches_s	136.800
+none	20261130-153757	2 playing	by:foobar2000.exe:cycles_m_s	11.070
+none	20261130-153757	2 playing	by:foo_ui_std.dll:switches_s	73.300
+none	20261130-153757	2 playing	by:foo_ui_std.dll:cycles_m_s	11.370
+none	20261130-153757	2 playing	by:foo_out_upnp.dll:switches_s	23.200
+none	20261130-153757	2 playing	by:foo_out_upnp.dll:cycles_m_s	1.800
+none	20261130-153757	2 playing	by:msctfmonitor.dll:switches_s	10.000
+none	20261130-153757	2 playing	by:msctfmonitor.dll:cycles_m_s	0.790
+none	20261130-153757	2 playing	by:(thread pool, idle):switches_s	0.000
+none	20261130-153757	2 playing	by:(thread pool, idle):cycles_m_s	0.000
+none	20261130-153757	2 playing	by:(system):switches_s	0.000
+none	20261130-153757	2 playing	by:(system):cycles_m_s	0.000
+none	20261130-153757	2 playing	by:duser.dll:switches_s	0.000
+none	20261130-153757	2 playing	by:duser.dll:cycles_m_s	0.000
+none	20261130-153757	2 playing	by:msctf.dll:switches_s	0.000
+none	20261130-153757	2 playing	by:msctf.dll:cycles_m_s	0.000
+none	20261130-153757	2 playing	by:gdiplus.dll:switches_s	0.000
+none	20261130-153757	2 playing	by:gdiplus.dll:cycles_m_s	0.000
+none	20261130-153757	2 playing	by:(Media Foundation):switches_s	0.000
+none	20261130-153757	2 playing	by:(Media Foundation):cycles_m_s	0.000
+none	20261130-153757	6 playing, as long after	switches_s	225.600
+none	20261130-153757	6 playing, as long after	cycles_m_s	27.820
+none	20261130-153757	6 playing, as long after	cpu_pct	1.366
+none	20261130-153757	6 playing, as long after	page_faults_s	0.087
+none	20261130-153757	6 playing, as long after	modules	151.000
+none	20261130-153757	6 playing, as long after	ours_threads	0.000
+none	20261130-153757	6 playing, as long after	ours_switches_s	0.000
+none	20261130-153757	6 playing, as long after	ours_cycles_m_s	0.000
+none	20261130-153757	6 playing, as long after	private_mb	54.400
+none	20261130-153757	6 playing, as long after	working_mb	97.000
+none	20261130-153757	6 playing, as long after	handles	798.000
+none	20261130-153757	6 playing, as long after	threads	18.000
+none	20261130-153757	6 playing, as long after	gdi	85.000
+none	20261130-153757	6 playing, as long after	user	80.000
+none	20261130-153757	6 playing, as long after	card_mb	0.000
+none	20261130-153757	6 playing, as long after	card_shared_mb	17.000
+none	20261130-153757	6 playing, as long after	by:foobar2000.exe:switches_s	131.600
+none	20261130-153757	6 playing, as long after	by:foobar2000.exe:cycles_m_s	14.520
+none	20261130-153757	6 playing, as long after	by:foo_ui_std.dll:switches_s	67.300
+none	20261130-153757	6 playing, as long after	by:foo_ui_std.dll:cycles_m_s	11.070
+none	20261130-153757	6 playing, as long after	by:foo_out_upnp.dll:switches_s	18.200
+none	20261130-153757	6 playing, as long after	by:foo_out_upnp.dll:cycles_m_s	1.190
+none	20261130-153757	6 playing, as long after	by:msctfmonitor.dll:switches_s	8.000
+none	20261130-153757	6 playing, as long after	by:msctfmonitor.dll:cycles_m_s	0.990
+none	20261130-153757	6 playing, as long after	by:(thread pool, idle):switches_s	0.500
+none	20261130-153757	6 playing, as long after	by:(thread pool, idle):cycles_m_s	0.050
+none	20261130-153757	6 playing, as long after	by:(system):switches_s	0.000
+none	20261130-153757	6 playing, as long after	by:(system):cycles_m_s	0.000
+none	20261130-153757	6 playing, as long after	by:gdiplus.dll:switches_s	0.000
+none	20261130-153757	6 playing, as long after	by:gdiplus.dll:cycles_m_s	0.000
+none	20261130-153757	6 playing, as long after	by:(Media Foundation):switches_s	0.000
+none	20261130-153757	6 playing, as long after	by:(Media Foundation):cycles_m_s	0.000
+none	20261130-153757	6 playing, as long after	by:duser.dll:switches_s	0.000
+none	20261130-153757	6 playing, as long after	by:duser.dll:cycles_m_s	0.000
+none	20261130-153757	6 playing, as long after	by:msctf.dll:switches_s	0.000
+none	20261130-153757	6 playing, as long after	by:msctf.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	0 start	startup_s	0.56
+with:0034710121bf	20261130-154052	0 start	startup_cpu_s	0.19
+with:0034710121bf	20261130-154052	0 start	startup_page_faults	20854
+with:0034710121bf	20261130-154052	0 start	startup_modules	137
+with:0034710121bf	20261130-154052	1 never played	switches_s	26.800
+with:0034710121bf	20261130-154052	1 never played	cycles_m_s	2.740
+with:0034710121bf	20261130-154052	1 never played	cpu_pct	0.120
+with:0034710121bf	20261130-154052	1 never played	page_faults_s	7.435
+with:0034710121bf	20261130-154052	1 never played	modules	137.000
+with:0034710121bf	20261130-154052	1 never played	ours_threads	0.000
+with:0034710121bf	20261130-154052	1 never played	ours_switches_s	0.000
+with:0034710121bf	20261130-154052	1 never played	ours_cycles_m_s	0.000
+with:0034710121bf	20261130-154052	1 never played	private_mb	46.000
+with:0034710121bf	20261130-154052	1 never played	working_mb	79.000
+with:0034710121bf	20261130-154052	1 never played	handles	663.000
+with:0034710121bf	20261130-154052	1 never played	threads	23.000
+with:0034710121bf	20261130-154052	1 never played	gdi	79.000
+with:0034710121bf	20261130-154052	1 never played	user	78.000
+with:0034710121bf	20261130-154052	1 never played	card_mb	0.000
+with:0034710121bf	20261130-154052	1 never played	card_shared_mb	17.000
+with:0034710121bf	20261130-154052	1 never played	by:foo_out_upnp.dll:switches_s	19.900
+with:0034710121bf	20261130-154052	1 never played	by:foo_out_upnp.dll:cycles_m_s	1.780
+with:0034710121bf	20261130-154052	1 never played	by:msctfmonitor.dll:switches_s	6.900
+with:0034710121bf	20261130-154052	1 never played	by:msctfmonitor.dll:cycles_m_s	0.960
+with:0034710121bf	20261130-154052	1 never played	by:foobar2000.exe:switches_s	0.000
+with:0034710121bf	20261130-154052	1 never played	by:foobar2000.exe:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	1 never played	by:(system):switches_s	0.000
+with:0034710121bf	20261130-154052	1 never played	by:(system):cycles_m_s	0.000
+with:0034710121bf	20261130-154052	1 never played	by:(Media Foundation):switches_s	0.000
+with:0034710121bf	20261130-154052	1 never played	by:(Media Foundation):cycles_m_s	0.000
+with:0034710121bf	20261130-154052	1 never played	by:(thread pool, idle):switches_s	0.000
+with:0034710121bf	20261130-154052	1 never played	by:(thread pool, idle):cycles_m_s	0.000
+with:0034710121bf	20261130-154052	1 never played	by:duser.dll:switches_s	0.000
+with:0034710121bf	20261130-154052	1 never played	by:duser.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	1 never played	by:msctf.dll:switches_s	0.000
+with:0034710121bf	20261130-154052	1 never played	by:msctf.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	1 never played	by:gdiplus.dll:switches_s	0.000
+with:0034710121bf	20261130-154052	1 never played	by:gdiplus.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	2 playing	switches_s	228.200
+with:0034710121bf	20261130-154052	2 playing	cycles_m_s	27.750
+with:0034710121bf	20261130-154052	2 playing	cpu_pct	1.074
+with:0034710121bf	20261130-154052	2 playing	page_faults_s	1.600
+with:0034710121bf	20261130-154052	2 playing	modules	152.000
+with:0034710121bf	20261130-154052	2 playing	ours_threads	0.000
+with:0034710121bf	20261130-154052	2 playing	ours_switches_s	0.000
+with:0034710121bf	20261130-154052	2 playing	ours_cycles_m_s	0.000
+with:0034710121bf	20261130-154052	2 playing	private_mb	54.400
+with:0034710121bf	20261130-154052	2 playing	working_mb	98.000
+with:0034710121bf	20261130-154052	2 playing	handles	831.000
+with:0034710121bf	20261130-154052	2 playing	threads	28.000
+with:0034710121bf	20261130-154052	2 playing	gdi	85.000
+with:0034710121bf	20261130-154052	2 playing	user	85.000
+with:0034710121bf	20261130-154052	2 playing	card_mb	0.000
+with:0034710121bf	20261130-154052	2 playing	card_shared_mb	17.000
+with:0034710121bf	20261130-154052	2 playing	by:foobar2000.exe:switches_s	129.100
+with:0034710121bf	20261130-154052	2 playing	by:foobar2000.exe:cycles_m_s	13.690
+with:0034710121bf	20261130-154052	2 playing	by:foo_ui_std.dll:switches_s	68.500
+with:0034710121bf	20261130-154052	2 playing	by:foo_ui_std.dll:cycles_m_s	10.720
+with:0034710121bf	20261130-154052	2 playing	by:foo_out_upnp.dll:switches_s	22.200
+with:0034710121bf	20261130-154052	2 playing	by:foo_out_upnp.dll:cycles_m_s	2.590
+with:0034710121bf	20261130-154052	2 playing	by:msctfmonitor.dll:switches_s	8.400
+with:0034710121bf	20261130-154052	2 playing	by:msctfmonitor.dll:cycles_m_s	0.750
+with:0034710121bf	20261130-154052	2 playing	by:(thread pool, idle):switches_s	0.000
+with:0034710121bf	20261130-154052	2 playing	by:(thread pool, idle):cycles_m_s	0.000
+with:0034710121bf	20261130-154052	2 playing	by:(system):switches_s	0.000
+with:0034710121bf	20261130-154052	2 playing	by:(system):cycles_m_s	0.000
+with:0034710121bf	20261130-154052	2 playing	by:duser.dll:switches_s	0.000
+with:0034710121bf	20261130-154052	2 playing	by:duser.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	2 playing	by:msctf.dll:switches_s	0.000
+with:0034710121bf	20261130-154052	2 playing	by:msctf.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	2 playing	by:gdiplus.dll:switches_s	0.000
+with:0034710121bf	20261130-154052	2 playing	by:gdiplus.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	2 playing	by:(Media Foundation):switches_s	0.000
+with:0034710121bf	20261130-154052	2 playing	by:(Media Foundation):cycles_m_s	0.000
+with:0034710121bf	20261130-154052	3 casting	switches_s	1129.800
+with:0034710121bf	20261130-154052	3 casting	cycles_m_s	436.770
+with:0034710121bf	20261130-154052	3 casting	cpu_pct	14.488
+with:0034710121bf	20261130-154052	3 casting	page_faults_s	21.576
+with:0034710121bf	20261130-154052	3 casting	modules	170.000
+with:0034710121bf	20261130-154052	3 casting	ours_threads	5.000
+with:0034710121bf	20261130-154052	3 casting	ours_switches_s	610.300
+with:0034710121bf	20261130-154052	3 casting	ours_cycles_m_s	375.460
+with:0034710121bf	20261130-154052	3 casting	private_mb	258.700
+with:0034710121bf	20261130-154052	3 casting	working_mb	289.000
+with:0034710121bf	20261130-154052	3 casting	handles	1061.000
+with:0034710121bf	20261130-154052	3 casting	threads	35.000
+with:0034710121bf	20261130-154052	3 casting	gdi	89.000
+with:0034710121bf	20261130-154052	3 casting	user	92.000
+with:0034710121bf	20261130-154052	3 casting	card_mb	0.000
+with:0034710121bf	20261130-154052	3 casting	card_shared_mb	144.000
+with:0034710121bf	20261130-154052	3 casting	by:foo_out_chromecast:switches_s	472.000
+with:0034710121bf	20261130-154052	3 casting	by:foo_out_chromecast:cycles_m_s	148.360
+with:0034710121bf	20261130-154052	3 casting	by:(Media Foundation):switches_s	200.600
+with:0034710121bf	20261130-154052	3 casting	by:(Media Foundation):cycles_m_s	26.500
+with:0034710121bf	20261130-154052	3 casting	by:foo_out_chromecast (a visualizer's copy):switches_s	138.300
+with:0034710121bf	20261130-154052	3 casting	by:foo_out_chromecast (a visualizer's copy):cycles_m_s	227.100
+with:0034710121bf	20261130-154052	3 casting	by:foobar2000.exe:switches_s	124.200
+with:0034710121bf	20261130-154052	3 casting	by:foobar2000.exe:cycles_m_s	11.290
+with:0034710121bf	20261130-154052	3 casting	by:foo_ui_std.dll:switches_s	100.400
+with:0034710121bf	20261130-154052	3 casting	by:foo_ui_std.dll:cycles_m_s	17.650
+with:0034710121bf	20261130-154052	3 casting	by:(thread pool, idle):switches_s	68.200
+with:0034710121bf	20261130-154052	3 casting	by:(thread pool, idle):cycles_m_s	2.930
+with:0034710121bf	20261130-154052	3 casting	by:foo_out_upnp.dll:switches_s	21.000
+with:0034710121bf	20261130-154052	3 casting	by:foo_out_upnp.dll:cycles_m_s	2.180
+with:0034710121bf	20261130-154052	3 casting	by:msctfmonitor.dll:switches_s	5.100
+with:0034710121bf	20261130-154052	3 casting	by:msctfmonitor.dll:cycles_m_s	0.760
+with:0034710121bf	20261130-154052	3 casting	by:gdiplus.dll:switches_s	0.000
+with:0034710121bf	20261130-154052	3 casting	by:gdiplus.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	3 casting	by:(graphics driver):switches_s	0.000
+with:0034710121bf	20261130-154052	3 casting	by:(graphics driver):cycles_m_s	0.000
+with:0034710121bf	20261130-154052	3 casting	by:duser.dll:switches_s	0.000
+with:0034710121bf	20261130-154052	3 casting	by:duser.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	3 casting	by:(system):switches_s	0.000
+with:0034710121bf	20261130-154052	3 casting	by:(system):cycles_m_s	0.000
+with:0034710121bf	20261130-154052	3 casting	by:msctf.dll:switches_s	0.000
+with:0034710121bf	20261130-154052	3 casting	by:msctf.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	switches_s	223.200
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	cycles_m_s	27.810
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	cpu_pct	0.629
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	page_faults_s	2.499
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	modules	166.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	ours_threads	1.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	ours_switches_s	0.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	ours_cycles_m_s	0.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	private_mb	73.300
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	working_mb	123.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	handles	908.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	threads	30.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	gdi	85.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	user	85.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	card_mb	0.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	card_shared_mb	17.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:foobar2000.exe:switches_s	129.400
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:foobar2000.exe:cycles_m_s	14.280
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:foo_ui_std.dll:switches_s	66.100
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:foo_ui_std.dll:cycles_m_s	10.590
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:foo_out_upnp.dll:switches_s	19.500
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:foo_out_upnp.dll:cycles_m_s	1.640
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:msctfmonitor.dll:switches_s	8.200
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:msctfmonitor.dll:cycles_m_s	1.300
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:(thread pool, idle):switches_s	0.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:(thread pool, idle):cycles_m_s	0.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:foo_out_chromecast:switches_s	0.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:foo_out_chromecast:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:(system):switches_s	0.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:(system):cycles_m_s	0.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:(Media Foundation):switches_s	0.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:(Media Foundation):cycles_m_s	0.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:duser.dll:switches_s	0.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:duser.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:gdiplus.dll:switches_s	0.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:gdiplus.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:msctf.dll:switches_s	0.000
+with:0034710121bf	20261130-154052	4 playing, 5 s after the cast	by:msctf.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	switches_s	251.600
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	cycles_m_s	31.440
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	cpu_pct	1.858
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	page_faults_s	0.237
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	modules	166.000
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	ours_threads	1.000
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	ours_switches_s	3.500
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	ours_cycles_m_s	0.070
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	private_mb	73.300
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	working_mb	123.000
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	handles	910.000
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	threads	30.000
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	gdi	85.000
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	user	85.000
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	card_mb	0.000
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	card_shared_mb	17.000
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:foobar2000.exe:switches_s	138.700
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:foobar2000.exe:cycles_m_s	16.030
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:foo_ui_std.dll:switches_s	68.000
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:foo_ui_std.dll:cycles_m_s	11.520
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:msctfmonitor.dll:switches_s	15.600
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:msctfmonitor.dll:cycles_m_s	1.460
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:foo_out_upnp.dll:switches_s	20.300
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:foo_out_upnp.dll:cycles_m_s	2.170
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:foo_out_chromecast:switches_s	3.500
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:foo_out_chromecast:cycles_m_s	0.070
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:gdiplus.dll:switches_s	3.200
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:gdiplus.dll:cycles_m_s	0.070
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:(thread pool, idle):switches_s	2.100
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:(thread pool, idle):cycles_m_s	0.100
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:(system):switches_s	0.200
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:(system):cycles_m_s	0.020
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:msctf.dll:switches_s	0.000
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:msctf.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:(Media Foundation):switches_s	0.000
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:(Media Foundation):cycles_m_s	0.000
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:duser.dll:switches_s	0.000
+with:0034710121bf	20261130-154052	5 playing, 30 s after the cast	by:duser.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	switches_s	229.600
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	cycles_m_s	26.050
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	cpu_pct	0.639
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	page_faults_s	0.082
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	modules	166.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	ours_threads	1.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	ours_switches_s	0.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	ours_cycles_m_s	0.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	private_mb	73.300
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	working_mb	123.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	handles	912.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	threads	30.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	gdi	85.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	user	86.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	card_mb	0.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	card_shared_mb	17.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:foobar2000.exe:switches_s	134.600
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:foobar2000.exe:cycles_m_s	13.810
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:foo_ui_std.dll:switches_s	68.700
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:foo_ui_std.dll:cycles_m_s	10.230
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:foo_out_upnp.dll:switches_s	18.600
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:foo_out_upnp.dll:cycles_m_s	1.250
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:msctfmonitor.dll:switches_s	7.700
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:msctfmonitor.dll:cycles_m_s	0.760
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:(thread pool, idle):switches_s	0.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:(thread pool, idle):cycles_m_s	0.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:foo_out_chromecast:switches_s	0.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:foo_out_chromecast:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:(system):switches_s	0.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:(system):cycles_m_s	0.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:gdiplus.dll:switches_s	0.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:gdiplus.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:(Media Foundation):switches_s	0.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:(Media Foundation):cycles_m_s	0.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:duser.dll:switches_s	0.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:duser.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:msctf.dll:switches_s	0.000
+with:0034710121bf	20261130-154052	6 playing, 60 s after the cast	by:msctf.dll:cycles_m_s	0.000
+none	20261130-154347	0 start	startup_s	0.84
+none	20261130-154347	0 start	startup_cpu_s	0.22
+none	20261130-154347	0 start	startup_page_faults	20622
+none	20261130-154347	0 start	startup_modules	136
+none	20261130-154347	1 never played	switches_s	27.200
+none	20261130-154347	1 never played	cycles_m_s	2.410
+none	20261130-154347	1 never played	cpu_pct	0.129
+none	20261130-154347	1 never played	page_faults_s	8.032
+none	20261130-154347	1 never played	modules	136.000
+none	20261130-154347	1 never played	ours_threads	0.000
+none	20261130-154347	1 never played	ours_switches_s	0.000
+none	20261130-154347	1 never played	ours_cycles_m_s	0.000
+none	20261130-154347	1 never played	private_mb	45.500
+none	20261130-154347	1 never played	working_mb	78.000
+none	20261130-154347	1 never played	handles	654.000
+none	20261130-154347	1 never played	threads	20.000
+none	20261130-154347	1 never played	gdi	79.000
+none	20261130-154347	1 never played	user	78.000
+none	20261130-154347	1 never played	card_mb	0.000
+none	20261130-154347	1 never played	card_shared_mb	17.000
+none	20261130-154347	1 never played	by:foo_out_upnp.dll:switches_s	19.800
+none	20261130-154347	1 never played	by:foo_out_upnp.dll:cycles_m_s	1.500
+none	20261130-154347	1 never played	by:msctfmonitor.dll:switches_s	7.400
+none	20261130-154347	1 never played	by:msctfmonitor.dll:cycles_m_s	0.910
+none	20261130-154347	1 never played	by:foobar2000.exe:switches_s	0.000
+none	20261130-154347	1 never played	by:foobar2000.exe:cycles_m_s	0.000
+none	20261130-154347	1 never played	by:(thread pool, idle):switches_s	0.000
+none	20261130-154347	1 never played	by:(thread pool, idle):cycles_m_s	0.000
+none	20261130-154347	1 never played	by:(system):switches_s	0.000
+none	20261130-154347	1 never played	by:(system):cycles_m_s	0.000
+none	20261130-154347	1 never played	by:duser.dll:switches_s	0.000
+none	20261130-154347	1 never played	by:duser.dll:cycles_m_s	0.000
+none	20261130-154347	1 never played	by:(Media Foundation):switches_s	0.000
+none	20261130-154347	1 never played	by:(Media Foundation):cycles_m_s	0.000
+none	20261130-154347	1 never played	by:gdiplus.dll:switches_s	0.000
+none	20261130-154347	1 never played	by:gdiplus.dll:cycles_m_s	0.000
+none	20261130-154347	1 never played	by:msctf.dll:switches_s	0.000
+none	20261130-154347	1 never played	by:msctf.dll:cycles_m_s	0.000
+none	20261130-154347	2 playing	switches_s	221.800
+none	20261130-154347	2 playing	cycles_m_s	28.840
+none	20261130-154347	2 playing	cpu_pct	1.402
+none	20261130-154347	2 playing	page_faults_s	0.734
+none	20261130-154347	2 playing	modules	151.000
+none	20261130-154347	2 playing	ours_threads	0.000
+none	20261130-154347	2 playing	ours_switches_s	0.000
+none	20261130-154347	2 playing	ours_cycles_m_s	0.000
+none	20261130-154347	2 playing	private_mb	54.200
+none	20261130-154347	2 playing	working_mb	97.000
+none	20261130-154347	2 playing	handles	820.000
+none	20261130-154347	2 playing	threads	26.000
+none	20261130-154347	2 playing	gdi	85.000
+none	20261130-154347	2 playing	user	85.000
+none	20261130-154347	2 playing	card_mb	0.000
+none	20261130-154347	2 playing	card_shared_mb	17.000
+none	20261130-154347	2 playing	by:foobar2000.exe:switches_s	125.600
+none	20261130-154347	2 playing	by:foobar2000.exe:cycles_m_s	12.880
+none	20261130-154347	2 playing	by:foo_ui_std.dll:switches_s	67.800
+none	20261130-154347	2 playing	by:foo_ui_std.dll:cycles_m_s	12.830
+none	20261130-154347	2 playing	by:foo_out_upnp.dll:switches_s	20.200
+none	20261130-154347	2 playing	by:foo_out_upnp.dll:cycles_m_s	2.050
+none	20261130-154347	2 playing	by:msctfmonitor.dll:switches_s	8.100
+none	20261130-154347	2 playing	by:msctfmonitor.dll:cycles_m_s	1.070
+none	20261130-154347	2 playing	by:(thread pool, idle):switches_s	0.100
+none	20261130-154347	2 playing	by:(thread pool, idle):cycles_m_s	0.010
+none	20261130-154347	2 playing	by:duser.dll:switches_s	0.000
+none	20261130-154347	2 playing	by:duser.dll:cycles_m_s	0.000
+none	20261130-154347	2 playing	by:(system):switches_s	0.000
+none	20261130-154347	2 playing	by:(system):cycles_m_s	0.000
+none	20261130-154347	2 playing	by:msctf.dll:switches_s	0.000
+none	20261130-154347	2 playing	by:msctf.dll:cycles_m_s	0.000
+none	20261130-154347	2 playing	by:gdiplus.dll:switches_s	0.000
+none	20261130-154347	2 playing	by:gdiplus.dll:cycles_m_s	0.000
+none	20261130-154347	2 playing	by:(Media Foundation):switches_s	0.000
+none	20261130-154347	2 playing	by:(Media Foundation):cycles_m_s	0.000
+none	20261130-154347	6 playing, as long after	switches_s	233.600
+none	20261130-154347	6 playing, as long after	cycles_m_s	27.620
+none	20261130-154347	6 playing, as long after	cpu_pct	0.671
+none	20261130-154347	6 playing, as long after	page_faults_s	0.344
+none	20261130-154347	6 playing, as long after	modules	151.000
+none	20261130-154347	6 playing, as long after	ours_threads	0.000
+none	20261130-154347	6 playing, as long after	ours_switches_s	0.000
+none	20261130-154347	6 playing, as long after	ours_cycles_m_s	0.000
+none	20261130-154347	6 playing, as long after	private_mb	53.900
+none	20261130-154347	6 playing, as long after	working_mb	97.000
+none	20261130-154347	6 playing, as long after	handles	796.000
+none	20261130-154347	6 playing, as long after	threads	18.000
+none	20261130-154347	6 playing, as long after	gdi	85.000
+none	20261130-154347	6 playing, as long after	user	79.000
+none	20261130-154347	6 playing, as long after	card_mb	0.000
+none	20261130-154347	6 playing, as long after	card_shared_mb	17.000
+none	20261130-154347	6 playing, as long after	by:foobar2000.exe:switches_s	139.000
+none	20261130-154347	6 playing, as long after	by:foobar2000.exe:cycles_m_s	14.420
+none	20261130-154347	6 playing, as long after	by:foo_ui_std.dll:switches_s	67.300
+none	20261130-154347	6 playing, as long after	by:foo_ui_std.dll:cycles_m_s	11.040
+none	20261130-154347	6 playing, as long after	by:foo_out_upnp.dll:switches_s	18.700
+none	20261130-154347	6 playing, as long after	by:foo_out_upnp.dll:cycles_m_s	1.360
+none	20261130-154347	6 playing, as long after	by:msctfmonitor.dll:switches_s	8.600
+none	20261130-154347	6 playing, as long after	by:msctfmonitor.dll:cycles_m_s	0.800
+none	20261130-154347	6 playing, as long after	by:(thread pool, idle):switches_s	0.000
+none	20261130-154347	6 playing, as long after	by:(thread pool, idle):cycles_m_s	0.000
+none	20261130-154347	6 playing, as long after	by:msctf.dll:switches_s	0.000
+none	20261130-154347	6 playing, as long after	by:msctf.dll:cycles_m_s	0.000
+none	20261130-154347	6 playing, as long after	by:gdiplus.dll:switches_s	0.000
+none	20261130-154347	6 playing, as long after	by:gdiplus.dll:cycles_m_s	0.000
+none	20261130-154347	6 playing, as long after	by:(system):switches_s	0.000
+none	20261130-154347	6 playing, as long after	by:(system):cycles_m_s	0.000
+none	20261130-154347	6 playing, as long after	by:duser.dll:switches_s	0.000
+none	20261130-154347	6 playing, as long after	by:duser.dll:cycles_m_s	0.000
+none	20261130-154347	6 playing, as long after	by:(Media Foundation):switches_s	0.000
+none	20261130-154347	6 playing, as long after	by:(Media Foundation):cycles_m_s	0.000
+with:0034710121bf	20261130-154639	0 start	startup_s	0.55
+with:0034710121bf	20261130-154639	0 start	startup_cpu_s	0.19
+with:0034710121bf	20261130-154639	0 start	startup_page_faults	20898
+with:0034710121bf	20261130-154639	0 start	startup_modules	137
+with:0034710121bf	20261130-154639	1 never played	switches_s	28.200
+with:0034710121bf	20261130-154639	1 never played	cycles_m_s	2.170
+with:0034710121bf	20261130-154639	1 never played	cpu_pct	0.109
+with:0034710121bf	20261130-154639	1 never played	page_faults_s	7.905
+with:0034710121bf	20261130-154639	1 never played	modules	137.000
+with:0034710121bf	20261130-154639	1 never played	ours_threads	0.000
+with:0034710121bf	20261130-154639	1 never played	ours_switches_s	0.000
+with:0034710121bf	20261130-154639	1 never played	ours_cycles_m_s	0.000
+with:0034710121bf	20261130-154639	1 never played	private_mb	46.100
+with:0034710121bf	20261130-154639	1 never played	working_mb	79.000
+with:0034710121bf	20261130-154639	1 never played	handles	666.000
+with:0034710121bf	20261130-154639	1 never played	threads	24.000
+with:0034710121bf	20261130-154639	1 never played	gdi	79.000
+with:0034710121bf	20261130-154639	1 never played	user	79.000
+with:0034710121bf	20261130-154639	1 never played	card_mb	0.000
+with:0034710121bf	20261130-154639	1 never played	card_shared_mb	17.000
+with:0034710121bf	20261130-154639	1 never played	by:foo_out_upnp.dll:switches_s	20.200
+with:0034710121bf	20261130-154639	1 never played	by:foo_out_upnp.dll:cycles_m_s	1.320
+with:0034710121bf	20261130-154639	1 never played	by:msctfmonitor.dll:switches_s	8.000
+with:0034710121bf	20261130-154639	1 never played	by:msctfmonitor.dll:cycles_m_s	0.850
+with:0034710121bf	20261130-154639	1 never played	by:(thread pool, idle):switches_s	0.000
+with:0034710121bf	20261130-154639	1 never played	by:(thread pool, idle):cycles_m_s	0.000
+with:0034710121bf	20261130-154639	1 never played	by:foobar2000.exe:switches_s	0.000
+with:0034710121bf	20261130-154639	1 never played	by:foobar2000.exe:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	1 never played	by:(system):switches_s	0.000
+with:0034710121bf	20261130-154639	1 never played	by:(system):cycles_m_s	0.000
+with:0034710121bf	20261130-154639	1 never played	by:duser.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	1 never played	by:duser.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	1 never played	by:(Media Foundation):switches_s	0.000
+with:0034710121bf	20261130-154639	1 never played	by:(Media Foundation):cycles_m_s	0.000
+with:0034710121bf	20261130-154639	1 never played	by:msctf.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	1 never played	by:msctf.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	1 never played	by:gdiplus.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	1 never played	by:gdiplus.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	2 playing	switches_s	229.600
+with:0034710121bf	20261130-154639	2 playing	cycles_m_s	24.130
+with:0034710121bf	20261130-154639	2 playing	cpu_pct	1.132
+with:0034710121bf	20261130-154639	2 playing	page_faults_s	0.290
+with:0034710121bf	20261130-154639	2 playing	modules	152.000
+with:0034710121bf	20261130-154639	2 playing	ours_threads	0.000
+with:0034710121bf	20261130-154639	2 playing	ours_switches_s	0.000
+with:0034710121bf	20261130-154639	2 playing	ours_cycles_m_s	0.000
+with:0034710121bf	20261130-154639	2 playing	private_mb	55.300
+with:0034710121bf	20261130-154639	2 playing	working_mb	98.000
+with:0034710121bf	20261130-154639	2 playing	handles	835.000
+with:0034710121bf	20261130-154639	2 playing	threads	29.000
+with:0034710121bf	20261130-154639	2 playing	gdi	85.000
+with:0034710121bf	20261130-154639	2 playing	user	86.000
+with:0034710121bf	20261130-154639	2 playing	card_mb	0.000
+with:0034710121bf	20261130-154639	2 playing	card_shared_mb	17.000
+with:0034710121bf	20261130-154639	2 playing	by:foobar2000.exe:switches_s	132.400
+with:0034710121bf	20261130-154639	2 playing	by:foobar2000.exe:cycles_m_s	12.380
+with:0034710121bf	20261130-154639	2 playing	by:foo_ui_std.dll:switches_s	68.900
+with:0034710121bf	20261130-154639	2 playing	by:foo_ui_std.dll:cycles_m_s	9.810
+with:0034710121bf	20261130-154639	2 playing	by:foo_out_upnp.dll:switches_s	19.800
+with:0034710121bf	20261130-154639	2 playing	by:foo_out_upnp.dll:cycles_m_s	1.200
+with:0034710121bf	20261130-154639	2 playing	by:msctfmonitor.dll:switches_s	8.500
+with:0034710121bf	20261130-154639	2 playing	by:msctfmonitor.dll:cycles_m_s	0.740
+with:0034710121bf	20261130-154639	2 playing	by:(thread pool, idle):switches_s	0.000
+with:0034710121bf	20261130-154639	2 playing	by:(thread pool, idle):cycles_m_s	0.000
+with:0034710121bf	20261130-154639	2 playing	by:duser.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	2 playing	by:duser.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	2 playing	by:(system):switches_s	0.000
+with:0034710121bf	20261130-154639	2 playing	by:(system):cycles_m_s	0.000
+with:0034710121bf	20261130-154639	2 playing	by:(Media Foundation):switches_s	0.000
+with:0034710121bf	20261130-154639	2 playing	by:(Media Foundation):cycles_m_s	0.000
+with:0034710121bf	20261130-154639	2 playing	by:msctf.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	2 playing	by:msctf.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	2 playing	by:gdiplus.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	2 playing	by:gdiplus.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	3 casting	switches_s	1039.900
+with:0034710121bf	20261130-154639	3 casting	cycles_m_s	400.900
+with:0034710121bf	20261130-154639	3 casting	cpu_pct	13.896
+with:0034710121bf	20261130-154639	3 casting	page_faults_s	13.381
+with:0034710121bf	20261130-154639	3 casting	modules	170.000
+with:0034710121bf	20261130-154639	3 casting	ours_threads	5.000
+with:0034710121bf	20261130-154639	3 casting	ours_switches_s	532.700
+with:0034710121bf	20261130-154639	3 casting	ours_cycles_m_s	349.490
+with:0034710121bf	20261130-154639	3 casting	private_mb	243.400
+with:0034710121bf	20261130-154639	3 casting	working_mb	274.000
+with:0034710121bf	20261130-154639	3 casting	handles	1065.000
+with:0034710121bf	20261130-154639	3 casting	threads	36.000
+with:0034710121bf	20261130-154639	3 casting	gdi	89.000
+with:0034710121bf	20261130-154639	3 casting	user	93.000
+with:0034710121bf	20261130-154639	3 casting	card_mb	0.000
+with:0034710121bf	20261130-154639	3 casting	card_shared_mb	135.000
+with:0034710121bf	20261130-154639	3 casting	by:foo_out_chromecast:switches_s	420.000
+with:0034710121bf	20261130-154639	3 casting	by:foo_out_chromecast:cycles_m_s	137.970
+with:0034710121bf	20261130-154639	3 casting	by:(Media Foundation):switches_s	191.900
+with:0034710121bf	20261130-154639	3 casting	by:(Media Foundation):cycles_m_s	22.780
+with:0034710121bf	20261130-154639	3 casting	by:foobar2000.exe:switches_s	130.700
+with:0034710121bf	20261130-154639	3 casting	by:foobar2000.exe:cycles_m_s	10.930
+with:0034710121bf	20261130-154639	3 casting	by:foo_out_chromecast (a visualizer's copy):switches_s	112.700
+with:0034710121bf	20261130-154639	3 casting	by:foo_out_chromecast (a visualizer's copy):cycles_m_s	211.520
+with:0034710121bf	20261130-154639	3 casting	by:foo_ui_std.dll:switches_s	98.600
+with:0034710121bf	20261130-154639	3 casting	by:foo_ui_std.dll:cycles_m_s	13.470
+with:0034710121bf	20261130-154639	3 casting	by:(thread pool, idle):switches_s	61.300
+with:0034710121bf	20261130-154639	3 casting	by:(thread pool, idle):cycles_m_s	2.080
+with:0034710121bf	20261130-154639	3 casting	by:foo_out_upnp.dll:switches_s	21.500
+with:0034710121bf	20261130-154639	3 casting	by:foo_out_upnp.dll:cycles_m_s	1.510
+with:0034710121bf	20261130-154639	3 casting	by:msctfmonitor.dll:switches_s	3.200
+with:0034710121bf	20261130-154639	3 casting	by:msctfmonitor.dll:cycles_m_s	0.640
+with:0034710121bf	20261130-154639	3 casting	by:(graphics driver):switches_s	0.000
+with:0034710121bf	20261130-154639	3 casting	by:(graphics driver):cycles_m_s	0.000
+with:0034710121bf	20261130-154639	3 casting	by:duser.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	3 casting	by:duser.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	3 casting	by:msctf.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	3 casting	by:msctf.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	3 casting	by:gdiplus.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	3 casting	by:gdiplus.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	3 casting	by:(system):switches_s	0.000
+with:0034710121bf	20261130-154639	3 casting	by:(system):cycles_m_s	0.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	switches_s	220.600
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	cycles_m_s	26.360
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	cpu_pct	0.863
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	page_faults_s	2.197
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	modules	166.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	ours_threads	1.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	ours_switches_s	0.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	ours_cycles_m_s	0.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	private_mb	74.900
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	working_mb	123.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	handles	908.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	threads	30.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	gdi	85.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	user	86.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	card_mb	0.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	card_shared_mb	17.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:foobar2000.exe:switches_s	125.300
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:foobar2000.exe:cycles_m_s	12.910
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:foo_ui_std.dll:switches_s	67.500
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:foo_ui_std.dll:cycles_m_s	10.880
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:foo_out_upnp.dll:switches_s	20.200
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:foo_out_upnp.dll:cycles_m_s	1.720
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:msctfmonitor.dll:switches_s	7.600
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:msctfmonitor.dll:cycles_m_s	0.850
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:(thread pool, idle):switches_s	0.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:(thread pool, idle):cycles_m_s	0.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:foo_out_chromecast:switches_s	0.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:foo_out_chromecast:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:gdiplus.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:gdiplus.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:msctf.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:msctf.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:duser.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:duser.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:(system):switches_s	0.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:(system):cycles_m_s	0.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:(Media Foundation):switches_s	0.000
+with:0034710121bf	20261130-154639	4 playing, 5 s after the cast	by:(Media Foundation):cycles_m_s	0.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	switches_s	232.600
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	cycles_m_s	26.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	cpu_pct	0.485
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	page_faults_s	0.078
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	modules	166.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	ours_threads	1.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	ours_switches_s	0.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	ours_cycles_m_s	0.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	private_mb	74.900
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	working_mb	123.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	handles	908.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	threads	30.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	gdi	85.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	user	86.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	card_mb	0.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	card_shared_mb	17.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:foobar2000.exe:switches_s	134.100
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:foobar2000.exe:cycles_m_s	12.260
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:foo_ui_std.dll:switches_s	68.300
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:foo_ui_std.dll:cycles_m_s	10.960
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:foo_out_upnp.dll:switches_s	21.300
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:foo_out_upnp.dll:cycles_m_s	1.890
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:msctfmonitor.dll:switches_s	8.700
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:msctfmonitor.dll:cycles_m_s	0.830
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:(system):switches_s	0.200
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:(system):cycles_m_s	0.060
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:(thread pool, idle):switches_s	0.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:(thread pool, idle):cycles_m_s	0.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:foo_out_chromecast:switches_s	0.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:foo_out_chromecast:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:gdiplus.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:gdiplus.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:duser.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:duser.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:msctf.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:msctf.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:(Media Foundation):switches_s	0.000
+with:0034710121bf	20261130-154639	5 playing, 30 s after the cast	by:(Media Foundation):cycles_m_s	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	switches_s	232.200
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	cycles_m_s	27.420
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	cpu_pct	0.813
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	page_faults_s	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	modules	166.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	ours_threads	1.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	ours_switches_s	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	ours_cycles_m_s	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	private_mb	75.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	working_mb	123.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	handles	911.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	threads	30.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	gdi	85.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	user	86.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	card_mb	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	card_shared_mb	17.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:foobar2000.exe:switches_s	134.200
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:foobar2000.exe:cycles_m_s	13.240
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:foo_ui_std.dll:switches_s	69.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:foo_ui_std.dll:cycles_m_s	12.040
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:foo_out_upnp.dll:switches_s	20.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:foo_out_upnp.dll:cycles_m_s	1.350
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:msctfmonitor.dll:switches_s	9.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:msctfmonitor.dll:cycles_m_s	0.790
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:(thread pool, idle):switches_s	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:(thread pool, idle):cycles_m_s	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:duser.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:duser.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:foo_out_chromecast:switches_s	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:foo_out_chromecast:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:(system):switches_s	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:(system):cycles_m_s	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:gdiplus.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:gdiplus.dll:cycles_m_s	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:(Media Foundation):switches_s	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:(Media Foundation):cycles_m_s	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:msctf.dll:switches_s	0.000
+with:0034710121bf	20261130-154639	6 playing, 60 s after the cast	by:msctf.dll:cycles_m_s	0.000

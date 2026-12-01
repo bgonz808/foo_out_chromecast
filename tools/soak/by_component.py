@@ -4,9 +4,9 @@ cost over the sampling window - context switches, cycles, user and kernel time a
     threads.ps1 -ProcessId <pid> -Seconds 10 -Top 2000 | python by_component.py [--threads]
 
 Reads threads.ps1's readout. A thread belongs to, in this order: the component its name
-says (ours name theirs "foo_out_chromecast: ..."); its root - the frame nearest its start
-that is a component's (threads.ps1 walks the whole stack); the module it started in,
-unless that is only the C runtime's or the system's thread start; the first module that
+says (ours name theirs "foo_out_chromecast: ..."); the module it started in, unless that
+is only the C runtime's or the system's thread start; its root - the frame nearest its
+start that is a component's (threads.ps1 walks the whole stack); the first module that
 is not the system's on the stack it waits in. What is left is "(thread pool, idle)" - a pool thread
 between two pieces of work, whose owner cannot be told from outside - or "(system)".
 A stack is one look at the end of the window: a pool thread counts for whoever it last
@@ -53,11 +53,14 @@ def named(module):
 def owner_of(name, start, stack, root=""):
     if name.startswith("foo_out_chromecast"):
         return "foo_out_chromecast"
-    if root:
-        return named(module_of(root))
+    # A thread a component started itself is that component's, whatever it calls into
+    # (and however far its stack could be walked); only a thread started by the system
+    # or a runtime is placed by its root.
     start_module = module_of(start)
     if start_module not in SYSTEM and not start_module.startswith("0x") and start_module != "?":
         return named(start_module)
+    if root:
+        return named(module_of(root))
     frames = [module_of(frame) for frame in stack.split(" < ") if frame.strip()]
     for module in frames:
         if module not in SYSTEM and not module.startswith("0x"):

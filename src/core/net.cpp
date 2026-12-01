@@ -82,17 +82,37 @@ std::optional<TcpSendInfo> query_tcp_send_info(SOCKET socket) noexcept {
 }
 
 bool mark_as_media_traffic(SOCKET socket) noexcept {
-  // One QoS handle for the process, opened on first use and kept.
-  static HANDLE qos = [] {
-    QOS_VERSION version{.MajorVersion = 1, .MinorVersion = 0};
+  // Windows' QoS library (qwave.dll, and two more behind it) is loaded here, when the
+  // first stream connects, and kept - not with the component: a player that never
+  // casts starts without them. One QoS handle for the process.
+  struct Qos {
     HANDLE handle = nullptr;
-    return QOSCreateHandle(&version, &handle) != FALSE ? handle : nullptr;
+    decltype(&QOSAddSocketToFlow) add_socket = nullptr;
+  };
+  static const Qos qos = [] {
+    Qos made;
+    HMODULE library = LoadLibraryExW(L"qwave.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (library == nullptr) {
+      return made;
+    }
+    // GetProcAddress's untyped result, as video_encoder.cpp does it.
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
+    void* const create_found = reinterpret_cast<void*>(GetProcAddress(library, "QOSCreateHandle"));
+    void* const add_found = reinterpret_cast<void*>(GetProcAddress(library, "QOSAddSocketToFlow"));
+    auto* const create = reinterpret_cast<decltype(&QOSCreateHandle)>(create_found);
+    made.add_socket = reinterpret_cast<decltype(&QOSAddSocketToFlow)>(add_found);
+    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+    QOS_VERSION version{.MajorVersion = 1, .MinorVersion = 0};
+    if (create == nullptr || made.add_socket == nullptr || create(&version, &made.handle) == FALSE) {
+      made = Qos{};
+    }
+    return made;
   }();
-  if (qos == nullptr) {
+  if (qos.handle == nullptr) {
     return false;
   }
   QOS_FLOWID flow = 0;
-  return QOSAddSocketToFlow(qos, socket, nullptr, QOSTrafficTypeAudioVideo, QOS_NON_ADAPTIVE_FLOW, &flow) !=
+  return qos.add_socket(qos.handle, socket, nullptr, QOSTrafficTypeAudioVideo, QOS_NON_ADAPTIVE_FLOW, &flow) !=
          FALSE;
 }
 

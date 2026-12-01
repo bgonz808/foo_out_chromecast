@@ -27,6 +27,7 @@ add_library(foc_core STATIC
   stream_server.cpp
   stream_server.h
   attributes.h
+  sync.cpp
   sync.h
   thread_name.cpp
   thread_name.h
@@ -108,7 +109,7 @@ target_sources(foc_core PRIVATE ${FOC_NV12_SHADERS} "${FOC_NV12_HLSL}")
 set_source_files_properties("${FOC_NV12_HLSL}" PROPERTIES HEADER_FILE_ONLY TRUE)
 target_include_directories(foc_core PRIVATE "${FOC_SHADER_DIR}")
 # mfplat, mfuuid, ole32: Media Foundation, for the video encoders (video/).
-target_link_libraries(foc_core PUBLIC ws2_32 iphlpapi dnsapi secur32 bcrypt advapi32 qwave mfplat mfuuid ole32 d3d11 dxgi dxguid)
+target_link_libraries(foc_core PUBLIC ws2_32 iphlpapi dnsapi secur32 bcrypt advapi32 mfplat mfuuid ole32 d3d11 dxgi dxguid)
 # Trim <Windows.h>; PRIVATE because the component needs the full header for the SDK.
 target_compile_definitions(foc_core PRIVATE WIN32_LEAN_AND_MEAN)
 foc_first_party(foc_core)
