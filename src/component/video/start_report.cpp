@@ -34,6 +34,11 @@ std::string text_of(std::int32_t ms) {
 }
 
 void report(const start_timeline::Snapshot& start) {
+  if (start.resumed >= 0) {
+    VideoBoard::instance().add_event(std::format("Device played again {} ms after the start (stalled for {} ms)",
+                                                 start.resumed, start.resumed - start.last_stall));
+    return;
+  }
   if (start.stalls != 0) {
     const std::string stall =
         std::format("Device stalled {} ms after the start ({} so far)", start.last_stall, start.stalls);

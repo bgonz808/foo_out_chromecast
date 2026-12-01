@@ -1,0 +1,25 @@
+# the device left to begin by its own rule (autoplay), 1080p60 H.264
+start 1: playing after 1272 ms, STALLED; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.78 MB
+start 2: playing after 1071 ms, STALLED; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.68 MB
+start 3: playing after 1204 ms, STALLED; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.79 MB
+start 4: playing after 1062 ms, STALLED; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.68 MB
+start 5: playing after 1000 ms, STALLED; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.68 MB
+start 6: playing after 1095 ms, STALLED; ready (paused) at 0 ms; handed over by then: 1.67 s of both, 1.56 MB
+start 7: playing after 1330 ms, STALLED; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.78 MB
+start 8: playing after 1304 ms, STALLED; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.72 MB
+# 2026-11-30 22:19:18 8 starts (1080x60): 8 stalled; playing after 1000-1330 ms, median 1204
+start 1: playing after 1190 ms, STALLED for 1620 ms; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.69 MB
+start 2: playing after 1393 ms, STALLED for 6068 ms; ready (paused) at 0 ms; handed over by then: 1.47 s of both, 1.36 MB
+start 3: playing after 1420 ms, STALLED for 1191 ms; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.76 MB
+start 4: playing after 1411 ms, STALLED for 1840 ms; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.77 MB
+start 5: playing after 1392 ms, STALLED for 666 ms; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.75 MB
+start 6: playing after 1318 ms, STALLED for 2783 ms; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.74 MB
+# 2026-11-30 22:29:38 6 starts (1080x60): 6 stalled; playing after 1190-1420 ms, median 1393
+
+# an idle encoder
+  pid 9644
+  started and idle: +102.9 MB private, +13 MB on the card, +214 handles
+  after 16 s idle: +99.0 MB private, +13 MB on the card, +214 handles
+  let go: +34.6 MB private, +0 MB on the card, +98 handles
+[ ok ] what_an_idle_encoder_holds
+1 tests, 0 failed checks

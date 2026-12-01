@@ -214,7 +214,7 @@ class Sandbox:
                 config.execute("insert or replace into configInts(name,value) values(?,?)", (name, int(value)))
         config.close()
 
-    def configure_cast(self, device, visualizer, picture, kbps, attenuate, vendor="", start_ms=None):
+    def configure_cast(self, device, visualizer, picture, kbps, attenuate, vendor="", start_ms=None, autoplay=False):
         """Our output to that device; the picture as asked (None: sound alone)."""
         raw = bytes.fromhex(device)
         guid = (f"{int.from_bytes(raw[0:4], 'little'):08X}-{int.from_bytes(raw[4:6], 'little'):04X}-"
@@ -227,6 +227,7 @@ class Sandbox:
             self.set_picture(config, picture, kbps, vendor)
             ints = {"foo_out_chromecast.video.send_picture": 1 if picture else 0, "foo_out_chromecast.video.start_file": 1,
                     "foo_out_chromecast.attenuation_db": attenuate}
+            ints["foo_out_chromecast.start_autoplay"] = 1 if autoplay else 0
             if start_ms:
                 ints["foo_out_chromecast.start_ms"] = start_ms
             else:
@@ -241,6 +242,7 @@ class Sandbox:
         with config:
             self.set_picture(config, None, None, "")
             config.execute("delete from configInts where name = 'foo_out_chromecast.start_ms'")
+            config.execute("delete from configInts where name = 'foo_out_chromecast.start_autoplay'")
             config.execute("insert or replace into configStrings(name,value) values(?,?)", ("core.output.mode", WASAPI))
             config.execute("insert or replace into configStrings(name,value) values(?,?)",
                            ("core.output.device", DEFAULT_DEVICE))
@@ -472,7 +474,7 @@ def cast(arguments):
     try:
         sandbox.configure_cast(arguments.device, VISUALIZERS.get(arguments.visualizer, arguments.visualizer), picture,
                                arguments.kbps, arguments.attenuate, arguments.vendor,
-                               getattr(arguments, "start_ms", None))
+                               getattr(arguments, "start_ms", None), getattr(arguments, "autoplay", False))
         EVENTS.unlink(missing_ok=True)
         with open(out_path, "a", encoding="utf-8", newline="\n") as out, \
                 open(out_path.with_suffix(".tsv"), "a", encoding="utf-8", newline="\n") as table:
@@ -528,7 +530,7 @@ def cast_arguments(arguments, out, **more):
     values = {"dll": arguments.dll, "out": str(out), "device": arguments.device, "seconds": 10,
               "picture": arguments.picture, "kbps": arguments.kbps, "visualizer": arguments.visualizer,
               "attenuate": arguments.attenuate, "then": None, "plan": False, "vendor": "", "quick": True,
-              "start_ms": getattr(arguments, "start_ms", None)}
+              "start_ms": getattr(arguments, "start_ms", None), "autoplay": getattr(arguments, "autoplay", False)}
     values.update(more)
     return argparse.Namespace(**values)
 
@@ -588,7 +590,9 @@ def starts(arguments):
         ready = next((at for at, said in states if "PAUSED" in said), 0)
         began = next((at for at, said in states if "PLAYING" in said), int(start[1]) if start else 0)
         seconds, sent = delivered_at(notes, began)
-        line = (f"start {number}: playing after {start[1] if start else '-'} ms, {'STALLED' if stalls else 'no stall'}"
+        again = re.search(r"stalled for (\d+) ms", text)
+        line = (f"start {number}: playing after {start[1] if start else '-'} ms, "
+                f"{('STALLED' + (' for ' + again[1] + ' ms' if again else '')) if stalls else 'no stall'}"
                 f"; ready (paused) at {ready} ms; handed over by then: {seconds:.2f} s of both, {sent / 1e6:.2f} MB")
         print(line, flush=True)
         with open(out_path, "a", encoding="utf-8", newline="\n") as out:
@@ -912,6 +916,7 @@ def main():
         one.add_argument("--attenuate", type=int, default=60)
         one.add_argument("--start-ms", type=int)
         if name == "starts":
+            one.add_argument("--autoplay", action="store_true")
             one.add_argument("--keyframe-s", type=int)
             one.add_argument("--count", type=int, default=8)
             one.add_argument("--most-stalls", type=int, default=0)

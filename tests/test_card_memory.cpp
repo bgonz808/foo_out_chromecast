@@ -519,6 +519,41 @@ FOC_TEST(what_setting_up_and_letting_go_costs) {
   }
 }
 
+// What an encoder that is started and given nothing holds (a "primed" one, kept for the
+// next cast): memory, the card's memory, handles - and, for whoever watches this process
+// meanwhile (foc_perf.py threads <pid>), whether it wakes at all. FOC_IDLE_ENCODER=<seconds>.
+FOC_TEST(what_an_idle_encoder_holds) {
+  std::array<wchar_t, 16> text{};
+  if (GetEnvironmentVariableW(L"FOC_IDLE_ENCODER", text.data(), static_cast<DWORD>(text.size())) == 0) {
+    std::cout << "  (run on request: FOC_IDLE_ENCODER=<seconds>)\n";
+    return;
+  }
+  const auto seconds = static_cast<DWORD>(_wtoi(text.data()));
+  std::cout << std::unitbuf << "  pid " << GetCurrentProcessId() << '\n';
+  const Held before = held_now();
+  {
+    VideoEncoder encoder;
+    if (!encoder.start(setup(true))) {
+      std::cout << "  (no encoder started)\n";
+      return;
+    }
+    const Held started = held_now();
+    std::cout << std::format("  started and idle: {:+.1f} MB private, {:+.0f} MB on the card, {:+} handles\n",
+                             started.private_mb - before.private_mb, started.card_mb - before.card_mb,
+                             static_cast<long long>(started.handles) - static_cast<long long>(before.handles));
+    constexpr DWORD kMsPerSecond = 1000;
+    Sleep(seconds * kMsPerSecond);
+    const Held later = held_now();
+    std::cout << std::format("  after {} s idle: {:+.1f} MB private, {:+.0f} MB on the card, {:+} handles\n", seconds,
+                             later.private_mb - before.private_mb, later.card_mb - before.card_mb,
+                             static_cast<long long>(later.handles) - static_cast<long long>(before.handles));
+  }
+  const Held gone = held_now();
+  std::cout << std::format("  let go: {:+.1f} MB private, {:+.0f} MB on the card, {:+} handles\n",
+                           gone.private_mb - before.private_mb, gone.card_mb - before.card_mb,
+                           static_cast<long long>(gone.handles) - static_cast<long long>(before.handles));
+}
+
 FOC_TEST(what_a_cast_leaves_on_the_card) {
   if (GetEnvironmentVariableW(L"FOC_CARD_MEMORY", nullptr, 0) == 0) {
     std::cout << "  (run on request: FOC_CARD_MEMORY=1)\n";

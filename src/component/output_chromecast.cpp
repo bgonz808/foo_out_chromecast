@@ -655,6 +655,7 @@ class OutputChromecast : public output_impl {
             std::chrono::duration_cast<std::chrono::milliseconds>(now - *stall_started_).count();
         log(LogLevel::Info, "\"{}\" is playing again after {} ms", device_name_, stalled);
         StatusBoard::instance().add_event(std::format("playing again after {} ms", stalled));
+        VideoBoard::instance().add_event(std::format("Playing again after {} ms", stalled));
         // An audible gap counts as a delivery delay of that length, whatever caused it.
         (void)link_->record(static_cast<std::uint32_t>(stalled));
         stall_started_.reset();
@@ -776,7 +777,13 @@ class OutputChromecast : public output_impl {
       session_->load(std::move(request));
     } else {
       // Loaded paused, and started by release_start_hold() once it has something
-      // to play: see there.
+      // to play: see there. (Unlisted, to find out: 1 - the device is left to begin by
+      // its own rule, loaded to play at once.)
+      if (fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_autoplay", 0) != 0) {
+        session_->set_paused(paused_);
+        session_->load(std::move(request));
+        return;
+      }
       start_hold_ = std::chrono::steady_clock::now();
       session_->set_paused(true);
       session_->load(std::move(request));

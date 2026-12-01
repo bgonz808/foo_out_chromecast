@@ -32,6 +32,7 @@ struct Snapshot {
   std::array<std::int32_t, kStages> ms{-1, -1, -1, -1, -1, -1};
   std::uint32_t stalls = 0;      // times the device stopped to wait for data after it played
   std::int32_t last_stall = -1;  // ms after the LOAD
+  std::int32_t resumed = -1;     // ms after the LOAD at which it played again after that stall; -1: not yet
 };
 
 // The device was playing and now waits for data.

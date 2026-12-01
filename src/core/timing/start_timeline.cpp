@@ -28,6 +28,7 @@ class Timeline {
     const MutexLock lock(mutex_);
     load_ = Clock::now();
     started_ = true;
+    stalled_now_ = false;
     notes_.clear();
     reached_.fill(-1);
     stalls_ = 0;
@@ -36,23 +37,34 @@ class Timeline {
 
   void reached(Stage stage) FOC_EXCLUDES(mutex_) {
     Snapshot done;
+    bool again = false;
     {
       const MutexLock lock(mutex_);
       std::int32_t& at = reached_.at(static_cast<std::size_t>(stage));
-      if (!started_ || at >= 0) {
-        return;
+      const auto now =
+          static_cast<std::int32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - load_).count());
+      if (started_ && stage == Stage::Playing && stalled_now_) {
+        // Playing again after a stall: said once, with when.
+        stalled_now_ = false;
+        again = true;
+        done = Snapshot{.started = true, .ms = reached_, .stalls = stalls_, .last_stall = last_stall_, .resumed = now};
+      } else {
+        if (!started_ || at >= 0) {
+          return;
+        }
+        at = now;
+        if (stage != Stage::Playing) {
+          return;
+        }
+        done = Snapshot{.started = true, .ms = reached_, .stalls = stalls_, .last_stall = last_stall_, .resumed = -1};
       }
-      at = static_cast<std::int32_t>(
-          std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - load_).count());
-      if (stage != Stage::Playing) {
-        return;
-      }
-      done = Snapshot{.started = true, .ms = reached_, .stalls = stalls_, .last_stall = last_stall_};
     }
-    log(LogLevel::Info,
-        "start: request {} ms, header {} ms, sound {} ms, picture {} ms, drawn {} ms, playing {} ms after "
-        "LOAD",
-        done.ms.at(0), done.ms.at(1), done.ms.at(2), done.ms.at(3), done.ms.at(4), done.ms.at(5));
+    if (!again) {
+      log(LogLevel::Info,
+          "start: request {} ms, header {} ms, sound {} ms, picture {} ms, drawn {} ms, playing {} ms after "
+          "LOAD",
+          done.ms.at(0), done.ms.at(1), done.ms.at(2), done.ms.at(3), done.ms.at(4), done.ms.at(5));
+    }
     if (const Listener listener = listener_.load(); listener != nullptr) {
       listener(done);
     }
@@ -68,9 +80,10 @@ class Timeline {
         return;
       }
       ++stalls_;
+      stalled_now_ = true;
       last_stall_ = static_cast<std::int32_t>(
           std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - load_).count());
-      now = Snapshot{.started = true, .ms = reached_, .stalls = stalls_, .last_stall = last_stall_};
+      now = Snapshot{.started = true, .ms = reached_, .stalls = stalls_, .last_stall = last_stall_, .resumed = -1};
     }
     log(LogLevel::Warning, "the device stopped to wait for data, {} ms after LOAD ({} so far)",
         now.last_stall, now.stalls);
@@ -100,7 +113,7 @@ class Timeline {
 
   [[nodiscard]] Snapshot snapshot() FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
-    return Snapshot{.started = started_, .ms = reached_, .stalls = stalls_, .last_stall = last_stall_};
+    return Snapshot{.started = started_, .ms = reached_, .stalls = stalls_, .last_stall = last_stall_, .resumed = -1};
   }
 
  private:
@@ -109,6 +122,7 @@ class Timeline {
   Clock::time_point load_ FOC_GUARDED_BY(mutex_);
   bool started_ FOC_GUARDED_BY(mutex_) = false;
   std::uint32_t stalls_ FOC_GUARDED_BY(mutex_) = 0;
+  bool stalled_now_ FOC_GUARDED_BY(mutex_) = false;  // the device waits for data since the last stall
   std::int32_t last_stall_ FOC_GUARDED_BY(mutex_) = -1;
   std::array<std::int32_t, kStages> reached_ FOC_GUARDED_BY(mutex_){-1, -1, -1, -1, -1, -1};
   std::vector<Note> notes_ FOC_GUARDED_BY(mutex_);
