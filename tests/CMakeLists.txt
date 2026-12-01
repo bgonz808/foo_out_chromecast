@@ -6,6 +6,7 @@ add_executable(foc_tests
   test_fmp4.cpp
   test_media_messages.cpp
   test_start_timeline.cpp
+  test_start_rules.cpp
   test_flac_wasted_bits.cpp
   test_life_stages.cpp
   test_frames_in_flight.cpp

@@ -31,6 +31,7 @@
 #include "core/pcm_stream.h"
 #include "core/stream_server.h"
 #include "core/sync.h"
+#include "core/timing/start_rules.h"
 #include "core/timing/start_timeline.h"
 #include "core/trace.h"
 #include "cover_art.h"
@@ -538,6 +539,20 @@ class OutputChromecast : public output_impl {
     return std::clamp((std::min(worst_ms, kMaxLeadMs) * kOutageFactor) + kMarginMs, base, ceiling);
   }
 
+  // The lead a stream runs with on its way to `target` (core/timing/start_rules.h): a
+  // stream that begins playback anew begins shallow and deepens while playback stays
+  // steady.
+  [[nodiscard]] std::uint32_t ramped_lead(std::uint32_t target) const {
+    if (!ramping_) {
+      return target;
+    }
+    std::optional<std::chrono::milliseconds> steady;
+    if (steady_since_) {
+      steady = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - *steady_since_);
+    }
+    return start_rules::ramped_lead_ms(target, steady);
+  }
+
   // Once a second while playing: feed the link's record with the longest delivery
   // delay just measured, and deepen the device's buffer if the record now calls for
   // it. Raising is immediate and needs no new stream; lowering waits until the
@@ -550,15 +565,28 @@ class OutputChromecast : public output_impl {
     const std::optional<std::uint32_t> delay = current.stream->take_worst_delivery_delay();
     // A second in which nothing was measured adds nothing to the record.
     const std::uint32_t worst = delay ? link_->record(*delay) : link_->worst_ms();
-    const std::uint32_t target = lead_for(worst);
-    if (target == 0 || (target <= lead_ms_ && target + kLowerStepMs > lead_ms_)) {
+    const std::uint32_t wanted = lead_for(worst);
+    if (wanted != 0 && (wanted > lead_target_ms_ || wanted + kLowerStepMs <= lead_target_ms_)) {
+      StatusBoard::instance().add_event(std::format("buffer lead {:.1f} s -> {:.1f} s (worst delay {} ms)",
+                                                    lead_target_ms_ / kMillisecondsPerSecondReal,
+                                                    wanted / kMillisecondsPerSecondReal, worst));
+      log(LogLevel::Info, "\"{}\": device buffer lead {} -> {} ms (longest delivery delay recently: {} ms)",
+          device_name_, lead_target_ms_, wanted, worst);
+      lead_target_ms_ = wanted;
+    }
+    // What the stream runs with: the target, or on the way to it (ramped_lead).
+    if (!steady_since_) {
+      steady_since_ = std::chrono::steady_clock::now();
+    }
+    const std::uint32_t target = ramped_lead(lead_target_ms_);
+    if (target == 0 || target == lead_ms_) {
       return delay;
     }
-    StatusBoard::instance().add_event(std::format("buffer lead {:.1f} s -> {:.1f} s (worst delay {} ms)",
-                                                  lead_ms_ / kMillisecondsPerSecondReal,
-                                                  target / kMillisecondsPerSecondReal, worst));
-    log(LogLevel::Info, "\"{}\": device buffer lead {} -> {} ms (longest delivery delay recently: {} ms)",
-        device_name_, lead_ms_, target, worst);
+    if (ramping_ && target == lead_target_ms_) {
+      ramping_ = false;
+      VideoBoard::instance().add_event(
+          std::format("Buffer on the device: grown to {:.0f} s (playback steady)", target / kMillisecondsPerSecondReal));
+    }
     lead_ms_ = target;
     in_use_.lead_ms = target;
     current.stream->set_lead_frames(
@@ -672,8 +700,20 @@ class OutputChromecast : public output_impl {
   // Opens a new HTTP stream and prepares the request that tells the device about it.
   void start_segment(RequestKind kind) {
     constexpr std::uint64_t kMillisecondsPerSecond = 1000;
-    // Start with the depth this link has needed lately, not just the configured one.
-    lead_ms_ = lead_for(link_->worst_ms());
+    // How much the device must have been handed before it is told to play (see
+    // release_start_hold). (Unlisted, for finding the least that starts cleanly.)
+    constexpr std::int64_t kStartMs = 2000;
+    constexpr std::int64_t kLeastStartMs = 200;
+    constexpr std::int64_t kMostStartMs = 5000;
+    start_ms_ = static_cast<std::uint64_t>(std::clamp<std::int64_t>(
+        fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_ms", kStartMs), kLeastStartMs, kMostStartMs));
+    // Start with the depth this link has needed lately, not just the configured one -
+    // and, for a stream that begins playback anew (a start, a seek, a skip), short of
+    // it: see ramped_lead().
+    lead_target_ms_ = lead_for(link_->worst_ms());
+    steady_since_.reset();
+    ramping_ = kind == RequestKind::Load;
+    lead_ms_ = ramped_lead(lead_target_ms_);
     const std::uint64_t lead_frames =
         (std::uint64_t{lead_ms_} * format_.sample_rate) / kMillisecondsPerSecond;
     // What this stream really runs with, for the trace (see trace_levels).
@@ -748,7 +788,6 @@ class OutputChromecast : public output_impl {
   // source that cannot deliver even that from holding the start for long.
   void release_start_hold(bool now) {
     constexpr std::uint64_t kMillisecondsPerSecond = 1000;
-    constexpr std::uint64_t kStartAudioMs = 2000;
     constexpr std::chrono::seconds kLongestHold{5};
     if (!start_hold_) {
       return;
@@ -765,13 +804,13 @@ class OutputChromecast : public output_impl {
     const PcmStream::Delivered delivered =
         segments_.empty() ? PcmStream::Delivered{} : segments_.front().stream->delivered();
     const std::uint64_t sent_ms = (delivered.sound_frames * kMillisecondsPerSecond) / format_.sample_rate;
-    std::uint64_t picture_ms = sent_ms;
+    start_rules::Delivered so_far{.sound_ms = sent_ms, .picture_ms = std::nullopt};
     if (const std::shared_ptr<video::VideoFrames>& frames =
             segments_.empty() ? nullptr : segments_.front().stream->video();
         frames != nullptr && frames->frames_per_second() != 0) {
-      picture_ms = (delivered.picture_frames * kMillisecondsPerSecond) / frames->frames_per_second();
+      so_far.picture_ms = (delivered.picture_frames * kMillisecondsPerSecond) / frames->frames_per_second();
     }
-    if (!now && std::min(sent_ms, picture_ms) < kStartAudioMs && held < kLongestHold) {
+    if (!now && !start_rules::enough_to_play(so_far, start_ms_) && held < kLongestHold) {
       return;
     }
     start_hold_.reset();
@@ -970,6 +1009,10 @@ class OutputChromecast : public output_impl {
   std::shared_ptr<DeviceVolume> volume_;
   std::shared_ptr<LinkProfile> link_;
   std::uint32_t lead_ms_ = 0;  // the lead the current stream runs with
+  std::uint32_t lead_target_ms_ = 0;  // and the one it is to have (see ramped_lead)
+  bool ramping_ = false;              // the stream began shallow and is deepening
+  std::optional<std::chrono::steady_clock::time_point> steady_since_;  // playing, measured once a second
+  std::uint64_t start_ms_ = 0;        // what must be delivered before "play" (see start_segment)
   bool flac_in_use_ = false;
 
   PcmFormat format_;

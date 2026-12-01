@@ -2,6 +2,19 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.66
+
+- At a cast's start, sound and picture now travel together in short pieces (they went
+  as the sound's rush with the picture behind it in pieces of megabytes). The device
+  is told to play once two seconds of both have been delivered, as in 0.0.65: the
+  start is clean and takes 2.3-2.9 s with a picture. Shorter was tried and stalls.
+- Seeking again soon after a seek costs less: after a start, a seek or a skip the
+  device is kept 5 s ahead and deepened to the full buffer (20 s) while playback stays
+  steady. A seek used to throw away 20 s of encoded sound and picture every time.
+- For developers: foc_perf.py starts and seeks - regression tests of a cast's start
+  and of what a seek throws away, on a real device; the start's and the buffer's rules
+  as unit tests.
+
 ## 0.0.65
 
 - Fixed: with a picture, the device often stopped to buffer right after it began to

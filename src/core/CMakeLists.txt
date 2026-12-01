@@ -39,6 +39,7 @@ add_library(foc_core STATIC
   trace.h
   timing/life_stages.cpp
   timing/life_stages.h
+  timing/start_rules.h
   timing/start_timeline.cpp
   timing/start_timeline.h
   video/codec.h

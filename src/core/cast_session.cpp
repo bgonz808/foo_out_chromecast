@@ -919,6 +919,10 @@ class CastSession::Worker {
     }
     trace::load(endpoint_.host, request.path);
     start_timeline::loaded();
+    if (active_input_) {
+      start_timeline::note(*active_input_ ? "TV: the device is its active input"
+                                          : "TV: the device is not its active input");
+    }
     watch_closely();
     loaded_ = request;
     played_current_ = false;
@@ -1070,6 +1074,14 @@ class CastSession::Worker {
     if (const json::Value* volume = status->find("volume"); volume != nullptr) {
       local_.volume_level = volume->number_at("level");
       local_.volume_muted = volume->bool_at("muted");
+    }
+    // Whether the device is what its TV shows (it says so, if the TV tells it: HDMI-CEC).
+    // A cast can make a TV switch to it; the start's notes say when that happened.
+    if (const std::optional<bool> active = status->bool_at("isActiveInput"); active && active != active_input_) {
+      active_input_ = active;
+      log(LogLevel::Info, "{}: the device is {} its TV's active input", endpoint_.host, *active ? "now" : "not");
+      start_timeline::note(*active ? "TV: switched to the device (it is the active input now)"
+                                   : "TV: the device is not its active input");
     }
 
     const json::Value* ours = nullptr;
@@ -1407,6 +1419,7 @@ class CastSession::Worker {
   bool rejoining_ = false;
   bool adopt_on_status_ = false;
   bool played_current_ = false;               // the loaded stream has played
+  std::optional<bool> active_input_;          // the device is what its TV shows, as it last said
   bool recovering_ = false;                   // it is being loaded again after it failed
   std::atomic<bool> network_changed_{false};  // set by on_interface_change
   std::optional<bool> applied_paused_;

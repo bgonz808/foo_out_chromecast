@@ -26,6 +26,18 @@ any process.
             volume is not touched). --then: a foobar2000 command at so many seconds
             into the cast ("Ahead by 30 seconds@20", "Next@30"). --quick: the cast and
             its events only, nothing sampled.
+    starts  <dll> <out.txt> --device ID [--count N] [--picture ...] [--start-ms M]
+            [--most-stalls 0] [--most-playing-ms 3000]
+            The regression test of a cast's start: N short casts in a row; for each
+            the time from the LOAD to playing and whether the device stopped to buffer
+            right after it. Exit code 1 if more stalled than allowed or the median
+            start was slower than allowed.
+    seeks   <dll> <out.txt> --device ID [--picture ...] [--most-early-s 10]
+            The regression test of what a seek throws away: one cast with two seeks
+            soon after its start and one after a minute of steady playing; for each
+            what was dropped with the stream and how long until it played again.
+            Exit code 1 if an early seek dropped more than allowed (the buffer is to
+            be shallow just after a start or a seek, and deep once playback is steady).
     threads <pid | sandbox | player> [--seconds N] [--each]
             Whose threads: every thread of a process placed with its component and
             summed (read-only; "player": the foobar2000 that is not the sandbox).
@@ -197,7 +209,7 @@ class Sandbox:
                 config.execute("insert or replace into configInts(name,value) values(?,?)", (name, int(value)))
         config.close()
 
-    def configure_cast(self, device, visualizer, picture, kbps, attenuate, vendor=""):
+    def configure_cast(self, device, visualizer, picture, kbps, attenuate, vendor="", start_ms=None):
         """Our output to that device; the picture as asked (None: sound alone)."""
         raw = bytes.fromhex(device)
         guid = (f"{int.from_bytes(raw[0:4], 'little'):08X}-{int.from_bytes(raw[4:6], 'little'):04X}-"
@@ -210,6 +222,10 @@ class Sandbox:
             self.set_picture(config, picture, kbps, vendor)
             ints = {"foo_out_chromecast.video.send_picture": 1 if picture else 0, "foo_out_chromecast.video.start_file": 1,
                     "foo_out_chromecast.attenuation_db": attenuate}
+            if start_ms:
+                ints["foo_out_chromecast.start_ms"] = start_ms
+            else:
+                config.execute("delete from configInts where name = 'foo_out_chromecast.start_ms'")
             for name, value in ints.items():
                 config.execute("insert or replace into configInts(name,value) values(?,?)", (name, int(value)))
         config.close()
@@ -219,6 +235,7 @@ class Sandbox:
         config = sqlite3.connect(self.folder / "profile" / "config.sqlite")
         with config:
             self.set_picture(config, None, None, "")
+            config.execute("delete from configInts where name = 'foo_out_chromecast.start_ms'")
             config.execute("insert or replace into configStrings(name,value) values(?,?)", ("core.output.mode", WASAPI))
             config.execute("insert or replace into configStrings(name,value) values(?,?)",
                            ("core.output.device", DEFAULT_DEVICE))
@@ -449,7 +466,8 @@ def cast(arguments):
     sandbox.install(arguments.dll)
     try:
         sandbox.configure_cast(arguments.device, VISUALIZERS.get(arguments.visualizer, arguments.visualizer), picture,
-                               arguments.kbps, arguments.attenuate, arguments.vendor)
+                               arguments.kbps, arguments.attenuate, arguments.vendor,
+                               getattr(arguments, "start_ms", None))
         EVENTS.unlink(missing_ok=True)
         with open(out_path, "a", encoding="utf-8", newline="\n") as out, \
                 open(out_path.with_suffix(".tsv"), "a", encoding="utf-8", newline="\n") as table:
@@ -496,6 +514,76 @@ def cast(arguments):
         sandbox.stop()
         sandbox.back_to_ordinary_output()
     return 0
+
+
+# ---- starts, seeks
+
+def cast_arguments(arguments, out, **more):
+    """The arguments of one cast within a series."""
+    values = {"dll": arguments.dll, "out": str(out), "device": arguments.device, "seconds": 10,
+              "picture": arguments.picture, "kbps": arguments.kbps, "visualizer": arguments.visualizer,
+              "attenuate": arguments.attenuate, "then": None, "plan": False, "vendor": "", "quick": True,
+              "start_ms": getattr(arguments, "start_ms", None)}
+    values.update(more)
+    return argparse.Namespace(**values)
+
+
+def starts(arguments):
+    out_path = Path(arguments.out)
+    playing = []
+    stalled = 0
+    for number in range(1, arguments.count + 1):
+        one = Path(tempfile.mkdtemp()) / "start.txt"
+        if cast(cast_arguments(arguments, one)) != 0:
+            return 2
+        text = one.read_text(encoding="utf-8", errors="replace")
+        shutil.rmtree(one.parent, ignore_errors=True)
+        start = re.search(r"Start: .*playing (\d+) ms", text)
+        stalls = len(re.findall(r"Device stalled", text))
+        stalled += 1 if stalls else 0
+        if start:
+            playing.append(int(start[1]))
+        line = f"start {number}: playing after {start[1] if start else '-'} ms, {'STALLED' if stalls else 'no stall'}"
+        print(line, flush=True)
+        with open(out_path, "a", encoding="utf-8", newline="\n") as out:
+            out.write(line + "\n")
+            if stalls:   # (the stall's own account of itself)
+                out.write("".join(f"    {event}\n" for event in text.splitlines() if "start +" in event or "stalled" in event))
+    median = sorted(playing)[len(playing) // 2] if playing else 0
+    verdict = (f"{arguments.count} starts ({arguments.picture or 'sound alone'}"
+               f"{', start-ms ' + str(arguments.start_ms) if arguments.start_ms else ''}): {stalled} stalled; "
+               f"playing after {min(playing, default=0)}-{max(playing, default=0)} ms, median {median}")
+    bad = stalled > arguments.most_stalls or median > arguments.most_playing_ms or len(playing) < arguments.count
+    print(verdict + (" - REGRESSION" if bad else ""))
+    with open(out_path, "a", encoding="utf-8", newline="\n") as out:
+        out.write(f"# {datetime.datetime.now():%Y-%m-%d %H:%M:%S} {verdict}{' - REGRESSION' if bad else ''}\n")
+    return 1 if bad else 0
+
+
+def seeks(arguments):
+    one = Path(tempfile.mkdtemp()) / "seeks.txt"
+    # Two seeks soon after the start (the second soon after the first), one after a minute's steady playing.
+    done = cast(cast_arguments(arguments, one, seconds=110, then=["Ahead by 30 seconds@10", "Ahead by 30 seconds@20",
+                                                                  "Ahead by 30 seconds@85"]))
+    if done != 0:
+        return 2
+    text = one.read_text(encoding="utf-8", errors="replace")
+    shutil.rmtree(one.parent, ignore_errors=True)
+    dropped = [float(value) for value in re.findall(r"Dropped with the stream: ([\d.]+) s", text)]
+    again = [int(value) for value in re.findall(r"Start: .*playing (\d+) ms", text)]
+    lines = [line.strip() for line in text.splitlines()
+             if re.search(r"Dropped with|Start:|stalled|Buffer on the device| at \d+ s: ", line)]
+    early = dropped[:2]
+    late = dropped[2:3]
+    bad = len(dropped) < 3 or any(value > arguments.most_early_s for value in early)
+    verdict = (f"seeks: dropped {', '.join(f'{value:.1f}' for value in early)} s at the two early ones "
+               f"(allowed {arguments.most_early_s}), {', '.join(f'{value:.1f}' for value in late) or '-'} s after a minute; "
+               f"playing again after {', '.join(str(value) for value in again[1:]) or '-'} ms")
+    print("\n".join(lines))
+    print(verdict + (" - REGRESSION" if bad else ""))
+    with open(arguments.out, "a", encoding="utf-8", newline="\n") as out:
+        out.write("\n".join(lines) + f"\n# {datetime.datetime.now():%Y-%m-%d %H:%M:%S} {verdict}{' - REGRESSION' if bad else ''}\n")
+    return 1 if bad else 0
 
 
 # ---- gate
@@ -720,6 +808,23 @@ def main():
     one.add_argument("--then", action="append")
     one.add_argument("--plan", action="store_true")
     one.add_argument("--quick", action="store_true")
+    one.add_argument("--start-ms", type=int)
+    for name in ("starts", "seeks"):
+        one = commands.add_parser(name)
+        one.add_argument("dll")
+        one.add_argument("out")
+        one.add_argument("--device", required=True)
+        one.add_argument("--picture")
+        one.add_argument("--kbps", type=int, default=8000)
+        one.add_argument("--visualizer", default="sa")
+        one.add_argument("--attenuate", type=int, default=60)
+        one.add_argument("--start-ms", type=int)
+        if name == "starts":
+            one.add_argument("--count", type=int, default=8)
+            one.add_argument("--most-stalls", type=int, default=0)
+            one.add_argument("--most-playing-ms", type=int, default=3000)
+        else:
+            one.add_argument("--most-early-s", type=float, default=10.0)
     one = commands.add_parser("threads")
     one.add_argument("process")
     one.add_argument("--seconds", type=int, default=10)
@@ -747,6 +852,10 @@ def main():
         return matrix(arguments)
     if arguments.command == "cast":
         return cast(arguments)
+    if arguments.command == "starts":
+        return starts(arguments)
+    if arguments.command == "seeks":
+        return seeks(arguments)
     if arguments.command == "threads":
         return threads(arguments)
     if arguments.command == "verdict":

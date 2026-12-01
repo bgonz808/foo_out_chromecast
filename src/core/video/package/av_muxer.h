@@ -51,6 +51,9 @@ class AvMuxer {
   // usual second - so that a device starting on this connection has something to
   // play sooner, and the rest builds up behind it.
   void start_small() noexcept { start_small_ = true; }
+  // The stream's first seconds, with start_small(): fragments are short and wait a
+  // moment for their frames (see blocks_wanted() and write_fragment()).
+  [[nodiscard]] bool starting() const noexcept;
 
   [[nodiscard]] std::uint32_t fragments() const noexcept { return sequence_; }
   [[nodiscard]] std::uint64_t video_frames_written() const noexcept { return video_written_; }
@@ -58,6 +61,7 @@ class AvMuxer {
 
  private:
   void write_fragment(std::chrono::milliseconds patience, std::vector<std::byte>& out, bool last = false);
+  [[nodiscard]] std::uint64_t start_frames() const noexcept;
   void place(const EncodedFrame& frame, std::uint64_t origin_frame);
   [[nodiscard]] std::size_t blocks_wanted() const noexcept;
 

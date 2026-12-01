@@ -89,16 +89,28 @@ void AvMuxer::finish(std::chrono::milliseconds patience, std::vector<std::byte>&
   }
 }
 
-// Blocks in the fragment being built: with start_small(), a quarter of the usual, then
-// half, then all of it.
+// Blocks in the fragment being built: with start_small(), a quarter of the usual for
+// the stream's first seconds (the start: see starting()), then half for as long
+// again, then all of it. A device can use a fragment only when it has all of it: at a
+// start, short ones reach it sooner and keep the picture's first frames - megabytes,
+// when they came in one fragment - in pieces it reads as they come.
 std::size_t AvMuxer::blocks_wanted() const noexcept {
-  constexpr std::uint32_t kSmallFragments = 2;
   constexpr std::size_t kQuarter = 4;
-  if (!start_small_ || sequence_ >= kSmallFragments) {
+  if (!start_small_ || audio_frames_ >= 2 * start_frames()) {
     return blocks_per_fragment_;
   }
   const std::size_t quarter = std::max<std::size_t>(blocks_per_fragment_ / kQuarter, 1);
-  return std::min(blocks_per_fragment_, quarter << sequence_);
+  return starting() ? quarter : std::min(blocks_per_fragment_, quarter * 2);
+}
+
+// The stream's first seconds: what the device holds before it plays, and a little more.
+std::uint64_t AvMuxer::start_frames() const noexcept {
+  constexpr std::uint64_t kStartSeconds = 3;
+  return kStartSeconds * format_.sample_rate;
+}
+
+bool AvMuxer::starting() const noexcept {
+  return start_small_ && audio_frames_ <= start_frames();
 }
 
 // One frame taken from the queue: into this fragment's picture, or left out.
@@ -177,6 +189,14 @@ void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std
   const std::uint64_t written_before = video_written_;
   const std::uint64_t skipped_before = video_skipped_;
   const auto wait_started = std::chrono::steady_clock::now();
+  // At a start the sound comes in a rush and the picture is made behind it. Nothing
+  // plays yet, so there - and only there - a fragment waits a moment for its frames:
+  // sound and picture reach the device together, and it is not told to play holding
+  // seconds of sound and a fraction of the picture. Later the sound never waits.
+  constexpr std::chrono::milliseconds kStartPatience{150};
+  if (starting()) {
+    patience = std::max(patience, kStartPatience);
+  }
   const std::uint64_t decided = video_->take_before(end_frame, patience, taken_);
   const auto waited =
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - wait_started);

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "core/pcm_stream.h"
@@ -168,24 +169,88 @@ FOC_TEST(av_muxer_stretches_the_picture_over_holds) {
   FOC_CHECK(muxer.video_frames_written() == 4);
 }
 
-// With start_small(), the first fragments are a quarter, then half, of the usual one,
-// then the usual size: the device gets something to start on sooner.
+// With start_small(), the fragments of the stream's first three seconds are a quarter
+// of the usual one, those of the next three half, then the usual size: at a start the
+// device gets what it can use sooner, and the picture's first frames in pieces. (When
+// the first seconds went out as one-second fragments, one of them was 1.8 MB and half
+// a second on its way: the device was told to play before it had it, and stalled.)
 FOC_TEST(av_muxer_starts_with_small_fragments) {
-  VideoFrames video(1920, 1080, 60, 600);
-  push_frames(video, 0, 400, 120);
+  VideoFrames video(1920, 1080, 60, 2000);
+  push_frames(video, 0, 900, 120);
+  video.decided(900);
   AvMuxer muxer(kCd, video, 0);
   muxer.start_small();
   std::vector<std::byte> out;
-  // 2 blocks (a quarter of 11), then 4 (half), then 11.
-  muxer.add(silence(kBlock * 2), milliseconds(0), out);
+  // Three seconds are 32.3 blocks: 2 blocks a fragment (a quarter of 11) while the
+  // sound written is within them - 16 fragments, to block 32.
+  muxer.add(silence(kBlock * std::size_t{2}), milliseconds(0), out);
   FOC_CHECK(muxer.fragments() == 1);
-  muxer.add(silence(kBlock * 4), milliseconds(0), out);
-  FOC_CHECK(muxer.fragments() == 2);
-  muxer.add(silence(kBlock * 10), milliseconds(0), out);
-  FOC_CHECK(muxer.fragments() == 2);
-  muxer.add(silence(kBlock * 1), milliseconds(0), out);
-  FOC_CHECK(muxer.fragments() == 3);
-  FOC_CHECK(count_of(out, "trun") == 6);  // sound and picture in each
+  muxer.add(silence(kBlock * std::size_t{30}), milliseconds(0), out);
+  FOC_CHECK(muxer.fragments() == 16);
+  // Then 4 blocks a fragment (half) while within six seconds (64.6 blocks): at blocks
+  // 36, 40 ... 64.
+  muxer.add(silence(kBlock * std::size_t{3}), milliseconds(0), out);
+  FOC_CHECK(muxer.fragments() == 16);
+  muxer.add(silence(kBlock * std::size_t{1}), milliseconds(0), out);
+  FOC_CHECK(muxer.fragments() == 17);
+  muxer.add(silence(kBlock * std::size_t{28}), milliseconds(0), out);
+  FOC_CHECK(muxer.fragments() == 24);
+  // Then the usual 11.
+  muxer.add(silence(kBlock * std::size_t{10}), milliseconds(0), out);
+  FOC_CHECK(muxer.fragments() == 24);
+  muxer.add(silence(kBlock * std::size_t{1}), milliseconds(0), out);
+  FOC_CHECK(muxer.fragments() == 25);
+  FOC_CHECK(count_of(out, "trun") == std::size_t{50});  // sound and picture in each of the 25
+}
+
+// At a start - and only there - a fragment waits a moment for its frames: the sound
+// comes in a rush then and the picture is made behind it, and nothing plays yet. Later
+// the sound never waits (av_muxer_never_lets_the_picture_hold_up_the_sound).
+FOC_TEST(av_muxer_waits_a_moment_for_its_frames_only_at_a_start) {
+  using Clock = std::chrono::steady_clock;
+  constexpr auto kLate = milliseconds(40);
+  {
+    VideoFrames video(1920, 1080, 60, 600);
+    video.push(frame(0, true));
+    AvMuxer muxer(kCd, video, 0);
+    muxer.start_small();
+    // The frames of the first fragment (0.19 s: frames 0..11) come a little late.
+    std::thread late([&video, kLate] {
+      std::this_thread::sleep_for(kLate);
+      push_frames(video, 1, 12, 1000);
+      video.decided(12);
+    });
+    std::vector<std::byte> out;
+    muxer.add(silence(kBlock * 2), milliseconds(0), out);
+    late.join();
+    FOC_CHECK(muxer.fragments() == 1);
+    FOC_CHECK(muxer.video_frames_written() == 12);  // it waited for them
+  }
+  {
+    // A picture that does not come at all holds a start's fragment for that moment and
+    // no longer: the sound goes on without it.
+    VideoFrames video(1920, 1080, 60, 600);
+    video.push(frame(0, true));
+    AvMuxer muxer(kCd, video, 0);
+    muxer.start_small();
+    std::vector<std::byte> out;
+    const Clock::time_point began = Clock::now();
+    muxer.add(silence(kBlock * 2), milliseconds(0), out);
+    const auto took = std::chrono::duration_cast<milliseconds>(Clock::now() - began);
+    FOC_CHECK(muxer.fragments() == 1 && muxer.video_frames_written() == 1);
+    FOC_CHECK(took >= milliseconds(100) && took < milliseconds(600));
+  }
+  {
+    // Not a start (no start_small()): no wait at all.
+    VideoFrames video(1920, 1080, 60, 600);
+    video.push(frame(0, true));
+    AvMuxer muxer(kCd, video, 0);
+    std::vector<std::byte> out;
+    const Clock::time_point began = Clock::now();
+    muxer.add(silence(kBlock * kBlocksPerFragment), milliseconds(0), out);
+    FOC_CHECK(std::chrono::duration_cast<milliseconds>(Clock::now() - began) < milliseconds(60));
+    FOC_CHECK(muxer.fragments() == 1);
+  }
 }
 
 FOC_TEST(av_muxer_starts_part_way_at_a_keyframe) {
