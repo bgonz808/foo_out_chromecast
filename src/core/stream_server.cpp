@@ -770,7 +770,7 @@ PcmStream::Delivered completed_by(const PcmStream& stream, const PcmStream::View
 // The start's notes (start_timeline.h): how long a send took, and how much of that the
 // device was not reading.
 void note_send(std::size_t bytes, std::chrono::milliseconds took, std::uint64_t device_full_ms) {
-  if (start_timeline::noting()) {
+  if (bytes != 0 && start_timeline::noting()) {
     start_timeline::note(std::format("sent {} bytes in {} ms (of that the device not reading: {} ms)", bytes,
                                      took.count(), device_full_ms));
   }

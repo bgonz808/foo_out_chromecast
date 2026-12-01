@@ -919,6 +919,7 @@ class CastSession::Worker {
     }
     trace::load(endpoint_.host, request.path);
     start_timeline::loaded();
+    last_noted_state_.clear();
     if (active_input_) {
       start_timeline::note(*active_input_ ? "TV: the device is its active input"
                                           : "TV: the device is not its active input");
@@ -1310,8 +1311,11 @@ class CastSession::Worker {
     }
     media.position_time = now;
     trace::media_status(endpoint_.host, state_text, position.value_or(media.position_seconds));
-    if (start_timeline::noting()) {
-      start_timeline::note(std::format("device: {} at {:.2f} s", state_text, position.value_or(media.position_seconds)));
+    // (The start's notes: a state said again with nothing changed is not noted again.)
+    if (std::string said = std::format("device: {} at {:.2f} s", state_text, position.value_or(media.position_seconds));
+        said != last_noted_state_ && start_timeline::noting()) {
+      start_timeline::note(said);
+      last_noted_state_ = std::move(said);
     }
     if (media.player_state == PlayerState::Playing) {
       start_timeline::reached(start_timeline::Stage::Playing);
@@ -1420,6 +1424,7 @@ class CastSession::Worker {
   bool adopt_on_status_ = false;
   bool played_current_ = false;               // the loaded stream has played
   std::optional<bool> active_input_;          // the device is what its TV shows, as it last said
+  std::string last_noted_state_;              // (the start's notes: see on_media_status)
   bool recovering_ = false;                   // it is being loaded again after it failed
   std::atomic<bool> network_changed_{false};  // set by on_interface_change
   std::optional<bool> applied_paused_;

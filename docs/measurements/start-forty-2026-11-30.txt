@@ -1,0 +1,1381 @@
+start 1: playing after 2668 ms, no stall; ready (paused) at 1370 ms; handed over by then: 4.03 s of both, 4.21 MB
+fit	1080x60	8000	2	2000	1370	2668	4.03	4213089	0
+    +175 ms: device: IDLE at 0.00 s
+    +294 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (358921 bytes, 0 left out), waited 0 of 150 ms for them
+    +301 ms: sound handed over to 1.0 s
+    +328 ms: sent 365884 bytes in 34 ms (of that the device not reading: 0 ms)
+    +329 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (183127 bytes, 0 left out), waited 0 of 150 ms for them
+    +346 ms: sent 190086 bytes in 16 ms (of that the device not reading: 0 ms)
+    +346 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (161022 bytes, 0 left out), waited 0 of 150 ms for them
+    +347 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (127055 bytes, 0 left out), waited 0 of 150 ms for them
+    +388 ms: sent 302025 bytes in 41 ms (of that the device not reading: 0 ms)
+    +389 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (121404 bytes, 0 left out), waited 0 of 150 ms for them
+    +441 ms: sent 128372 bytes in 51 ms (of that the device not reading: 0 ms)
+    +448 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (115458 bytes, 0 left out), waited 6 of 150 ms for them
+    +472 ms: sent 122425 bytes in 23 ms (of that the device not reading: 0 ms)
+    +502 ms: sound handed over to 2.0 s
+    +529 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (129078 bytes, 0 left out), waited 26 of 150 ms for them
+    +564 ms: sent 136081 bytes in 34 ms (of that the device not reading: 0 ms)
+    +585 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (149699 bytes, 0 left out), waited 20 of 150 ms for them
+    +635 ms: sent 156678 bytes in 49 ms (of that the device not reading: 0 ms)
+    +642 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (207363 bytes, 0 left out), waited 5 of 150 ms for them
+    +697 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (153560 bytes, 0 left out), waited 53 of 150 ms for them
+    +703 ms: sound handed over to 2.5 s
+    +1055 ms: sent 374885 bytes in 358 ms (of that the device not reading: 286 ms)
+    +1059 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (970074 bytes, 0 left out), waited 0 of 150 ms for them
+    +1104 ms: sound handed over to 3.0 s
+    +1163 ms: device: BUFFERING at 0.00 s
+    +1370 ms: device: PAUSED at 0.00 s
+    +1771 ms: sent 977056 bytes in 712 ms (of that the device not reading: 533 ms)
+    +1772 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (353813 bytes, 0 left out), waited 0 of 150 ms for them
+    +1920 ms: sent 360787 bytes in 147 ms (of that the device not reading: 147 ms)
+    +1920 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (46348 bytes, 0 left out), waited 0 of 150 ms for them
+    +1921 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (76451 bytes, 0 left out), waited 0 of 150 ms for them
+    +1962 ms: device: BUFFERING at 0.00 s
+    +1986 ms: sent 136735 bytes in 64 ms (of that the device not reading: 65 ms)
+    +1986 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (97499 bytes, 0 left out), waited 0 of 150 ms for them
+    +2066 ms: sent 104480 bytes in 79 ms (of that the device not reading: 40 ms)
+    +2067 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (122202 bytes, 0 left out), waited 0 of 150 ms for them
+    +2085 ms: device: BUFFERING at 0.05 s
+    +2107 ms: sound handed over to 4.0 s
+    +2109 ms: device: BUFFERING at 0.08 s
+    +2113 ms: sent 129214 bytes in 46 ms (of that the device not reading: 46 ms)
+    +2115 ms: fragment 17: sound to 3.34 s (13326 bytes), picture +21 frames to 3.35 s (205370 bytes, 0 left out), waited 0 of 0 ms for them
+    +2146 ms: sent 219156 bytes in 31 ms (of that the device not reading: 9 ms)
+    +2147 ms: fragment 18: sound to 3.72 s (13314 bytes), picture +7 frames to 3.47 s (86797 bytes, 0 left out), waited 0 of 0 ms for them
+    +2154 ms: device: BUFFERING at 0.12 s
+    +2175 ms: sent 100403 bytes in 27 ms (of that the device not reading: 0 ms)
+    +2176 ms: fragment 19: sound to 4.09 s (13313 bytes), picture +6 frames to 3.57 s (66080 bytes, 0 left out), waited 0 of 0 ms for them
+    +2203 ms: sent 79673 bytes in 26 ms (of that the device not reading: 0 ms)
+    +2297 ms: device: BUFFERING at 0.28 s
+    +2308 ms: sound handed over to 5.0 s
+    +2309 ms: fragment 20: sound to 4.46 s (13320 bytes), picture +28 frames to 4.03 s (315285 bytes, 0 left out), waited 0 of 0 ms for them
+    +2370 ms: device: BUFFERING at 0.31 s
+    +2373 ms: sent 329149 bytes in 63 ms (of that the device not reading: 0 ms)
+    +2375 ms: fragment 21: sound to 4.83 s (13333 bytes), picture +17 frames to 4.32 s (1011318 bytes, 0 left out), waited 0 of 0 ms for them
+    +2492 ms: device: BUFFERING at 0.37 s
+    +2509 ms: sound handed over to 5.5 s
+    +2548 ms: device: BUFFERING at 0.53 s
+    +2572 ms: device: BUFFERING at 0.54 s
+    +2598 ms: device: BUFFERING at 0.56 s
+    +2620 ms: device: BUFFERING at 0.59 s
+    +2653 ms: device: BUFFERING at 0.61 s
+    +2668 ms: device: PLAYING at 0.62 s
+start 2: playing after 2654 ms, no stall; ready (paused) at 1210 ms; handed over by then: 4.07 s of both, 4.52 MB
+fit	1080x60	8000	2	2000	1210	2654	4.07	4517388	0
+    +159 ms: device: IDLE at 0.00 s
+    +266 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (232929 bytes, 0 left out), waited 0 of 150 ms for them
+    +289 ms: sent 239892 bytes in 22 ms (of that the device not reading: 0 ms)
+    +290 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (193965 bytes, 0 left out), waited 0 of 150 ms for them
+    +313 ms: sent 200924 bytes in 22 ms (of that the device not reading: 0 ms)
+    +314 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (149285 bytes, 0 left out), waited 0 of 150 ms for them
+    +315 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (138275 bytes, 0 left out), waited 0 of 150 ms for them
+    +370 ms: sent 301508 bytes in 55 ms (of that the device not reading: 0 ms)
+    +371 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (121373 bytes, 0 left out), waited 0 of 150 ms for them
+    +402 ms: sent 128341 bytes in 30 ms (of that the device not reading: 0 ms)
+    +421 ms: sound handed over to 1.0 s
+    +422 ms: sound handed over to 2.0 s
+    +552 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (115739 bytes, 0 left out), waited 129 of 150 ms for them
+    +575 ms: sent 122706 bytes in 22 ms (of that the device not reading: 0 ms)
+    +597 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (181542 bytes, 0 left out), waited 22 of 150 ms for them
+    +639 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (157663 bytes, 0 left out), waited 40 of 150 ms for them
+    +716 ms: sent 353187 bytes in 77 ms (of that the device not reading: 0 ms)
+    +717 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (206279 bytes, 0 left out), waited 0 of 150 ms for them
+    +811 ms: sent 213242 bytes in 93 ms (of that the device not reading: 32 ms)
+    +811 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (170721 bytes, 0 left out), waited 0 of 150 ms for them
+    +824 ms: sound handed over to 3.0 s
+    +903 ms: sent 177720 bytes in 91 ms (of that the device not reading: 53 ms)
+    +907 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (958667 bytes, 0 left out), waited 0 of 150 ms for them
+    +908 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (353713 bytes, 0 left out), waited 0 of 150 ms for them
+    +1082 ms: device: BUFFERING at 0.00 s
+    +1210 ms: device: PAUSED at 0.00 s
+    +1913 ms: sent 1326336 bytes in 1005 ms (of that the device not reading: 895 ms)
+    +1913 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (46458 bytes, 0 left out), waited 0 of 150 ms for them
+    +1946 ms: sent 53430 bytes in 32 ms (of that the device not reading: 32 ms)
+    +1947 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (99574 bytes, 0 left out), waited 0 of 150 ms for them
+    +1969 ms: sent 106538 bytes in 22 ms (of that the device not reading: 0 ms)
+    +1970 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (92109 bytes, 0 left out), waited 0 of 150 ms for them
+    +1971 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (124702 bytes, 0 left out), waited 0 of 150 ms for them
+    +2027 ms: sound handed over to 4.0 s
+    +2037 ms: sent 230804 bytes in 66 ms (of that the device not reading: 37 ms)
+    +2038 ms: fragment 17: sound to 3.34 s (13326 bytes), picture +16 frames to 3.25 s (173806 bytes, 0 left out), waited 0 of 0 ms for them
+    +2072 ms: device: BUFFERING at 0.00 s
+    +2114 ms: sent 187532 bytes in 75 ms (of that the device not reading: 0 ms)
+    +2115 ms: fragment 18: sound to 3.72 s (13314 bytes), picture +0 frames to 3.25 s (0 bytes, 0 left out), waited 0 of 0 ms for them
+    +2115 ms: sent 13458 bytes in 0 ms (of that the device not reading: 0 ms)
+    +2228 ms: sound handed over to 5.0 s
+    +2228 ms: fragment 19: sound to 4.09 s (13313 bytes), picture +18 frames to 3.57 s (210932 bytes, 0 left out), waited 0 of 0 ms for them
+    +2250 ms: sent 224669 bytes in 22 ms (of that the device not reading: 0 ms)
+    +2251 ms: fragment 20: sound to 4.46 s (13320 bytes), picture +6 frames to 3.67 s (71247 bytes, 0 left out), waited 0 of 0 ms for them
+    +2287 ms: sent 84847 bytes in 35 ms (of that the device not reading: 0 ms)
+    +2287 ms: fragment 21: sound to 4.83 s (13333 bytes), picture +10 frames to 3.83 s (114189 bytes, 0 left out), waited 0 of 0 ms for them
+    +2343 ms: sent 127850 bytes in 55 ms (of that the device not reading: 0 ms)
+    +2344 ms: fragment 22: sound to 5.20 s (13343 bytes), picture +14 frames to 4.07 s (410685 bytes, 0 left out), waited 0 of 0 ms for them
+    +2428 ms: sound handed over to 5.5 s
+    +2429 ms: sound handed over to 6.0 s
+    +2457 ms: device: BUFFERING at 0.30 s
+    +2514 ms: sent 424404 bytes in 169 ms (of that the device not reading: 0 ms)
+    +2520 ms: fragment 23: sound to 5.57 s (13320 bytes), picture +43 frames to 4.78 s (947350 bytes, 0 left out), waited 0 of 0 ms for them
+    +2598 ms: device: BUFFERING at 0.34 s
+    +2629 ms: sound handed over to 6.5 s
+    +2654 ms: device: PLAYING at 0.51 s
+# 2026-11-30 20:57:53 2 starts (1080x60): 0 stalled; playing after 2654-2668 ms, median 2668
+start 1: playing after 1353 ms, STALLED; ready (paused) at 1291 ms; handed over by then: 1.86 s of both, 1.68 MB
+fit	1080x60	8000	2	1000	1291	1353	1.86	1677959	1
+    +169 ms: device: IDLE at 0.00 s
+    +324 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +10 frames to 0.20 s (235478 bytes, 0 left out), waited 0 of 150 ms for them
+    +343 ms: sent 242453 bytes in 18 ms (of that the device not reading: 0 ms)
+    +344 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (175509 bytes, 0 left out), waited 0 of 150 ms for them
+    +362 ms: sent 182468 bytes in 18 ms (of that the device not reading: 0 ms)
+    +363 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (179100 bytes, 0 left out), waited 0 of 150 ms for them
+    +363 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (133180 bytes, 0 left out), waited 0 of 150 ms for them
+    +385 ms: sound handed over to 1.5 s
+    +404 ms: sent 326228 bytes in 40 ms (of that the device not reading: 0 ms)
+    +405 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (114067 bytes, 0 left out), waited 0 of 150 ms for them
+    +429 ms: sent 121035 bytes in 23 ms (of that the device not reading: 0 ms)
+    +523 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (110036 bytes, 0 left out), waited 93 of 150 ms for them
+    +553 ms: sent 117003 bytes in 29 ms (of that the device not reading: 0 ms)
+    +586 ms: sound handed over to 2.0 s
+    +592 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (183544 bytes, 0 left out), waited 38 of 150 ms for them
+    +647 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (187273 bytes, 0 left out), waited 53 of 150 ms for them
+    +786 ms: sent 384799 bytes in 139 ms (of that the device not reading: 0 ms)
+    +786 ms: sound handed over to 2.5 s
+    +787 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (145084 bytes, 0 left out), waited 0 of 150 ms for them
+    +851 ms: sent 152047 bytes in 63 ms (of that the device not reading: 0 ms)
+    +851 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (144927 bytes, 0 left out), waited 0 of 150 ms for them
+    +930 ms: sent 151926 bytes in 79 ms (of that the device not reading: 43 ms)
+    +934 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (957634 bytes, 0 left out), waited 0 of 150 ms for them
+    +935 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (353675 bytes, 0 left out), waited 0 of 150 ms for them
+    +987 ms: sound handed over to 3.0 s
+    +1111 ms: device: BUFFERING at 0.00 s
+    +1291 ms: device: PAUSED at 0.00 s
+    +1353 ms: device: PLAYING at 0.00 s
+    +1833 ms: device: BUFFERING at 0.00 s
+start 2: playing after 1318 ms, STALLED; ready (paused) at 1220 ms; handed over by then: 1.86 s of both, 1.68 MB
+fit	1080x60	8000	2	1000	1220	1318	1.86	1676952	1
+    +180 ms: device: IDLE at 0.00 s
+    +302 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +10 frames to 0.20 s (235478 bytes, 0 left out), waited 0 of 150 ms for them
+    +329 ms: sent 242453 bytes in 27 ms (of that the device not reading: 0 ms)
+    +330 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (175509 bytes, 0 left out), waited 0 of 150 ms for them
+    +346 ms: sent 182468 bytes in 15 ms (of that the device not reading: 0 ms)
+    +346 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (179100 bytes, 0 left out), waited 0 of 150 ms for them
+    +347 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (133180 bytes, 0 left out), waited 0 of 150 ms for them
+    +354 ms: sound handed over to 1.5 s
+    +399 ms: sent 326228 bytes in 51 ms (of that the device not reading: 0 ms)
+    +400 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (114067 bytes, 0 left out), waited 0 of 150 ms for them
+    +412 ms: sent 121035 bytes in 11 ms (of that the device not reading: 0 ms)
+    +502 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (109833 bytes, 0 left out), waited 89 of 150 ms for them
+    +527 ms: sent 116800 bytes in 24 ms (of that the device not reading: 0 ms)
+    +540 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (183142 bytes, 0 left out), waited 13 of 150 ms for them
+    +554 ms: sound handed over to 2.0 s
+    +577 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (186931 bytes, 0 left out), waited 36 of 150 ms for them
+    +726 ms: sent 384055 bytes in 148 ms (of that the device not reading: 0 ms)
+    +727 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (144799 bytes, 0 left out), waited 0 of 150 ms for them
+    +755 ms: sound handed over to 2.5 s
+    +912 ms: sent 151762 bytes in 185 ms (of that the device not reading: 145 ms)
+    +913 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (145152 bytes, 0 left out), waited 0 of 150 ms for them
+    +955 ms: sound handed over to 3.0 s
+    +962 ms: sent 152151 bytes in 48 ms (of that the device not reading: 16 ms)
+    +966 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (957476 bytes, 0 left out), waited 0 of 150 ms for them
+    +968 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (353775 bytes, 0 left out), waited 0 of 150 ms for them
+    +1073 ms: device: BUFFERING at 0.00 s
+    +1220 ms: device: PAUSED at 0.00 s
+    +1318 ms: device: PLAYING at 0.00 s
+    +1753 ms: device: BUFFERING at 0.00 s
+start 3: playing after 1493 ms, no stall; ready (paused) at 1346 ms; handed over by then: 1.86 s of both, 1.79 MB
+fit	1080x60	8000	2	1000	1346	1493	1.86	1791134	0
+    +159 ms: device: IDLE at 0.00 s
+    +260 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +10 frames to 0.20 s (370239 bytes, 0 left out), waited 0 of 150 ms for them
+    +311 ms: sent 377214 bytes in 50 ms (of that the device not reading: 0 ms)
+    +311 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (179621 bytes, 0 left out), waited 0 of 150 ms for them
+    +326 ms: sent 186580 bytes in 14 ms (of that the device not reading: 0 ms)
+    +327 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (160871 bytes, 0 left out), waited 0 of 150 ms for them
+    +327 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (127246 bytes, 0 left out), waited 0 of 150 ms for them
+    +365 ms: sound handed over to 1.0 s
+    +365 ms: sound handed over to 1.5 s
+    +391 ms: sent 302065 bytes in 63 ms (of that the device not reading: 0 ms)
+    +392 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (121142 bytes, 0 left out), waited 0 of 150 ms for them
+    +422 ms: sent 128110 bytes in 29 ms (of that the device not reading: 0 ms)
+    +504 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (115402 bytes, 0 left out), waited 81 of 150 ms for them
+    +531 ms: sent 122369 bytes in 26 ms (of that the device not reading: 0 ms)
+    +558 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (127519 bytes, 0 left out), waited 26 of 150 ms for them
+    +566 ms: sound handed over to 2.0 s
+    +593 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (156029 bytes, 0 left out), waited 34 of 150 ms for them
+    +687 ms: sent 297530 bytes in 93 ms (of that the device not reading: 0 ms)
+    +688 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (199370 bytes, 0 left out), waited 0 of 150 ms for them
+    +767 ms: sound handed over to 2.5 s
+    +800 ms: sent 206333 bytes in 112 ms (of that the device not reading: 114 ms)
+    +801 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (163934 bytes, 0 left out), waited 0 of 150 ms for them
+    +968 ms: sound handed over to 3.0 s
+    +1073 ms: sent 170933 bytes in 271 ms (of that the device not reading: 258 ms)
+    +1077 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (963525 bytes, 0 left out), waited 0 of 150 ms for them
+    +1079 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (353713 bytes, 0 left out), waited 0 of 150 ms for them
+    +1202 ms: device: BUFFERING at 0.00 s
+    +1346 ms: device: PAUSED at 0.00 s
+    +1493 ms: device: PLAYING at 0.00 s
+start 4: playing after 1251 ms, STALLED; ready (paused) at 1107 ms; handed over by then: 1.86 s of both, 1.75 MB
+fit	1080x60	8000	2	1000	1107	1251	1.86	1754650	1
+    +138 ms: device: IDLE at 0.00 s
+    +210 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +10 frames to 0.20 s (247982 bytes, 0 left out), waited 0 of 150 ms for them
+    +245 ms: sent 254957 bytes in 35 ms (of that the device not reading: 0 ms)
+    +246 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (167062 bytes, 0 left out), waited 0 of 150 ms for them
+    +261 ms: sent 174021 bytes in 14 ms (of that the device not reading: 0 ms)
+    +262 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (189183 bytes, 0 left out), waited 0 of 150 ms for them
+    +262 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (124712 bytes, 0 left out), waited 0 of 150 ms for them
+    +313 ms: sent 327843 bytes in 50 ms (of that the device not reading: 0 ms)
+    +313 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (123277 bytes, 0 left out), waited 0 of 150 ms for them
+    +349 ms: sent 130245 bytes in 36 ms (of that the device not reading: 0 ms)
+    +355 ms: sound handed over to 1.0 s
+    +356 ms: sound handed over to 2.0 s
+    +499 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (116752 bytes, 0 left out), waited 142 of 150 ms for them
+    +522 ms: sent 123719 bytes in 22 ms (of that the device not reading: 0 ms)
+    +567 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (180195 bytes, 0 left out), waited 43 of 150 ms for them
+    +628 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (167026 bytes, 0 left out), waited 59 of 150 ms for them
+    +741 ms: sent 361203 bytes in 113 ms (of that the device not reading: 0 ms)
+    +742 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (197462 bytes, 0 left out), waited 0 of 150 ms for them
+    +757 ms: sound handed over to 2.5 s
+    +820 ms: sent 204425 bytes in 77 ms (of that the device not reading: 0 ms)
+    +821 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (171238 bytes, 0 left out), waited 0 of 150 ms for them
+    +950 ms: sent 178237 bytes in 128 ms (of that the device not reading: 68 ms)
+    +955 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (958923 bytes, 0 left out), waited 0 of 150 ms for them
+    +956 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (353813 bytes, 0 left out), waited 0 of 150 ms for them
+    +957 ms: sound handed over to 3.0 s
+    +979 ms: device: BUFFERING at 0.00 s
+    +1107 ms: device: PAUSED at 0.00 s
+    +1251 ms: device: PLAYING at 0.00 s
+    +1607 ms: device: BUFFERING at 0.00 s
+start 5: playing after 1450 ms, STALLED; ready (paused) at 1340 ms; handed over by then: 1.86 s of both, 1.81 MB
+fit	1080x60	8000	2	1000	1340	1450	1.86	1807051	1
+    +183 ms: device: IDLE at 0.00 s
+    +297 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +11 frames to 0.20 s (393471 bytes, 0 left out), waited 0 of 150 ms for them
+    +338 ms: sent 400458 bytes in 40 ms (of that the device not reading: 0 ms)
+    +338 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (170539 bytes, 0 left out), waited 0 of 150 ms for them
+    +352 ms: sent 177498 bytes in 13 ms (of that the device not reading: 0 ms)
+    +352 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (159914 bytes, 0 left out), waited 0 of 150 ms for them
+    +353 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (125414 bytes, 0 left out), waited 0 of 150 ms for them
+    +355 ms: sound handed over to 1.0 s
+    +356 ms: sound handed over to 1.5 s
+    +410 ms: sent 299276 bytes in 56 ms (of that the device not reading: 0 ms)
+    +411 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (119484 bytes, 0 left out), waited 0 of 150 ms for them
+    +425 ms: sent 126452 bytes in 14 ms (of that the device not reading: 0 ms)
+    +500 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (113087 bytes, 0 left out), waited 73 of 150 ms for them
+    +513 ms: sent 120054 bytes in 12 ms (of that the device not reading: 0 ms)
+    +556 ms: sound handed over to 2.0 s
+    +565 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (125129 bytes, 0 left out), waited 50 of 150 ms for them
+    +605 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (165329 bytes, 0 left out), waited 40 of 150 ms for them
+    +757 ms: sound handed over to 2.5 s
+    +791 ms: sent 304440 bytes in 185 ms (of that the device not reading: 107 ms)
+    +792 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (198699 bytes, 0 left out), waited 0 of 150 ms for them
+    +1052 ms: sent 205662 bytes in 260 ms (of that the device not reading: 214 ms)
+    +1053 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (166212 bytes, 0 left out), waited 0 of 150 ms for them
+    +1157 ms: sound handed over to 3.0 s
+    +1167 ms: device: BUFFERING at 0.00 s
+    +1174 ms: sent 173211 bytes in 120 ms (of that the device not reading: 85 ms)
+    +1178 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (963900 bytes, 0 left out), waited 0 of 150 ms for them
+    +1179 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (351843 bytes, 0 left out), waited 0 of 150 ms for them
+    +1340 ms: device: PAUSED at 0.00 s
+    +1450 ms: device: PLAYING at 0.00 s
+    +1814 ms: device: PLAYING at 0.04 s
+    +1849 ms: device: PLAYING at 0.08 s
+    +1863 ms: device: BUFFERING at 0.09 s
+# 2026-11-30 21:02:06 5 starts (1080x60, start-ms 1000): 4 stalled; playing after 1251-1493 ms, median 1353
+start 1: playing after 1320 ms, STALLED; ready (paused) at 1243 ms; handed over by then: 1.86 s of both, 1.75 MB
+fit	1080x60	8000	2	1500	1243	1320	1.86	1752191	1
+    +139 ms: device: IDLE at 0.00 s
+    +233 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +10 frames to 0.20 s (247982 bytes, 0 left out), waited 0 of 150 ms for them
+    +266 ms: sent 254957 bytes in 33 ms (of that the device not reading: 0 ms)
+    +267 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (167062 bytes, 0 left out), waited 0 of 150 ms for them
+    +282 ms: sent 174021 bytes in 15 ms (of that the device not reading: 0 ms)
+    +283 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (189183 bytes, 0 left out), waited 0 of 150 ms for them
+    +284 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (124712 bytes, 0 left out), waited 0 of 150 ms for them
+    +356 ms: sent 327843 bytes in 72 ms (of that the device not reading: 0 ms)
+    +357 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (123277 bytes, 0 left out), waited 0 of 150 ms for them
+    +365 ms: sound handed over to 1.5 s
+    +365 ms: sound handed over to 2.0 s
+    +387 ms: sent 130245 bytes in 30 ms (of that the device not reading: 0 ms)
+    +508 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (117029 bytes, 0 left out), waited 120 of 150 ms for them
+    +529 ms: sent 123996 bytes in 20 ms (of that the device not reading: 0 ms)
+    +564 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (180448 bytes, 0 left out), waited 33 of 150 ms for them
+    +607 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (159412 bytes, 0 left out), waited 42 of 150 ms for them
+    +731 ms: sent 353842 bytes in 124 ms (of that the device not reading: 0 ms)
+    +733 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (203268 bytes, 0 left out), waited 0 of 150 ms for them
+    +767 ms: sound handed over to 2.5 s
+    +886 ms: sent 210231 bytes in 152 ms (of that the device not reading: 119 ms)
+    +886 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (170057 bytes, 0 left out), waited 0 of 150 ms for them
+    +967 ms: sound handed over to 3.0 s
+    +1120 ms: device: BUFFERING at 0.00 s
+    +1243 ms: device: PAUSED at 0.00 s
+    +1285 ms: sent 177056 bytes in 398 ms (of that the device not reading: 398 ms)
+    +1290 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (958321 bytes, 0 left out), waited 0 of 150 ms for them
+    +1291 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (353713 bytes, 0 left out), waited 0 of 150 ms for them
+    +1320 ms: device: PLAYING at 0.00 s
+    +1807 ms: device: BUFFERING at 0.00 s
+start 2: playing after 1338 ms, STALLED; ready (paused) at 1271 ms; handed over by then: 1.86 s of both, 1.74 MB
+fit	1080x60	8000	2	1500	1271	1338	1.86	1737520	1
+    +141 ms: device: IDLE at 0.00 s
+    +251 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (232929 bytes, 0 left out), waited 0 of 150 ms for them
+    +272 ms: sent 239892 bytes in 21 ms (of that the device not reading: 0 ms)
+    +273 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (193965 bytes, 0 left out), waited 0 of 150 ms for them
+    +289 ms: sound handed over to 1.0 s
+    +289 ms: sound handed over to 1.5 s
+    +295 ms: sent 200924 bytes in 21 ms (of that the device not reading: 0 ms)
+    +296 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (149285 bytes, 0 left out), waited 0 of 150 ms for them
+    +296 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (138275 bytes, 0 left out), waited 0 of 150 ms for them
+    +330 ms: sent 301508 bytes in 33 ms (of that the device not reading: 0 ms)
+    +331 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (121373 bytes, 0 left out), waited 0 of 150 ms for them
+    +364 ms: sent 128341 bytes in 33 ms (of that the device not reading: 0 ms)
+    +429 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (115739 bytes, 0 left out), waited 63 of 150 ms for them
+    +455 ms: sent 122706 bytes in 26 ms (of that the device not reading: 0 ms)
+    +483 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (181542 bytes, 0 left out), waited 26 of 150 ms for them
+    +490 ms: sound handed over to 2.0 s
+    +533 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (157663 bytes, 0 left out), waited 49 of 150 ms for them
+    +644 ms: sent 353187 bytes in 110 ms (of that the device not reading: 0 ms)
+    +644 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (206279 bytes, 0 left out), waited 0 of 150 ms for them
+    +691 ms: sound handed over to 2.5 s
+    +860 ms: sent 213242 bytes in 215 ms (of that the device not reading: 151 ms)
+    +861 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (170721 bytes, 0 left out), waited 0 of 150 ms for them
+    +892 ms: sound handed over to 3.0 s
+    +908 ms: sent 177720 bytes in 47 ms (of that the device not reading: 2 ms)
+    +911 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (958667 bytes, 0 left out), waited 0 of 150 ms for them
+    +913 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (353675 bytes, 0 left out), waited 0 of 150 ms for them
+    +1144 ms: device: BUFFERING at 0.00 s
+    +1271 ms: device: PAUSED at 0.00 s
+    +1338 ms: device: PLAYING at 0.00 s
+    +1828 ms: device: BUFFERING at 0.00 s
+start 3: playing after 1460 ms, no stall; ready (paused) at 1277 ms; handed over by then: 1.86 s of both, 1.74 MB
+fit	1080x60	8000	2	1500	1277	1460	1.86	1736973	0
+    +166 ms: device: IDLE at 0.00 s
+    +265 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +8 frames to 0.20 s (221795 bytes, 0 left out), waited 0 of 150 ms for them
+    +286 ms: sent 228746 bytes in 20 ms (of that the device not reading: 0 ms)
+    +287 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (179315 bytes, 0 left out), waited 0 of 150 ms for them
+    +307 ms: sent 186274 bytes in 20 ms (of that the device not reading: 0 ms)
+    +308 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (173815 bytes, 0 left out), waited 0 of 150 ms for them
+    +309 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (131963 bytes, 0 left out), waited 0 of 150 ms for them
+    +343 ms: sent 319726 bytes in 34 ms (of that the device not reading: 0 ms)
+    +344 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (120857 bytes, 0 left out), waited 0 of 150 ms for them
+    +366 ms: sound handed over to 1.0 s
+    +367 ms: sound handed over to 2.0 s
+    +410 ms: sent 127825 bytes in 65 ms (of that the device not reading: 0 ms)
+    +518 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (116101 bytes, 0 left out), waited 107 of 150 ms for them
+    +550 ms: sent 123068 bytes in 32 ms (of that the device not reading: 0 ms)
+    +580 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (172182 bytes, 0 left out), waited 28 of 150 ms for them
+    +635 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (177075 bytes, 0 left out), waited 54 of 150 ms for them
+    +753 ms: sent 363239 bytes in 118 ms (of that the device not reading: 0 ms)
+    +754 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (202785 bytes, 0 left out), waited 0 of 150 ms for them
+    +768 ms: sound handed over to 2.5 s
+    +991 ms: sent 209748 bytes in 237 ms (of that the device not reading: 177 ms)
+    +992 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (171348 bytes, 0 left out), waited 0 of 150 ms for them
+    +1069 ms: sent 178347 bytes in 76 ms (of that the device not reading: 0 ms)
+    +1072 ms: device: BUFFERING at 0.00 s
+    +1074 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (958220 bytes, 0 left out), waited 0 of 150 ms for them
+    +1075 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (353813 bytes, 0 left out), waited 0 of 150 ms for them
+    +1169 ms: sound handed over to 3.0 s
+    +1277 ms: device: PAUSED at 0.00 s
+    +1460 ms: device: PLAYING at 0.00 s
+start 4: playing after 1345 ms, STALLED; ready (paused) at 1226 ms; handed over by then: 1.86 s of both, 1.77 MB
+fit	1080x60	8000	2	1500	1226	1345	1.86	1774807	1
+    +159 ms: device: IDLE at 0.00 s
+    +270 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (358921 bytes, 0 left out), waited 0 of 150 ms for them
+    +308 ms: sent 365884 bytes in 38 ms (of that the device not reading: 0 ms)
+    +309 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (183127 bytes, 0 left out), waited 0 of 150 ms for them
+    +327 ms: sent 190086 bytes in 16 ms (of that the device not reading: 0 ms)
+    +327 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (161022 bytes, 0 left out), waited 0 of 150 ms for them
+    +328 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (127055 bytes, 0 left out), waited 0 of 150 ms for them
+    +374 ms: sound handed over to 1.0 s
+    +375 ms: sound handed over to 1.5 s
+    +404 ms: sent 302025 bytes in 76 ms (of that the device not reading: 0 ms)
+    +405 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (121404 bytes, 0 left out), waited 0 of 150 ms for them
+    +435 ms: sent 128372 bytes in 30 ms (of that the device not reading: 0 ms)
+    +512 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (115458 bytes, 0 left out), waited 76 of 150 ms for them
+    +544 ms: sent 122425 bytes in 31 ms (of that the device not reading: 0 ms)
+    +560 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (127764 bytes, 0 left out), waited 15 of 150 ms for them
+    +575 ms: sound handed over to 2.0 s
+    +610 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (149381 bytes, 0 left out), waited 49 of 150 ms for them
+    +717 ms: sent 291127 bytes in 106 ms (of that the device not reading: 0 ms)
+    +717 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (207604 bytes, 0 left out), waited 0 of 150 ms for them
+    +776 ms: sound handed over to 2.5 s
+    +803 ms: sent 214567 bytes in 85 ms (of that the device not reading: 48 ms)
+    +804 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (153322 bytes, 0 left out), waited 0 of 150 ms for them
+    +977 ms: sound handed over to 3.0 s
+    +1130 ms: device: BUFFERING at 0.00 s
+    +1133 ms: sent 160321 bytes in 329 ms (of that the device not reading: 248 ms)
+    +1137 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (970511 bytes, 0 left out), waited 0 of 150 ms for them
+    +1139 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (353713 bytes, 0 left out), waited 0 of 150 ms for them
+    +1226 ms: device: PAUSED at 0.00 s
+    +1345 ms: device: PLAYING at 0.00 s
+    +1762 ms: device: BUFFERING at 0.00 s
+start 5: playing after 1427 ms, STALLED; ready (paused) at 1331 ms; handed over by then: 1.86 s of both, 1.77 MB
+fit	1080x60	8000	2	1500	1331	1427	1.86	1772581	1
+    +150 ms: device: IDLE at 0.00 s
+    +262 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (358921 bytes, 0 left out), waited 0 of 150 ms for them
+    +293 ms: sent 365884 bytes in 30 ms (of that the device not reading: 0 ms)
+    +293 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (183127 bytes, 0 left out), waited 0 of 150 ms for them
+    +309 ms: sent 190086 bytes in 15 ms (of that the device not reading: 0 ms)
+    +310 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (161022 bytes, 0 left out), waited 0 of 150 ms for them
+    +310 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (127055 bytes, 0 left out), waited 0 of 150 ms for them
+    +356 ms: sent 302025 bytes in 45 ms (of that the device not reading: 0 ms)
+    +357 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (121404 bytes, 0 left out), waited 0 of 150 ms for them
+    +401 ms: sound handed over to 1.0 s
+    +401 ms: sound handed over to 2.0 s
+    +418 ms: sent 128372 bytes in 61 ms (of that the device not reading: 0 ms)
+    +549 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (115458 bytes, 0 left out), waited 130 of 150 ms for them
+    +577 ms: sent 122425 bytes in 28 ms (of that the device not reading: 0 ms)
+    +611 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (127764 bytes, 0 left out), waited 32 of 150 ms for them
+    +668 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (149381 bytes, 0 left out), waited 56 of 150 ms for them
+    +756 ms: sent 291127 bytes in 87 ms (of that the device not reading: 0 ms)
+    +756 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (170350 bytes, 0 left out), waited 0 of 150 ms for them
+    +802 ms: sound handed over to 2.5 s
+    +824 ms: sent 177313 bytes in 67 ms (of that the device not reading: 0 ms)
+    +825 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (188350 bytes, 0 left out), waited 0 of 150 ms for them
+    +1002 ms: sound handed over to 3.0 s
+    +1112 ms: sent 195349 bytes in 286 ms (of that the device not reading: 220 ms)
+    +1115 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (970911 bytes, 0 left out), waited 0 of 150 ms for them
+    +1116 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (351854 bytes, 0 left out), waited 0 of 150 ms for them
+    +1199 ms: device: BUFFERING at 0.00 s
+    +1331 ms: device: PAUSED at 0.00 s
+    +1427 ms: device: PLAYING at 0.00 s
+    +1823 ms: device: BUFFERING at 0.00 s
+start 6: playing after 1206 ms, no stall; ready (paused) at 1068 ms; handed over by then: 1.86 s of both, 1.68 MB
+fit	1080x60	8000	2	1500	1068	1206	1.86	1680029	0
+    +133 ms: device: IDLE at 0.00 s
+    +271 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (213991 bytes, 0 left out), waited 0 of 150 ms for them
+    +292 ms: sent 220954 bytes in 20 ms (of that the device not reading: 0 ms)
+    +293 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (210709 bytes, 0 left out), waited 0 of 150 ms for them
+    +317 ms: sent 217668 bytes in 23 ms (of that the device not reading: 0 ms)
+    +317 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (153736 bytes, 0 left out), waited 0 of 150 ms for them
+    +317 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (133610 bytes, 0 left out), waited 0 of 150 ms for them
+    +343 ms: sent 301294 bytes in 25 ms (of that the device not reading: 0 ms)
+    +344 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (116859 bytes, 0 left out), waited 0 of 150 ms for them
+    +365 ms: sound handed over to 1.0 s
+    +366 ms: sound handed over to 2.0 s
+    +395 ms: sent 123827 bytes in 50 ms (of that the device not reading: 0 ms)
+    +512 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (111149 bytes, 0 left out), waited 116 of 150 ms for them
+    +535 ms: sent 118116 bytes in 23 ms (of that the device not reading: 0 ms)
+    +573 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (178369 bytes, 0 left out), waited 37 of 150 ms for them
+    +633 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (198541 bytes, 0 left out), waited 59 of 150 ms for them
+    +754 ms: sent 390892 bytes in 120 ms (of that the device not reading: 0 ms)
+    +754 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (147491 bytes, 0 left out), waited 0 of 150 ms for them
+    +768 ms: sound handed over to 2.5 s
+    +824 ms: sent 154454 bytes in 69 ms (of that the device not reading: 0 ms)
+    +825 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (145825 bytes, 0 left out), waited 0 of 150 ms for them
+    +890 ms: sent 152824 bytes in 65 ms (of that the device not reading: 0 ms)
+    +894 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (957169 bytes, 0 left out), waited 0 of 150 ms for them
+    +896 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (353675 bytes, 0 left out), waited 0 of 150 ms for them
+    +961 ms: device: BUFFERING at 0.00 s
+    +969 ms: sound handed over to 3.0 s
+    +1068 ms: device: PAUSED at 0.00 s
+    +1206 ms: device: PLAYING at 0.00 s
+# 2026-11-30 21:06:50 6 starts (1080x60, start-ms 1500): 4 stalled; playing after 1206-1460 ms, median 1345
+start 1: playing after 2406 ms, no stall; ready (paused) at 1250 ms; handed over by then: 3.97 s of both, 4.05 MB
+fit	1080x60	8000	2	2000	1250	2406	3.97	4050793	0
+    +134 ms: device: IDLE at 0.00 s
+    +234 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (213991 bytes, 0 left out), waited 0 of 150 ms for them
+    +251 ms: sent 220954 bytes in 17 ms (of that the device not reading: 0 ms)
+    +252 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (210709 bytes, 0 left out), waited 0 of 150 ms for them
+    +271 ms: sent 217668 bytes in 18 ms (of that the device not reading: 0 ms)
+    +272 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (153736 bytes, 0 left out), waited 0 of 150 ms for them
+    +273 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (133610 bytes, 0 left out), waited 0 of 150 ms for them
+    +310 ms: sent 301294 bytes in 37 ms (of that the device not reading: 0 ms)
+    +310 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (116859 bytes, 0 left out), waited 0 of 150 ms for them
+    +340 ms: sound handed over to 1.5 s
+    +340 ms: sound handed over to 2.0 s
+    +375 ms: sent 123827 bytes in 64 ms (of that the device not reading: 0 ms)
+    +481 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (111149 bytes, 0 left out), waited 106 of 150 ms for them
+    +501 ms: sent 118116 bytes in 19 ms (of that the device not reading: 0 ms)
+    +543 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (178537 bytes, 0 left out), waited 41 of 150 ms for them
+    +596 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (195191 bytes, 0 left out), waited 51 of 150 ms for them
+    +720 ms: sent 387710 bytes in 124 ms (of that the device not reading: 0 ms)
+    +721 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (147487 bytes, 0 left out), waited 0 of 150 ms for them
+    +741 ms: sound handed over to 2.5 s
+    +791 ms: sent 154450 bytes in 70 ms (of that the device not reading: 39 ms)
+    +793 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (143676 bytes, 0 left out), waited 0 of 150 ms for them
+    +931 ms: sent 150675 bytes in 138 ms (of that the device not reading: 64 ms)
+    +936 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (956868 bytes, 0 left out), waited 0 of 150 ms for them
+    +937 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (351854 bytes, 0 left out), waited 0 of 150 ms for them
+    +941 ms: sound handed over to 3.0 s
+    +1128 ms: device: BUFFERING at 0.00 s
+    +1250 ms: device: PAUSED at 0.00 s
+    +1655 ms: sent 1322678 bytes in 717 ms (of that the device not reading: 377 ms)
+    +1656 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (54457 bytes, 0 left out), waited 0 of 150 ms for them
+    +1671 ms: sent 61429 bytes in 15 ms (of that the device not reading: 15 ms)
+    +1672 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (83322 bytes, 0 left out), waited 0 of 150 ms for them
+    +1711 ms: sent 90286 bytes in 38 ms (of that the device not reading: 39 ms)
+    +1711 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (90872 bytes, 0 left out), waited 0 of 150 ms for them
+    +1712 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (95698 bytes, 0 left out), waited 0 of 150 ms for them
+    +1744 ms: sound handed over to 3.5 s
+    +1744 ms: sound handed over to 4.0 s
+    +1804 ms: device: BUFFERING at 0.00 s
+    +1811 ms: sent 200563 bytes in 98 ms (of that the device not reading: 73 ms)
+    +1813 ms: fragment 17: sound to 3.34 s (13326 bytes), picture +16 frames to 3.25 s (174073 bytes, 0 left out), waited 0 of 0 ms for them
+    +1885 ms: device: BUFFERING at 0.02 s
+    +1940 ms: device: BUFFERING at 0.08 s
+    +1944 ms: sound handed over to 4.5 s
+    +1981 ms: sent 187799 bytes in 168 ms (of that the device not reading: 168 ms)
+    +1982 ms: fragment 18: sound to 3.72 s (13314 bytes), picture +22 frames to 3.63 s (261862 bytes, 0 left out), waited 0 of 0 ms for them
+    +2016 ms: device: BUFFERING at 0.11 s
+    +2084 ms: sent 275648 bytes in 101 ms (of that the device not reading: 60 ms)
+    +2085 ms: fragment 19: sound to 4.09 s (13313 bytes), picture +20 frames to 3.97 s (223935 bytes, 0 left out), waited 0 of 0 ms for them
+    +2134 ms: sent 237696 bytes in 48 ms (of that the device not reading: 0 ms)
+    +2137 ms: fragment 20: sound to 4.46 s (13320 bytes), picture +9 frames to 4.12 s (1094474 bytes, 0 left out), waited 0 of 0 ms for them
+    +2144 ms: sound handed over to 5.0 s
+    +2144 ms: sound handed over to 5.5 s
+    +2171 ms: device: BUFFERING at 0.29 s
+    +2201 ms: device: BUFFERING at 0.34 s
+    +2254 ms: device: BUFFERING at 0.37 s
+    +2406 ms: device: PLAYING at 0.37 s
+start 2: playing after 2492 ms, no stall; ready (paused) at 1070 ms; handed over by then: 3.68 s of both, 3.98 MB
+fit	1080x60	8000	2	2000	1070	2492	3.68	3976706	0
+    +173 ms: device: IDLE at 0.00 s
+    +216 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (232929 bytes, 0 left out), waited 0 of 150 ms for them
+    +246 ms: sent 239892 bytes in 29 ms (of that the device not reading: 0 ms)
+    +246 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (193965 bytes, 0 left out), waited 0 of 150 ms for them
+    +268 ms: sound handed over to 1.5 s
+    +276 ms: sent 200924 bytes in 29 ms (of that the device not reading: 0 ms)
+    +277 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (149285 bytes, 0 left out), waited 0 of 150 ms for them
+    +277 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (138275 bytes, 0 left out), waited 0 of 150 ms for them
+    +301 ms: sent 301508 bytes in 23 ms (of that the device not reading: 0 ms)
+    +301 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (121373 bytes, 0 left out), waited 0 of 150 ms for them
+    +451 ms: sent 128341 bytes in 149 ms (of that the device not reading: 0 ms)
+    +451 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (115739 bytes, 0 left out), waited 0 of 150 ms for them
+    +468 ms: sound handed over to 2.0 s
+    +571 ms: sent 122706 bytes in 119 ms (of that the device not reading: 0 ms)
+    +572 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (181542 bytes, 0 left out), waited 0 of 150 ms for them
+    +573 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (157663 bytes, 0 left out), waited 0 of 150 ms for them
+    +669 ms: sound handed over to 2.5 s
+    +712 ms: sent 353187 bytes in 139 ms (of that the device not reading: 0 ms)
+    +713 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (206279 bytes, 0 left out), waited 0 of 150 ms for them
+    +936 ms: device: BUFFERING at 0.00 s
+    +974 ms: sent 213242 bytes in 261 ms (of that the device not reading: 0 ms)
+    +975 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (170721 bytes, 0 left out), waited 0 of 150 ms for them
+    +1069 ms: sound handed over to 3.0 s
+    +1070 ms: device: PAUSED at 0.00 s
+    +1070 ms: sent 177720 bytes in 94 ms (of that the device not reading: 0 ms)
+    +1074 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (958667 bytes, 0 left out), waited 0 of 150 ms for them
+    +1075 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (353713 bytes, 0 left out), waited 0 of 150 ms for them
+    +1746 ms: sent 1326336 bytes in 670 ms (of that the device not reading: 0 ms)
+    +1747 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (46458 bytes, 0 left out), waited 0 of 150 ms for them
+    +1870 ms: sound handed over to 3.5 s
+    +1879 ms: sent 53430 bytes in 132 ms (of that the device not reading: 0 ms)
+    +1880 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (99637 bytes, 0 left out), waited 0 of 150 ms for them
+    +1895 ms: sent 106601 bytes in 14 ms (of that the device not reading: 0 ms)
+    +1895 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (91589 bytes, 0 left out), waited 0 of 150 ms for them
+    +1896 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (124557 bytes, 0 left out), waited 0 of 150 ms for them
+    +1935 ms: device: BUFFERING at 0.00 s
+    +1998 ms: sent 230139 bytes in 101 ms (of that the device not reading: 0 ms)
+    +2000 ms: fragment 17: sound to 3.34 s (13326 bytes), picture +20 frames to 3.33 s (220234 bytes, 0 left out), waited 0 of 0 ms for them
+    +2066 ms: sent 234008 bytes in 65 ms (of that the device not reading: 0 ms)
+    +2071 ms: sound handed over to 4.5 s
+    +2071 ms: fragment 18: sound to 3.72 s (13314 bytes), picture +10 frames to 3.50 s (122107 bytes, 0 left out), waited 0 of 0 ms for them
+    +2111 ms: sent 135749 bytes in 40 ms (of that the device not reading: 0 ms)
+    +2112 ms: fragment 19: sound to 4.09 s (13313 bytes), picture +7 frames to 3.62 s (80090 bytes, 0 left out), waited 0 of 0 ms for them
+    +2129 ms: sent 93695 bytes in 16 ms (of that the device not reading: 0 ms)
+    +2129 ms: fragment 20: sound to 4.46 s (13320 bytes), picture +4 frames to 3.68 s (45652 bytes, 0 left out), waited 0 of 0 ms for them
+    +2144 ms: sent 59228 bytes in 14 ms (of that the device not reading: 0 ms)
+    +2272 ms: sound handed over to 5.5 s
+    +2275 ms: fragment 21: sound to 4.83 s (13333 bytes), picture +26 frames to 4.12 s (1183686 bytes, 0 left out), waited 0 of 0 ms for them
+    +2381 ms: device: BUFFERING at 0.27 s
+    +2492 ms: device: BUFFERING at 0.45 s
+    +2492 ms: device: PLAYING at 0.50 s
+start 3: playing after 2432 ms, no stall; ready (paused) at 1058 ms; handed over by then: 4.00 s of both, 4.08 MB
+fit	1080x60	8000	2	2000	1058	2432	4.00	4078130	0
+    +150 ms: device: IDLE at 0.00 s
+    +233 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (213991 bytes, 0 left out), waited 0 of 150 ms for them
+    +256 ms: sent 220954 bytes in 22 ms (of that the device not reading: 0 ms)
+    +256 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (210709 bytes, 0 left out), waited 0 of 150 ms for them
+    +284 ms: sent 217668 bytes in 27 ms (of that the device not reading: 0 ms)
+    +284 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (153736 bytes, 0 left out), waited 0 of 150 ms for them
+    +285 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (133648 bytes, 0 left out), waited 0 of 150 ms for them
+    +324 ms: sent 301332 bytes in 38 ms (of that the device not reading: 0 ms)
+    +324 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (116834 bytes, 0 left out), waited 0 of 150 ms for them
+    +343 ms: sent 123802 bytes in 19 ms (of that the device not reading: 0 ms)
+    +360 ms: sound handed over to 1.5 s
+    +360 ms: sound handed over to 2.0 s
+    +497 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (111227 bytes, 0 left out), waited 135 of 150 ms for them
+    +527 ms: sent 118194 bytes in 30 ms (of that the device not reading: 0 ms)
+    +541 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (178608 bytes, 0 left out), waited 13 of 150 ms for them
+    +580 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (198801 bytes, 0 left out), waited 38 of 150 ms for them
+    +699 ms: sent 391391 bytes in 118 ms (of that the device not reading: 0 ms)
+    +700 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (147810 bytes, 0 left out), waited 0 of 150 ms for them
+    +761 ms: sound handed over to 2.5 s
+    +764 ms: sent 154773 bytes in 63 ms (of that the device not reading: 0 ms)
+    +764 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (145501 bytes, 0 left out), waited 0 of 150 ms for them
+    +903 ms: sent 152500 bytes in 138 ms (of that the device not reading: 106 ms)
+    +906 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (957360 bytes, 0 left out), waited 0 of 150 ms for them
+    +907 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (353713 bytes, 0 left out), waited 0 of 150 ms for them
+    +962 ms: device: BUFFERING at 0.00 s
+    +962 ms: sound handed over to 3.0 s
+    +1058 ms: device: PAUSED at 0.00 s
+    +1693 ms: sent 1325029 bytes in 786 ms (of that the device not reading: 541 ms)
+    +1694 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (52612 bytes, 0 left out), waited 0 of 150 ms for them
+    +1764 ms: sound handed over to 3.5 s
+    +1773 ms: sent 59584 bytes in 79 ms (of that the device not reading: 79 ms)
+    +1774 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (82770 bytes, 0 left out), waited 0 of 150 ms for them
+    +1850 ms: device: BUFFERING at 0.00 s
+    +1873 ms: sent 89734 bytes in 98 ms (of that the device not reading: 99 ms)
+    +1873 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (87851 bytes, 0 left out), waited 0 of 150 ms for them
+    +1874 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (95522 bytes, 0 left out), waited 0 of 150 ms for them
+    +1961 ms: device: BUFFERING at 0.05 s
+    +1965 ms: sound handed over to 4.0 s
+    +1987 ms: sent 197366 bytes in 112 ms (of that the device not reading: 73 ms)
+    +1990 ms: fragment 17: sound to 3.34 s (13326 bytes), picture +21 frames to 3.35 s (235156 bytes, 0 left out), waited 0 of 0 ms for them
+    +2021 ms: device: BUFFERING at 0.10 s
+    +2038 ms: sent 248942 bytes in 47 ms (of that the device not reading: 0 ms)
+    +2038 ms: fragment 18: sound to 3.72 s (13314 bytes), picture +22 frames to 3.72 s (259237 bytes, 0 left out), waited 0 of 0 ms for them
+    +2080 ms: device: BUFFERING at 0.11 s
+    +2089 ms: sent 273023 bytes in 50 ms (of that the device not reading: 0 ms)
+    +2166 ms: sound handed over to 5.0 s
+    +2167 ms: fragment 19: sound to 4.09 s (13313 bytes), picture +17 frames to 4.00 s (190113 bytes, 0 left out), waited 0 of 0 ms for them
+    +2243 ms: sent 203838 bytes in 76 ms (of that the device not reading: 0 ms)
+    +2247 ms: fragment 20: sound to 4.46 s (13320 bytes), picture +13 frames to 4.22 s (1108671 bytes, 0 left out), waited 0 of 0 ms for them
+    +2260 ms: device: BUFFERING at 0.33 s
+    +2314 ms: device: BUFFERING at 0.36 s
+    +2368 ms: sound handed over to 5.5 s
+    +2432 ms: device: PLAYING at 0.52 s
+start 4: playing after 2631 ms, no stall; ready (paused) at 1053 ms; handed over by then: 3.87 s of both, 4.03 MB
+fit	1080x60	8000	2	2000	1053	2631	3.87	4034242	0
+    +179 ms: device: IDLE at 0.00 s
+    +304 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (213991 bytes, 0 left out), waited 0 of 150 ms for them
+    +324 ms: sent 220954 bytes in 19 ms (of that the device not reading: 0 ms)
+    +325 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (210709 bytes, 0 left out), waited 0 of 150 ms for them
+    +345 ms: sent 217668 bytes in 19 ms (of that the device not reading: 0 ms)
+    +345 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (153736 bytes, 0 left out), waited 0 of 150 ms for them
+    +345 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (133610 bytes, 0 left out), waited 0 of 150 ms for them
+    +380 ms: sound handed over to 1.0 s
+    +380 ms: sound handed over to 1.5 s
+    +384 ms: sent 301294 bytes in 39 ms (of that the device not reading: 0 ms)
+    +385 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (116859 bytes, 0 left out), waited 0 of 150 ms for them
+    +417 ms: sent 123827 bytes in 31 ms (of that the device not reading: 0 ms)
+    +509 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (111130 bytes, 0 left out), waited 92 of 150 ms for them
+    +524 ms: sent 118097 bytes in 14 ms (of that the device not reading: 0 ms)
+    +551 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (178360 bytes, 0 left out), waited 27 of 150 ms for them
+    +581 ms: sound handed over to 2.0 s
+    +594 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (198521 bytes, 0 left out), waited 42 of 150 ms for them
+    +713 ms: sent 390863 bytes in 118 ms (of that the device not reading: 0 ms)
+    +713 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (147429 bytes, 0 left out), waited 0 of 150 ms for them
+    +782 ms: sound handed over to 2.5 s
+    +895 ms: sent 154392 bytes in 181 ms (of that the device not reading: 172 ms)
+    +897 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (145793 bytes, 0 left out), waited 0 of 150 ms for them
+    +947 ms: sent 152792 bytes in 49 ms (of that the device not reading: 0 ms)
+    +951 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (957234 bytes, 0 left out), waited 0 of 150 ms for them
+    +952 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (353713 bytes, 0 left out), waited 0 of 150 ms for them
+    +965 ms: device: BUFFERING at 0.00 s
+    +982 ms: sound handed over to 3.0 s
+    +1053 ms: device: PAUSED at 0.00 s
+    +1828 ms: sent 1324903 bytes in 875 ms (of that the device not reading: 532 ms)
+    +1828 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (52603 bytes, 0 left out), waited 0 of 150 ms for them
+    +1860 ms: sent 59575 bytes in 31 ms (of that the device not reading: 0 ms)
+    +1861 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (82997 bytes, 0 left out), waited 0 of 150 ms for them
+    +1882 ms: sent 89961 bytes in 20 ms (of that the device not reading: 0 ms)
+    +1883 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (88256 bytes, 0 left out), waited 0 of 150 ms for them
+    +1883 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (95116 bytes, 0 left out), waited 0 of 150 ms for them
+    +1917 ms: sent 197365 bytes in 33 ms (of that the device not reading: 0 ms)
+    +1986 ms: sound handed over to 4.0 s
+    +1987 ms: fragment 17: sound to 3.34 s (13326 bytes), picture +16 frames to 3.25 s (174805 bytes, 0 left out), waited 0 of 0 ms for them
+    +1999 ms: sent 188531 bytes in 12 ms (of that the device not reading: 0 ms)
+    +2000 ms: fragment 18: sound to 3.72 s (13314 bytes), picture +0 frames to 3.25 s (0 bytes, 0 left out), waited 0 of 0 ms for them
+    +2002 ms: sent 13458 bytes in 2 ms (of that the device not reading: 0 ms)
+    +2002 ms: fragment 19: sound to 4.09 s (13313 bytes), picture +0 frames to 3.25 s (0 bytes, 0 left out), waited 0 of 0 ms for them
+    +2003 ms: sent 13457 bytes in 0 ms (of that the device not reading: 0 ms)
+    +2180 ms: device: BUFFERING at 0.00 s
+    +2187 ms: sound handed over to 5.0 s
+    +2188 ms: fragment 20: sound to 4.46 s (13320 bytes), picture +21 frames to 3.62 s (252265 bytes, 0 left out), waited 0 of 0 ms for them
+    +2218 ms: sent 266045 bytes in 30 ms (of that the device not reading: 0 ms)
+    +2219 ms: fragment 21: sound to 4.83 s (13333 bytes), picture +8 frames to 3.75 s (88872 bytes, 0 left out), waited 0 of 0 ms for them
+    +2246 ms: sent 102509 bytes in 26 ms (of that the device not reading: 0 ms)
+    +2247 ms: fragment 22: sound to 5.20 s (13343 bytes), picture +7 frames to 3.87 s (84916 bytes, 0 left out), waited 0 of 0 ms for them
+    +2277 ms: device: BUFFERING at 0.05 s
+    +2290 ms: device: BUFFERING at 0.07 s
+    +2300 ms: device: BUFFERING at 0.14 s
+    +2305 ms: sent 98551 bytes in 58 ms (of that the device not reading: 0 ms)
+    +2387 ms: sound handed over to 6.0 s
+    +2392 ms: fragment 23: sound to 5.57 s (13320 bytes), picture +37 frames to 4.48 s (1214223 bytes, 0 left out), waited 0 of 0 ms for them
+    +2472 ms: device: BUFFERING at 0.31 s
+    +2534 ms: device: BUFFERING at 0.37 s
+    +2588 ms: sound handed over to 6.5 s
+    +2631 ms: device: PLAYING at 0.40 s
+# 2026-11-30 21:10:01 4 starts (1080x60, start-ms 2000): 0 stalled; playing after 2406-2631 ms, median 2492
+start 1: playing after 1253 ms, STALLED; ready (paused) at 1089 ms; handed over by then: 2.23 s of both, 2.01 MB
+fit	1080x60	8000	4	1500	1089	1253	2.23	2007870	1
+    +173 ms: device: IDLE at 0.00 s
+    +281 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (213991 bytes, 0 left out), waited 0 of 150 ms for them
+    +317 ms: sent 220954 bytes in 35 ms (of that the device not reading: 0 ms)
+    +318 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (210709 bytes, 0 left out), waited 0 of 150 ms for them
+    +340 ms: sent 217668 bytes in 21 ms (of that the device not reading: 0 ms)
+    +341 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (153736 bytes, 0 left out), waited 0 of 150 ms for them
+    +341 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (133610 bytes, 0 left out), waited 0 of 150 ms for them
+    +350 ms: sound handed over to 1.0 s
+    +350 ms: sound handed over to 1.5 s
+    +373 ms: sent 301294 bytes in 32 ms (of that the device not reading: 0 ms)
+    +374 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (116859 bytes, 0 left out), waited 0 of 150 ms for them
+    +393 ms: sent 123827 bytes in 18 ms (of that the device not reading: 0 ms)
+    +490 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (111408 bytes, 0 left out), waited 96 of 150 ms for them
+    +517 ms: sent 118375 bytes in 26 ms (of that the device not reading: 0 ms)
+    +547 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (178568 bytes, 0 left out), waited 29 of 150 ms for them
+    +550 ms: sound handed over to 2.0 s
+    +590 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (198770 bytes, 0 left out), waited 42 of 150 ms for them
+    +706 ms: sent 391320 bytes in 115 ms (of that the device not reading: 0 ms)
+    +706 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (147673 bytes, 0 left out), waited 0 of 150 ms for them
+    +751 ms: sound handed over to 2.5 s
+    +769 ms: sent 154636 bytes in 62 ms (of that the device not reading: 0 ms)
+    +770 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (145399 bytes, 0 left out), waited 0 of 150 ms for them
+    +883 ms: sent 152398 bytes in 113 ms (of that the device not reading: 76 ms)
+    +884 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (151088 bytes, 0 left out), waited 0 of 150 ms for them
+    +884 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (162354 bytes, 0 left out), waited 0 of 150 ms for them
+    +951 ms: sound handed over to 3.0 s
+    +994 ms: sent 327398 bytes in 109 ms (of that the device not reading: 41 ms)
+    +995 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (170873 bytes, 0 left out), waited 0 of 150 ms for them
+    +998 ms: device: BUFFERING at 0.00 s
+    +1089 ms: device: PAUSED at 0.00 s
+    +1152 ms: sound handed over to 3.5 s
+    +1253 ms: device: PLAYING at 0.00 s
+    +1403 ms: sent 177845 bytes in 408 ms (of that the device not reading: 353 ms)
+    +1404 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (175230 bytes, 0 left out), waited 0 of 150 ms for them
+    +1503 ms: sent 182194 bytes in 98 ms (of that the device not reading: 99 ms)
+    +1504 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (162236 bytes, 0 left out), waited 0 of 150 ms for them
+    +1505 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (168323 bytes, 0 left out), waited 0 of 150 ms for them
+    +1552 ms: sound handed over to 4.0 s
+    +1715 ms: device: BUFFERING at 0.10 s
+start 2: playing after 1669 ms, no stall; ready (paused) at 1520 ms; handed over by then: 2.23 s of both, 2.11 MB
+fit	1080x60	8000	4	1500	1520	1669	2.23	2114864	0
+    +146 ms: device: IDLE at 0.00 s
+    +253 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (339625 bytes, 0 left out), waited 0 of 150 ms for them
+    +290 ms: sent 346588 bytes in 36 ms (of that the device not reading: 0 ms)
+    +291 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (168978 bytes, 0 left out), waited 0 of 150 ms for them
+    +308 ms: sent 175937 bytes in 17 ms (of that the device not reading: 0 ms)
+    +309 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (138932 bytes, 0 left out), waited 0 of 150 ms for them
+    +310 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (153407 bytes, 0 left out), waited 0 of 150 ms for them
+    +338 ms: sent 306287 bytes in 28 ms (of that the device not reading: 0 ms)
+    +339 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (130927 bytes, 0 left out), waited 0 of 150 ms for them
+    +373 ms: sent 137895 bytes in 33 ms (of that the device not reading: 0 ms)
+    +378 ms: sound handed over to 1.0 s
+    +379 ms: sound handed over to 2.0 s
+    +518 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (124718 bytes, 0 left out), waited 138 of 150 ms for them
+    +544 ms: sent 131685 bytes in 25 ms (of that the device not reading: 0 ms)
+    +578 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (128891 bytes, 0 left out), waited 33 of 150 ms for them
+    +605 ms: sent 135894 bytes in 26 ms (of that the device not reading: 0 ms)
+    +632 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (154831 bytes, 0 left out), waited 25 of 150 ms for them
+    +676 ms: sent 161810 bytes in 43 ms (of that the device not reading: 0 ms)
+    +684 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (152668 bytes, 0 left out), waited 7 of 150 ms for them
+    +731 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (210733 bytes, 0 left out), waited 46 of 150 ms for them
+    +779 ms: sound handed over to 2.5 s
+    +1126 ms: sent 377363 bytes in 394 ms (of that the device not reading: 309 ms)
+    +1127 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (161252 bytes, 0 left out), waited 0 of 150 ms for them
+    +1179 ms: sound handed over to 3.0 s
+    +1186 ms: sent 168234 bytes in 59 ms (of that the device not reading: 0 ms)
+    +1187 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (166197 bytes, 0 left out), waited 0 of 150 ms for them
+    +1333 ms: device: BUFFERING at 0.00 s
+    +1520 ms: device: PAUSED at 0.00 s
+    +1564 ms: sent 173171 bytes in 377 ms (of that the device not reading: 341 ms)
+    +1565 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (175179 bytes, 0 left out), waited 0 of 150 ms for them
+    +1566 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (179653 bytes, 0 left out), waited 0 of 150 ms for them
+    +1581 ms: sound handed over to 3.5 s
+    +1669 ms: device: PLAYING at 0.00 s
+start 3: playing after 1650 ms, no stall; ready (paused) at 1496 ms; handed over by then: 2.23 s of both, 2.12 MB
+fit	1080x60	8000	4	1500	1496	1650	2.23	2119377	0
+    +177 ms: device: IDLE at 0.00 s
+    +280 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (358921 bytes, 0 left out), waited 0 of 150 ms for them
+    +322 ms: sent 365884 bytes in 41 ms (of that the device not reading: 0 ms)
+    +322 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (183127 bytes, 0 left out), waited 0 of 150 ms for them
+    +338 ms: sent 190086 bytes in 14 ms (of that the device not reading: 0 ms)
+    +338 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (161022 bytes, 0 left out), waited 0 of 150 ms for them
+    +339 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (127055 bytes, 0 left out), waited 0 of 150 ms for them
+    +381 ms: sound handed over to 1.0 s
+    +382 ms: sound handed over to 1.5 s
+    +405 ms: sent 302025 bytes in 65 ms (of that the device not reading: 0 ms)
+    +406 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (121404 bytes, 0 left out), waited 0 of 150 ms for them
+    +437 ms: sent 128372 bytes in 31 ms (of that the device not reading: 0 ms)
+    +529 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (115458 bytes, 0 left out), waited 90 of 150 ms for them
+    +562 ms: sent 122425 bytes in 33 ms (of that the device not reading: 0 ms)
+    +574 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (127885 bytes, 0 left out), waited 11 of 150 ms for them
+    +583 ms: sound handed over to 2.0 s
+    +609 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (149406 bytes, 0 left out), waited 34 of 150 ms for them
+    +702 ms: sent 291273 bytes in 92 ms (of that the device not reading: 0 ms)
+    +703 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (207697 bytes, 0 left out), waited 0 of 150 ms for them
+    +783 ms: sound handed over to 2.5 s
+    +1127 ms: sent 214660 bytes in 424 ms (of that the device not reading: 385 ms)
+    +1128 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (154103 bytes, 0 left out), waited 0 of 150 ms for them
+    +1184 ms: sound handed over to 3.0 s
+    +1189 ms: sent 161102 bytes in 61 ms (of that the device not reading: 0 ms)
+    +1190 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (164515 bytes, 0 left out), waited 0 of 150 ms for them
+    +1190 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (165079 bytes, 0 left out), waited 0 of 150 ms for them
+    +1273 ms: device: BUFFERING at 0.00 s
+    +1388 ms: sent 343550 bytes in 198 ms (of that the device not reading: 40 ms)
+    +1389 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (172654 bytes, 0 left out), waited 0 of 150 ms for them
+    +1496 ms: device: PAUSED at 0.00 s
+    +1585 ms: sound handed over to 3.5 s
+    +1650 ms: device: PLAYING at 0.00 s
+start 4: playing after 1265 ms, STALLED; ready (paused) at 1128 ms; handed over by then: 1.86 s of both, 1.67 MB
+fit	1080x60	8000	4	1500	1128	1265	1.86	1670210	1
+    +160 ms: device: IDLE at 0.00 s
+    +310 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +7 frames to 0.20 s (151943 bytes, 0 left out), waited 0 of 150 ms for them
+    +324 ms: sent 158882 bytes in 14 ms (of that the device not reading: 0 ms)
+    +325 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (178611 bytes, 0 left out), waited 0 of 150 ms for them
+    +341 ms: sent 185570 bytes in 15 ms (of that the device not reading: 0 ms)
+    +341 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (167706 bytes, 0 left out), waited 0 of 150 ms for them
+    +342 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (138441 bytes, 0 left out), waited 0 of 150 ms for them
+    +356 ms: sound handed over to 1.0 s
+    +356 ms: sound handed over to 1.5 s
+    +374 ms: sent 320095 bytes in 31 ms (of that the device not reading: 0 ms)
+    +375 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (163002 bytes, 0 left out), waited 0 of 150 ms for them
+    +417 ms: sent 169970 bytes in 41 ms (of that the device not reading: 0 ms)
+    +489 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (133587 bytes, 0 left out), waited 71 of 150 ms for them
+    +502 ms: sent 140554 bytes in 12 ms (of that the device not reading: 0 ms)
+    +533 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (168244 bytes, 0 left out), waited 30 of 150 ms for them
+    +556 ms: sound handed over to 2.0 s
+    +572 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (186407 bytes, 0 left out), waited 37 of 150 ms for them
+    +671 ms: sent 368633 bytes in 98 ms (of that the device not reading: 0 ms)
+    +672 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (152894 bytes, 0 left out), waited 0 of 150 ms for them
+    +744 ms: sent 159857 bytes in 72 ms (of that the device not reading: 0 ms)
+    +744 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (159650 bytes, 0 left out), waited 0 of 150 ms for them
+    +756 ms: sound handed over to 3.0 s
+    +891 ms: sent 166649 bytes in 146 ms (of that the device not reading: 142 ms)
+    +892 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (159728 bytes, 0 left out), waited 0 of 150 ms for them
+    +892 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (170624 bytes, 0 left out), waited 0 of 150 ms for them
+    +1014 ms: device: BUFFERING at 0.00 s
+    +1128 ms: device: PAUSED at 0.00 s
+    +1265 ms: device: PLAYING at 0.00 s
+    +1336 ms: sent 344308 bytes in 443 ms (of that the device not reading: 412 ms)
+    +1337 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (178533 bytes, 0 left out), waited 0 of 150 ms for them
+    +1357 ms: sound handed over to 3.5 s
+    +1403 ms: sent 185505 bytes in 66 ms (of that the device not reading: 65 ms)
+    +1404 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (184324 bytes, 0 left out), waited 0 of 150 ms for them
+    +1503 ms: sent 191288 bytes in 98 ms (of that the device not reading: 53 ms)
+    +1504 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (170491 bytes, 0 left out), waited 0 of 150 ms for them
+    +1504 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (176516 bytes, 0 left out), waited 0 of 150 ms for them
+    +1558 ms: sound handed over to 4.0 s
+    +1615 ms: device: BUFFERING at 0.00 s
+start 5: playing after 1413 ms, STALLED; ready (paused) at 1307 ms; handed over by then: 1.86 s of both, 1.74 MB
+fit	1080x60	8000	4	1500	1307	1413	1.86	1737520	1
+    +136 ms: device: IDLE at 0.00 s
+    +213 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (232929 bytes, 0 left out), waited 0 of 150 ms for them
+    +236 ms: sent 239892 bytes in 22 ms (of that the device not reading: 0 ms)
+    +237 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (193965 bytes, 0 left out), waited 0 of 150 ms for them
+    +262 ms: sent 200924 bytes in 25 ms (of that the device not reading: 0 ms)
+    +263 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (149285 bytes, 0 left out), waited 0 of 150 ms for them
+    +264 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (138275 bytes, 0 left out), waited 0 of 150 ms for them
+    +302 ms: sent 301508 bytes in 38 ms (of that the device not reading: 0 ms)
+    +303 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (121373 bytes, 0 left out), waited 0 of 150 ms for them
+    +333 ms: sent 128341 bytes in 29 ms (of that the device not reading: 0 ms)
+    +371 ms: sound handed over to 1.0 s
+    +372 ms: sound handed over to 2.0 s
+    +510 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (115739 bytes, 0 left out), waited 138 of 150 ms for them
+    +535 ms: sent 122706 bytes in 24 ms (of that the device not reading: 0 ms)
+    +562 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (181542 bytes, 0 left out), waited 26 of 150 ms for them
+    +598 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (157663 bytes, 0 left out), waited 35 of 150 ms for them
+    +705 ms: sent 353187 bytes in 106 ms (of that the device not reading: 0 ms)
+    +705 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (206279 bytes, 0 left out), waited 0 of 150 ms for them
+    +773 ms: sound handed over to 2.5 s
+    +897 ms: sent 213242 bytes in 191 ms (of that the device not reading: 127 ms)
+    +898 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (170721 bytes, 0 left out), waited 0 of 150 ms for them
+    +949 ms: sent 177720 bytes in 51 ms (of that the device not reading: 0 ms)
+    +950 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (153088 bytes, 0 left out), waited 0 of 150 ms for them
+    +951 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (164664 bytes, 0 left out), waited 0 of 150 ms for them
+    +973 ms: sound handed over to 3.0 s
+    +1135 ms: device: BUFFERING at 0.00 s
+    +1307 ms: device: PAUSED at 0.00 s
+    +1413 ms: device: PLAYING at 0.00 s
+    +1451 ms: sent 331708 bytes in 499 ms (of that the device not reading: 499 ms)
+    +1452 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (173778 bytes, 0 left out), waited 0 of 150 ms for them
+    +1559 ms: sent 180750 bytes in 107 ms (of that the device not reading: 72 ms)
+    +1560 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (178180 bytes, 0 left out), waited 0 of 150 ms for them
+    +1574 ms: sound handed over to 3.5 s
+    +1730 ms: sent 185144 bytes in 169 ms (of that the device not reading: 169 ms)
+    +1730 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (165008 bytes, 0 left out), waited 0 of 150 ms for them
+    +1731 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (171101 bytes, 0 left out), waited 0 of 150 ms for them
+    +1775 ms: sound handed over to 4.0 s
+    +1908 ms: device: BUFFERING at 0.00 s
+start 6: playing after 1357 ms, STALLED; ready (paused) at 1208 ms; handed over by then: 1.67 s of both, 1.53 MB
+fit	1080x60	8000	4	1500	1208	1357	1.67	1531986	1
+    +158 ms: device: IDLE at 0.00 s
+    +260 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +10 frames to 0.20 s (235478 bytes, 0 left out), waited 0 of 150 ms for them
+    +291 ms: sent 242453 bytes in 31 ms (of that the device not reading: 0 ms)
+    +291 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (175509 bytes, 0 left out), waited 0 of 150 ms for them
+    +310 ms: sent 182468 bytes in 18 ms (of that the device not reading: 0 ms)
+    +310 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (179100 bytes, 0 left out), waited 0 of 150 ms for them
+    +311 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (133210 bytes, 0 left out), waited 0 of 150 ms for them
+    +360 ms: sent 326258 bytes in 48 ms (of that the device not reading: 0 ms)
+    +361 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (114080 bytes, 0 left out), waited 0 of 150 ms for them
+    +388 ms: sent 121048 bytes in 27 ms (of that the device not reading: 0 ms)
+    +415 ms: sound handed over to 1.0 s
+    +415 ms: sound handed over to 2.0 s
+    +550 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (109862 bytes, 0 left out), waited 134 of 150 ms for them
+    +577 ms: sent 116829 bytes in 26 ms (of that the device not reading: 0 ms)
+    +597 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (183145 bytes, 0 left out), waited 19 of 150 ms for them
+    +635 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (187307 bytes, 0 left out), waited 37 of 150 ms for them
+    +817 ms: sound handed over to 2.5 s
+    +933 ms: sent 384434 bytes in 297 ms (of that the device not reading: 148 ms)
+    +934 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (151533 bytes, 0 left out), waited 0 of 150 ms for them
+    +983 ms: sent 158496 bytes in 49 ms (of that the device not reading: 35 ms)
+    +984 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (144073 bytes, 0 left out), waited 0 of 150 ms for them
+    +1013 ms: device: BUFFERING at 0.00 s
+    +1017 ms: sound handed over to 3.0 s
+    +1208 ms: device: PAUSED at 0.00 s
+    +1357 ms: device: PLAYING at 0.00 s
+    +1383 ms: sent 151072 bytes in 398 ms (of that the device not reading: 398 ms)
+    +1383 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (150870 bytes, 0 left out), waited 0 of 150 ms for them
+    +1384 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (164138 bytes, 0 left out), waited 0 of 150 ms for them
+    +1582 ms: sent 328964 bytes in 197 ms (of that the device not reading: 176 ms)
+    +1582 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (171474 bytes, 0 left out), waited 0 of 150 ms for them
+    +1619 ms: sound handed over to 3.5 s
+    +1696 ms: sent 178446 bytes in 113 ms (of that the device not reading: 79 ms)
+    +1697 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (175860 bytes, 0 left out), waited 0 of 150 ms for them
+    +1803 ms: sent 182824 bytes in 105 ms (of that the device not reading: 106 ms)
+    +1803 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (162912 bytes, 0 left out), waited 0 of 150 ms for them
+    +1803 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (169171 bytes, 0 left out), waited 0 of 150 ms for them
+    +1819 ms: sound handed over to 4.0 s
+    +1851 ms: device: BUFFERING at 0.00 s
+# 2026-11-30 21:14:53 6 starts (1080x60, start-ms 1500): 4 stalled; playing after 1253-1669 ms, median 1413
+start 1: playing after 1536 ms, no stall; ready (paused) at 1258 ms; handed over by then: 2.41 s of both, 2.19 MB
+fit	1080x60	8000	4	2000	1258	1536	2.41	2185481	0
+    +146 ms: device: IDLE at 0.00 s
+    +247 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (213991 bytes, 0 left out), waited 0 of 150 ms for them
+    +265 ms: sent 220954 bytes in 17 ms (of that the device not reading: 0 ms)
+    +266 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (210709 bytes, 0 left out), waited 0 of 150 ms for them
+    +286 ms: sent 217668 bytes in 20 ms (of that the device not reading: 0 ms)
+    +287 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (153736 bytes, 0 left out), waited 0 of 150 ms for them
+    +287 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (133610 bytes, 0 left out), waited 0 of 150 ms for them
+    +313 ms: sent 301294 bytes in 25 ms (of that the device not reading: 0 ms)
+    +314 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (116859 bytes, 0 left out), waited 0 of 150 ms for them
+    +355 ms: sent 123827 bytes in 40 ms (of that the device not reading: 0 ms)
+    +410 ms: sound handed over to 1.5 s
+    +410 ms: sound handed over to 2.0 s
+    +553 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (111149 bytes, 0 left out), waited 142 of 150 ms for them
+    +573 ms: sent 118116 bytes in 20 ms (of that the device not reading: 0 ms)
+    +612 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (178369 bytes, 0 left out), waited 38 of 150 ms for them
+    +648 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (198541 bytes, 0 left out), waited 35 of 150 ms for them
+    +777 ms: sent 390892 bytes in 128 ms (of that the device not reading: 0 ms)
+    +778 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (147663 bytes, 0 left out), waited 0 of 150 ms for them
+    +813 ms: sound handed over to 2.5 s
+    +850 ms: sent 154626 bytes in 71 ms (of that the device not reading: 0 ms)
+    +851 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (146666 bytes, 0 left out), waited 0 of 150 ms for them
+    +885 ms: sent 153665 bytes in 33 ms (of that the device not reading: 34 ms)
+    +885 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (150216 bytes, 0 left out), waited 0 of 150 ms for them
+    +886 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (162665 bytes, 0 left out), waited 0 of 150 ms for them
+    +1013 ms: sound handed over to 3.0 s
+    +1067 ms: device: BUFFERING at 0.00 s
+    +1258 ms: device: PAUSED at 0.00 s
+    +1360 ms: sent 326837 bytes in 473 ms (of that the device not reading: 419 ms)
+    +1361 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (170630 bytes, 0 left out), waited 0 of 150 ms for them
+    +1413 ms: sound handed over to 3.5 s
+    +1430 ms: sent 177602 bytes in 69 ms (of that the device not reading: 70 ms)
+    +1431 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (175201 bytes, 0 left out), waited 0 of 150 ms for them
+    +1536 ms: device: PLAYING at 0.00 s
+start 2: playing after 1633 ms, no stall; ready (paused) at 1542 ms; handed over by then: 2.60 s of both, 2.48 MB
+fit	1080x60	8000	4	2000	1542	1633	2.60	2483314	0
+    +186 ms: device: IDLE at 0.00 s
+    +294 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (358921 bytes, 0 left out), waited 0 of 150 ms for them
+    +339 ms: sent 365884 bytes in 44 ms (of that the device not reading: 0 ms)
+    +340 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (183127 bytes, 0 left out), waited 0 of 150 ms for them
+    +343 ms: sound handed over to 1.0 s
+    +343 ms: sound handed over to 1.5 s
+    +376 ms: sent 190086 bytes in 36 ms (of that the device not reading: 0 ms)
+    +377 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (161022 bytes, 0 left out), waited 0 of 150 ms for them
+    +377 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (127055 bytes, 0 left out), waited 0 of 150 ms for them
+    +454 ms: sent 302025 bytes in 76 ms (of that the device not reading: 0 ms)
+    +454 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (121404 bytes, 0 left out), waited 0 of 150 ms for them
+    +486 ms: sent 128372 bytes in 31 ms (of that the device not reading: 0 ms)
+    +487 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (115458 bytes, 0 left out), waited 0 of 150 ms for them
+    +522 ms: sent 122425 bytes in 34 ms (of that the device not reading: 0 ms)
+    +528 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (127764 bytes, 0 left out), waited 5 of 150 ms for them
+    +543 ms: sound handed over to 2.0 s
+    +565 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (149381 bytes, 0 left out), waited 35 of 150 ms for them
+    +624 ms: sent 291127 bytes in 59 ms (of that the device not reading: 0 ms)
+    +625 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (207604 bytes, 0 left out), waited 0 of 150 ms for them
+    +685 ms: sent 214567 bytes in 60 ms (of that the device not reading: 0 ms)
+    +686 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (153322 bytes, 0 left out), waited 0 of 150 ms for them
+    +745 ms: sound handed over to 3.0 s
+    +747 ms: sent 160321 bytes in 60 ms (of that the device not reading: 0 ms)
+    +748 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (165005 bytes, 0 left out), waited 0 of 150 ms for them
+    +748 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (164444 bytes, 0 left out), waited 0 of 150 ms for them
+    +921 ms: sent 343405 bytes in 172 ms (of that the device not reading: 0 ms)
+    +922 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (172958 bytes, 0 left out), waited 0 of 150 ms for them
+    +946 ms: sound handed over to 3.5 s
+    +1213 ms: sent 179930 bytes in 290 ms (of that the device not reading: 276 ms)
+    +1214 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (178208 bytes, 0 left out), waited 0 of 150 ms for them
+    +1281 ms: sent 185172 bytes in 67 ms (of that the device not reading: 0 ms)
+    +1282 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (165832 bytes, 0 left out), waited 0 of 150 ms for them
+    +1283 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (170443 bytes, 0 left out), waited 0 of 150 ms for them
+    +1335 ms: device: BUFFERING at 0.00 s
+    +1347 ms: sound handed over to 4.0 s
+    +1542 ms: device: PAUSED at 0.00 s
+    +1633 ms: device: PLAYING at 0.00 s
+start 3: playing after 1728 ms, STALLED; ready (paused) at 1562 ms; handed over by then: 2.60 s of both, 2.48 MB
+fit	1080x60	8000	4	2000	1562	1728	2.60	2484622	1
+    +158 ms: device: IDLE at 0.00 s
+    +296 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (358921 bytes, 0 left out), waited 0 of 150 ms for them
+    +368 ms: sent 365884 bytes in 72 ms (of that the device not reading: 0 ms)
+    +370 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (183127 bytes, 0 left out), waited 0 of 150 ms for them
+    +372 ms: sound handed over to 1.0 s
+    +373 ms: sound handed over to 1.5 s
+    +385 ms: sent 190086 bytes in 15 ms (of that the device not reading: 0 ms)
+    +386 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (161022 bytes, 0 left out), waited 0 of 150 ms for them
+    +387 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (127055 bytes, 0 left out), waited 0 of 150 ms for them
+    +455 ms: sent 302025 bytes in 68 ms (of that the device not reading: 0 ms)
+    +456 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (121404 bytes, 0 left out), waited 0 of 150 ms for them
+    +486 ms: sent 128372 bytes in 29 ms (of that the device not reading: 0 ms)
+    +512 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (115716 bytes, 0 left out), waited 26 of 150 ms for them
+    +532 ms: sent 122683 bytes in 18 ms (of that the device not reading: 0 ms)
+    +563 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (128278 bytes, 0 left out), waited 30 of 150 ms for them
+    +574 ms: sound handed over to 2.0 s
+    +617 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (149613 bytes, 0 left out), waited 53 of 150 ms for them
+    +704 ms: sent 291873 bytes in 87 ms (of that the device not reading: 0 ms)
+    +705 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (207912 bytes, 0 left out), waited 0 of 150 ms for them
+    +774 ms: sound handed over to 2.5 s
+    +799 ms: sent 214875 bytes in 93 ms (of that the device not reading: 0 ms)
+    +799 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (153025 bytes, 0 left out), waited 0 of 150 ms for them
+    +866 ms: sent 160024 bytes in 65 ms (of that the device not reading: 0 ms)
+    +866 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (164950 bytes, 0 left out), waited 0 of 150 ms for them
+    +867 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (164592 bytes, 0 left out), waited 0 of 150 ms for them
+    +975 ms: sound handed over to 3.0 s
+    +1208 ms: sent 343498 bytes in 341 ms (of that the device not reading: 221 ms)
+    +1209 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (173354 bytes, 0 left out), waited 0 of 150 ms for them
+    +1376 ms: sound handed over to 3.5 s
+    +1421 ms: device: BUFFERING at 0.00 s
+    +1562 ms: device: PAUSED at 0.00 s
+    +1615 ms: sent 180326 bytes in 406 ms (of that the device not reading: 406 ms)
+    +1616 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (178012 bytes, 0 left out), waited 0 of 150 ms for them
+    +1653 ms: sent 184976 bytes in 36 ms (of that the device not reading: 37 ms)
+    +1653 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (164625 bytes, 0 left out), waited 0 of 150 ms for them
+    +1654 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (171117 bytes, 0 left out), waited 0 of 150 ms for them
+    +1728 ms: device: PLAYING at 0.00 s
+    +1777 ms: sound handed over to 4.0 s
+    +1918 ms: sent 349735 bytes in 264 ms (of that the device not reading: 196 ms)
+    +1920 ms: fragment 17: sound to 3.34 s (13326 bytes), picture +21 frames to 3.35 s (321299 bytes, 0 left out), waited 0 of 0 ms for them
+    +1978 ms: sound handed over to 4.5 s
+    +2160 ms: device: BUFFERING at 0.00 s
+start 4: playing after 1671 ms, no stall; ready (paused) at 1291 ms; handed over by then: 2.60 s of both, 2.48 MB
+fit	1080x60	8000	4	2000	1291	1671	2.60	2483767	0
+    +156 ms: device: IDLE at 0.00 s
+    +278 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (358921 bytes, 0 left out), waited 0 of 150 ms for them
+    +314 ms: sent 365884 bytes in 35 ms (of that the device not reading: 0 ms)
+    +314 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (183127 bytes, 0 left out), waited 0 of 150 ms for them
+    +327 ms: sound handed over to 1.0 s
+    +327 ms: sound handed over to 1.5 s
+    +331 ms: sent 190086 bytes in 16 ms (of that the device not reading: 0 ms)
+    +331 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (161022 bytes, 0 left out), waited 0 of 150 ms for them
+    +332 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (127055 bytes, 0 left out), waited 0 of 150 ms for them
+    +385 ms: sent 302025 bytes in 53 ms (of that the device not reading: 0 ms)
+    +386 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (121404 bytes, 0 left out), waited 0 of 150 ms for them
+    +399 ms: sent 128372 bytes in 13 ms (of that the device not reading: 0 ms)
+    +471 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (115458 bytes, 0 left out), waited 71 of 150 ms for them
+    +494 ms: sent 122425 bytes in 22 ms (of that the device not reading: 0 ms)
+    +515 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (127764 bytes, 0 left out), waited 19 of 150 ms for them
+    +528 ms: sound handed over to 2.0 s
+    +552 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (149381 bytes, 0 left out), waited 37 of 150 ms for them
+    +652 ms: sent 291127 bytes in 99 ms (of that the device not reading: 0 ms)
+    +653 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (207604 bytes, 0 left out), waited 0 of 150 ms for them
+    +729 ms: sound handed over to 2.5 s
+    +838 ms: sent 214567 bytes in 184 ms (of that the device not reading: 97 ms)
+    +838 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (153923 bytes, 0 left out), waited 0 of 150 ms for them
+    +929 ms: sound handed over to 3.0 s
+    +1091 ms: sent 160922 bytes in 252 ms (of that the device not reading: 247 ms)
+    +1092 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (164437 bytes, 0 left out), waited 0 of 150 ms for them
+    +1093 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (165287 bytes, 0 left out), waited 0 of 150 ms for them
+    +1173 ms: device: BUFFERING at 0.00 s
+    +1228 ms: sent 343680 bytes in 135 ms (of that the device not reading: 0 ms)
+    +1228 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (172803 bytes, 0 left out), waited 0 of 150 ms for them
+    +1279 ms: sent 179775 bytes in 50 ms (of that the device not reading: 0 ms)
+    +1279 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (177940 bytes, 0 left out), waited 0 of 150 ms for them
+    +1291 ms: device: PAUSED at 0.00 s
+    +1330 ms: sound handed over to 3.5 s
+    +1390 ms: sent 184904 bytes in 110 ms (of that the device not reading: 0 ms)
+    +1391 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (164494 bytes, 0 left out), waited 0 of 150 ms for them
+    +1392 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (170748 bytes, 0 left out), waited 0 of 150 ms for them
+    +1530 ms: sound handed over to 4.0 s
+    +1671 ms: device: PLAYING at 0.00 s
+start 5: playing after 1614 ms, no stall; ready (paused) at 1178 ms; handed over by then: 2.60 s of both, 2.37 MB
+fit	1080x60	8000	4	2000	1178	1614	2.60	2368140	0
+    +178 ms: device: IDLE at 0.00 s
+    +304 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (213991 bytes, 0 left out), waited 0 of 150 ms for them
+    +323 ms: sent 220954 bytes in 19 ms (of that the device not reading: 0 ms)
+    +324 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (210709 bytes, 0 left out), waited 0 of 150 ms for them
+    +344 ms: sent 217668 bytes in 19 ms (of that the device not reading: 0 ms)
+    +345 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (153736 bytes, 0 left out), waited 0 of 150 ms for them
+    +346 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (133610 bytes, 0 left out), waited 0 of 150 ms for them
+    +383 ms: sent 301294 bytes in 36 ms (of that the device not reading: 0 ms)
+    +383 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (116859 bytes, 0 left out), waited 0 of 150 ms for them
+    +413 ms: sent 123827 bytes in 29 ms (of that the device not reading: 0 ms)
+    +502 ms: sound handed over to 1.5 s
+    +502 ms: sound handed over to 2.0 s
+    +641 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (111408 bytes, 0 left out), waited 138 of 150 ms for them
+    +664 ms: sent 118375 bytes in 22 ms (of that the device not reading: 0 ms)
+    +698 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (178568 bytes, 0 left out), waited 33 of 150 ms for them
+    +749 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (198770 bytes, 0 left out), waited 50 of 150 ms for them
+    +879 ms: sent 391320 bytes in 129 ms (of that the device not reading: 0 ms)
+    +880 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (147673 bytes, 0 left out), waited 0 of 150 ms for them
+    +903 ms: sound handed over to 2.5 s
+    +948 ms: sent 154636 bytes in 67 ms (of that the device not reading: 0 ms)
+    +948 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (145399 bytes, 0 left out), waited 0 of 150 ms for them
+    +1018 ms: sent 152398 bytes in 68 ms (of that the device not reading: 0 ms)
+    +1018 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (151088 bytes, 0 left out), waited 0 of 150 ms for them
+    +1018 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (162288 bytes, 0 left out), waited 0 of 150 ms for them
+    +1045 ms: device: BUFFERING at 0.00 s
+    +1104 ms: sound handed over to 3.0 s
+    +1178 ms: device: PAUSED at 0.00 s
+    +1330 ms: sent 327332 bytes in 311 ms (of that the device not reading: 232 ms)
+    +1331 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (171135 bytes, 0 left out), waited 0 of 150 ms for them
+    +1378 ms: sent 178107 bytes in 47 ms (of that the device not reading: 2 ms)
+    +1379 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (175265 bytes, 0 left out), waited 0 of 150 ms for them
+    +1504 ms: sound handed over to 3.5 s
+    +1534 ms: sent 182229 bytes in 155 ms (of that the device not reading: 90 ms)
+    +1534 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (162218 bytes, 0 left out), waited 0 of 150 ms for them
+    +1535 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (169078 bytes, 0 left out), waited 0 of 150 ms for them
+    +1614 ms: device: PLAYING at 0.00 s
+# 2026-11-30 21:18:54 5 starts (1080x60, start-ms 2000): 1 stalled; playing after 1536-1728 ms, median 1633
+start 1: playing after 1398 ms, no stall; ready (paused) at 1398 ms; handed over by then: 2.60 s of both, 1.63 MB
+fit	1080x60	4000	2	1500	1398	1398	2.60	1629730	0
+    +143 ms: device: IDLE at 0.00 s
+    +215 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (143732 bytes, 0 left out), waited 0 of 150 ms for them
+    +229 ms: sent 150695 bytes in 13 ms (of that the device not reading: 0 ms)
+    +229 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (14950 bytes, 0 left out), waited 0 of 150 ms for them
+    +233 ms: sent 21909 bytes in 3 ms (of that the device not reading: 0 ms)
+    +233 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (90247 bytes, 0 left out), waited 0 of 150 ms for them
+    +233 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (90227 bytes, 0 left out), waited 0 of 150 ms for them
+    +247 ms: sent 194422 bytes in 13 ms (of that the device not reading: 0 ms)
+    +248 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (88171 bytes, 0 left out), waited 0 of 150 ms for them
+    +258 ms: sent 95139 bytes in 10 ms (of that the device not reading: 0 ms)
+    +321 ms: sound handed over to 1.0 s
+    +322 ms: sound handed over to 2.0 s
+    +460 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (60490 bytes, 0 left out), waited 138 of 150 ms for them
+    +461 ms: sent 67457 bytes in 0 ms (of that the device not reading: 0 ms)
+    +516 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (80017 bytes, 0 left out), waited 54 of 150 ms for them
+    +558 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (90499 bytes, 0 left out), waited 42 of 150 ms for them
+    +573 ms: sent 184498 bytes in 14 ms (of that the device not reading: 0 ms)
+    +601 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (97628 bytes, 0 left out), waited 27 of 150 ms for them
+    +606 ms: sent 104591 bytes in 5 ms (of that the device not reading: 0 ms)
+    +642 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (98021 bytes, 0 left out), waited 35 of 150 ms for them
+    +662 ms: sent 105020 bytes in 19 ms (of that the device not reading: 0 ms)
+    +687 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (429548 bytes, 0 left out), waited 23 of 150 ms for them
+    +723 ms: sound handed over to 3.0 s
+    +732 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (194881 bytes, 0 left out), waited 43 of 150 ms for them
+    +975 ms: sent 638385 bytes in 243 ms (of that the device not reading: 0 ms)
+    +976 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (16929 bytes, 0 left out), waited 0 of 150 ms for them
+    +976 ms: sent 23901 bytes in 0 ms (of that the device not reading: 0 ms)
+    +976 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (36749 bytes, 0 left out), waited 0 of 150 ms for them
+    +1015 ms: sent 43713 bytes in 38 ms (of that the device not reading: 38 ms)
+    +1015 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (78418 bytes, 0 left out), waited 0 of 150 ms for them
+    +1016 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (63726 bytes, 0 left out), waited 0 of 150 ms for them
+    +1028 ms: device: BUFFERING at 0.00 s
+    +1125 ms: sound handed over to 4.0 s
+    +1398 ms: device: PAUSED at 0.00 s
+    +1398 ms: device: PLAYING at 0.00 s
+start 2: playing after 1343 ms, no stall; ready (paused) at 1266 ms; handed over by then: 2.60 s of both, 1.68 MB
+fit	1080x60	4000	2	1500	1266	1343	2.60	1675198	0
+    +128 ms: device: IDLE at 0.00 s
+    +233 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +10 frames to 0.20 s (140741 bytes, 0 left out), waited 0 of 150 ms for them
+    +247 ms: sent 147716 bytes in 13 ms (of that the device not reading: 0 ms)
+    +247 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (96385 bytes, 0 left out), waited 0 of 150 ms for them
+    +259 ms: sent 103344 bytes in 11 ms (of that the device not reading: 0 ms)
+    +260 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (94109 bytes, 0 left out), waited 0 of 150 ms for them
+    +260 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (68568 bytes, 0 left out), waited 0 of 150 ms for them
+    +274 ms: sent 176625 bytes in 13 ms (of that the device not reading: 0 ms)
+    +275 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (78728 bytes, 0 left out), waited 0 of 150 ms for them
+    +284 ms: sent 85696 bytes in 9 ms (of that the device not reading: 0 ms)
+    +368 ms: sound handed over to 1.5 s
+    +368 ms: sound handed over to 2.0 s
+    +515 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (72285 bytes, 0 left out), waited 146 of 150 ms for them
+    +516 ms: sent 79252 bytes in 0 ms (of that the device not reading: 0 ms)
+    +575 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (57034 bytes, 0 left out), waited 58 of 150 ms for them
+    +608 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (83030 bytes, 0 left out), waited 32 of 150 ms for them
+    +619 ms: sent 154046 bytes in 10 ms (of that the device not reading: 0 ms)
+    +643 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (89615 bytes, 0 left out), waited 23 of 150 ms for them
+    +674 ms: sent 96578 bytes in 30 ms (of that the device not reading: 0 ms)
+    +684 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (99457 bytes, 0 left out), waited 9 of 150 ms for them
+    +706 ms: sent 106456 bytes in 22 ms (of that the device not reading: 0 ms)
+    +723 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (480165 bytes, 0 left out), waited 14 of 150 ms for them
+    +764 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (166411 bytes, 0 left out), waited 40 of 150 ms for them
+    +768 ms: sound handed over to 2.5 s
+    +768 ms: sound handed over to 3.0 s
+    +978 ms: sent 660532 bytes in 214 ms (of that the device not reading: 0 ms)
+    +978 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (13469 bytes, 0 left out), waited 0 of 150 ms for them
+    +978 ms: sent 20441 bytes in 0 ms (of that the device not reading: 0 ms)
+    +979 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (37548 bytes, 0 left out), waited 0 of 150 ms for them
+    +1018 ms: sent 44512 bytes in 39 ms (of that the device not reading: 0 ms)
+    +1018 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (65793 bytes, 0 left out), waited 0 of 150 ms for them
+    +1019 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (47833 bytes, 0 left out), waited 0 of 150 ms for them
+    +1045 ms: device: BUFFERING at 0.00 s
+    +1170 ms: sound handed over to 4.0 s
+    +1266 ms: device: PAUSED at 0.00 s
+    +1343 ms: device: PLAYING at 0.00 s
+start 3: playing after 1305 ms, no stall; ready (paused) at 1203 ms; handed over by then: 2.60 s of both, 1.67 MB
+fit	1080x60	4000	2	1500	1203	1305	2.60	1666142	0
+    +158 ms: device: IDLE at 0.00 s
+    +256 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +10 frames to 0.20 s (140741 bytes, 0 left out), waited 0 of 150 ms for them
+    +268 ms: sent 147716 bytes in 11 ms (of that the device not reading: 0 ms)
+    +268 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (96385 bytes, 0 left out), waited 0 of 150 ms for them
+    +279 ms: sent 103344 bytes in 10 ms (of that the device not reading: 0 ms)
+    +279 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (94109 bytes, 0 left out), waited 0 of 150 ms for them
+    +280 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (68568 bytes, 0 left out), waited 0 of 150 ms for them
+    +294 ms: sent 176625 bytes in 13 ms (of that the device not reading: 0 ms)
+    +294 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (78728 bytes, 0 left out), waited 0 of 150 ms for them
+    +306 ms: sent 85696 bytes in 11 ms (of that the device not reading: 0 ms)
+    +420 ms: sound handed over to 1.5 s
+    +421 ms: sound handed over to 2.0 s
+    +565 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (81807 bytes, 0 left out), waited 144 of 150 ms for them
+    +577 ms: sent 88774 bytes in 12 ms (of that the device not reading: 0 ms)
+    +615 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (85975 bytes, 0 left out), waited 37 of 150 ms for them
+    +657 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (55343 bytes, 0 left out), waited 41 of 150 ms for them
+    +672 ms: sent 155300 bytes in 15 ms (of that the device not reading: 0 ms)
+    +698 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (80150 bytes, 0 left out), waited 24 of 150 ms for them
+    +704 ms: sent 87113 bytes in 6 ms (of that the device not reading: 0 ms)
+    +738 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (65850 bytes, 0 left out), waited 33 of 150 ms for them
+    +742 ms: sent 72849 bytes in 3 ms (of that the device not reading: 0 ms)
+    +784 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (497928 bytes, 0 left out), waited 39 of 150 ms for them
+    +821 ms: sound handed over to 2.5 s
+    +821 ms: sound handed over to 3.0 s
+    +826 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (171459 bytes, 0 left out), waited 41 of 150 ms for them
+    +996 ms: device: BUFFERING at 0.00 s
+    +1050 ms: sent 683343 bytes in 223 ms (of that the device not reading: 31 ms)
+    +1050 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (24323 bytes, 0 left out), waited 0 of 150 ms for them
+    +1050 ms: sent 31295 bytes in 0 ms (of that the device not reading: 0 ms)
+    +1051 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (27123 bytes, 0 left out), waited 0 of 150 ms for them
+    +1203 ms: device: PAUSED at 0.00 s
+    +1222 ms: sound handed over to 3.5 s
+    +1294 ms: sent 34087 bytes in 242 ms (of that the device not reading: 243 ms)
+    +1294 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (68935 bytes, 0 left out), waited 0 of 150 ms for them
+    +1295 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (51229 bytes, 0 left out), waited 0 of 150 ms for them
+    +1305 ms: device: PLAYING at 0.00 s
+start 4: playing after 1341 ms, STALLED; ready (paused) at 1127 ms; handed over by then: 2.60 s of both, 1.69 MB
+fit	1080x60	4000	2	1500	1127	1341	2.60	1687572	1
+    +167 ms: device: IDLE at 0.00 s
+    +293 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +10 frames to 0.20 s (140741 bytes, 0 left out), waited 0 of 150 ms for them
+    +306 ms: sent 147716 bytes in 12 ms (of that the device not reading: 0 ms)
+    +306 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (96385 bytes, 0 left out), waited 0 of 150 ms for them
+    +319 ms: sent 103344 bytes in 12 ms (of that the device not reading: 0 ms)
+    +319 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (94109 bytes, 0 left out), waited 0 of 150 ms for them
+    +320 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (68568 bytes, 0 left out), waited 0 of 150 ms for them
+    +333 ms: sent 176625 bytes in 13 ms (of that the device not reading: 0 ms)
+    +334 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (78728 bytes, 0 left out), waited 0 of 150 ms for them
+    +359 ms: sent 85696 bytes in 24 ms (of that the device not reading: 0 ms)
+    +364 ms: sound handed over to 1.0 s
+    +364 ms: sound handed over to 2.0 s
+    +513 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (72290 bytes, 0 left out), waited 148 of 150 ms for them
+    +514 ms: sent 79257 bytes in 0 ms (of that the device not reading: 0 ms)
+    +554 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (57022 bytes, 0 left out), waited 40 of 150 ms for them
+    +593 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (83031 bytes, 0 left out), waited 38 of 150 ms for them
+    +606 ms: sent 154035 bytes in 12 ms (of that the device not reading: 0 ms)
+    +631 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (89604 bytes, 0 left out), waited 24 of 150 ms for them
+    +637 ms: sent 96567 bytes in 6 ms (of that the device not reading: 0 ms)
+    +674 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (101163 bytes, 0 left out), waited 36 of 150 ms for them
+    +700 ms: sent 108162 bytes in 25 ms (of that the device not reading: 0 ms)
+    +718 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (481553 bytes, 0 left out), waited 15 of 150 ms for them
+    +755 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (166262 bytes, 0 left out), waited 35 of 150 ms for them
+    +765 ms: sound handed over to 3.0 s
+    +952 ms: device: BUFFERING at 0.00 s
+    +952 ms: sent 661771 bytes in 196 ms (of that the device not reading: 0 ms)
+    +952 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (13505 bytes, 0 left out), waited 0 of 150 ms for them
+    +965 ms: sound handed over to 3.5 s
+    +988 ms: sent 20477 bytes in 36 ms (of that the device not reading: 0 ms)
+    +989 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (46958 bytes, 0 left out), waited 0 of 150 ms for them
+    +1028 ms: sent 53922 bytes in 39 ms (of that the device not reading: 0 ms)
+    +1029 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (53208 bytes, 0 left out), waited 0 of 150 ms for them
+    +1029 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (45203 bytes, 0 left out), waited 0 of 150 ms for them
+    +1127 ms: device: PAUSED at 0.00 s
+    +1165 ms: sound handed over to 4.0 s
+    +1341 ms: device: PLAYING at 0.00 s
+    +1436 ms: sent 112404 bytes in 406 ms (of that the device not reading: 381 ms)
+    +1437 ms: fragment 17: sound to 3.34 s (13326 bytes), picture +22 frames to 3.35 s (88742 bytes, 0 left out), waited 0 of 0 ms for them
+    +1479 ms: sent 102540 bytes in 41 ms (of that the device not reading: 5 ms)
+    +1480 ms: fragment 18: sound to 3.72 s (13314 bytes), picture +22 frames to 3.72 s (115604 bytes, 0 left out), waited 0 of 0 ms for them
+    +1567 ms: sound handed over to 4.5 s
+    +1602 ms: sent 129390 bytes in 121 ms (of that the device not reading: 91 ms)
+    +1603 ms: fragment 19: sound to 4.09 s (13313 bytes), picture +17 frames to 4.00 s (137638 bytes, 0 left out), waited 0 of 0 ms for them
+    +1630 ms: device: BUFFERING at 0.00 s
+start 5: playing after 1321 ms, STALLED; ready (paused) at 1163 ms; handed over by then: 2.60 s of both, 1.63 MB
+fit	1080x60	4000	2	1500	1163	1321	2.60	1626295	1
+    +159 ms: device: IDLE at 0.00 s
+    +261 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +9 frames to 0.20 s (143732 bytes, 0 left out), waited 0 of 150 ms for them
+    +276 ms: sent 150695 bytes in 14 ms (of that the device not reading: 0 ms)
+    +277 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (14950 bytes, 0 left out), waited 0 of 150 ms for them
+    +294 ms: sent 21909 bytes in 17 ms (of that the device not reading: 0 ms)
+    +295 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (90247 bytes, 0 left out), waited 0 of 150 ms for them
+    +295 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (90227 bytes, 0 left out), waited 0 of 150 ms for them
+    +309 ms: sent 194422 bytes in 13 ms (of that the device not reading: 0 ms)
+    +310 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (88171 bytes, 0 left out), waited 0 of 150 ms for them
+    +326 ms: sent 95139 bytes in 15 ms (of that the device not reading: 0 ms)
+    +362 ms: sound handed over to 1.0 s
+    +362 ms: sound handed over to 2.0 s
+    +503 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +11 frames to 1.12 s (60651 bytes, 0 left out), waited 140 of 150 ms for them
+    +503 ms: sent 67618 bytes in 0 ms (of that the device not reading: 0 ms)
+    +549 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +12 frames to 1.32 s (80241 bytes, 0 left out), waited 45 of 150 ms for them
+    +591 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (90400 bytes, 0 left out), waited 41 of 150 ms for them
+    +606 ms: sent 184623 bytes in 15 ms (of that the device not reading: 0 ms)
+    +631 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (98297 bytes, 0 left out), waited 24 of 150 ms for them
+    +637 ms: sent 105260 bytes in 5 ms (of that the device not reading: 0 ms)
+    +668 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (66348 bytes, 0 left out), waited 31 of 150 ms for them
+    +668 ms: sent 73347 bytes in 0 ms (of that the device not reading: 0 ms)
+    +714 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (457189 bytes, 0 left out), waited 43 of 150 ms for them
+    +751 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (194297 bytes, 0 left out), waited 36 of 150 ms for them
+    +763 ms: sound handed over to 3.0 s
+    +952 ms: sent 665442 bytes in 200 ms (of that the device not reading: 0 ms)
+    +952 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (17439 bytes, 0 left out), waited 0 of 150 ms for them
+    +965 ms: sound handed over to 3.5 s
+    +975 ms: device: BUFFERING at 0.00 s
+    +991 ms: sent 24411 bytes in 39 ms (of that the device not reading: 0 ms)
+    +992 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (36465 bytes, 0 left out), waited 0 of 150 ms for them
+    +993 ms: sent 43429 bytes in 0 ms (of that the device not reading: 0 ms)
+    +993 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (68060 bytes, 0 left out), waited 0 of 150 ms for them
+    +994 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (30358 bytes, 0 left out), waited 0 of 150 ms for them
+    +1163 ms: device: PAUSED at 0.00 s
+    +1166 ms: sound handed over to 4.0 s
+    +1321 ms: device: PLAYING at 0.00 s
+    +1381 ms: sent 112411 bytes in 387 ms (of that the device not reading: 349 ms)
+    +1383 ms: fragment 17: sound to 3.34 s (13326 bytes), picture +22 frames to 3.35 s (90720 bytes, 0 left out), waited 0 of 0 ms for them
+    +1441 ms: sent 104518 bytes in 58 ms (of that the device not reading: 57 ms)
+    +1442 ms: fragment 18: sound to 3.72 s (13314 bytes), picture +22 frames to 3.72 s (182982 bytes, 0 left out), waited 0 of 0 ms for them
+    +1567 ms: sound handed over to 4.5 s
+    +1651 ms: sent 196768 bytes in 208 ms (of that the device not reading: 168 ms)
+    +1652 ms: fragment 19: sound to 4.09 s (13313 bytes), picture +17 frames to 4.00 s (130803 bytes, 0 left out), waited 0 of 0 ms for them
+    +1698 ms: device: PLAYING at 0.09 s
+    +1704 ms: device: BUFFERING at 0.10 s
+start 6: playing after 1306 ms, STALLED; ready (paused) at 1205 ms; handed over by then: 2.97 s of both, 1.80 MB
+fit	1080x60	4000	2	1500	1205	1306	2.97	1801262	1
+    +162 ms: device: IDLE at 0.00 s
+    +265 ms: fragment 1: sound to 0.19 s (6671 bytes), picture +10 frames to 0.20 s (140741 bytes, 0 left out), waited 0 of 150 ms for them
+    +279 ms: sent 147716 bytes in 14 ms (of that the device not reading: 0 ms)
+    +280 ms: fragment 2: sound to 0.37 s (6643 bytes), picture +11 frames to 0.38 s (96385 bytes, 0 left out), waited 0 of 150 ms for them
+    +306 ms: sent 103344 bytes in 25 ms (of that the device not reading: 0 ms)
+    +306 ms: fragment 3: sound to 0.56 s (6657 bytes), picture +11 frames to 0.57 s (94109 bytes, 0 left out), waited 0 of 150 ms for them
+    +307 ms: fragment 4: sound to 0.74 s (6659 bytes), picture +11 frames to 0.75 s (68568 bytes, 0 left out), waited 0 of 150 ms for them
+    +331 ms: sent 176625 bytes in 23 ms (of that the device not reading: 0 ms)
+    +331 ms: fragment 5: sound to 0.93 s (6652 bytes), picture +11 frames to 0.93 s (78728 bytes, 0 left out), waited 0 of 150 ms for them
+    +345 ms: sent 85696 bytes in 14 ms (of that the device not reading: 0 ms)
+    +356 ms: sound handed over to 1.0 s
+    +357 ms: sound handed over to 2.0 s
+    +509 ms: fragment 6: sound to 1.11 s (6651 bytes), picture +10 frames to 1.10 s (71602 bytes, 0 left out), waited 152 of 150 ms for them
+    +510 ms: sent 78557 bytes in 0 ms (of that the device not reading: 0 ms)
+    +593 ms: fragment 7: sound to 1.30 s (6675 bytes), picture +13 frames to 1.32 s (58182 bytes, 0 left out), waited 83 of 150 ms for them
+    +665 ms: fragment 8: sound to 1.49 s (6663 bytes), picture +11 frames to 1.50 s (76658 bytes, 0 left out), waited 70 of 150 ms for them
+    +679 ms: sent 148834 bytes in 14 ms (of that the device not reading: 0 ms)
+    +732 ms: fragment 9: sound to 1.67 s (6647 bytes), picture +11 frames to 1.68 s (100444 bytes, 0 left out), waited 52 of 150 ms for them
+    +738 ms: sent 107407 bytes in 5 ms (of that the device not reading: 0 ms)
+    +760 ms: sound handed over to 2.5 s
+    +804 ms: fragment 10: sound to 1.86 s (6683 bytes), picture +11 frames to 1.87 s (66092 bytes, 0 left out), waited 65 of 150 ms for them
+    +805 ms: sent 73091 bytes in 0 ms (of that the device not reading: 0 ms)
+    +884 ms: fragment 11: sound to 2.04 s (6666 bytes), picture +11 frames to 2.05 s (507832 bytes, 0 left out), waited 76 of 150 ms for them
+    +905 ms: device: BUFFERING at 0.00 s
+    +953 ms: fragment 12: sound to 2.23 s (6658 bytes), picture +11 frames to 2.23 s (166551 bytes, 0 left out), waited 68 of 150 ms for them
+    +960 ms: sound handed over to 3.0 s
+    +1175 ms: sent 688339 bytes in 221 ms (of that the device not reading: 0 ms)
+    +1175 ms: fragment 13: sound to 2.41 s (6656 bytes), picture +11 frames to 2.42 s (13585 bytes, 0 left out), waited 0 of 150 ms for them
+    +1176 ms: sent 20557 bytes in 0 ms (of that the device not reading: 0 ms)
+    +1176 ms: fragment 14: sound to 2.60 s (6636 bytes), picture +12 frames to 2.62 s (46145 bytes, 0 left out), waited 0 of 150 ms for them
+    +1205 ms: device: PAUSED at 0.00 s
+    +1214 ms: sent 53109 bytes in 38 ms (of that the device not reading: 0 ms)
+    +1215 ms: fragment 15: sound to 2.79 s (6665 bytes), picture +11 frames to 2.80 s (55946 bytes, 0 left out), waited 0 of 150 ms for them
+    +1242 ms: fragment 16: sound to 2.97 s (6696 bytes), picture +11 frames to 2.98 s (48048 bytes, 0 left out), waited 26 of 150 ms for them
+    +1253 ms: sent 117987 bytes in 10 ms (of that the device not reading: 0 ms)
+    +1306 ms: device: PLAYING at 0.00 s
+    +1362 ms: sound handed over to 4.0 s
+    +1363 ms: fragment 17: sound to 3.34 s (13326 bytes), picture +16 frames to 3.25 s (88558 bytes, 0 left out), waited 0 of 0 ms for them
+    +1374 ms: sent 102284 bytes in 10 ms (of that the device not reading: 0 ms)
+    +1374 ms: fragment 18: sound to 3.72 s (13314 bytes), picture +2 frames to 3.28 s (28576 bytes, 0 left out), waited 0 of 0 ms for them
+    +1374 ms: sent 42122 bytes in 0 ms (of that the device not reading: 0 ms)
+    +1375 ms: fragment 19: sound to 4.09 s (13313 bytes), picture +0 frames to 3.28 s (0 bytes, 0 left out), waited 0 of 0 ms for them
+    +1375 ms: sent 13457 bytes in 0 ms (of that the device not reading: 0 ms)
+    +1563 ms: sound handed over to 5.0 s
+    +1564 ms: fragment 20: sound to 4.46 s (13320 bytes), picture +42 frames to 3.98 s (233572 bytes, 0 left out), waited 0 of 0 ms for them
+    +1654 ms: sent 247604 bytes in 90 ms (of that the device not reading: 0 ms)
+    +1657 ms: fragment 21: sound to 4.83 s (13333 bytes), picture +20 frames to 4.32 s (515965 bytes, 0 left out), waited 0 of 0 ms for them
+    +1754 ms: device: BUFFERING at 0.00 s
+# 2026-11-30 21:24:06 6 starts (1080x60, start-ms 1500): 3 stalled; playing after 1305-1398 ms, median 1341

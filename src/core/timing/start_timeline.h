@@ -42,7 +42,7 @@ void stalled() noexcept;
 // after the LOAD; told with a stall, so that a stall right after a start explains
 // itself. Cheap; nothing is formatted once the notes are full or the time is over.
 inline constexpr int kNoteSeconds = 6;
-inline constexpr std::size_t kNotes = 160;
+inline constexpr std::size_t kNotes = 240;
 [[nodiscard]] bool noting() noexcept;
 void note(std::string text) noexcept;
 struct Note {

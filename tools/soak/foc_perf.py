@@ -27,11 +27,16 @@ any process.
             into the cast ("Ahead by 30 seconds@20", "Next@30"). --quick: the cast and
             its events only, nothing sampled.
     starts  <dll> <out.txt> --device ID [--count N] [--picture ...] [--start-ms M]
-            [--most-stalls 0] [--most-playing-ms 3000]
+            [--kbps N] [--keyframe-s N] [--most-stalls 0] [--most-playing-ms 3000]
             The regression test of a cast's start: N short casts in a row; for each
             the time from the LOAD to playing and whether the device stopped to buffer
             right after it. Exit code 1 if more stalled than allowed or the median
             start was slower than allowed.
+    fit     <starts.txt>
+            What "starts" kept, set against the stalls: for every start what the device
+            had been handed when it began to play (seconds of sound and picture, bytes)
+            and when it was ready, by format and setting - to find what makes a start
+            stall.
     seeks   <dll> <out.txt> --device ID [--picture ...] [--most-early-s 10]
             The regression test of what a seek throws away: one cast with two seeks
             soon after its start and one after a minute of steady playing; for each
@@ -528,10 +533,42 @@ def cast_arguments(arguments, out, **more):
     return argparse.Namespace(**values)
 
 
+NOTE = re.compile(r"start \+(\d+) ms: (.*)$")
+FRAGMENT = re.compile(r"fragment \d+: sound to ([\d.]+) s \((\d+) bytes\), picture \+\d+ frames to ([\d.]+) s \((\d+) bytes")
+SENT = re.compile(r"sent (\d+) bytes in")
+
+
+def delivered_at(notes, when):
+    """What the device had been handed by `when` ms after the LOAD: (seconds of sound and
+    picture both, bytes) - the fragments whose bytes the sends finished by then cover."""
+    fragments = []   # (bytes up to and with it, seconds of both up to it)
+    total = 0
+    sent = 0
+    for at, text in notes:
+        found = FRAGMENT.search(text)
+        if found:
+            total += int(found[2]) + int(found[4])
+            fragments.append((total, min(float(found[1]), float(found[3]))))
+        found = SENT.search(text)
+        if found and at <= when:
+            sent += int(found[1])
+    seconds = 0.0
+    for upto, both in fragments:
+        if upto <= sent * 1.03:   # (a fragment's own headers are not in its notes)
+            seconds = both
+    return seconds, sent
+
+
 def starts(arguments):
     out_path = Path(arguments.out)
     playing = []
     stalled = 0
+    if arguments.keyframe_s:
+        config = sqlite3.connect(Path(os.environ["FOC_SANDBOX"]) / "profile" / "config.sqlite")
+        with config:
+            config.execute("insert or replace into configInts(name,value) values(?,?)",
+                           ("foo_out_chromecast.picture_keyframe_seconds", arguments.keyframe_s))
+        config.close()
     for number in range(1, arguments.count + 1):
         one = Path(tempfile.mkdtemp()) / "start.txt"
         if cast(cast_arguments(arguments, one)) != 0:
@@ -543,12 +580,22 @@ def starts(arguments):
         stalled += 1 if stalls else 0
         if start:
             playing.append(int(start[1]))
-        line = f"start {number}: playing after {start[1] if start else '-'} ms, {'STALLED' if stalls else 'no stall'}"
+        # Every start's notes (a stall's account holds them all; else those up to "playing").
+        blocks = text.split("Device stalled")
+        source = blocks[-1] if stalls else text
+        notes = [(int(found[1]), found[2]) for found in (NOTE.search(line) for line in source.splitlines()) if found]
+        states = [(at, said) for at, said in notes if said.startswith("device: ")]
+        ready = next((at for at, said in states if "PAUSED" in said), 0)
+        began = next((at for at, said in states if "PLAYING" in said), int(start[1]) if start else 0)
+        seconds, sent = delivered_at(notes, began)
+        line = (f"start {number}: playing after {start[1] if start else '-'} ms, {'STALLED' if stalls else 'no stall'}"
+                f"; ready (paused) at {ready} ms; handed over by then: {seconds:.2f} s of both, {sent / 1e6:.2f} MB")
         print(line, flush=True)
         with open(out_path, "a", encoding="utf-8", newline="\n") as out:
             out.write(line + "\n")
-            if stalls:   # (the stall's own account of itself)
-                out.write("".join(f"    {event}\n" for event in text.splitlines() if "start +" in event or "stalled" in event))
+            out.write(f"fit\t{arguments.picture or 'sound'}\t{arguments.kbps}\t{arguments.keyframe_s or 2}\t"
+                      f"{arguments.start_ms or 2000}\t{ready}\t{began}\t{seconds:.2f}\t{sent}\t{1 if stalls else 0}\n")
+            out.write("".join(f"    +{at} ms: {said}\n" for at, said in notes))
     median = sorted(playing)[len(playing) // 2] if playing else 0
     verdict = (f"{arguments.count} starts ({arguments.picture or 'sound alone'}"
                f"{', start-ms ' + str(arguments.start_ms) if arguments.start_ms else ''}): {stalled} stalled; "
@@ -557,7 +604,52 @@ def starts(arguments):
     print(verdict + (" - REGRESSION" if bad else ""))
     with open(out_path, "a", encoding="utf-8", newline="\n") as out:
         out.write(f"# {datetime.datetime.now():%Y-%m-%d %H:%M:%S} {verdict}{' - REGRESSION' if bad else ''}\n")
+    if arguments.keyframe_s:
+        config = sqlite3.connect(Path(os.environ["FOC_SANDBOX"]) / "profile" / "config.sqlite")
+        with config:
+            config.execute("insert or replace into configInts(name,value) values(?,?)",
+                           ("foo_out_chromecast.picture_keyframe_seconds", 2))
+        config.close()
     return 1 if bad else 0
+
+
+def fit(path):
+    """What made a start stall: the starts kept by "starts", by setting, and all of them by
+    what had been handed over when the device began to play."""
+    rows = []
+    with open(path, encoding="utf-8") as kept:
+        for line in kept:
+            parts = line.rstrip("\n").split("\t")
+            if parts[0] == "fit" and len(parts) == 10:
+                rows.append({"picture": parts[1], "kbps": int(parts[2]), "key": int(parts[3]), "start_ms": int(parts[4]),
+                             "ready": int(parts[5]), "began": int(parts[6]), "seconds": float(parts[7]),
+                             "bytes": int(parts[8]), "stalled": parts[9] == "1"})
+    if not rows:
+        print("no starts in it")
+        return 2
+    median = lambda values: sorted(values)[len(values) // 2] if values else 0
+    print(f"{'format':<14} {'kbit/s':>6} {'key s':>5} {'wait ms':>7} | starts stalled | ready ms | playing ms | "
+          f"handed over at play: s (least-most), MB")
+    groups = {}
+    for row in rows:
+        groups.setdefault((row["picture"], row["kbps"], row["key"], row["start_ms"]), []).append(row)
+    for (picture, kbps, key, start_ms), group in groups.items():
+        seconds = [row["seconds"] for row in group]
+        print(f"{picture:<14} {kbps:>6} {key:>5} {start_ms:>7} | {len(group):>6} {sum(row['stalled'] for row in group):>7} | "
+              f"{median([row['ready'] for row in group]):>8} | {median([row['began'] for row in group]):>10} | "
+              f"{median(seconds):.2f} ({min(seconds):.2f}-{max(seconds):.2f}), "
+              f"{median([row['bytes'] for row in group]) / 1e6:.2f}")
+    print("\nall starts with a picture, by what had been handed over when the device began to play:")
+    pictured = [row for row in rows if row["picture"] != "sound"]
+    for name, key, edges in (("seconds of both", "seconds", [0, 1.0, 1.5, 1.8, 2.0, 2.2, 2.5, 3.0, 99]),
+                             ("megabytes", "bytes", [0, 1.0e6, 1.5e6, 2.0e6, 2.5e6, 3.0e6, 4.0e6, 1e12])):
+        print(f"  {name}:")
+        for low, high in zip(edges, edges[1:]):
+            inside = [row for row in pictured if low <= row[key] < high]
+            if inside:
+                shown = (f"{low:.1f}-{high:.1f}" if key == "seconds" else f"{low / 1e6:.1f}-{high / 1e6:.1f}").replace("-99.0", "+")
+                print(f"    {shown:<12} {len(inside):>3} starts, {sum(row['stalled'] for row in inside):>2} stalled")
+    return 0
 
 
 def seeks(arguments):
@@ -820,11 +912,14 @@ def main():
         one.add_argument("--attenuate", type=int, default=60)
         one.add_argument("--start-ms", type=int)
         if name == "starts":
+            one.add_argument("--keyframe-s", type=int)
             one.add_argument("--count", type=int, default=8)
             one.add_argument("--most-stalls", type=int, default=0)
             one.add_argument("--most-playing-ms", type=int, default=3000)
         else:
             one.add_argument("--most-early-s", type=float, default=10.0)
+    one = commands.add_parser("fit")
+    one.add_argument("starts")
     one = commands.add_parser("threads")
     one.add_argument("process")
     one.add_argument("--seconds", type=int, default=10)
@@ -856,6 +951,8 @@ def main():
         return starts(arguments)
     if arguments.command == "seeks":
         return seeks(arguments)
+    if arguments.command == "fit":
+        return fit(arguments.starts)
     if arguments.command == "threads":
         return threads(arguments)
     if arguments.command == "verdict":
