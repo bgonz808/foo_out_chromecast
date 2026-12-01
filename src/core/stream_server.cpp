@@ -764,7 +764,8 @@ class SentCopy {
 PcmStream::Delivered completed_by(const PcmStream& stream, const PcmStream::View& view, bool encoded) {
   return {.sound_frames =
               stream.frames_read() + (encoded ? 0 : view.bytes() / stream.format().bytes_per_frame()),
-          .picture_frames = stream.video() != nullptr ? stream.video()->send_figures().frames_written : 0};
+          .picture_frames = stream.video() != nullptr ? stream.video()->send_figures().frames_written : 0,
+          .bytes = 0};
 }
 
 // The start's notes (start_timeline.h): how long a send took, and how much of that the
@@ -854,7 +855,9 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
         const auto network_ms = static_cast<std::uint32_t>(
             static_cast<std::uint64_t>(send_time.count()) -
             std::min<std::uint64_t>(static_cast<std::uint64_t>(send_time.count()), device_full_ms));
-        stream.note_delivered(completes);
+        stream.note_delivered({.sound_frames = completes.sound_frames,
+                               .picture_frames = completes.picture_frames,
+                               .bytes = sent_bytes});
         note_send(sent_bytes, send_time, device_full_ms);
         stats.add(sent_bytes);
         stream.note_delivery_delay(network_ms);

@@ -707,6 +707,11 @@ class OutputChromecast : public output_impl {
     constexpr std::int64_t kMostStartMs = 5000;
     start_ms_ = static_cast<std::uint64_t>(std::clamp<std::int64_t>(
         fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_ms", kStartMs), kLeastStartMs, kMostStartMs));
+    constexpr std::int64_t kMostStartBytes = 20'000'000;
+    start_bytes_ = static_cast<std::uint64_t>(std::clamp<std::int64_t>(
+        fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_bytes",
+                                               static_cast<std::int64_t>(start_rules::kPictureStartBytes)),
+        0, kMostStartBytes));
     // Start with the depth this link has needed lately, not just the configured one -
     // and, for a stream that begins playback anew (a start, a seek, a skip), short of
     // it: see ramped_lead().
@@ -804,13 +809,13 @@ class OutputChromecast : public output_impl {
     const PcmStream::Delivered delivered =
         segments_.empty() ? PcmStream::Delivered{} : segments_.front().stream->delivered();
     const std::uint64_t sent_ms = (delivered.sound_frames * kMillisecondsPerSecond) / format_.sample_rate;
-    start_rules::Delivered so_far{.sound_ms = sent_ms, .picture_ms = std::nullopt};
+    start_rules::Delivered so_far{.sound_ms = sent_ms, .picture_ms = std::nullopt, .bytes = delivered.bytes};
     if (const std::shared_ptr<video::VideoFrames>& frames =
             segments_.empty() ? nullptr : segments_.front().stream->video();
         frames != nullptr && frames->frames_per_second() != 0) {
       so_far.picture_ms = (delivered.picture_frames * kMillisecondsPerSecond) / frames->frames_per_second();
     }
-    if (!now && !start_rules::enough_to_play(so_far, start_ms_) && held < kLongestHold) {
+    if (!now && !start_rules::enough_to_play(so_far, start_ms_, start_bytes_) && held < kLongestHold) {
       return;
     }
     start_hold_.reset();
@@ -1013,6 +1018,7 @@ class OutputChromecast : public output_impl {
   bool ramping_ = false;              // the stream began shallow and is deepening
   std::optional<std::chrono::steady_clock::time_point> steady_since_;  // playing, measured once a second
   std::uint64_t start_ms_ = 0;        // what must be delivered before "play" (see start_segment)
+  std::uint64_t start_bytes_ = 0;     // and, with a picture, how many bytes of the stream
   bool flac_in_use_ = false;
 
   PcmFormat format_;

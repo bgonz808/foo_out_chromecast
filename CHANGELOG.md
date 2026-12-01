@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.67
+
+- A cast with a picture is told to play when the device has been handed 3 MB of the
+  stream (and a second of sound and picture both), not two seconds of it: on a
+  Chromecast Ultra, whether a start stalled went by the megabytes it held when it
+  began to play, not by the seconds they were (43 starts). 1080p60 at 8 Mbit/s 0 of 8 stalled and at 4 Mbit/s 0 of 5 (there two seconds would have been 1 MB); 2160p60 HEVC 1 of 5, holding 6.7 MB
+- For developers: foc_perf.py starts keeps what the device had been handed at "play";
+  foc_perf.py fit sets it against the stalls.
+
 ## 0.0.66
 
 - At a cast's start, sound and picture now travel together in short pieces (they went

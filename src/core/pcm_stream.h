@@ -150,14 +150,17 @@ class PcmStream {
   struct Delivered {
     std::uint64_t sound_frames = 0;
     std::uint64_t picture_frames = 0;
+    std::uint64_t bytes = 0;  // of this send; in delivered(): of all of them
   };
   void note_delivered(Delivered so_far) noexcept {
     delivered_sound_.store(so_far.sound_frames, std::memory_order_relaxed);
     delivered_picture_.store(so_far.picture_frames, std::memory_order_relaxed);
+    delivered_bytes_.fetch_add(so_far.bytes, std::memory_order_relaxed);
   }
   [[nodiscard]] Delivered delivered() const noexcept {
     return {.sound_frames = delivered_sound_.load(std::memory_order_relaxed),
-            .picture_frames = delivered_picture_.load(std::memory_order_relaxed)};
+            .picture_frames = delivered_picture_.load(std::memory_order_relaxed),
+            .bytes = delivered_bytes_.load(std::memory_order_relaxed)};
   }
   // Playing time of one paced send.
   [[nodiscard]] std::chrono::milliseconds batch_duration() const noexcept {
@@ -267,6 +270,7 @@ class PcmStream {
   std::uint64_t frames_read_ FOC_GUARDED_BY(mutex_) = 0;
   std::atomic<std::uint64_t> delivered_sound_{0};
   std::atomic<std::uint64_t> delivered_picture_{0};
+  std::atomic<std::uint64_t> delivered_bytes_{0};
   std::uint64_t reader_token_ FOC_GUARDED_BY(mutex_) = 0;
   bool finished_ FOC_GUARDED_BY(mutex_) = false;
   bool aborted_ FOC_GUARDED_BY(mutex_) = false;
