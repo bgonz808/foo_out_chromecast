@@ -1,6 +1,7 @@
 #include "cast_session.h"
 
 #include <algorithm>
+#include <format>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -1297,6 +1298,9 @@ class CastSession::Worker {
     }
     media.position_time = now;
     trace::media_status(endpoint_.host, state_text, position.value_or(media.position_seconds));
+    if (start_timeline::noting()) {
+      start_timeline::note(std::format("device: {} at {:.2f} s", state_text, position.value_or(media.position_seconds)));
+    }
     if (media.player_state == PlayerState::Playing) {
       start_timeline::reached(start_timeline::Stage::Playing);
     } else if (media.player_state == PlayerState::Buffering && previous_state == PlayerState::Playing) {

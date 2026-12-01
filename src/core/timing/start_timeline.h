@@ -10,6 +10,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace foc::start_timeline {
 
@@ -34,6 +36,20 @@ struct Snapshot {
 
 // The device was playing and now waits for data.
 void stalled() noexcept;
+
+// What happened on the way, for the first seconds after a LOAD (kNoteSeconds; at most
+// kNotes of them): each fragment sent, each thing the device said. Kept with the time
+// after the LOAD; told with a stall, so that a stall right after a start explains
+// itself. Cheap; nothing is formatted once the notes are full or the time is over.
+inline constexpr int kNoteSeconds = 6;
+inline constexpr std::size_t kNotes = 160;
+[[nodiscard]] bool noting() noexcept;
+void note(std::string text) noexcept;
+struct Note {
+  std::int32_t ms = 0;
+  std::string text;
+};
+[[nodiscard]] std::vector<Note> notes() noexcept;
 [[nodiscard]] Snapshot snapshot() noexcept;
 
 // Called (on whatever thread saw it) when a start is complete - the device plays - and

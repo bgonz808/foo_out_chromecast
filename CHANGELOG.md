@@ -2,6 +2,18 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.65
+
+- Fixed: with a picture, the device often stopped to buffer right after it began to
+  play (in half of the starts at 1080p60 on a Chromecast Ultra over Wi-Fi). It was
+  told to play once two seconds of sound had gone out, while the picture - made behind
+  the sound at a start, and sent in fragments of megabytes - was not there yet. It is
+  now told to play when two seconds of sound and of picture have been delivered: no
+  stall in twelve starts. A start with a picture takes about a second longer for it
+  (2.3-2.8 s; the starts that stalled were no sooner); sound alone starts as before.
+- A stall right after a start now explains itself: what was sent, how long each send
+  took and what the device reported, in the first seconds after the load.
+
 ## 0.0.64
 
 - The Video and Render pages say which encoders were passed over and why ("Picture:

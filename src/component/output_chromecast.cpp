@@ -31,6 +31,7 @@
 #include "core/pcm_stream.h"
 #include "core/stream_server.h"
 #include "core/sync.h"
+#include "core/timing/start_timeline.h"
 #include "core/trace.h"
 #include "cover_art.h"
 #include "device_directory.h"
@@ -335,6 +336,16 @@ class OutputChromecast : public output_impl {
     }
     const std::span<const audio_sample> samples(chunk.get_data(), chunk.get_used_size());
     segments_.back().stream->write(samples, gain_);
+    // (The start's notes: how the sound came from foobar2000, every half second of it.)
+    if (start_timeline::noting()) {
+      const std::uint64_t written = segments_.back().stream->frames_written();
+      if (const std::uint64_t half = (written * 2) / std::max<std::uint32_t>(format_.sample_rate, 1);
+          half != noted_half_seconds_) {
+        noted_half_seconds_ = half;
+        constexpr double kHalves = 2.0;
+        start_timeline::note(std::format("sound handed over to {:.1f} s", static_cast<double>(half) / kHalves));
+      }
+    }
     if (picture_) {
       picture_->sound(samples);
     }
@@ -730,8 +741,9 @@ class OutputChromecast : public output_impl {
   // A device told to play at once starts on the first few bytes, runs dry and stops
   // to buffer again - measured on a real device, one to two seconds of silence
   // right after the start, in five of seven starts from a slow source. So a fresh
-  // stream is loaded paused and told to play once this much of it has been sent
-  // (the device buffers a paused stream all the same). A fast source gets there in
+  // stream is loaded paused and told to play once this much of it has been sent - of
+  // its sound, and of its picture if it has one (the device buffers a paused stream
+  // all the same). A fast source gets there in
   // milliseconds; a slow one starts a little later, but once. The time limit keeps a
   // source that cannot deliver even that from holding the start for long.
   void release_start_hold(bool now) {
@@ -742,11 +754,24 @@ class OutputChromecast : public output_impl {
       return;
     }
     const auto held = std::chrono::steady_clock::now() - *start_hold_;
-    const std::uint64_t sent_ms =
-        segments_.empty()
-            ? 0
-            : (segments_.front().stream->frames_read() * kMillisecondsPerSecond) / format_.sample_rate;
-    if (!now && sent_ms < kStartAudioMs && held < kLongestHold) {
+    // What has been delivered, the send done - not what was put into a fragment: with
+    // a picture a fragment is megabytes at a start and half a second on its way. And
+    // with a picture, as much of the picture too. At a start the sound comes in a rush
+    // and the picture is made behind it, and the sound never waits for the picture in
+    // the stream: released on the sound alone, the device was told to play holding
+    // 2.6 s of sound and 1.3 s of picture (the next fragment, 1.8 MB, still on its
+    // way), played a third of a second and stopped to buffer - in half of the starts
+    // at 1080p60 (measured on a Chromecast Ultra, 2026-11-30).
+    const PcmStream::Delivered delivered =
+        segments_.empty() ? PcmStream::Delivered{} : segments_.front().stream->delivered();
+    const std::uint64_t sent_ms = (delivered.sound_frames * kMillisecondsPerSecond) / format_.sample_rate;
+    std::uint64_t picture_ms = sent_ms;
+    if (const std::shared_ptr<video::VideoFrames>& frames =
+            segments_.empty() ? nullptr : segments_.front().stream->video();
+        frames != nullptr && frames->frames_per_second() != 0) {
+      picture_ms = (delivered.picture_frames * kMillisecondsPerSecond) / frames->frames_per_second();
+    }
+    if (!now && std::min(sent_ms, picture_ms) < kStartAudioMs && held < kLongestHold) {
       return;
     }
     start_hold_.reset();
@@ -952,6 +977,7 @@ class OutputChromecast : public output_impl {
   std::deque<Segment> segments_;
   // A different track was announced; the next write starts its stream.
   bool boundary_pending_ = false;
+  std::uint64_t noted_half_seconds_ = 0;  // (the start's notes: see write())
   bool picture_sent_ = false;  // the stream being written carries a picture
 
   bool paused_ = false;

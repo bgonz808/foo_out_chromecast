@@ -5,6 +5,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "core/log.h"
 #include "core/sync.h"
@@ -25,6 +28,7 @@ class Timeline {
     const MutexLock lock(mutex_);
     load_ = Clock::now();
     started_ = true;
+    notes_.clear();
     reached_.fill(-1);
     stalls_ = 0;
     last_stall_ = -1;
@@ -75,6 +79,25 @@ class Timeline {
     }
   }
 
+  [[nodiscard]] bool noting() FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return started_ && notes_.size() < kNotes && Clock::now() - load_ < std::chrono::seconds(kNoteSeconds);
+  }
+
+  void note(std::string text) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    const auto since = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - load_);
+    if (!started_ || notes_.size() >= kNotes || since >= std::chrono::seconds(kNoteSeconds)) {
+      return;
+    }
+    notes_.push_back(Note{.ms = static_cast<std::int32_t>(since.count()), .text = std::move(text)});
+  }
+
+  [[nodiscard]] std::vector<Note> notes() FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return notes_;
+  }
+
   [[nodiscard]] Snapshot snapshot() FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
     return Snapshot{.started = started_, .ms = reached_, .stalls = stalls_, .last_stall = last_stall_};
@@ -88,6 +111,7 @@ class Timeline {
   std::uint32_t stalls_ FOC_GUARDED_BY(mutex_) = 0;
   std::int32_t last_stall_ FOC_GUARDED_BY(mutex_) = -1;
   std::array<std::int32_t, kStages> reached_ FOC_GUARDED_BY(mutex_){-1, -1, -1, -1, -1, -1};
+  std::vector<Note> notes_ FOC_GUARDED_BY(mutex_);
 };
 
 }  // namespace
@@ -110,6 +134,29 @@ void stalled() noexcept {
   try {
     Timeline::instance().stalled();
   } catch (...) {  // NOLINT(bugprone-empty-catch): figures only; never at the cost of a cast
+  }
+}
+
+bool noting() noexcept {
+  try {
+    return Timeline::instance().noting();
+  } catch (...) {
+    return false;
+  }
+}
+
+void note(std::string text) noexcept {
+  try {
+    Timeline::instance().note(std::move(text));
+  } catch (...) {  // NOLINT(bugprone-empty-catch): figures only
+  }
+}
+
+std::vector<Note> notes() noexcept {
+  try {
+    return Timeline::instance().notes();
+  } catch (...) {
+    return {};
   }
 }
 

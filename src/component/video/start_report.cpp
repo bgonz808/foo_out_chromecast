@@ -38,6 +38,10 @@ void report(const start_timeline::Snapshot& start) {
     const std::string stall =
         std::format("Device stalled {} ms after the start ({} so far)", start.last_stall, start.stalls);
     VideoBoard::instance().add_event(stall);
+    // A stall right after a start: what was sent and what the device said until then.
+    for (const start_timeline::Note& note : start_timeline::notes()) {
+      VideoBoard::instance().add_event(std::format("  start +{} ms: {}", note.ms, note.text));
+    }
     if (g_to_file.load()) {
       std::ofstream file(start_file(), std::ios::app);
       file << stall << '\n';
@@ -52,6 +56,10 @@ void report(const start_timeline::Snapshot& start) {
   if (g_to_file.load()) {
     std::ofstream file(start_file(), std::ios::app);
     file << line << '\n';
+    // (For tests: what was sent and what the device said until it played.)
+    for (const start_timeline::Note& note : start_timeline::notes()) {
+      VideoBoard::instance().add_event(std::format("  start +{} ms: {}", note.ms, note.text));
+    }
   }
 }
 

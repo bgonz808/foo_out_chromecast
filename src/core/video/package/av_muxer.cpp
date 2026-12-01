@@ -3,6 +3,7 @@
 #include "core/timing/start_timeline.h"
 
 #include <algorithm>
+#include <format>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -210,6 +211,14 @@ void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std
   if (!sent_ages_.empty()) {
     video_->note_sent_ages(sent_ages_);
     sent_ages_.clear();
+  }
+  if (start_timeline::noting()) {
+    start_timeline::note(std::format(
+        "fragment {}: sound to {:.2f} s ({} bytes), picture +{} frames to {:.2f} s ({} bytes, {} left out), waited {} of "
+        "{} ms for them",
+        sequence_, static_cast<double>(audio_frames_) / static_cast<double>(rate), sound_.size(),
+        video_written_ - written_before, static_cast<double>(next_video_ - origin_frame) / static_cast<double>(fps),
+        pictures_.size(), video_skipped_ - skipped_before, waited.count(), patience.count()));
   }
   fragment_starts_ = audio_frames_;
   blocks_.clear();

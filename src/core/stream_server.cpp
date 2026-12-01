@@ -5,6 +5,7 @@
 #include "video/stream/video_frames.h"
 
 #include <algorithm>
+#include <format>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -757,6 +758,24 @@ class SentCopy {
   std::optional<std::ofstream> file_;
 };
 
+// What the device will hold of the stream once the send about to be made is through:
+// its sound (already counted as read when it was encoded; else with this view) and
+// its picture's frames.
+PcmStream::Delivered completed_by(const PcmStream& stream, const PcmStream::View& view, bool encoded) {
+  return {.sound_frames =
+              stream.frames_read() + (encoded ? 0 : view.bytes() / stream.format().bytes_per_frame()),
+          .picture_frames = stream.video() != nullptr ? stream.video()->send_figures().frames_written : 0};
+}
+
+// The start's notes (start_timeline.h): how long a send took, and how much of that the
+// device was not reading.
+void note_send(std::size_t bytes, std::chrono::milliseconds took, std::uint64_t device_full_ms) {
+  if (start_timeline::noting()) {
+    start_timeline::note(std::format("sent {} bytes in {} ms (of that the device not reading: {} ms)", bytes,
+                                     took.count(), device_full_ms));
+  }
+}
+
 }  // namespace
 
 // Pumps a live stream into the connection until it ends or either side gives up.
@@ -814,6 +833,8 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
         // that space back before the (possibly slow) send. It happens before the send
         // is timed: with a picture it can wait for frames, and that is not the network.
         const std::optional<std::span<const std::byte>> encoded = encode_view(stream, token, view, encoder);
+        // What this send completes, once it is through (see PcmStream::note_delivered).
+        const PcmStream::Delivered completes = completed_by(stream, view, encoded.has_value());
         const std::optional<TcpSendInfo> before = query_tcp_send_info(client);
         const auto send_started = std::chrono::steady_clock::now();
         const std::size_t sent_bytes = encoded ? encoded->size() : view.bytes();
@@ -833,6 +854,8 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
         const auto network_ms = static_cast<std::uint32_t>(
             static_cast<std::uint64_t>(send_time.count()) -
             std::min<std::uint64_t>(static_cast<std::uint64_t>(send_time.count()), device_full_ms));
+        stream.note_delivered(completes);
+        note_send(sent_bytes, send_time, device_full_ms);
         stats.add(sent_bytes);
         stream.note_delivery_delay(network_ms);
         stats.observe();

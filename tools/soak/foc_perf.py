@@ -24,7 +24,8 @@ any process.
             times, the picture's decisions, stage times, what was held). The stream is
             sent 60 dB down unless told otherwise (near-silent on the device; its own
             volume is not touched). --then: a foobar2000 command at so many seconds
-            into the cast ("Ahead by 30 seconds@20", "Next@30").
+            into the cast ("Ahead by 30 seconds@20", "Next@30"). --quick: the cast and
+            its events only, nothing sampled.
     threads <pid | sandbox | player> [--seconds N] [--each]
             Whose threads: every thread of a process placed with its component and
             summed (read-only; "player": the foobar2000 that is not the sandbox).
@@ -466,7 +467,7 @@ def cast(arguments):
             def at(seconds):
                 time.sleep(max(0.0, started + seconds - time.time()))
 
-            sampled = False
+            sampled = arguments.quick
             for seconds, command in sorted(then) + [(float(arguments.seconds), None)]:
                 if not sampled and seconds >= 30:
                     at(15)
@@ -478,9 +479,11 @@ def cast(arguments):
                     out.write(f"{label} | at {seconds:.0f} s: {command}\n")
             if not sampled:
                 sample(sandbox, label, run, "3 casting", out, table)
+            time.sleep(1)
             sandbox.tell("/stop")
             stopped = time.time()
-            for after in (5, 30, 60):
+            time.sleep(2)
+            for after in () if arguments.quick else (5, 30, 60):
                 time.sleep(max(0.0, stopped + after - time.time()))
                 sample(sandbox, label, run, f"{4 + (after > 5) + (after > 30)} stopped, {after} s after the cast", out, table)
             out.write(f"    handles by kind, before the cast -> 60 s after it: {kinds_changed(kinds_before, sandbox.kinds())}\n")
@@ -716,6 +719,7 @@ def main():
     one.add_argument("--vendor", default="")
     one.add_argument("--then", action="append")
     one.add_argument("--plan", action="store_true")
+    one.add_argument("--quick", action="store_true")
     one = commands.add_parser("threads")
     one.add_argument("process")
     one.add_argument("--seconds", type=int, default=10)
