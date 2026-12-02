@@ -912,8 +912,12 @@ class OutputChromecast : public output_impl {
       why_not = "not sent: no visualizer chosen (the built-in spectrum is the preview's own)";
     } else if (format_.channels > kMostChannels) {
       why_not = "not sent: more than two channels";
-    } else if (video_settings::picture_failed_on(device_key_)) {
-      why_not = "not sent: it failed on this device; turn the switch on again to retry";
+    }
+    // A pipeline that failed is never given another stream: it is replaced.
+    const settings::PictureFormat format = settings::picture_format();
+    if (why_not.empty() && video_settings::picture_failed_on(device_key_, picture_named(visualiser, format))) {
+      why_not = "not sent: it failed on this device with this visualizer and format; choose another, or turn "
+                "the switch off and on, to retry";
     }
     if (!why_not.empty()) {
       picture_.reset();
@@ -921,8 +925,6 @@ class OutputChromecast : public output_impl {
       note_picture_decision(why_not);
       return nullptr;
     }
-    // A pipeline that failed is never given another stream: it is replaced.
-    const settings::PictureFormat format = settings::picture_format();
     const bool on_demand = settings::picture_on_demand();
     bool kept = false;
     if (picture_ == nullptr) {
@@ -986,12 +988,20 @@ class OutputChromecast : public output_impl {
 
   // A picture that cannot be made must not cost the sound: the stream goes on
   // without it, and this device gets no picture until the switch is turned on again.
+  // A visualizer and a format as one text: what a picture's failure on a device is
+  // noted with (video_settings.h), so that another of either is another try.
+  [[nodiscard]] static std::string picture_named(const GUID& visualiser, const settings::PictureFormat& format) {
+    return std::format("{} {}x{} {} {} {} kbit/s rate {} quality {}", pfc::print_guid(visualiser).c_str(),
+                       format.width, format.height, format.frames_per_second, format.hevc ? "HEVC" : "H.264",
+                       format.kbps, static_cast<int>(format.rate), format.quality);
+  }
+
   void watch_picture() {
     if (picture_ == nullptr || !picture_->failed() || picture_failure_told_) {
       return;
     }
     picture_failure_told_ = true;
-    video_settings::note_picture_failed_on(device_key_);
+    video_settings::note_picture_failed_on(device_key_, picture_named(picture_visualiser_, picture_format_));
     last_picture_decision_.clear();
     StatusBoard::instance().add_event("Picture stopped (" + picture_->problem() +
                                       "); sound continues without it");

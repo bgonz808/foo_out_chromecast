@@ -23,7 +23,9 @@ inline constexpr const char* kSendPictureKey = "foo_out_chromecast.video.send_pi
 // Counts how often that switch was turned on. A device whose picture failed stays
 // without one until the switch is turned on again: it remembers the count it failed at.
 inline constexpr const char* kSendPictureTurnsKey = "foo_out_chromecast.video.send_picture_turns";
-inline constexpr const char* kPictureFailedPrefix = "foo_out_chromecast.video.failed_at.";
+// (Until 0.0.73: "foo_out_chromecast.video.failed_at.<device>", the turn alone. Not read
+// any more: what an older version noted is forgotten, which is a try for the device.)
+inline constexpr const char* kPictureFailedWithPrefix = "foo_out_chromecast.video.failed_with.";
 
 // The picture as cast, for now fixed: full HD, 60 frames a second.
 inline constexpr std::uint32_t kWidth = 1920;
@@ -68,17 +70,28 @@ inline void set_send_picture(bool send) {
   }
 }
 
-// Whether the picture failed on this device since the switch was last turned on.
-[[nodiscard]] inline bool picture_failed_on(const std::string& device) {
-  const auto store = fb2k::configStore::get();
-  const std::string key = std::string(kPictureFailedPrefix) + device;
-  return store->getConfigInt(key.c_str(), -1) == store->getConfigInt(kSendPictureTurnsKey, 0);
+// What is kept of a picture's failure on a device: at which turn of the switch, and
+// `with` what - the visualizer and the format, as text.
+[[nodiscard]] inline std::string picture_failure_note(std::string_view with) {
+  return std::to_string(fb2k::configStore::get()->getConfigInt(kSendPictureTurnsKey, 0)) + "\t" +
+         std::string(with);
 }
 
-inline void note_picture_failed_on(const std::string& device) {
-  const auto store = fb2k::configStore::get();
-  const std::string key = std::string(kPictureFailedPrefix) + device;
-  store->setConfigInt(key.c_str(), store->getConfigInt(kSendPictureTurnsKey, 0));
+// Whether the picture failed on this device since the switch was last turned on - `with`
+// this visualizer and this format. Another visualizer, or another format, is another
+// try by itself. (Until 0.0.73 any failure kept the device without a picture until the
+// switch was turned off and on: 2026-12-02, the user's player - a visualizer was
+// refused, the user chose another, and the device still got sound alone: "video
+// regression, not seeing video casting, only audio".)
+[[nodiscard]] inline bool picture_failed_on(const std::string& device, std::string_view with) {
+  const std::string key = std::string(kPictureFailedWithPrefix) + device;
+  const fb2k::stringRef kept = fb2k::configStore::get()->getConfigString(key.c_str(), "");
+  return picture_failure_note(with) == kept->c_str();
+}
+
+inline void note_picture_failed_on(const std::string& device, std::string_view with) {
+  const std::string key = std::string(kPictureFailedWithPrefix) + device;
+  fb2k::configStore::get()->setConfigString(key.c_str(), picture_failure_note(with).c_str());
 }
 
 }  // namespace foc::video_settings

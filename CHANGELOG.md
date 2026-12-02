@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.74
+
+- Fixed: after a picture failed once, a device kept getting sound alone even when
+  another visualizer or format was chosen (until "Send picture" was switched off and
+  on). A failure now only holds for that visualizer and format on that device.
+
 ## 0.0.73
 
 - Lighter while casting: the figures for the Video and Render pages are only prepared
