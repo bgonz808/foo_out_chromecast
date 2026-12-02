@@ -2,6 +2,21 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.69
+
+- Playing again after a stop starts about 1.8 s sooner (4.4 s to 2.5 s on a Chromecast
+  Ultra with a 1080p60 picture). The device's session - the connection and the receiver
+  running on the device - is now kept for 30 s after playback stops, so the next start
+  has no receiver to launch. Until then the TV stays on the receiver's screen; after
+  it, or when foobar2000 closes or another output or device is chosen, the receiver is
+  closed as before. The wait is "Session after a stop" on Preferences > Playback >
+  Output > Chromecast > Debug > Resources (none: closed with the stop, as before).
+- The waits on that page say what they are for: "Picture, no stream", "Picture after a
+  stop", "Session after a stop", "Visualizer idles".
+- For developers: every start's notes say what the device reports of its TV (active
+  input, standing by, or that it does not say); foc_perf.py restart is the regression
+  test of a stop and a start again.
+
 ## 0.0.68
 
 - New page: Preferences > Playback > Output > Chromecast > Debug > Resources. What the

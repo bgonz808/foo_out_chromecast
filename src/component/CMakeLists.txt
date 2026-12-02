@@ -50,6 +50,8 @@ add_library(foo_out_chromecast SHARED
   pages/resources_page.cpp
   pages/video_page.cpp
   resume.cpp
+  session/session_keeper.cpp
+  session/session_keeper.h
   settings.cpp
   settings.h
   status.cpp

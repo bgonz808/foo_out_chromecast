@@ -37,6 +37,7 @@
 #include "cover_art.h"
 #include "device_directory.h"
 #include "device_volume.h"
+#include "session/session_keeper.h"
 #include "settings.h"
 #include "status.h"
 #include "video/compose/seek_watch.h"
@@ -170,13 +171,24 @@ class OutputChromecast : public output_impl {
     device_key_ = pfc::print_guid(device).c_str();
     server_ = acquire_stream_server();
     position_check_seconds_ = settings::position_check_seconds();
-    session_ = std::make_unique<CastSession>(
-        CastEndpoint{.host = info->host, .port = info->port},
-        CastSession::Options{.stop_app_on_close = settings::stop_app_on_close(),
-                             .app_id = settings::receiver_app_id(),
-                             .steady_status_poll_seconds = position_check_seconds_});
+    const CastSession::Options options{.stop_app_on_close = settings::stop_app_on_close(),
+                                       .app_id = settings::receiver_app_id(),
+                                       .steady_status_poll_seconds = position_check_seconds_};
+    session_key_ = {.host = info->host,
+                    .app_id = options.app_id,
+                    .poll_seconds = options.steady_status_poll_seconds,
+                    .port = info->port,
+                    .stop_app_on_close = options.stop_app_on_close};
+    // The one kept from the output before this (a stop, and a start again), if it is
+    // this device's and still ready: no connection to make, no receiver to launch.
+    session_ = SessionKeeper::instance().take(session_key_);
+    const bool kept = session_ != nullptr;
+    if (!kept) {
+      session_ = std::make_unique<CastSession>(CastEndpoint{.host = info->host, .port = info->port}, options);
+    }
     refresh_settings();
-    log(LogLevel::Info, "connecting to \"{}\" at {}:{}", device_name_, info->host, info->port);
+    log(LogLevel::Info, "{} \"{}\" at {}:{}", kept ? "session kept from before the stop:" : "connecting to",
+        device_name_, info->host, info->port);
 
     // Let foobar2000's volume UI reach the device through this session. Nothing is
     // sent now: the device keeps whatever volume it has, and reports it to us.
@@ -210,6 +222,9 @@ class OutputChromecast : public output_impl {
     PictureKeeper::instance().keep(std::move(picture_), {.visualiser = picture_visualiser_,
                                                          .format = picture_format_,
                                                          .on_demand = picture_on_demand_});
+    // So does the device's session (session_keeper.h): the next start has no receiver
+    // to launch. (Nothing below this needs it: the volume was detached first.)
+    SessionKeeper::instance().keep(std::move(session_), std::move(session_key_));
   }
 
   OutputChromecast(const OutputChromecast&) = delete;
@@ -1044,6 +1059,7 @@ class OutputChromecast : public output_impl {
 
   std::shared_ptr<StreamServer> server_;
   std::unique_ptr<CastSession> session_;
+  SessionKeeper::Key session_key_;
   std::shared_ptr<DeviceVolume> volume_;
   std::shared_ptr<LinkProfile> link_;
   std::uint32_t lead_ms_ = 0;  // the lead the current stream runs with

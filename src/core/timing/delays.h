@@ -26,8 +26,12 @@ enum class Delay : std::uint8_t {
   PictureAfterOutput,
   // No sound for this long (paused, or nothing arriving): the hosted visualizer idles.
   VisualizerQuiet,
+  // The output closed: the device's session - the connection, and the receiver
+  // application running on the device - is kept this long for the next output, which
+  // then has no launch to wait for. None: closed with the output.
+  SessionAfterOutput,
 };
-inline constexpr std::size_t kDelays = 3;
+inline constexpr std::size_t kDelays = 4;
 
 struct About {
   std::string_view key;    // the setting: foo_out_chromecast.delay.<key>_ms

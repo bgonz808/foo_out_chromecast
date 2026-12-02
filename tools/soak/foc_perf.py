@@ -43,6 +43,14 @@ any process.
             what was dropped with the stream and how long until it played again.
             Exit code 1 if an early seek dropped more than allowed (the buffer is to
             be shallow just after a start or a seek, and deep once playback is steady).
+    restart <dll> <out.txt> --device ID [--picture ...] [--wait-s 15] [--gap-s 4]
+            [--most-load-ms 300]
+            The regression test of a stop and a start again: one cast, stopped and
+            started again a few seconds later, with the device's session kept across
+            the stop (delay.session_after_output_ms). Exit code 1 if the second start
+            did not take the kept session back, if its LOAD came later than allowed
+            after its output opened (a launch is 1.6 s and more), or if the kept
+            session did not close by itself when its wait was over.
     threads <pid | sandbox | player> [--seconds N] [--each]
             Whose threads: every thread of a process placed with its component and
             summed (read-only; "player": the foobar2000 that is not the sandbox).
@@ -709,6 +717,54 @@ def seeks(arguments):
     return 1 if bad else 0
 
 
+RECORD = re.compile(r"^\s*(\d+)  (.*)$")
+
+
+def restart(arguments):
+    """A stop and a start again with the device's session kept: the second start must find
+    the receiver there (its LOAD right after the output opened), and the session must
+    close by itself when its wait is over."""
+    one = Path(tempfile.mkdtemp()) / "restart.txt"
+    wait_ms = arguments.wait_s * 1000
+    more = [f"delay.session_after_output_ms={wait_ms}"] + (arguments.set or [])
+    done = cast(cast_arguments(arguments, one, seconds=50, quick=False, set=more,
+                               then=["Stop@25", f"Play@{25 + arguments.gap_s}"]))
+    if done != 0:
+        return 2
+    text = one.read_text(encoding="utf-8", errors="replace")
+    shutil.rmtree(one.parent, ignore_errors=True)
+    record = [(int(found[1]), found[2]) for found in (RECORD.match(line) for line in text.splitlines()) if found]
+    opened = [at for at, said in record if "Stream server: none -> in use" in said]
+    loads = [at for at, said in record if "Device session: LOAD sent" in said]
+    playing = [at for at, said in record if said.startswith("Start: ")]
+    taken = [at for at, said in record if "Device session: kept -> in use" in said]
+    kept = [at for at, said in record if "Device session: in use -> kept" in said]
+    over = [at for at, said in record if "Device session: kept -> none" in said and "its wait is over" in said]
+
+    def after(times, start):
+        return next((at - start for at in times if at >= start), None)
+
+    first = (after(loads, opened[0]), after(playing, opened[0])) if opened else (None, None)
+    second = (after(loads, opened[1]), after(playing, opened[1])) if len(opened) > 1 else (None, None)
+    waited = over[-1] - kept[-1] if over and kept else None
+    stalls = len(re.findall(r"Device stalled", text))
+    lines = [line.strip() for line in text.splitlines()
+             if re.search(r"Device session|Stream server|Start:|stalled|TV: | at \d+ s: ", line)]
+    bad = (not taken or second[0] is None or second[0] > arguments.most_load_ms or second[1] is None
+           or waited is None or abs(waited - wait_ms) > 2000)
+    show = lambda value: "-" if value is None else str(value)
+    verdict = (f"restart (session kept {arguments.wait_s} s, a start {arguments.gap_s} s after the stop): "
+               f"the first start's LOAD {show(first[0])} ms after its output opened, playing {show(first[1])} ms after; "
+               f"the second's LOAD {show(second[0])} ms (allowed {arguments.most_load_ms}), playing {show(second[1])} ms; "
+               f"{'taken back' if taken else 'NOT taken back'}; {stalls} stalled; "
+               f"closed by itself {show(waited)} ms after the last stop")
+    print("\n".join(lines))
+    print(verdict + (" - REGRESSION" if bad else ""))
+    with open(arguments.out, "a", encoding="utf-8", newline="\n") as out:
+        out.write("\n".join(lines) + f"\n# {datetime.datetime.now():%Y-%m-%d %H:%M:%S} {verdict}{' - REGRESSION' if bad else ''}\n")
+    return 1 if bad else 0
+
+
 # ---- gate
 
 def gate_dry_run():
@@ -934,7 +990,7 @@ def main():
     one.add_argument("--quick", action="store_true")
     one.add_argument("--start-ms", type=int)
     one.add_argument("--set", action="append", metavar="NAME=VALUE")
-    for name in ("starts", "seeks"):
+    for name in ("starts", "seeks", "restart"):
         one = commands.add_parser(name)
         one.add_argument("dll")
         one.add_argument("out")
@@ -951,8 +1007,12 @@ def main():
             one.add_argument("--count", type=int, default=8)
             one.add_argument("--most-stalls", type=int, default=0)
             one.add_argument("--most-playing-ms", type=int, default=3000)
-        else:
+        elif name == "seeks":
             one.add_argument("--most-early-s", type=float, default=10.0)
+        else:
+            one.add_argument("--wait-s", type=int, default=15)
+            one.add_argument("--gap-s", type=int, default=4)
+            one.add_argument("--most-load-ms", type=int, default=300)
     one = commands.add_parser("fit")
     one.add_argument("starts")
     one = commands.add_parser("threads")
@@ -986,6 +1046,8 @@ def main():
         return starts(arguments)
     if arguments.command == "seeks":
         return seeks(arguments)
+    if arguments.command == "restart":
+        return restart(arguments)
     if arguments.command == "fit":
         return fit(arguments.starts)
     if arguments.command == "threads":

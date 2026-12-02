@@ -12,6 +12,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -165,6 +166,18 @@ class CastSession {
   // When the session closes, leave the device as it is: playing what it holds, the
   // receiver application running. For shutting down with the intent to come back.
   void leave_running();
+
+  // Its owner is gone and another may come (the component's session_keeper.h): what
+  // plays is stopped, the connection and the receiver application stay - so the next
+  // start has no launch to wait for - until `until`. Then the session closes as its
+  // destructor would have, and calls `when_closed` (on its own thread; also if the
+  // device ends it sooner). False, and nothing changed, if it is not ready: a session
+  // still connecting, reconnecting or failed is of no use to keep.
+  [[nodiscard]] bool keep_until(std::chrono::steady_clock::time_point until, std::function<void()> when_closed);
+  // A new owner takes it. False if it closed, or began to, meanwhile.
+  [[nodiscard]] bool take_back();
+  // It closed by itself after keep_until() (its time was up, or the device ended it).
+  [[nodiscard]] bool closed() const;
 
   [[nodiscard]] SessionSnapshot snapshot() const;
   // Just the playback part: what the latency query needs, and it is asked often.

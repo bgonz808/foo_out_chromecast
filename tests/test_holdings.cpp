@@ -97,6 +97,17 @@ FOC_TEST(delays_stay_within_their_bounds_and_step_along_the_page_s_values) {
   FOC_CHECK(delays::text(seconds(15)) == "15 s");
   FOC_CHECK(delays::text(minutes(2)) == "2 min");
   FOC_CHECK(delays::setting_name(Delay::PictureAfterOutput) == "foo_out_chromecast.delay.picture_after_output_ms");
+  // The session's wait is one of the table: its own name in the configuration, none
+  // allowed (closed with the output, as before 0.0.69), and never longer than the
+  // receiver's own idle timeout would let it be of use.
+  FOC_CHECK(delays::setting_name(Delay::SessionAfterOutput) == "foo_out_chromecast.delay.session_after_output_ms");
+  FOC_CHECK(delays::about(Delay::SessionAfterOutput).least == milliseconds(0));
+  FOC_CHECK(delays::about(Delay::SessionAfterOutput).most == minutes(5));
+  const milliseconds session = delays::get(Delay::SessionAfterOutput);
+  FOC_CHECK(delays::set(Delay::SessionAfterOutput, seconds(-3)) == milliseconds(0));
+  FOC_CHECK(delays::set(Delay::SessionAfterOutput, minutes(60)) == minutes(5));
+  delays::set(Delay::SessionAfterOutput, session);
+  FOC_CHECK(static_cast<std::size_t>(Delay::SessionAfterOutput) + 1 == delays::kDelays);
 }
 
 }  // namespace

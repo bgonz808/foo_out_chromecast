@@ -18,13 +18,13 @@ using std::chrono::seconds;
 
 constexpr std::array<About, kDelays> kAbout{{
     {.key = "picture_rest",
-     .name = "Kept, no stream",
+     .name = "Picture, no stream",
      .words = "output open, no stream: let go after this",
      .usual = seconds(15),
      .least = seconds(1),
      .most = minutes(5)},
     {.key = "picture_after_output",
-     .name = "Kept after a stop",
+     .name = "Picture after a stop",
      .words = "kept for the next start; none: let go with the stop",
      .usual = seconds(0),
      .least = seconds(0),
@@ -35,6 +35,12 @@ constexpr std::array<About, kDelays> kAbout{{
      .usual = seconds(3),
      .least = milliseconds(500),
      .most = minutes(1)},
+    {.key = "session_after_output",
+     .name = "Session after a stop",
+     .words = "device session kept for the next start; none: closed",
+     .usual = seconds(30),
+     .least = seconds(0),
+     .most = minutes(5)},
 }};
 
 constexpr std::array<milliseconds, 12> kSteps{milliseconds(0), milliseconds(500), seconds(1),  seconds(2),
@@ -43,7 +49,7 @@ constexpr std::array<milliseconds, 12> kSteps{milliseconds(0), milliseconds(500)
 
 std::array<std::atomic<std::int64_t>, kDelays>& values() noexcept {
   static std::array<std::atomic<std::int64_t>, kDelays> all{kAbout[0].usual.count(), kAbout[1].usual.count(),
-                                                            kAbout[2].usual.count()};
+                                                            kAbout[2].usual.count(), kAbout[3].usual.count()};
   return all;
 }
 

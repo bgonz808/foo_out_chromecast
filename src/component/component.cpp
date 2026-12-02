@@ -9,6 +9,7 @@
 #include "core/trace.h"
 #include "device_directory.h"
 #include "foc_version.h"
+#include "session/session_keeper.h"
 #include "settings.h"
 #include "video/picture_keeper.h"
 #include "video/video_board.h"
@@ -62,11 +63,18 @@ class Lifetime : public initquit {
     holdings::set_listener([](const holdings::Change& change) {
       VideoBoard::instance().add_to_file("Resources: " + holdings::text(change));
     });
+    // Another output, another device, other output settings: what was kept for the next
+    // start (the picture, the device's session) was kept for a start that will not come.
+    output_manager_v2::get()->addCallbackPermanent([] {
+      PictureKeeper::instance().let_go();
+      SessionKeeper::instance().let_go();
+    });
     DeviceDirectory::instance().start();
   }
 
   void on_quit() override {
     PictureKeeper::instance().let_go();  // while the visualizer it hosts can still be closed
+    SessionKeeper::instance().let_go();
     holdings::set_listener(nullptr);
     DeviceDirectory::instance().stop();
     trace::stop();

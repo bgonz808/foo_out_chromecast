@@ -150,7 +150,11 @@ struct CastSession::Shared {
   std::optional<bool> muted FOC_GUARDED_BY(mutex);
   bool leave_running FOC_GUARDED_BY(mutex) = false;
   bool stop FOC_GUARDED_BY(mutex) = false;
+  // Kept with no owner until then (keep_until); what to call once it has closed.
+  std::optional<std::chrono::steady_clock::time_point> kept_until FOC_GUARDED_BY(mutex);
+  std::function<void()> when_closed FOC_GUARDED_BY(mutex);
   // --- reported state, written by the worker
+  bool closed FOC_GUARDED_BY(mutex) = false;  // its thread is done with the device
   SessionSnapshot snapshot FOC_GUARDED_BY(mutex);
 
   // Wakes the worker after a change to the desired state.
@@ -168,6 +172,7 @@ class CastSession::Worker {
     {
       const MutexLock lock(shared_->mutex);
       shared_->stop = true;
+      shared_->when_closed = nullptr;  // whoever ends it here needs no telling
     }
     shared_->wake.set();
     if (thread_.joinable()) {
@@ -224,7 +229,43 @@ class CastSession::Worker {
       (void)CancelMibChangeNotify2(interface_changes);  // waits for a call under way
     }
     socket_.reset();
-    holdings::set(holdings::Part::Session, holdings::State::None, "closed with its output");
+    std::function<void()> when_closed;
+    std::optional<Clock::time_point> kept;
+    {
+      const MutexLock lock(shared_->mutex);
+      shared_->closed = true;
+      kept = shared_->kept_until;
+      when_closed = std::exchange(shared_->when_closed, nullptr);
+    }
+    std::string_view why = "closed with its output";
+    if (kept && local_.phase == SessionPhase::Failed) {
+      why = "the device ended it while it was kept";
+    } else if (kept) {
+      why = Clock::now() >= *kept ? "its wait is over" : "let go by its keeper";
+    }
+    holdings::set(holdings::Part::Session, holdings::State::None, why);
+    if (when_closed) {
+      try {
+        when_closed();
+      } catch (...) {  // NOLINT(bugprone-empty-catch): nothing may escape a thread function
+      }
+    }
+  }
+
+  // Kept with no owner (keep_until), and until when.
+  [[nodiscard]] std::optional<Clock::time_point> kept_until() const {
+    const MutexLock lock(shared_->mutex);
+    return shared_->kept_until;
+  }
+
+  // A kept session whose time is up stops as if its owner had asked: under the lock,
+  // so that take_back() either gets it whole or is told that it is gone.
+  [[nodiscard]] bool kept_is_over() const {
+    const MutexLock lock(shared_->mutex);
+    if (shared_->kept_until && Clock::now() >= *shared_->kept_until) {
+      shared_->stop = true;
+    }
+    return shared_->stop;
   }
 
   // On a system thread: only a flag and a wake.
@@ -307,6 +348,11 @@ class CastSession::Worker {
   // its buffer, and run() reconnects and rejoins it.
   bool lost(std::string message) {
     const Clock::time_point now = Clock::now();
+    if (kept_until()) {
+      // Nobody is playing: a kept session that loses its device is not worth getting
+      // back, and nothing went wrong that anyone should be told of.
+      return fail(SessionFailure::Interrupted, "lost while kept (" + message + ")");
+    }
     if (!ever_ready_ || stop_requested() || local_.phase == SessionPhase::Failed) {
       return fail(SessionFailure::Error, std::move(message));
     }
@@ -485,7 +531,7 @@ class CastSession::Worker {
     const bool tolerant = idle_timer_.valid();
     const std::array<HANDLE, 3> handles{socket_event_.get(), shared_->wake.get(), idle_timer_.get()};
     const DWORD handle_count = tolerant ? 3 : 2;
-    while (!stop_requested()) {
+    while (!kept_is_over()) {
       if (network_changed_.exchange(false) && !check_route()) {
         return;
       }
@@ -547,6 +593,9 @@ class CastSession::Worker {
       }
       if (retry_load_at_) {
         next = std::min(next, *retry_load_at_);
+      }
+      if (const std::optional<Clock::time_point> kept = kept_until(); kept) {
+        next = std::min(next, *kept);
       }
     }
     const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(next - now).count() + 1;
@@ -830,7 +879,11 @@ class CastSession::Worker {
     std::ranges::move(desired.enqueue, std::back_inserter(waiting_));
     send_waiting_enqueues();
     send_queued_metadata();
-    apply_pause(desired.paused);
+    if (!stop_at_) {
+      // (What is about to be stopped is not told to play or pause first: a paused
+      // stream told to play for the quarter second before its stop is heard.)
+      apply_pause(desired.paused);
+    }
   }
 
   // The MediaInformation object describing `request`: where the stream is and what
@@ -947,10 +1000,16 @@ class CastSession::Worker {
     start_timeline::loaded();
     holdings::note(holdings::Part::Session, "LOAD sent");
     last_noted_state_.clear();
-    if (active_input_) {
-      start_timeline::note(*active_input_ ? "TV: the device is its active input"
-                                          : "TV: the device is not its active input");
-    }
+    // What the device says of its TV, with every start - and that it says nothing, if
+    // so: whether a TV was on is then not known from here, and a run cannot claim it.
+    const auto said = [](const std::optional<bool>& value) -> std::string_view {
+      if (!value) {
+        return "not said";
+      }
+      return *value ? "yes" : "no";
+    };
+    start_timeline::note(
+        std::format("TV: active input: {}; standing by: {}", said(active_input_), said(standing_by_)));
     watch_closely();
     loaded_ = request;
     played_current_ = false;
@@ -1006,6 +1065,9 @@ class CastSession::Worker {
                   .add("mediaSessionId", *media_session_id_)
                   .add("requestId", next_request_id())
                   .build());
+    // In the record (holdings.h): what the device was told, and when - a stop, a pause,
+    // a play are few, and a wrong one (a play before a stop) is heard.
+    holdings::note(holdings::Part::Session, std::format("{} sent", type));
   }
 
   // Sends the newest requested load, unless the device is still working on the
@@ -1110,6 +1172,10 @@ class CastSession::Worker {
       log(LogLevel::Info, "{}: the device is {} its TV's active input", endpoint_.host, *active ? "now" : "not");
       start_timeline::note(*active ? "TV: switched to the device (it is the active input now)"
                                    : "TV: the device is not its active input");
+    }
+
+    if (const std::optional<bool> standing_by = status->bool_at("isStandBy"); standing_by) {
+      standing_by_ = standing_by;
     }
 
     const json::Value* ours = nullptr;
@@ -1451,6 +1517,7 @@ class CastSession::Worker {
   bool adopt_on_status_ = false;
   bool played_current_ = false;               // the loaded stream has played
   std::optional<bool> active_input_;          // the device is what its TV shows, as it last said
+  std::optional<bool> standing_by_;           // the device is standing by (its TV off), as it last said
   std::string last_noted_state_;              // (the start's notes: see on_media_status)
   bool recovering_ = false;                   // it is being loaded again after it failed
   std::atomic<bool> network_changed_{false};  // set by on_interface_change
@@ -1525,6 +1592,54 @@ void CastSession::set_paused(bool paused) {
 void CastSession::leave_running() {
   const MutexLock lock(shared_->mutex);
   shared_->leave_running = true;
+}
+
+bool CastSession::keep_until(std::chrono::steady_clock::time_point until, std::function<void()> when_closed) {
+  {
+    const MutexLock lock(shared_->mutex);
+    if (shared_->stop || shared_->closed || shared_->snapshot.phase != SessionPhase::Ready) {
+      return false;
+    }
+    if (!shared_->kept_until) {
+      // Nothing of the owner that went stays wanted: what played is stopped. (Not again
+      // when only the time changes: the wait was changed on the page.) Paused stays as
+      // it was until the next owner: unpaused here, a paused device would be told to
+      // play for the quarter second before its stop - heard.
+      shared_->pending_load.reset();
+      shared_->pending_enqueue.clear();
+      shared_->pending_metadata.reset();
+      shared_->pending_unload = true;
+    }
+    shared_->kept_until = until;
+    if (when_closed) {
+      shared_->when_closed = std::move(when_closed);
+    }
+  }
+  holdings::set(holdings::Part::Session, holdings::State::Kept, "playback stopped: kept for the next start", until);
+  shared_->wake.set();
+  return true;
+}
+
+bool CastSession::take_back() {
+  {
+    const MutexLock lock(shared_->mutex);
+    if (shared_->stop || shared_->closed || shared_->snapshot.phase != SessionPhase::Ready) {
+      return false;
+    }
+    shared_->kept_until.reset();
+    shared_->when_closed = nullptr;
+    // As a new session is: not paused. (What played was stopped when it was kept; if
+    // that stop has not gone yet, it still goes, before the load that comes now.)
+    shared_->paused = false;
+  }
+  holdings::set(holdings::Part::Session, holdings::State::InUse, "kept from before the stop");
+  shared_->wake.set();
+  return true;
+}
+
+bool CastSession::closed() const {
+  const MutexLock lock(shared_->mutex);
+  return shared_->closed;
 }
 
 void CastSession::set_muted(bool muted) {

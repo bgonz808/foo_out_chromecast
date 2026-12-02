@@ -1,0 +1,229 @@
+A stop and a start again, on the device (2026-12-01; Chromecast Ultra, 1080p60 H.264 at 8000 kbit/s, the
+Spectrum Analyzer; foc_perf.py cast --then Stop@25 --then Play@29; the stream 60 dB down). Times are from
+the moment the output opened (foobar2000 began to play), in ms: the session connected (TCP and TLS), the
+LOAD sent (the receiver ready), the device playing (and not stalling after).
+
+run                                                                                              start  connected   LOAD  playing
+0.0.68 as it is                                                                                      1         45   2089     4914
+0.0.68 as it is                                                                                      2         46   1646     4370
+0.0.68, the receiver left running at a stop (foo_out_chromecast.stop_app = 0): the next start a      1         60   1664     4380
+0.0.68, the receiver left running at a stop (foo_out_chromecast.stop_app = 0): the next start a      2         58   1598     4181
+0.0.68, the receiver left running and the picture kept 15 s                                          1         62   1704     4454
+0.0.68, the receiver left running and the picture kept 15 s                                          2         77   1729     4447
+0.0.68, the picture kept 15 s                                                                        1         44   1595     4424
+0.0.68, the picture kept 15 s                                                                        2         36   1542     4219
+the session kept 15 s (delay.session_after_output_ms = 15000)                                        1         45   1646     4349
+the session kept 15 s (delay.session_after_output_ms = 15000)                                        2          -      4     2459
+the session and the picture kept 15 s                                                                1         62   1731     4241
+the session and the picture kept 15 s                                                                2          -      5     2665
+
+Read: the connection is 26-67 ms; the launch of the receiver is 1.5-2.1 s of every start, and as long
+when the receiver was left running (the device takes a LAUNCH of what it runs as a launch). The encoder
+is in use 130-260 ms after the output opened and the first picture is there by 190-370 ms: more than a
+second before the LOAD can go, so a kept picture changes nothing of a start (4.4 s with it, 4.4 s
+without). The session kept: the LOAD goes 2-4 ms after the output opened, the device plays 2.5-2.7 s
+after - a start again is 1.8 s sooner. A kept session closed by itself 15.0 s after the last stop.
+The device said nothing of its TV in any run (active input: not said; standing by: not said).
+The processor after a stop in these runs (75-84 % of a core) is foobar2000's own main thread drawing
+the Default UI on the hidden desktop (the same with our component taken out: spin.py, 2026-12-01);
+not ours, and not to be read as a cast's cost.
+
+== 0.0.68 as it is
+  cast:6d0674505e8d | at 25 s: Stop
+  cast:6d0674505e8d | at 29 s: Play
+  0  Resources: Stream server: none -> in use after 0 ms (an output is open)
+  8  Living Room TV Ultra: sent: picture started
+  12  Resources: Device session: none -> setting up after 0 ms (connecting)
+  45  Resources: Device session: connected; launching the receiver (setting up for 33 ms)
+  246  Resources: Encoder: setting up -> in use after 237 ms (Intel(R) Quick Sync Video H.264 Encoder MFT)
+  347  Resources: Visualizer: setting up -> in use after 103 ms (its first picture came)
+  2089  Resources: Device session: LOAD sent (setting up for 2077 ms)
+  2090  Resources: Device session: setting up -> in use after 2077 ms (the receiver is ready)
+  4914  Start: request 297, header 297, sound 344, picture 299, drawn 438, playing 2824 ms
+  24409  Resources: Encoder: in use -> letting go after 24163 ms
+  24427  Resources: Device session: in use -> none after 22337 ms (closed with its output)
+  24429  Resources: Stream server: in use -> none after 24429 ms (no output holds it)
+  28341  Resources: Stream server: none -> in use after 3912 ms (an output is open)
+  28344  Living Room TV Ultra: sent: picture started
+  28353  Resources: Device session: none -> setting up after 3926 ms (connecting)
+  28387  Resources: Device session: connected; launching the receiver (setting up for 33 ms)
+  28476  Resources: Encoder: setting up -> in use after 131 ms (Intel(R) Quick Sync Video H.264 Encoder MFT)
+  28536  Resources: Visualizer: setting up -> in use after 60 ms (its first picture came)
+  29987  Resources: Device session: LOAD sent (setting up for 1633 ms)
+  29987  Resources: Device session: setting up -> in use after 1634 ms (the receiver is ready)
+  32711  Start: request 289, header 289, sound 352, picture 291, drawn 470, playing 2723 ms
+  50370  Resources: Encoder: in use -> kept after 21893 ms (no stream)
+  50371  Resources: Encoder: kept -> letting go after 1 ms
+  50390  Resources: Device session: in use -> none after 20402 ms (closed with its output)
+  50391  Resources: Stream server: in use -> none after 22049 ms (no output holds it)
+
+== 0.0.68, the receiver left running at a stop (foo_out_chromecast.stop_app = 0): the next start asks to launch it
+  cast:6d0674505e8d | at 25 s: Stop
+  cast:6d0674505e8d | at 29 s: Play
+  0  Resources: Stream server: none -> in use after 0 ms (an output is open)
+  6  Living Room TV Ultra: sent: picture started
+  16  Resources: Device session: none -> setting up after 0 ms (connecting)
+  60  Resources: Device session: connected; launching the receiver (setting up for 43 ms)
+  234  Resources: Encoder: setting up -> in use after 226 ms (Intel(R) Quick Sync Video H.264 Encoder MFT)
+  333  Resources: Visualizer: setting up -> in use after 102 ms (its first picture came)
+  1664  Resources: Device session: LOAD sent (setting up for 1648 ms)
+  1665  Resources: Device session: setting up -> in use after 1648 ms (the receiver is ready)
+  4380  Start: request 236, header 236, sound 288, picture 238, drawn 456, playing 2715 ms
+  24403  Resources: Encoder: in use -> kept after 24168 ms (no stream)
+  24404  Resources: Encoder: kept -> letting go after 1 ms
+  24423  Resources: Device session: in use -> none after 22757 ms (closed with its output)
+  24425  Resources: Stream server: in use -> none after 24425 ms (no output holds it)
+  28368  Resources: Stream server: none -> in use after 3942 ms (an output is open)
+  28370  Living Room TV Ultra: sent: picture started
+  28376  Resources: Device session: none -> setting up after 3953 ms (connecting)
+  28426  Resources: Device session: connected; launching the receiver (setting up for 49 ms)
+  28535  Resources: Encoder: setting up -> in use after 163 ms (Intel(R) Quick Sync Video H.264 Encoder MFT)
+  28589  Resources: Visualizer: setting up -> in use after 55 ms (its first picture came)
+  29966  Resources: Device session: LOAD sent (setting up for 1590 ms)
+  29968  Resources: Device session: setting up -> in use after 1591 ms (the receiver is ready)
+  32549  Start: request 276, header 276, sound 308, picture 279, drawn 512, playing 2582 ms
+  50501  Resources: Encoder: in use -> letting go after 21966 ms
+  50520  Resources: Device session: in use -> none after 20552 ms (closed with its output)
+  50522  Resources: Stream server: in use -> none after 22154 ms (no output holds it)
+
+== 0.0.68, the receiver left running and the picture kept 15 s
+  cast:6d0674505e8d | at 25 s: Stop
+  cast:6d0674505e8d | at 29 s: Play
+  0  Resources: Stream server: none -> in use after 0 ms (an output is open)
+  5  Living Room TV Ultra: sent: picture started
+  33  Resources: Device session: none -> setting up after 0 ms (connecting)
+  62  Resources: Device session: connected; launching the receiver (setting up for 28 ms)
+  224  Resources: Encoder: setting up -> in use after 217 ms (Intel(R) Quick Sync Video H.264 Encoder MFT)
+  323  Resources: Visualizer: setting up -> in use after 101 ms (its first picture came)
+  1704  Resources: Device session: LOAD sent (setting up for 1670 ms)
+  1705  Resources: Device session: setting up -> in use after 1671 ms (the receiver is ready)
+  4454  Start: request 311, header 311, sound 361, picture 314, drawn 420, playing 2750 ms
+  24424  Resources: Encoder: in use -> kept after 24200 ms (no stream)
+  24425  Resources: Device session: in use -> none after 22720 ms (closed with its output)
+  24427  Resources: Stream server: in use -> none after 24427 ms (no output holds it)
+  28339  Resources: Stream server: none -> in use after 3912 ms (an output is open)
+  28341  Living Room TV Ultra: sent: picture kept from before the stop
+  28342  Resources: Encoder: kept -> in use after 3918 ms (Intel(R) Quick Sync Video H.264 Encoder MFT)
+  28348  Resources: Device session: none -> setting up after 3922 ms (connecting)
+  28416  Resources: Device session: connected; launching the receiver (setting up for 67 ms)
+  30068  Resources: Device session: LOAD sent (setting up for 1719 ms)
+  30068  Resources: Device session: setting up -> in use after 1720 ms (the receiver is ready)
+  32786  Start: request 269, header 269, sound 285, picture 271, drawn 382, playing 2718 ms
+  50415  Resources: Device session: in use -> none after 20346 ms (closed with its output)
+  50416  Resources: Stream server: in use -> none after 22076 ms (no output holds it)
+  50447  Resources: Encoder: in use -> kept after 22105 ms (the output closed)
+
+== 0.0.68, the picture kept 15 s
+  cast:6d0674505e8d | at 25 s: Stop
+  cast:6d0674505e8d | at 29 s: Play
+  0  Resources: Stream server: none -> in use after 0 ms (an output is open)
+  6  Living Room TV Ultra: sent: picture started
+  12  Resources: Device session: none -> setting up after 0 ms (connecting)
+  44  Resources: Device session: connected; launching the receiver (setting up for 31 ms)
+  242  Resources: Encoder: setting up -> in use after 234 ms (Intel(R) Quick Sync Video H.264 Encoder MFT)
+  345  Resources: Visualizer: setting up -> in use after 105 ms (its first picture came)
+  1595  Resources: Device session: LOAD sent (setting up for 1582 ms)
+  1595  Resources: Device session: setting up -> in use after 1582 ms (the receiver is ready)
+  4424  Start: request 269, header 269, sound 323, picture 270, drawn 525, playing 2829 ms
+  24474  Resources: Encoder: in use -> kept after 24231 ms (no stream)
+  24474  Resources: Device session: in use -> none after 22878 ms (closed with its output)
+  24476  Resources: Stream server: in use -> none after 24476 ms (no output holds it)
+  28395  Resources: Stream server: none -> in use after 3918 ms (an output is open)
+  28397  Living Room TV Ultra: sent: picture kept from before the stop
+  28399  Resources: Encoder: kept -> in use after 3924 ms (Intel(R) Quick Sync Video H.264 Encoder MFT)
+  28404  Resources: Device session: none -> setting up after 3929 ms (connecting)
+  28431  Resources: Device session: connected; launching the receiver (setting up for 26 ms)
+  29937  Resources: Device session: LOAD sent (setting up for 1532 ms)
+  29937  Resources: Device session: setting up -> in use after 1533 ms (the receiver is ready)
+  32614  Start: request 343, header 343, sound 362, picture 345, drawn 566, playing 2677 ms
+  50455  Resources: Encoder: in use -> kept after 22056 ms (no stream)
+  50456  Resources: Device session: in use -> none after 20518 ms (closed with its output)
+  50457  Resources: Stream server: in use -> none after 22062 ms (no output holds it)
+
+== the session kept 15 s (delay.session_after_output_ms = 15000)
+  cast:4872dbf63469 | at 25 s: Stop
+  cast:4872dbf63469 | at 29 s: Play
+  cast:4872dbf63469 | 4 stopped, 5 s after the cast | switches 12833/s | cycles 2548 M/s | cpu 83.3% | page faults 6/s | private 68.1 MB | working 119 MB
+  cast:4872dbf63469 | 5 stopped, 30 s after the cast | switches 12360/s | cycles 2456 M/s | cpu 78.7% | page faults 0/s | private 68.2 MB | working 119 MB
+  cast:4872dbf63469 | 6 stopped, 60 s after the cast | switches 15294/s | cycles 2408 M/s | cpu 84.2% | page faults 0/s | private 68.2 MB | working 119 MB
+  0  Resources: Stream server: none -> in use after 0 ms (an output is open)
+  5  Living Room TV Ultra: sent: picture started
+  12  Resources: Device session: none -> setting up after 0 ms (connecting)
+  45  Resources: Device session: connected; launching the receiver (setting up for 33 ms)
+  260  Resources: Encoder: setting up -> in use after 253 ms (Intel(R) Quick Sync Video H.264 Encoder MFT)
+  346  Resources: Visualizer: setting up -> in use after 89 ms (its first picture came)
+  1646  Resources: Device session: LOAD sent (setting up for 1633 ms)
+  1647  Resources: Device session: setting up -> in use after 1634 ms (the receiver is ready)
+  4349  Start: request 262, header 262, sound 291, picture 263, drawn 479, playing 2703 ms
+  4351    start +1 ms: TV: active input: not said; standing by: not said
+  24628  Resources: Encoder: in use -> kept after 24368 ms (no stream)
+  24630  Resources: Encoder: kept -> letting go after 1 ms
+  24649  Resources: Device session: in use -> kept after 23001 ms (playback stopped: kept for the next start)
+  24649  Resources: Stream server: in use -> none after 24649 ms (no output holds it)
+  28475  Resources: Stream server: none -> in use after 3825 ms (an output is open)
+  28475  Resources: Device session: kept -> in use after 3826 ms (kept from before the stop)
+  28478  Living Room TV Ultra: sent: picture started
+  28479  Resources: Device session: LOAD sent (in use for 3 ms)
+  28641  Resources: Encoder: setting up -> in use after 162 ms (Intel(R) Quick Sync Video H.264 Encoder MFT)
+  28713  Resources: Visualizer: setting up -> in use after 73 ms (its first picture came)
+  30934  Start: request 72, header 237, sound 351, picture 318, drawn 183, playing 2454 ms
+  30938    start +0 ms: TV: active input: not said; standing by: not said
+  50834  Resources: Encoder: in use -> letting go after 22192 ms
+  50857  Resources: Device session: in use -> kept after 22381 ms (playback stopped: kept for the next start)
+  50857  Resources: Stream server: in use -> none after 22382 ms (no output holds it)
+  65869  Resources: Device session: kept -> none after 15012 ms (its wait is over)
+
+== the session and the picture kept 15 s
+  cast:4872dbf63469 | at 25 s: Stop
+  cast:4872dbf63469 | at 29 s: Play
+  cast:4872dbf63469 | 4 stopped, 5 s after the cast | switches 16826/s | cycles 2419 M/s | cpu 75.8% | page faults 8/s | private 164.2 MB | working 210 MB
+  cast:4872dbf63469 | 5 stopped, 30 s after the cast | switches 16772/s | cycles 2477 M/s | cpu 82.4% | page faults 0/s | private 65.1 MB | working 118 MB
+  cast:4872dbf63469 | 6 stopped, 60 s after the cast | switches 18962/s | cycles 2478 M/s | cpu 81.6% | page faults 0/s | private 65.1 MB | working 118 MB
+  0  Resources: Stream server: none -> in use after 0 ms (an output is open)
+  4  Living Room TV Ultra: sent: picture started
+  14  Resources: Device session: none -> setting up after 0 ms (connecting)
+  62  Resources: Device session: connected; launching the receiver (setting up for 48 ms)
+  262  Resources: Encoder: setting up -> in use after 256 ms (Intel(R) Quick Sync Video H.264 Encoder MFT)
+  365  Resources: Visualizer: setting up -> in use after 104 ms (its first picture came)
+  1731  Resources: Device session: LOAD sent (setting up for 1716 ms)
+  1732  Resources: Device session: setting up -> in use after 1718 ms (the receiver is ready)
+  4241  Start: request 296, header 296, sound 323, picture 298, drawn 594, playing 2509 ms
+  4242    start +1 ms: TV: active input: not said; standing by: not said
+  24415  Resources: Encoder: in use -> kept after 24152 ms (no stream)
+  24415  Resources: Device session: in use -> kept after 22682 ms (playback stopped: kept for the next start)
+  24416  Resources: Stream server: in use -> none after 24416 ms (no output holds it)
+  28388  Resources: Stream server: none -> in use after 3972 ms (an output is open)
+  28390  Resources: Device session: kept -> in use after 3974 ms (kept from before the stop)
+  28392  Living Room TV Ultra: sent: picture kept from before the stop
+  28393  Resources: Device session: LOAD sent (in use for 2 ms)
+  28393  Resources: Encoder: kept -> in use after 3977 ms (Intel(R) Quick Sync Video H.264 Encoder MFT)
+  31053  Start: request 67, header 67, sound 206, picture 190, drawn 102, playing 2660 ms
+  31055    start +0 ms: TV: active input: not said; standing by: not said
+  50386  Resources: Encoder: in use -> kept after 21993 ms (no stream)
+  50386  Resources: Device session: in use -> kept after 21996 ms (playback stopped: kept for the next start)
+  50386  Resources: Stream server: in use -> none after 21998 ms (no output holds it)
+  65395  Resources: Device session: kept -> none after 15009 ms (its wait is over)
+  65397  Resources: Encoder: kept -> letting go after 15011 ms
+
+
+== foc_perf.py restart, 0.0.69 (its first run)
+  cast:bf486e5c1ccc | at 25 s: Stop
+  cast:bf486e5c1ccc | at 29 s: Play
+  0  Resources: Stream server: none -> in use after 0 ms (an output is open)
+  15  Resources: Device session: none -> setting up after 0 ms (connecting)
+  61  Resources: Device session: connected; launching the receiver (setting up for 46 ms)
+  1644  Resources: Device session: LOAD sent (setting up for 1628 ms)
+  1644  Resources: Device session: setting up -> in use after 1629 ms (the receiver is ready)
+  4509  Start: request 276, header 277, sound 311, picture 279, drawn 478, playing 2865 ms
+  4511    start +0 ms: TV: active input: not said; standing by: not said
+  24479  Resources: Device session: in use -> kept after 22834 ms (playback stopped: kept for the next start)
+  24479  Resources: Stream server: in use -> none after 24479 ms (no output holds it)
+  28382  Resources: Stream server: none -> in use after 3902 ms (an output is open)
+  28382  Resources: Device session: kept -> in use after 3903 ms (kept from before the stop)
+  28387  Resources: Device session: LOAD sent (in use for 4 ms)
+  31113  Start: request 76, header 260, sound 368, picture 311, drawn 206, playing 2726 ms
+  31115    start +0 ms: TV: active input: not said; standing by: not said
+  50381  Resources: Device session: in use -> kept after 21999 ms (playback stopped: kept for the next start)
+  50382  Resources: Stream server: in use -> none after 22000 ms (no output holds it)
+  65395  Resources: Device session: kept -> none after 15013 ms (its wait is over)
+  # 2026-12-01 19:06:28 restart (session kept 15 s, a start 4 s after the stop): the first start's LOAD 1644 ms after its output opened, playing 4509 ms after; the second's LOAD 5 ms (allowed 300), playing 2731 ms; taken back; 0 stalled; closed by itself 15014 ms after the last stop

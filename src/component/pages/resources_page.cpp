@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "charts.h"
+#include "component/session/session_keeper.h"
 #include "component/settings.h"
 #include "component/video/picture_keeper.h"
 #include "component/video/video_settings.h"
@@ -145,6 +146,7 @@ class ResourcesContent : public PageContent {
       settings::save_delay(delay, delays::about(delay).usual);
     }
     PictureKeeper::instance().delays_changed();
+    SessionKeeper::instance().delays_changed();
   }
 
  private:
@@ -352,6 +354,7 @@ class ResourcesContent : public PageContent {
       const auto step = [delay](int direction) {
         settings::save_delay(delay, delays::stepped(delay, delays::get(delay), direction));
         PictureKeeper::instance().delays_changed();
+        SessionKeeper::instance().delays_changed();
       };
       hits_.push_back(Hit{.place = places[0], .step = [step] { step(-1); }});
       hits_.push_back(Hit{.place = places[2], .step = [step] { step(1); }});
