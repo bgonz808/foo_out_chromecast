@@ -5,6 +5,10 @@ configure_file(version.h.in "${FOC_GENERATED_DIR}/foc_version.h" @ONLY)
 configure_file(version.rc.in "${FOC_GENERATED_DIR}/version.rc" @ONLY)
 
 add_library(foo_out_chromecast SHARED
+  # (A file of core/diagnostics, built into the DLL itself and not the core library: it
+  # replaces operator new, which takes only from an object the link is given directly.)
+  ${PROJECT_SOURCE_DIR}/src/core/diagnostics/own_heap.cpp
+  ${PROJECT_SOURCE_DIR}/src/core/diagnostics/own_heap.h
   component.cpp
   cover_art.cpp
   cover_art.h

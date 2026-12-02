@@ -296,6 +296,7 @@ constexpr const char* kSpeed = "foo_out_chromecast.picture_speed";
 constexpr const char* kQuality = "foo_out_chromecast.picture_quality";
 constexpr const char* kKeyframeSeconds = "foo_out_chromecast.picture_keyframe_seconds";
 constexpr const char* kReferences = "foo_out_chromecast.picture_references";
+constexpr const char* kCeilingKbps = "foo_out_chromecast.picture_ceiling_kbps";  // unlisted; 0: by level
 }  // namespace picture_keys
 
 std::uint32_t width_for(std::uint32_t height) noexcept {
@@ -370,6 +371,8 @@ PictureFormat picture_format() {
   format.keyframe_seconds =
       number(picture_keys::kKeyframeSeconds, shipped.keyframe_seconds, 1, kMostKeyframeSeconds);
   format.references = number(picture_keys::kReferences, shipped.references, 0, kMostReferences);
+  constexpr std::int64_t kMostCeilingKbps = 400000;
+  format.ceiling_kbps = number(picture_keys::kCeilingKbps, 0, 0, kMostCeilingKbps);
   return format;
 }
 

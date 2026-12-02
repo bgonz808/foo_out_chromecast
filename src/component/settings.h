@@ -93,6 +93,11 @@ struct PictureFormat {
   std::uint32_t quality = 0;           // 1-100, for PictureRate::Quality
   std::uint32_t keyframe_seconds = 0;  // a keyframe at least this often
   std::uint32_t references = 0;        // frames a frame may refer to; 0: the encoder's choice
+  // The most kbit/s the picture's stream may carry in any rate mode; 0: the ceiling of
+  // its codec level (core/video/encode/level_limits.h). Unlisted for now - a figure a
+  // device at a time is to be found for, by trying
+  // (foo_out_chromecast.picture_ceiling_kbps).
+  std::uint32_t ceiling_kbps = 0;
   bool operator==(const PictureFormat&) const = default;
 };
 

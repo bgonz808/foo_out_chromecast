@@ -3,6 +3,7 @@
 #include "core/attributes.h"
 #include "core/net.h"
 #include "core/video/gpu/shared_pictures.h"
+#include "level_limits.h"
 #include "media_foundation.h"
 
 #include <Windows.h>
@@ -59,6 +60,10 @@ constexpr GUID kAVEncCommonMaxBitRate = {.Data1 = 0x9651eae4,
                                          .Data2 = 0x39b9,
                                          .Data3 = 0x4ebf,
                                          .Data4 = {0x85, 0xef, 0xd7, 0xf4, 0x44, 0xec, 0x74, 0x65}};
+constexpr GUID kAVEncCommonBufferSize = {.Data1 = 0x0db96574,
+                                         .Data2 = 0xb6a4,
+                                         .Data3 = 0x4c8b,
+                                         .Data4 = {0x81, 0x06, 0x37, 0x73, 0xde, 0x03, 0x10, 0xcd}};
 constexpr GUID kAVEncVideoMaxNumRefFrame = {.Data1 = 0x964829ed,
                                             .Data2 = 0x94f9,
                                             .Data3 = 0x43b4,
@@ -301,7 +306,8 @@ class VideoEncoder::Impl {
     // Only what changed is sent: a rate-control mode written again mid-stream can make
     // an encoder start its rate control afresh, or ignore what follows.
     EncoderSettings& now = setup_.settings;
-    const std::uint32_t bits = settings.kbps * kBitsPerKilobit;
+    const std::uint32_t most = ceiling_bits();
+    const std::uint32_t bits = std::min(settings.kbps * kBitsPerKilobit, most);
     notes_.clear();
     note_ids_.clear();
     if (settings.rate_control != now.rate_control) {
@@ -312,12 +318,13 @@ class VideoEncoder::Impl {
         (settings.kbps != now.kbps || settings.rate_control != now.rate_control)) {
       apply("bitrate", kAVEncCommonMeanBitRate, bits);
       if (settings.rate_control == RateControl::VariableBitrate) {
-        apply("peak bitrate", kAVEncCommonMaxBitRate, bits * kPeakTimes);
+        apply("peak bitrate", kAVEncCommonMaxBitRate, std::min(bits * kPeakTimes, most));
       }
     }
     if (settings.rate_control == RateControl::Quality &&
         (settings.quality != now.quality || settings.rate_control != now.rate_control)) {
       apply("quality", kAVEncCommonQuality, settings.quality);
+      apply("peak bitrate (the level's ceiling)", kAVEncCommonMaxBitRate, most);
     }
     if (settings.keyframe_seconds != now.keyframe_seconds) {
       apply("keyframe interval (frames)", kAVEncMPVGOPSize,
@@ -569,8 +576,13 @@ class VideoEncoder::Impl {
     if (output == nullptr || input == nullptr) {
       return false;
     }
-    output->SetUINT32(MF_MT_AVG_BITRATE, bits);
+    output->SetUINT32(MF_MT_AVG_BITRATE, std::min(bits, ceiling_bits()));
     output->SetUINT32(MF_MT_MPEG2_PROFILE, hevc ? kMainProfile : kHighProfile);
+    // The level as well (level_limits.h): the lowest the picture's size and rate fit, so
+    // that the stream says what a decoder must handle - and an encoder that keeps to the
+    // level it is given keeps to its bitrate too. What it wrote is read back below.
+    level_ = level_of(hevc, setup_.width, setup_.height, setup_.frames_per_second).idc;
+    output->SetUINT32(MF_MT_MPEG2_LEVEL, level_);
     if (const HRESULT taken = encoder_->SetOutputType(0, output.Get(), 0); taken < 0) {
       refusal_ = std::format("did not take the picture's format as its output (0x{:08X})",
                              static_cast<std::uint32_t>(taken));
@@ -581,6 +593,7 @@ class VideoEncoder::Impl {
       return false;
     }
     read_back();
+    note_level();
     if (asynchronous != 0 && encoder_.As(&events_) < 0) {
       return false;
     }
@@ -604,8 +617,24 @@ class VideoEncoder::Impl {
     return eAVEncCommonRateControlMode_CBR;
   }
 
-  void apply_rate(std::uint32_t bits) {
+  // The most bits a second this stream may carry, whatever the mode: its level's ceiling
+  // (level_limits.h).
+  [[nodiscard]] std::uint32_t ceiling_bits() const noexcept {
+    const std::uint32_t by_level =
+        ceiling_kbps(setup_.codec == Codec::Hevc, setup_.width, setup_.height, setup_.frames_per_second);
+    return (setup_.settings.ceiling_kbps != 0 ? setup_.settings.ceiling_kbps : by_level) * kBitsPerKilobit;
+  }
+
+  // In every mode the stream is given a ceiling. A bitrate asked for above it is brought
+  // down to it; a variable one peaks at twice its average or at the ceiling, whichever
+  // is less; and a quality - "the bitrate following" - follows up to the ceiling and no
+  // further (until 0.0.74 it followed anywhere: see level_limits.h). Whether an encoder
+  // keeps to a peak in quality mode is its own affair - the pipeline watches what each
+  // second weighed and says so if it does not.
+  void apply_rate(std::uint32_t asked) {
     constexpr std::uint32_t kPeakTimes = 2;
+    const std::uint32_t most = ceiling_bits();
+    const std::uint32_t bits = std::min(asked, most);
     switch (setup_.settings.rate_control) {
       case RateControl::ConstantBitrate:
         apply("rate control (constant 0)", kAVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR);
@@ -615,11 +644,16 @@ class VideoEncoder::Impl {
         apply("rate control (variable 1)", kAVEncCommonRateControlMode,
               eAVEncCommonRateControlMode_PeakConstrainedVBR);
         apply("bitrate", kAVEncCommonMeanBitRate, bits);
-        apply("peak bitrate", kAVEncCommonMaxBitRate, bits * kPeakTimes);
+        apply("peak bitrate", kAVEncCommonMaxBitRate, std::min(bits * kPeakTimes, most));
         break;
       case RateControl::Quality:
         apply("rate control (quality 3)", kAVEncCommonRateControlMode, eAVEncCommonRateControlMode_Quality);
         apply("quality", kAVEncCommonQuality, setup_.settings.quality);
+        apply("peak bitrate (the ceiling)", kAVEncCommonMaxBitRate, most);
+        // And the decoder's buffer the peak is reckoned against: a second at the ceiling
+        // (the level's own buffer is about that), so that one second may not borrow from
+        // the next.
+        apply("buffer (bits, a second at the ceiling)", kAVEncCommonBufferSize, most);
         break;
     }
   }
@@ -635,12 +669,31 @@ class VideoEncoder::Impl {
     note_ids_.push_back(which);
   }
 
+  // The level asked for and the one the encoder's output type has now (an encoder may
+  // put another, or leave it out): among the settings' notes, for the Codec page.
+  void note_level() {
+    SettingNote note{.name = "level (stream's number: H.264 x10, HEVC x30)", .wanted = level_, .accepted = false,
+                     .now = std::nullopt};
+    ComPtr<IMFMediaType> current;
+    UINT32 level = 0;
+    if (encoder_->GetOutputCurrentType(0, &current) >= 0 && current != nullptr &&
+        current->GetUINT32(MF_MT_MPEG2_LEVEL, &level) >= 0) {
+      note.now = level;
+      note.accepted = level == level_;
+    }
+    notes_.push_back(note);
+    note_ids_.push_back(GUID{});
+  }
+
   // What each setting is now, the formats being set (some encoders reset settings then).
   void read_back() {
     if (api_ == nullptr) {
       return;
     }
     for (std::size_t index = 0; index < notes_.size(); ++index) {
+      if (note_ids_.at(index) == GUID{}) {
+        continue;  // (the level: an attribute of the output type, read in note_level)
+      }
       VARIANT value{};
       if (api_->GetValue(&note_ids_.at(index), &value) >= 0) {
         notes_.at(index).now = number_of(value);
@@ -933,6 +986,7 @@ class VideoEncoder::Impl {
   std::array<ComPtr<ID3D11Texture2D>, kTextureRing> textures_;
   std::size_t next_texture_ = 0;
   std::optional<std::uint64_t> card_;  // the card device_ is on
+  std::uint32_t level_ = 0;            // the level asked for (level_idc), see configure()
   std::string problem_;
   std::string name_;
   std::uint64_t fed_ = 0;  // pictures given so far

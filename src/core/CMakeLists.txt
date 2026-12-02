@@ -30,6 +30,8 @@ add_library(foc_core STATIC
   charts/chart_geometry.cpp
   charts/chart_geometry.h
   diagnostics/holdings.cpp
+  diagnostics/own_threads.cpp
+  diagnostics/own_threads.h
   diagnostics/holdings.h
   diagnostics/resource_ledger.cpp
   diagnostics/resource_ledger.h
@@ -69,6 +71,7 @@ add_library(foc_core STATIC
   video/host/import_redirect.h
   video/host/step_rules.h
   video/host/stepped_counter.h
+  video/encode/level_limits.h
   video/encode/media_foundation.h
   video/encode/nv12.cpp
   video/encode/nv12.h

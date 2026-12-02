@@ -36,6 +36,8 @@
 #include "core/video/encode/encoder_feed.h"
 #include "core/video/encode/frame_kind.h"
 #include "core/video/encode/nv12.h"
+#include "core/diagnostics/own_heap.h"
+#include "core/video/encode/level_limits.h"
 #include "core/video/encode/video_encoder.h"
 #include "core/video/gpu/gpu_nv12.h"
 #include "core/video/package/fmp4.h"
@@ -313,6 +315,39 @@ class VideoPipeline::Worker {
     }
   }
 
+  // The most kbit/s this picture's stream may carry: as set, or its level's ceiling.
+  [[nodiscard]] std::uint32_t ceiling() const noexcept {
+    return setup_.ceiling_kbps != 0
+               ? setup_.ceiling_kbps
+               : video::ceiling_kbps(codec_.load() == video::Codec::Hevc, setup_.width, setup_.height,
+                                     setup_.frames_per_second);
+  }
+
+  // Whether the encoder keeps to the stream's ceiling (core/video/encode/level_limits.h;
+  // it is given one in every rate mode, and in "quality" mode an encoder may take the
+  // setting and not keep to it). Three seconds running a quarter over it: said, once a
+  // pipeline, where the user looks - a stream that heavy does not play (2026-12-02: 85
+  // Mbit/s made, the device at half speed and buffering every second and a half).
+  void watch_ceiling() {
+    constexpr std::uint64_t kPercent = 100;
+    constexpr std::uint64_t kOverPercent = 125;
+    constexpr std::uint8_t kSecondsOver = 3;
+    const std::uint32_t most = ceiling();
+    const std::uint32_t made = status_.stats.kbps_seconds_ago(0);
+    const bool over = std::uint64_t{made} * kPercent > std::uint64_t{most} * kOverPercent;
+    over_ceiling_ = over ? static_cast<std::uint8_t>(std::min<int>(over_ceiling_ + 1, kSecondsOver)) : 0;
+    if (over_ceiling_ < kSecondsOver || over_ceiling_told_) {
+      return;
+    }
+    over_ceiling_told_ = true;
+    const std::string told =
+        std::format("{} kbit/s made, over the {} a device is to be sent at this size and rate: the encoder does "
+                    "not keep to a ceiling in this rate mode. Choose Constant or Variable, or a lower quality.",
+                    made, most);
+    log(LogLevel::Warning, "picture: {}", told);
+    VideoBoard::instance().add_event("Picture too heavy: " + told);
+  }
+
   // The record as the pages are to see it, handed to their board: with what is shown of
   // every timing (its digest) as of now. At every change of state, and every second
   // while a page looks.
@@ -419,6 +454,8 @@ class VideoPipeline::Worker {
     log(LogLevel::Info, "picture: {}x{} at {} frames a second, {} kbit/s, encoder \"{}\" ({})", setup_.width,
         setup_.height, setup_.frames_per_second, setup_.kbps, encoder.name(),
         encoder.hardware() ? "hardware" : "software");
+    VideoBoard::instance().add_event(std::format("Picture: never more than {} kbit/s ({})", ceiling(),
+                                                 setup_.ceiling_kbps != 0 ? "as set" : "its level's ceiling"));
     status_.encoder = encoder.name();
     status_.hardware = encoder.hardware();
     status_.gpu = encoder.gpu();
@@ -472,6 +509,7 @@ class VideoPipeline::Worker {
     encoding.settings.effort = setup_.effort;
     encoding.settings.keyframe_seconds = std::max<std::uint32_t>(setup_.keyframe_seconds, 1);
     encoding.settings.references = setup_.references;
+    encoding.settings.ceiling_kbps = setup_.ceiling_kbps;
     // Each frame out as soon as it is made: a picture that changes rarely must not
     // wait inside the encoder for the next one.
     encoding.settings.low_latency = true;
@@ -511,6 +549,13 @@ class VideoPipeline::Worker {
     constexpr std::size_t kKilobyte = 1024;
     VideoBoard::instance().add_to_file(std::format("Statistics: {} KB of values gathered, {} KB shown to a page",
                                                    sizeof(Timings) / kKilobyte, sizeof(VideoStatus) / kKilobyte));
+    // What our code holds on the heap as the picture begins (own_heap.h): a leak run reads
+    // that it comes back to where it was.
+    {
+      const own_heap::Figures heap = own_heap::figures();
+      VideoBoard::instance().add_to_file(std::format("Ours on the heap at a picture's start: {} KB in {} blocks",
+                                                     heap.bytes / 1024, heap.blocks));
+    }
     // What is still held from before this cast (see core/diagnostics/resource_ledger.h): to be nothing.
     VideoBoard::instance().add_event("Held at a cast's start: " + resources::text());
     second_started_ = Clock::now();
@@ -1404,6 +1449,7 @@ class VideoPipeline::Worker {
     status_.frames_total += second_.frames;
     status_.repeats_total += second_.repeats;
     status_.catch_up_total += second_.catch_up;
+    watch_ceiling();
     if (++seconds_published_ % kRotateEverySeconds == 0) {
       status_.stats.rotate();
       timings_.age_taken.rotate();
@@ -1523,6 +1569,8 @@ class VideoPipeline::Worker {
   bool layout_changed_ = false;
   bool idle_ = false;  // no sound for a while (see idle_when_quiet); this thread only
   bool rested_orphaned_ = false;  // it came to rest while kept past its output; this thread only
+  bool over_ceiling_told_ = false;  // said once (watch_ceiling)
+  std::uint8_t over_ceiling_ = 0;   // seconds running over the stream's ceiling (watch_ceiling)
   // Figures, published once a second.
   VideoStatus status_;
   // Every timing's values as they are gathered (the record above has what is shown of
@@ -1576,7 +1624,8 @@ VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings:
                .quality = format.quality,
                .effort = settings::effort_of(format.speed),
                .keyframe_seconds = format.keyframe_seconds,
-               .references = format.references};
+               .references = format.references,
+               .ceiling_kbps = format.ceiling_kbps};
 }
 
 VideoPipeline::VideoPipeline(const Setup& setup) : worker_(std::make_shared<Worker>(setup)) {}

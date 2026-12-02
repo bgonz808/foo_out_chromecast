@@ -73,6 +73,10 @@ struct Snapshot {
   std::vector<Change> changes;  // oldest first
 };
 [[nodiscard]] Snapshot snapshot();
+// A count that changes whenever the record does (a state, a reason, a note): a reader
+// that keeps a snapshot takes another only when this has moved - the record is 240
+// changes with their words, not to be copied whole for nothing.
+[[nodiscard]] std::uint64_t version();
 
 // "Encoder: setting up -> in use after 218 ms (started)"; a note: "Session: LOAD sent
 // (ready for 12 ms)".

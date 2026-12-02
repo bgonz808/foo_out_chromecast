@@ -64,6 +64,7 @@ class VideoPipeline {
     std::uint32_t effort = 0;            // quality against speed, 0-100
     std::uint32_t keyframe_seconds = 2;  // a keyframe at least this often
     std::uint32_t references = 0;        // 0: the encoder's choice
+    std::uint32_t ceiling_kbps = 0;      // the most the stream may carry; 0: its level's ceiling
   };
 
   // The setup for a visualizer and the picture's format as kept (settings.h).

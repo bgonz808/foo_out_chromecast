@@ -63,6 +63,14 @@ void prefer_efficiency_for_this_thread() noexcept {
   (void)SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &state, sizeof(state));
 }
 
+void allow_full_speed_for_this_thread() noexcept {
+  THREAD_POWER_THROTTLING_STATE state{};
+  state.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+  state.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+  state.StateMask = 0;  // controlled by us, and off
+  (void)SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &state, sizeof(state));
+}
+
 std::optional<TcpSendInfo> query_tcp_send_info(SOCKET socket) noexcept {
   // Version 1 adds how long sending was limited by the receiver and by congestion.
   DWORD version = 1;

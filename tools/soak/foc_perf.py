@@ -110,7 +110,7 @@ MATRIX_CAST = 12      # seconds of each of the matrix's casts
 MATRIX_CYCLE = 24     # from one cast's start to the next, about
 MATRIX_SETTLE = 10    # from a cast's end (its "written" event) to the measurement
 HELD = ["private_mb", "working_mb", "handles", "threads", "gdi", "user", "card_mb", "card_shared_mb"]
-STAGE_LINES = re.compile(r"Picture (set up|let go|started):|Visualizer element|Locks,|Held at|passed over|Resources: |"
+STAGE_LINES = re.compile(r"Picture (set up|let go|started):|Visualizer element|Locks,|Held at|passed over|Resources: |Ours on the heap|"
                          r"Picture: (frames on demand|HEVC|H\.264|the picture stopped)|Picture stopped|Dropped with")
 
 

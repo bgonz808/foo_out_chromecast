@@ -2,9 +2,13 @@
 
 #include <Windows.h>
 
+#include "diagnostics/own_threads.h"
+
 namespace foc {
 
 void name_this_thread(const wchar_t* name) noexcept {
+  // Every thread of ours names itself as it begins: that is where it is counted as ours.
+  own_threads::register_this_thread();
   using Describe = HRESULT(WINAPI*)(HANDLE, PCWSTR);
   // Looked up: older Windows has no SetThreadDescription.
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): GetProcAddress's untyped result

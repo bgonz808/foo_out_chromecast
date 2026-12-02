@@ -114,6 +114,8 @@ class CoalescingTimer {
 // Marks the calling thread as background work: the scheduler may run it on
 // efficiency cores at a lower clock. For threads with no latency to protect.
 void prefer_efficiency_for_this_thread() noexcept;
+// Undoes that for the calling thread: it runs at full speed whatever Windows would save.
+void allow_full_speed_for_this_thread() noexcept;
 
 // What Windows knows about the sending side of one TCP connection. The counters
 // are totals since the connection was made.

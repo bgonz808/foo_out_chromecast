@@ -1,0 +1,53 @@
+A cast that stuttered every second and a half (2026-12-02 about 10:40; the user's player, 0.0.72; Chromecast Ultra;
+2160p60 HEVC, rate control "quality" 90, a spectrogram). Fifteen seconds of the component's own trace events
+(xperf on its provider alone; nothing written to the player). Read: the picture weighed 8.7-15.3 MB a 60 frames
+(70-120 Mbit/s); the device took about 46 Mbit/s (74.4 MB in 13.0 s by StreamStats); so the stream - sound and
+picture are one - played at 0.54 of its speed: about a second of playing, half a second of buffering, again and
+again. Nothing bounded the bitrate in "quality" mode; this format's level allows 40 Mbit/s.
+
+   0.03 s  device PLAYING at 212.33 s of the stream
+   0.27 s    picture: 60 frames, 8.7 MB, longest encode 17.4 ms
+   0.41 s    sound waiting here 1000 ms, held by the device 1021 ms
+   0.47 s    sent since the last such line: 9.2 MB
+   0.65 s  device BUFFERING at 212.33 s of the stream
+   1.12 s  device PLAYING at 212.71 s of the stream
+   1.41 s    sound waiting here 1000 ms, held by the device 1443 ms
+   2.11 s    picture: 60 frames, 9.2 MB, longest encode 10.4 ms
+   2.16 s  device BUFFERING at 213.22 s of the stream
+   2.22 s    sent since the last such line: 9.2 MB
+   2.70 s  device PLAYING at 213.49 s of the stream
+   2.81 s    sound waiting here 1000 ms, held by the device 1851 ms
+   3.91 s    picture: 60 frames, 9.3 MB, longest encode 13.9 ms
+   3.92 s    sound waiting here 1000 ms, held by the device 906 ms
+   4.04 s    sent since the last such line: 9.7 MB
+   4.29 s  device BUFFERING at 214.50 s of the stream
+   4.76 s  device PLAYING at 214.84 s of the stream
+   5.06 s    sound waiting here 1000 ms, held by the device 1238 ms
+   5.63 s    picture: 60 frames, 15.3 MB, longest encode 9.2 ms
+   5.81 s  device BUFFERING at 215.35 s of the stream
+   5.89 s    sent since the last such line: 9.7 MB
+   6.33 s  device PLAYING at 215.70 s of the stream
+   6.47 s    sound waiting here 1000 ms, held by the device 1603 ms
+   7.32 s  device BUFFERING at 216.29 s of the stream
+   7.54 s    picture: 60 frames, 9.7 MB, longest encode 17.1 ms
+   8.38 s    sent since the last such line: 15.5 MB
+   8.58 s    picture: 14 frames, 1.8 MB, longest encode 12.7 ms
+   8.91 s  device PLAYING at 216.82 s of the stream
+   9.07 s    sound waiting here 1000 ms, held by the device 1773 ms
+  10.08 s    sent since the last such line: 9.9 MB
+  10.08 s    picture: 61 frames, 10.2 MB, longest encode 8.8 ms
+  10.10 s    sound waiting here 493 ms, held by the device 1823 ms
+  10.49 s  device BUFFERING at 217.59 s of the stream
+  10.99 s  device PLAYING at 217.98 s of the stream
+  11.10 s    sound waiting here 1000 ms, held by the device 1605 ms
+  11.62 s    picture: 60 frames, 9.6 MB, longest encode 10.4 ms
+  11.73 s    sent since the last such line: 10.5 MB
+  12.03 s  device BUFFERING at 218.48 s of the stream
+  12.59 s  device PLAYING at 218.95 s of the stream
+  12.60 s    sound waiting here 1000 ms, held by the device 1723 ms
+  13.44 s    picture: 60 frames, 9.4 MB, longest encode 24.3 ms
+  13.44 s    sent since the last such line: 9.9 MB
+  13.62 s  device BUFFERING at 219.45 s of the stream
+  14.10 s  device PLAYING at 219.95 s of the stream
+  14.19 s    sound waiting here 1000 ms, held by the device 1555 ms
+the device's position 212.33 -> 220.45 s in 15.05 s: it played at 0.54 of its speed

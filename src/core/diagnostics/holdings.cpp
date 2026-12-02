@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <format>
 #include <optional>
@@ -34,6 +35,7 @@ class Book {
     const Clock::time_point now = Clock::now();
     const MutexLock lock(mutex_);
     Row& row = rows_.at(static_cast<std::size_t>(part));
+    version_.fetch_add(1, std::memory_order_relaxed);
     if (row.state == state) {
       row.why = why;
       row.until = until;
@@ -54,6 +56,7 @@ class Book {
     const Clock::time_point now = Clock::now();
     const MutexLock lock(mutex_);
     const Row& row = rows_.at(static_cast<std::size_t>(part));
+    version_.fetch_add(1, std::memory_order_relaxed);
     Change change{.at = now,
                   .part = part,
                   .from = row.state,
@@ -73,7 +76,10 @@ class Book {
     const MutexLock lock(mutex_);
     rows_ = {};
     changes_.clear();
+    version_.fetch_add(1, std::memory_order_relaxed);
   }
+
+  [[nodiscard]] std::uint64_t version() const noexcept { return version_.load(std::memory_order_relaxed); }
 
  private:
   // How long `row` has been in its state (a part never set: no time).
@@ -93,6 +99,7 @@ class Book {
   mutable Mutex mutex_;
   std::array<Row, kParts> rows_ FOC_GUARDED_BY(mutex_);
   std::deque<Change> changes_ FOC_GUARDED_BY(mutex_);
+  std::atomic<std::uint64_t> version_{0};
 };
 
 std::atomic<Listener>& listener_slot() noexcept {
@@ -139,6 +146,10 @@ void note(Part part, std::string_view what) noexcept {
 
 Snapshot snapshot() {
   return Book::instance().snapshot();
+}
+
+std::uint64_t version() {
+  return Book::instance().version();
 }
 
 std::string text(const Change& change) {

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace foc {
 
@@ -37,6 +38,15 @@ class PageContent {
   // still - nothing playing - painted them anew sixty times a minute). None: it may
   // change at any time (a count of seconds on it, say), and is painted every second.
   [[nodiscard]] virtual std::optional<std::uint64_t> version() { return std::nullopt; }
+  // Finer still: the rows - from and to, in pixels down the content as last drawn - that
+  // would look otherwise if the page were drawn now. Only those are painted again; none
+  // at all if nothing changed. Asked once a second (the page's tick: the moment to read
+  // what it shows, too). Nothing: it cannot say (`version`, else every second, decides).
+  struct Rows {
+    int top = 0;
+    int bottom = 0;
+  };
+  [[nodiscard]] virtual std::optional<std::vector<Rows>> changed_rows() { return std::nullopt; }
   // A click at `where` (the window's coordinates). True if the page changed.
   virtual bool click(POINT /*where*/) { return false; }
   // The wheel turned over `where` (notches, positive away from the user). True if it

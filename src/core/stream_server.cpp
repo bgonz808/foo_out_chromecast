@@ -788,6 +788,17 @@ void StreamServer::copy_sent_streams(bool on) noexcept {
 }
 
 void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
+  if (stream.video() != nullptr) {
+    // With a picture this thread makes the whole stream - every frame into its fragment,
+    // the sound beside it - at 60 to 100 M cycles a second (the user's cast, 2026-12-02),
+    // and the sound never waits for it. Windows' efficiency mode (set as the thread began:
+    // right for sound alone, a few M cycles a second) throttles it and may park it on a
+    // slow core; on a busy machine the stream then came late ("sometimes audio stutter
+    // too, maybe from our system being heavily loaded"). So: not throttled. Its priority
+    // stays normal - above the picture's own threads (below normal), level with
+    // foobar2000's window: it waits on the socket nearly all the time.
+    allow_full_speed_for_this_thread();
+  }
   const SentCopy copy(stream);
   const std::uint64_t token = stream.attach_reader();
   const auto keep_going = [this, &stream, token] {

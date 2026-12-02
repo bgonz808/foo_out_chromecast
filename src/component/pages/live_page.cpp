@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <utility>
+#include <vector>
 
 #include "core/attributes.h"
 
@@ -87,11 +89,29 @@ void scroll_to(HWND window, PageState& state, int scroll) {
   }
 }
 
-// The page's tick, once a second: it is painted again if it may have changed - always if
-// it cannot say when what it shows has changed, and if it can, when its version is
-// another than the one painted.
+// The page's tick, once a second: what may have changed is painted again. A page that
+// names its changed rows has those painted and nothing else; one with a version, all of
+// it when that has moved; any other, all of it.
 void on_tick(HWND window, const PageState* state) {
-  if (state == nullptr || !state->painted.has_value() || state->page->version() != state->painted) {
+  if (state == nullptr) {
+    InvalidateRect(window, nullptr, FALSE);
+    return;
+  }
+  if (const std::optional<std::vector<PageContent::Rows>> rows = state->page->changed_rows(); rows) {
+    RECT client{};
+    GetClientRect(window, &client);
+    for (const PageContent::Rows& row : *rows) {
+      const RECT place{.left = client.left,
+                       .top = row.top - state->scroll,
+                       .right = client.right,
+                       .bottom = row.bottom - state->scroll};
+      if (place.bottom > client.top && place.top < client.bottom) {
+        InvalidateRect(window, &place, FALSE);  // (outside the window: nothing to paint)
+      }
+    }
+    return;
+  }
+  if (!state->painted.has_value() || state->page->version() != state->painted) {
     InvalidateRect(window, nullptr, FALSE);
   }
 }
@@ -109,8 +129,15 @@ void paint(HWND window, PageState& state) {
       .left = client.left, .top = client.top - state.scroll, .right = client.right, .bottom = client.bottom};
   // (Asked before drawing: a change while it draws is then painted at the next tick.)
   state.painted = state.page->version();
+  // Only what is to be painted is drawn into (the page may skip the rest: GetClipBox) and
+  // put on the screen; the rest of the window keeps what it shows.
+  const RECT& asked = paint_state.rcPaint;
+  HRGN clip = CreateRectRgn(asked.left, asked.top, asked.right, asked.bottom);
+  SelectClipRgn(memory, clip);
+  DeleteObject(clip);
   const int content = state.page->draw(memory, area);
-  BitBlt(screen, 0, 0, client.right, client.bottom, memory, 0, 0, SRCCOPY);
+  BitBlt(screen, asked.left, asked.top, asked.right - asked.left, asked.bottom - asked.top, memory, asked.left,
+         asked.top, SRCCOPY);
   SelectObject(memory, old_bitmap);
   DeleteObject(bitmap);
   DeleteDC(memory);

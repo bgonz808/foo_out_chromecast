@@ -2,6 +2,21 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.75
+
+- Fixed: a picture stream could be far heavier than the device can take (2160p60 HEVC in
+  "quality" mode sent 70-120 Mbit/s and played in fits every second and a half). Every
+  picture stream now says its codec level and stays under four fifths of that level's
+  bitrate in every rate mode (32 Mbit/s for 2160p60 HEVC). A warning shows if an
+  encoder does not keep to it.
+- The thread that sends the stream to the device no longer runs in Windows' efficiency
+  mode when it carries a picture.
+- Resources page: our own processor use, heap and allocations beside the process's;
+  ages in seconds, minutes or hours; columns sized to fit; only rows that changed are
+  repainted.
+- For developers: the ceiling can be set (foo_out_chromecast.picture_ceiling_kbps,
+  unlisted; 0 = the level's).
+
 ## 0.0.74
 
 - Fixed: after a picture failed once, a device kept getting sound alone even when
