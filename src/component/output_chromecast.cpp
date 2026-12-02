@@ -787,6 +787,8 @@ class OutputChromecast : public output_impl {
     // Only a stream that starts exactly at a track boundary is known to run for the
     // track's whole length.
     request.duration_seconds = kind == RequestKind::Enqueue ? track_seconds_ : 0.0;
+    // (Unlisted, to find out: 1 - the stream is told to the device as live.)
+    request.live = fb2k::configStore::get()->getConfigInt("foo_out_chromecast.stream_live", 0) != 0;
     segments_.push_back(std::move(segment));
     const bool skip = std::exchange(skipped_, false);
     if (kind == RequestKind::Enqueue) {

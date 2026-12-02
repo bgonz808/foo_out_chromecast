@@ -1010,6 +1010,9 @@ class CastSession::Worker {
     };
     start_timeline::note(
         std::format("TV: active input: {}; standing by: {}", said(active_input_), said(standing_by_)));
+    if (request.live) {
+      start_timeline::note("loaded as a live stream (streamType LIVE)");
+    }
     watch_closely();
     loaded_ = request;
     played_current_ = false;

@@ -100,6 +100,10 @@ struct LoadRequest {
   // While a media session is open, play this as a new item of its queue, at once,
   // instead of loading it afresh (the device keeps its player: a quicker start).
   bool in_queue = false;
+  // Told to the device as a live stream, not a buffered one (streamType). To find out
+  // what its player does with each - how much it wants in hand before it plays, when
+  // it stops to buffer; buffered is what every stream has been so far.
+  bool live = false;
   // Further music-track fields; empty / 0 are omitted. Which of them a receiver
   // actually displays is up to the receiver.
   std::string album_artist;

@@ -53,7 +53,7 @@ json::Value media_information(const LoadRequest& request, std::string_view base)
   json::ObjectBuilder media;
   media.add("contentId", root + request.path)
       .add("contentType", request.content_type)
-      .add("streamType", "BUFFERED")
+      .add("streamType", request.live ? "LIVE" : "BUFFERED")
       .add("metadata", metadata.build());
   if (request.duration_seconds > 0.0) {
     media.add("duration", request.duration_seconds);

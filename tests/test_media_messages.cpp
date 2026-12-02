@@ -90,4 +90,21 @@ FOC_TEST(media_messages_load_waits_paused_when_asked) {
   FOC_CHECK(metadata != nullptr && metadata->integer_at("metadataType") == 3);  // sound: music track
 }
 
+// A stream is told to the device as buffered unless asked otherwise - what every cast
+// measured so far was - and as live only by the request's own word (an experiment's
+// switch must not change what is sent when it is off).
+FOC_TEST(media_messages_a_stream_is_buffered_unless_it_is_asked_live) {
+  LoadRequest usual = request("video/mp4");
+  const json::Value buffered = foc::cast::load_message(usual, kBase, 1, "app-1", true);
+  const json::Value* media = buffered.find("media");
+  FOC_CHECK(media != nullptr && media->string_at("streamType") == "BUFFERED");
+  usual.live = true;
+  const json::Value live = foc::cast::load_message(usual, kBase, 2, "app-1", true);
+  media = live.find("media");
+  FOC_CHECK(media != nullptr && media->string_at("streamType") == "LIVE");
+  // Nothing else of the message differs.
+  FOC_CHECK(media != nullptr && media->string_at("contentType") == "video/mp4");
+  FOC_CHECK(live.bool_at("autoplay") == false && live.integer_at("currentTime") == 0);
+}
+
 }  // namespace
