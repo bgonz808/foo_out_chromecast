@@ -28,6 +28,22 @@ FOC_TEST(copy_names_are_found_whole_and_once_each) {
   FOC_CHECK(copy_names_in("foc-vis-copy-1-2foc-vis-copy-3-4") == (Names{"foc-vis-copy-1-2", "foc-vis-copy-3-4"}));
 }
 
+// As a real report has them (2026-12-02: MilkDrop 2, hosted as the second copy of that
+// run, brought the player down as its window was destroyed; the first copy, the Spectrum
+// Analyzer, was loaded and not on the stack). The guard must name the one and only the one.
+FOC_TEST(copy_names_in_a_real_crash_report_s_stack) {
+  constexpr std::string_view kStack =
+      "Stack dump analysis:\n"
+      "Address: 00007FFB48A456CAh (KERNELBASE+C56CAh), symbol: \"RaiseException\" (+8Ah)\n"
+      "Address: 00007FFB3D097F7Ah (shared+7F7Ah), symbol: \"uBugCheck\" (+1Ah)\n"
+      "Address: 00007FF6A6B93D3Ah (foobar2000+53D3Ah)\n"
+      "Address: 00007FFAC4B4C17Bh (foc-vis-copy-9424-1+5C17Bh)\n"
+      "Address: 00007FFAC4CBFE28h (foc-vis-copy-9424-1+1CFE28h), symbol: \"foobar2000_get_interface\" (+163FF8h)\n"
+      "Address: 00007FFB48E42584h (win32u+2584h), symbol: \"NtUserDestroyWindow\" (+14h)\n"
+      "Address: 00007FFAE180ACEFh (foo_out_chromecast+DACEFh), symbol: \"foobar2000_get_interface\" (+D95FFh)\n";
+  FOC_CHECK(copy_names_in(kStack) == Names{"foc-vis-copy-9424-1"});
+}
+
 FOC_TEST(what_is_not_a_copy_s_name_is_not_found) {
   FOC_CHECK(copy_names_in("").empty());
   FOC_CHECK(copy_names_in("no copies were in this crash").empty());

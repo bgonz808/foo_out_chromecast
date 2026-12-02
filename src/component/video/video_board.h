@@ -5,6 +5,7 @@
 // Nothing here is persisted.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -50,36 +51,37 @@ struct VideoStatus {
   PictureHistory behind_ms;  // how far behind the sound's head
   PictureHistory waited_ms;  // the sound's wait for the picture
 
-  // Per frame (or picture), recent: microseconds.
+  // Per frame (or picture), recent: microseconds. What is shown of each timing (its
+  // digest: stage_timing.h); the timings themselves are the pipeline's.
   // Each stage of making a picture, picture by picture (histogram and exact marks).
-  video::StageTiming between;       // from one new picture of the visualizer's to the next
-  video::StageTiming take;          // taking it, on the visualizer's drawing thread
-  video::StageTiming compose_take;  // the layout: taking the picture in (copy or upload)
-  video::StageTiming compose_draw;  // the layout: the drawing calls
-  video::StageTiming compose_end;   // the layout: Direct2D carrying them out (EndDraw)
-  video::StageTiming convert;       // to the encoder's NV12 (graphics card or processor)
-  video::StageTiming encode;        // handing it to the encoder
+  video::StageDigest between;       // from one new picture of the visualizer's to the next
+  video::StageDigest take;          // taking it, on the visualizer's drawing thread
+  video::StageDigest compose_take;  // the layout: taking the picture in (copy or upload)
+  video::StageDigest compose_draw;  // the layout: the drawing calls
+  video::StageDigest compose_end;   // the layout: Direct2D carrying them out (EndDraw)
+  video::StageDigest convert;       // to the encoder's NV12 (graphics card or processor)
+  video::StageDigest encode;        // handing it to the encoder
   // Frames on demand: from asking the visualizer for a frame to its picture (or to giving
   // up on it); and whether frames are made that way at all.
-  video::StageTiming ask;
+  video::StageDigest ask;
   bool on_demand = false;
   // The hand-over's steps: wrapping the picture, waiting to be asked for it, giving it,
   // taking the frames ready (encoders that say when they want pictures).
-  video::StageTiming encode_wrap;
-  video::StageTiming encode_wait;
-  video::StageTiming encode_give;
-  video::StageTiming encode_give_kcycles;  // the thread's own work in it, thousands of cycles
-  video::StageTiming encode_take;
+  video::StageDigest encode_wrap;
+  video::StageDigest encode_wait;
+  video::StageDigest encode_give;
+  video::StageDigest encode_give_kcycles;  // the thread's own work in it, thousands of cycles
+  video::StageDigest encode_take;
 
   // Latency: how old a new picture is (since the visualizer finished it) when the
   // picture thread takes it, when its frame comes out of the encoder, and when that
   // frame is handed to the connection (the current stream's); and sync: the stream time
   // the picture was drawn for against its frame's place in the stream (not while
   // catching up at a stream's start).
-  video::LatencyTiming age_taken;
-  video::LatencyTiming age_encoded;
-  video::LatencyTiming age_sent;
-  video::SyncTiming sync;
+  video::LatencyDigest age_taken;
+  video::LatencyDigest age_encoded;
+  video::LatencyDigest age_sent;
+  video::SyncDigest sync;
 
   // The encoder's output (frame kinds, sizes, quantiser, encode time, bitrate,
   // keyframes) and what the sender did with it.
@@ -115,6 +117,16 @@ class VideoBoard {
   void set_event_file(std::wstring path) FOC_EXCLUDES(mutex_);
   [[nodiscard]] VideoStatus snapshot() const FOC_EXCLUDES(mutex_);
 
+  // Whether somebody is looking: a page asked for a snapshot, or for the version, in
+  // the last few seconds. The pipeline's report every second is worth making only then
+  // (a digest of every timing, and a copy of it all); its reports at a change of state
+  // - started, failed, stopped - are made whatever, so that the last picture's figures
+  // are there for a page opened afterwards.
+  [[nodiscard]] bool watched() const noexcept;
+  // A count that changes whenever what a snapshot would hold does. Asking is looking
+  // (see watched()): a page that paints only on a change asks this every second.
+  [[nodiscard]] std::uint64_t version() const noexcept;
+
   static constexpr std::size_t kMaxEvents = 16;
 
  private:
@@ -123,8 +135,12 @@ class VideoBoard {
   std::wstring event_file_ FOC_GUARDED_BY(mutex_);
   VideoBoard() = default;
 
+  void looked() const noexcept;
+
   mutable Mutex mutex_;
   VideoStatus current_ FOC_GUARDED_BY(mutex_);
+  std::atomic<std::uint64_t> version_{1};
+  mutable std::atomic<std::uint64_t> looked_at_ms_{0};  // GetTickCount64 of the last look; 0: never
 };
 
 }  // namespace foc

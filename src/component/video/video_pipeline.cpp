@@ -253,7 +253,7 @@ class VideoPipeline::Worker {
     status_.state = "failed";
     status_.problem = why;
     VideoBoard::instance().add_event("Picture failed: " + why);
-    VideoBoard::instance().publish(status_);
+    report();
     if (active_.frames != nullptr) {
       active_.frames->end();  // whoever sends the stream stops waiting for frames
     }
@@ -304,13 +304,39 @@ class VideoPipeline::Worker {
     }
     if (!failed_.load()) {
       status_.state = "stopped";
-      VideoBoard::instance().publish(status_);
+      report();
     }
     write_timings_file();
     if (rested_orphaned_) {
       // Kept past its output and now over: what is left of it (this object) is dropped.
       fb2k::inMainThread([] { PictureKeeper::instance().sweep(); });
     }
+  }
+
+  // The record as the pages are to see it, handed to their board: with what is shown of
+  // every timing (its digest) as of now. At every change of state, and every second
+  // while a page looks.
+  void report() {
+    status_.between = timings_.between.digest();
+    status_.take = timings_.take.digest();
+    status_.compose_take = timings_.compose_take.digest();
+    status_.compose_draw = timings_.compose_draw.digest();
+    status_.compose_end = timings_.compose_end.digest();
+    status_.convert = timings_.convert.digest();
+    status_.encode = timings_.encode.digest();
+    status_.ask = timings_.ask.digest();
+    status_.encode_wrap = timings_.encode_wrap.digest();
+    status_.encode_wait = timings_.encode_wait.digest();
+    status_.encode_give = timings_.encode_give.digest();
+    status_.encode_give_kcycles = timings_.encode_give_kcycles.digest();
+    status_.encode_take = timings_.encode_take.digest();
+    status_.age_taken = timings_.age_taken.digest();
+    status_.age_encoded = timings_.age_encoded.digest();
+    status_.sync = timings_.sync.digest();
+    if (active_.frames != nullptr) {
+      status_.age_sent = active_.frames->sent_ages().digest();
+    }
+    VideoBoard::instance().publish(status_);
   }
 
   // A test aid (with the seconds file): every timing's exact marks, in microseconds, to
@@ -479,7 +505,12 @@ class VideoPipeline::Worker {
                                        std::to_string(millis_since(starting)) + " ms");
       started(encoder);
     }
-    VideoBoard::instance().publish(status_);
+    report();
+    // (To the events' file, a test aid: what the statistics weigh - the values as they
+    // are gathered here, and the record a page is shown.)
+    constexpr std::size_t kKilobyte = 1024;
+    VideoBoard::instance().add_to_file(std::format("Statistics: {} KB of values gathered, {} KB shown to a page",
+                                                   sizeof(Timings) / kKilobyte, sizeof(VideoStatus) / kKilobyte));
     // What is still held from before this cast (see core/diagnostics/resource_ledger.h): to be nothing.
     VideoBoard::instance().add_event("Held at a cast's start: " + resources::text());
     second_started_ = Clock::now();
@@ -793,7 +824,7 @@ class VideoPipeline::Worker {
         host_.wait_picture(before, time, steps_.answers ? kPatience : kSecond / setup_.frames_per_second);
     steps_.came += steps_.answers ? 1 : 0;
     steps_.waited_us += micros_since(asked);
-    status_.ask.record(micros_since(asked));
+    timings_.ask.record(micros_since(asked));
   }
 
   void tell_steps() const {
@@ -865,7 +896,7 @@ class VideoPipeline::Worker {
         start_timeline::reached(start_timeline::Stage::Drawn);
       }
       const std::uint32_t encode = micros_since(encoding);
-      status_.encode.record(encode);
+      timings_.encode.record(encode);
       second_.longest_encode_us = std::max(second_.longest_encode_us, encode);
       ++encoder_fed_;
       take_encoded(encode);
@@ -904,11 +935,11 @@ class VideoPipeline::Worker {
     if (card_picture_ == nullptr) {
       return;
     }
-    status_.encode_wrap.record(steps.wrap_us);
-    status_.encode_wait.record(steps.wait_us);
-    status_.encode_give.record(steps.give_us);
-    status_.encode_give_kcycles.record(steps.give_kcycles);
-    status_.encode_take.record(steps.take_us);
+    timings_.encode_wrap.record(steps.wrap_us);
+    timings_.encode_wait.record(steps.wait_us);
+    timings_.encode_give.record(steps.give_us);
+    timings_.encode_give_kcycles.record(steps.give_kcycles);
+    timings_.encode_take.record(steps.take_us);
   }
 
   // How far the stream time the new picture was drawn for is from the middle of frame
@@ -923,7 +954,7 @@ class VideoPipeline::Worker {
     }
     const double middle =
         (static_cast<double>(number) + kMiddle) / static_cast<double>(setup_.frames_per_second);
-    status_.sync.record(
+    timings_.sync.record(
         video::SyncScale::biased(std::llround((*picture_.drawn_at - middle) * kMicrosPerSecond)));
   }
 
@@ -944,14 +975,14 @@ class VideoPipeline::Worker {
       VideoBoard::instance().add_event("Picture: first picture after " +
                                        std::to_string(millis_since(began_)) + " ms");
     }
-    status_.take.record(picture_.read_micros);
+    timings_.take.record(picture_.read_micros);
     if (picture_.finished != Clock::time_point{}) {
-      status_.age_taken.record(micros_since(picture_.finished));
+      timings_.age_taken.record(micros_since(picture_.finished));
     }
     second_.longest_read_us = std::max(second_.longest_read_us, picture_.read_micros);
     const Clock::time_point arrived = Clock::now();
     if (last_picture_at_ != Clock::time_point{}) {
-      status_.between.record(static_cast<std::uint32_t>(
+      timings_.between.record(static_cast<std::uint32_t>(
           std::chrono::duration_cast<std::chrono::microseconds>(arrived - last_picture_at_).count()));
     }
     last_picture_at_ = arrived;
@@ -988,10 +1019,10 @@ class VideoPipeline::Worker {
       compose_longest_.end_draw_us = std::max(compose_longest_.end_draw_us, timing.end_draw_us);
       vp_longest_us_ = std::max(vp_longest_us_, vp);
       if (composed != nullptr) {
-        status_.compose_take.record(timing.acquire_us);
-        status_.compose_draw.record(timing.paint_us);
-        status_.compose_end.record(timing.end_draw_us);
-        status_.convert.record(vp);
+        timings_.compose_take.record(timing.acquire_us);
+        timings_.compose_draw.record(timing.paint_us);
+        timings_.compose_end.record(timing.end_draw_us);
+        timings_.convert.record(vp);
       }
       if (converted == nullptr) {
         return false;
@@ -1006,14 +1037,14 @@ class VideoPipeline::Worker {
       if (converted == nullptr) {
         return false;
       }
-      status_.convert.record(micros_since(converting));
+      timings_.convert.record(micros_since(converting));
       card_picture_ = converted;
       ++second_.on_card;
       return true;
     }
     card_picture_ = nullptr;
     video::bgra_to_nv12(picture_.pixels, setup_.width, setup_.height, nv12_);
-    status_.convert.record(micros_since(converting));
+    timings_.convert.record(micros_since(converting));
     return true;
   }
 
@@ -1180,7 +1211,7 @@ class VideoPipeline::Worker {
       frame.number = given->number;
       frame.finished = given->finished;
       if (given->finished != Clock::time_point{}) {
-        status_.age_encoded.record(micros_since(given->finished));
+        timings_.age_encoded.record(micros_since(given->finished));
       }
       if (frame.key) {
         last_key_ = frame.number;
@@ -1373,26 +1404,28 @@ class VideoPipeline::Worker {
     status_.frames_total += second_.frames;
     status_.repeats_total += second_.repeats;
     status_.catch_up_total += second_.catch_up;
-    if (active_.frames != nullptr) {
-      status_.age_sent = active_.frames->sent_ages();
-    }
     if (++seconds_published_ % kRotateEverySeconds == 0) {
       status_.stats.rotate();
-      status_.age_taken.rotate();
-      status_.age_encoded.rotate();
-      status_.sync.rotate();
+      timings_.age_taken.rotate();
+      timings_.age_encoded.rotate();
+      timings_.sync.rotate();
       if (active_.frames != nullptr) {
         active_.frames->rotate_sent_ages();
       }
       for (video::StageTiming* stage :
-           {&status_.between, &status_.take, &status_.compose_take, &status_.compose_draw,
-            &status_.compose_end, &status_.convert, &status_.encode, &status_.encode_wrap,
-            &status_.encode_wait, &status_.encode_give, &status_.encode_give_kcycles, &status_.encode_take}) {
+           {&timings_.between, &timings_.take, &timings_.compose_take, &timings_.compose_draw,
+            &timings_.compose_end, &timings_.convert, &timings_.encode, &timings_.ask, &timings_.encode_wrap,
+            &timings_.encode_wait, &timings_.encode_give, &timings_.encode_give_kcycles,
+            &timings_.encode_take}) {
         stage->rotate();
       }
     }
     trace::picture_second(second_);
-    VideoBoard::instance().publish(status_);
+    // Every second - but only while a page is looking: a digest of every timing and a
+    // copy of the whole record, for nobody, were a cast's steadiest waste (until 0.0.73).
+    if (VideoBoard::instance().watched()) {
+      report();
+    }
     second_ = trace::PictureSecond{};
   }
 
@@ -1492,6 +1525,27 @@ class VideoPipeline::Worker {
   bool rested_orphaned_ = false;  // it came to rest while kept past its output; this thread only
   // Figures, published once a second.
   VideoStatus status_;
+  // Every timing's values as they are gathered (the record above has what is shown of
+  // them, made when it is reported).
+  struct Timings {
+    video::StageTiming between;
+    video::StageTiming take;
+    video::StageTiming compose_take;
+    video::StageTiming compose_draw;
+    video::StageTiming compose_end;
+    video::StageTiming convert;
+    video::StageTiming encode;
+    video::StageTiming ask;
+    video::StageTiming encode_wrap;
+    video::StageTiming encode_wait;
+    video::StageTiming encode_give;
+    video::StageTiming encode_give_kcycles;
+    video::StageTiming encode_take;
+    video::LatencyTiming age_taken;
+    video::LatencyTiming age_encoded;
+    video::SyncTiming sync;
+  };
+  Timings timings_;
   trace::PictureSecond second_;
   Clock::time_point second_started_ = Clock::now();
   Clock::time_point began_ = Clock::now();  // when the pipeline was made

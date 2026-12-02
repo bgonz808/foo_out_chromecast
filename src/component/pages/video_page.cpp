@@ -258,7 +258,7 @@ void draw_marked(Canvas& canvas, std::string_view title, const Timing& timing,
 
 // One stage: its histogram with the exact marks under the axis (the last ~2000
 // pictures), as the Chromecast page shows delivery delays.
-void draw_stage(Canvas& canvas, std::string_view title, const video::StageTiming& timing) {
+void draw_stage(Canvas& canvas, std::string_view title, const video::StageDigest& timing) {
   draw_marked(canvas, title, timing, stage_axis_label, ms_text);
 }
 
@@ -471,7 +471,10 @@ class VideoPage : public preferences_page_v3 {
   GUID get_parent_guid() override { return pages::kChromecastPage; }
   preferences_page_instance::ptr instantiate(fb2k::hwnd_t parent,
                                              preferences_page_callback::ptr /*callback*/) override {
-    return fb2k::service_new<LivePageInstance>(parent, draw);
+    // Painted again only when the board it shows has something new (and asking it so is
+    // what tells a pipeline that a page is open: video_board.h).
+    return fb2k::service_new<LivePageInstance>(parent, draw,
+                                               [] { return VideoBoard::instance().version(); });
   }
 };
 

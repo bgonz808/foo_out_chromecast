@@ -23,11 +23,16 @@ constexpr int kWheelNotch = WHEEL_DELTA;
 // A page that only shows: its drawing function.
 class DrawnContent final : public PageContent {
  public:
-  explicit DrawnContent(DrawPage draw FOC_LIFETIMEBOUND) : draw_(draw) {}
+  DrawnContent(DrawPage draw FOC_LIFETIMEBOUND, PageVersion version FOC_LIFETIMEBOUND)
+      : draw_(draw), version_(version) {}
   int draw(HDC dc, const RECT& area) override { return draw_(dc, area); }
+  [[nodiscard]] std::optional<std::uint64_t> version() override {
+    return version_ != nullptr ? std::optional<std::uint64_t>(version_()) : std::nullopt;
+  }
 
  private:
   DrawPage draw_;
+  PageVersion version_;
 };
 
 struct PageState {
@@ -35,6 +40,7 @@ struct PageState {
   preferences_page_callback::ptr callback;  // empty for a page that only shows
   int scroll = 0;                           // how far the content is scrolled, in pixels
   int content = 0;                          // how tall the content was when last painted
+  std::optional<std::uint64_t> painted;     // the page's version when last painted, if it has one
 };
 
 // An edit: paint again, and tell the dialog (its Apply button follows).
@@ -81,6 +87,15 @@ void scroll_to(HWND window, PageState& state, int scroll) {
   }
 }
 
+// The page's tick, once a second: it is painted again if it may have changed - always if
+// it cannot say when what it shows has changed, and if it can, when its version is
+// another than the one painted.
+void on_tick(HWND window, const PageState* state) {
+  if (state == nullptr || !state->painted.has_value() || state->page->version() != state->painted) {
+    InvalidateRect(window, nullptr, FALSE);
+  }
+}
+
 // Paints through an off-screen bitmap so the once-a-second refresh does not flicker.
 void paint(HWND window, PageState& state) {
   PAINTSTRUCT paint_state{};
@@ -92,6 +107,8 @@ void paint(HWND window, PageState& state) {
   HGDIOBJ old_bitmap = SelectObject(memory, bitmap);
   const RECT area{
       .left = client.left, .top = client.top - state.scroll, .right = client.right, .bottom = client.bottom};
+  // (Asked before drawing: a change while it draws is then painted at the next tick.)
+  state.painted = state.page->version();
   const int content = state.page->draw(memory, area);
   BitBlt(screen, 0, 0, client.right, client.bottom, memory, 0, 0, SRCCOPY);
   SelectObject(memory, old_bitmap);
@@ -166,7 +183,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
       KillTimer(window, kRefreshTimer);
       return 0;
     case WM_TIMER:
-      InvalidateRect(window, nullptr, FALSE);
+      on_tick(window, state);
       return 0;
     case WM_ERASEBKGND:
       return 1;  // paint() covers everything
@@ -242,8 +259,8 @@ void register_window_class() {
 
 }  // namespace
 
-LivePageInstance::LivePageInstance(HWND parent, DrawPage draw)
-    : content_(std::make_shared<DrawnContent>(draw)) {
+LivePageInstance::LivePageInstance(HWND parent, DrawPage draw, PageVersion version)
+    : content_(std::make_shared<DrawnContent>(draw, version)) {
   create(parent);
 }
 

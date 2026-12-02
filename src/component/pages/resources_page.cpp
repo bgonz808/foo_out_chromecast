@@ -278,10 +278,21 @@ class ResourcesContent : public PageContent {
 
   // One figure of the process over the same axis: a column a sample, from the row's
   // lowest value in the window to its highest (so a step shows, whatever the level).
+  // Those two are written small at the strip's left, the highest level with its top and
+  // the lowest with its bottom - a scale where a scale is looked for, and a line less
+  // than the words under it took (the user, 2026-12-02: "small y-axis labels instead of
+  // range in line below, for compactness?").
   void figure(Canvas& canvas, std::string_view name, double Sample::*value, std::string_view unit,
               Clock::time_point now, int left) const {
     const Theme& theme = canvas.theme();
-    const int height = canvas.line() + (canvas.line() / 2);
+    HFONT small_font = canvas.smaller_font();
+    HGDIOBJ page_font = SelectObject(canvas.dc(), small_font);
+    TEXTMETRICW metrics{};
+    GetTextMetricsW(canvas.dc(), &metrics);
+    SelectObject(canvas.dc(), page_font);
+    const int small_row = static_cast<int>(metrics.tmHeight);
+    // (Tall enough for the two numbers, one over the other.)
+    const int height = std::max(canvas.line() + (canvas.line() / 2), small_row * 2);
     const int top = canvas.top();
     double low = 0.0;
     double high = 0.0;
@@ -306,8 +317,21 @@ class ResourcesContent : public PageContent {
       fill(canvas.dc(), RECT{std::max(left, right - column), top + height - tall, right, top + height},
            theme.accent);
     }
-    canvas.advance(height + (canvas.line() / 4));
-    controls::note(canvas, std::format("{:.0f} to {:.0f}{} in the window", low, high, unit));
+    const auto scale = [&canvas, left](double level, int at) {
+      constexpr int kAir = 4;
+      const std::wstring words = wide(std::format("{:.0f}", level));
+      SIZE extent{};
+      GetTextExtentPoint32W(canvas.dc(), words.c_str(), static_cast<int>(words.size()), &extent);
+      TextOutW(canvas.dc(), left - kAir - static_cast<int>(extent.cx), at, words.c_str(),
+               static_cast<int>(words.size()));
+    };
+    SelectObject(canvas.dc(), small_font);
+    SetTextColor(canvas.dc(), theme.dim);
+    scale(high, top);
+    scale(low, top + height - small_row);
+    SelectObject(canvas.dc(), page_font);
+    DeleteObject(small_font);
+    canvas.advance(height + (canvas.line() / 2));
   }
 
   void lanes(Canvas& canvas, const holdings::Snapshot& book, Clock::time_point now) const {

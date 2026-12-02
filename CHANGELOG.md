@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.73
+
+- Lighter while casting: the figures for the Video and Render pages are only prepared
+  while one of those pages is open (and once when a picture starts or stops), and what
+  a page is given is a seventh of the size.
+- The Video and Render pages repaint when something changed, not every second.
+- Resources page: each chart's range is two small numbers beside it instead of a line
+  below.
+
 ## 0.0.72
 
 - Smaller: the package is a sixth lighter (2.39 to 1.99 MB; each DLL 200 to 400 KB

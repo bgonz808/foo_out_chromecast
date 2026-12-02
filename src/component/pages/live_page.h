@@ -6,7 +6,9 @@
 
 #include <SDK/foobar2000.h>
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 
 namespace foc {
 
@@ -15,6 +17,8 @@ namespace foc {
 // and what falls outside the window is simply not seen. Returns how tall the content
 // is, in pixels, from area.top.
 using DrawPage = int (*)(HDC dc, const RECT& area);
+// A count that changes whenever what a page would paint does.
+using PageVersion = std::uint64_t (*)();
 
 // What a page shows and, for a page of settings, how it answers.
 class PageContent {
@@ -28,6 +32,11 @@ class PageContent {
 
   // As DrawPage.
   virtual int draw(HDC dc, const RECT& area) = 0;
+  // As PageVersion, for a page that can tell when what it shows has changed: it is then
+  // painted on a change and not every second (a page left open on figures that stand
+  // still - nothing playing - painted them anew sixty times a minute). None: it may
+  // change at any time (a count of seconds on it, say), and is painted every second.
+  [[nodiscard]] virtual std::optional<std::uint64_t> version() { return std::nullopt; }
   // A click at `where` (the window's coordinates). True if the page changed.
   virtual bool click(POINT /*where*/) { return false; }
   // The wheel turned over `where` (notches, positive away from the user). True if it
@@ -43,8 +52,8 @@ class PageContent {
 
 class LivePageInstance : public preferences_page_instance {
  public:
-  // A page that only shows.
-  LivePageInstance(HWND parent, DrawPage draw);
+  // A page that only shows; with `version`, painted again only when that changes.
+  LivePageInstance(HWND parent, DrawPage draw, PageVersion version = nullptr);
   // A page of settings: the dialog is told through `callback` when an edit changes
   // whether there is something to apply.
   LivePageInstance(HWND parent, std::shared_ptr<PageContent> content,

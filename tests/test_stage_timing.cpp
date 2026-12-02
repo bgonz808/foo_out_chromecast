@@ -124,4 +124,56 @@ FOC_TEST(stage_timing_recent_counts_are_the_histogram_s_while_everything_is_rece
   FOC_CHECK(timing.smallest() == timing.percentile(0.0) && timing.largest() == timing.percentile(1.0));
 }
 
+// What is handed to the pages is a digest (0.0.73), not the 2048 values: it must say
+// exactly what the timing says - the same five marks, the same bars, the same extremes -
+// and be small, or the point of it is lost.
+FOC_TEST(stage_timing_digest_says_what_the_timing_says_in_a_few_hundred_bytes) {
+  using foc::video::StageDigest;
+  constexpr std::size_t kSmall = 400;
+  FOC_CHECK(sizeof(StageDigest) <= kSmall);
+  FOC_CHECK(sizeof(StageTiming) > 20 * sizeof(StageDigest));  // (what a board of digests saves)
+
+  const StageTiming none;
+  const StageDigest nothing = none.digest();
+  FOC_CHECK(nothing.kept() == 0 && nothing.percentile(0.5) == 0 && nothing.largest() == 0);
+
+  // Values in no order, with outliers long gone from the recent ones and some within.
+  StageTiming timing;
+  timing.record(9000);
+  timing.record(15);
+  std::uint32_t state = 12345;
+  for (std::size_t index = 0; index < StageTiming::kRecent + 500; ++index) {
+    constexpr std::uint32_t kMultiplier = 1103515245;
+    constexpr std::uint32_t kIncrement = 12345;
+    constexpr std::uint32_t kShift = 8;
+    state = (state * kMultiplier) + kIncrement;
+    timing.record(40 + ((state >> kShift) % 3000));  // 40 .. 3039 us
+  }
+  const StageDigest shown = timing.digest();
+  FOC_CHECK(shown.kept() == timing.kept());
+  FOC_CHECK(shown.counts() == timing.counts());
+  FOC_CHECK(shown.recent_counts() == timing.recent_counts());
+  FOC_CHECK(shown.smallest() == timing.smallest() && shown.largest() == timing.largest());
+  FOC_CHECK(shown.smallest() == 15 && shown.largest() == 9000);
+  for (const double fraction : StageDigest::kFractions) {
+    FOC_CHECK(shown.percentile(fraction) == timing.percentile(fraction));
+  }
+  // The marks rise, and a fraction between two of them is given the nearer one.
+  for (std::size_t index = 1; index < shown.marks.size(); ++index) {
+    FOC_CHECK(shown.marks.at(index) >= shown.marks.at(index - 1));
+  }
+  FOC_CHECK(shown.percentile(0.52) == shown.percentile(0.5));
+  FOC_CHECK(shown.percentile(0.97) == shown.percentile(0.99));
+  FOC_CHECK(shown.percentile(-1.0) == shown.percentile(0.0) && shown.percentile(7.0) == shown.percentile(1.0));
+
+  // A single value: every mark is it.
+  StageTiming one;
+  one.record(777);
+  const StageDigest single = one.digest();
+  for (const double fraction : StageDigest::kFractions) {
+    FOC_CHECK(single.percentile(fraction) == 777);
+  }
+  FOC_CHECK(single.kept() == 1);
+}
+
 }  // namespace

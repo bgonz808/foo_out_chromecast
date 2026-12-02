@@ -79,7 +79,7 @@ RouteWords words_of(PictureRoute route) {
 struct Step {
   std::string_view name;
   std::string_view thread;
-  const video::StageTiming* timing = nullptr;
+  const video::StageDigest* timing = nullptr;
 };
 
 void draw_route(Canvas& canvas, const VideoStatus& status) {
@@ -106,7 +106,7 @@ void draw_route(Canvas& canvas, const VideoStatus& status) {
 
 void draw_budget(Canvas& canvas, const VideoStatus& status) {
   const std::uint32_t frame = kMicrosPerSecond / std::max<std::uint32_t>(status.frames_per_second, 1);
-  const auto median = [](const video::StageTiming& timing) {
+  const auto median = [](const video::StageDigest& timing) {
     return timing.kept() == 0 ? 0U : timing.percentile(kMedian);
   };
   // What the visualizer itself takes: on demand, from the ask to its picture, less our
@@ -309,7 +309,10 @@ class RenderPage : public preferences_page_v3 {
   GUID get_parent_guid() override { return pages::kChromecastPage; }
   preferences_page_instance::ptr instantiate(fb2k::hwnd_t parent,
                                              preferences_page_callback::ptr /*callback*/) override {
-    return fb2k::service_new<LivePageInstance>(parent, draw);
+    // Painted again only when the board it shows has something new (and asking it so is
+    // what tells a pipeline that a page is open: video_board.h).
+    return fb2k::service_new<LivePageInstance>(parent, draw,
+                                               [] { return VideoBoard::instance().version(); });
   }
 };
 

@@ -2,7 +2,9 @@
 
 #include <SDK/foobar2000.h>
 
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -35,6 +37,23 @@ void VideoBoard::publish(const VideoStatus& status) {
   std::vector<std::string> events = std::move(current_.events);
   current_ = status;
   current_.events = std::move(events);
+  version_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void VideoBoard::looked() const noexcept {
+  looked_at_ms_.store(GetTickCount64(), std::memory_order_relaxed);
+}
+
+bool VideoBoard::watched() const noexcept {
+  // Three of a page's once-a-second asks may go missing before it counts as closed.
+  constexpr std::uint64_t kStillLookingMs = 3500;
+  const std::uint64_t at = looked_at_ms_.load(std::memory_order_relaxed);
+  return at != 0 && GetTickCount64() - at <= kStillLookingMs;
+}
+
+std::uint64_t VideoBoard::version() const noexcept {
+  looked();
+  return version_.load(std::memory_order_relaxed);
 }
 
 void VideoBoard::add_to_file(std::string_view text) {
@@ -54,6 +73,7 @@ void VideoBoard::write_to_file(std::string_view text) {
 
 void VideoBoard::add_event(std::string text) {
   const MutexLock lock(mutex_);
+  version_.fetch_add(1, std::memory_order_relaxed);
   write_to_file(text);
   current_.events.push_back(clock_time() + "  " + std::move(text));
   if (current_.events.size() > kMaxEvents) {
@@ -67,6 +87,7 @@ void VideoBoard::set_event_file(std::wstring path) {
 }
 
 VideoStatus VideoBoard::snapshot() const {
+  looked();
   const MutexLock lock(mutex_);
   return current_;
 }
