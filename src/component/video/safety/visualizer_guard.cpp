@@ -79,8 +79,10 @@ std::string stamp_of(const std::wstring& original) {
 
 std::string name_of(const std::wstring& original) {
   std::string name = utf8(fs::path(original).stem().wstring());
+  // (A to Z by hand, not by the C runtime: it is Windows' own now, shared with the whole
+  // player, and what counts as a letter there is the player's locale to say.)
   std::ranges::transform(name, name.begin(), [](char letter) {
-    return static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
+    return letter >= 'A' && letter <= 'Z' ? static_cast<char>(letter - 'A' + 'a') : letter;
   });
   return name;
 }

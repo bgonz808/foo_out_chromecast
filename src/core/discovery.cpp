@@ -8,7 +8,6 @@
 #include <WinDNS.h>
 
 #include <algorithm>
-#include <cctype>
 #include <charconv>
 #include <map>
 #include <utility>
@@ -45,7 +44,10 @@ std::optional<unsigned> hex_value(char ch) noexcept {
 }
 
 std::string_view trim(std::string_view text FOC_LIFETIMEBOUND) noexcept {
-  const auto is_space = [](char ch) { return std::isspace(static_cast<unsigned char>(ch)) != 0; };
+  // (By hand, not the C runtime's: in the release that is the player's, with its locale.)
+  const auto is_space = [](char ch) {
+    return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v';
+  };
   while (!text.empty() && is_space(text.front())) {
     text.remove_prefix(1);
   }

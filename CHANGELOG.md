@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.72
+
+- Smaller: the package is a sixth lighter (2.39 to 1.99 MB; each DLL 200 to 400 KB
+  less). The C runtime is taken from Windows (it is
+  part of Windows 10 and later, and foobar2000 uses it too); the C++ library stays
+  built in, so the component still does not depend on which Visual C++ runtime a
+  foobar2000 installation ships.
+- The Video page's data is set up when first needed, not when foobar2000 starts.
+- For developers: foc_perf.py records whether the computer was on mains or battery
+  with every cast and start.
+
 ## 0.0.71
 
 - Video page: the frame size and quantiser charts show the frame types in one chart,

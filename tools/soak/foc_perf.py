@@ -121,6 +121,22 @@ def ps(script, *arguments):
     return done.stdout.replace("\r", "").strip()
 
 
+def power():
+    """What this computer runs on as a run begins - "mains" or "battery (63 %)": a laptop
+    on battery is held back by Windows, and a run must say which it was (2026-12-01: a
+    start's stalls differed between two days, the laptop had been plugged in between,
+    and no run had written it down)."""
+    asked = subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+                            "$b = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1; "
+                            "if ($b) { '' + $b.BatteryStatus + ' ' + $b.EstimatedChargeRemaining } else { 'none' }"],
+                           capture_output=True, text=True, check=False).stdout.split()
+    if not asked or asked[0] == "none":
+        return "mains (no battery)"
+    if asked[0] == "1":   # discharging
+        return f"battery ({asked[1] if len(asked) > 1 else '?'} %)"
+    return "mains"
+
+
 class Sandbox:
     """The portable foobar2000 the runs use, on a desktop of its own that is never shown."""
 
@@ -513,7 +529,7 @@ def cast(arguments):
         with open(out_path, "a", encoding="utf-8", newline="\n") as out, \
                 open(out_path.with_suffix(".tsv"), "a", encoding="utf-8", newline="\n") as table:
             out.write(f"# {datetime.datetime.now():%Y-%m-%d %H:%M:%S} {label} device {arguments.device} "
-                      f"{arguments.picture or 'sound alone'} {arguments.seconds} s\n")
+                      f"{arguments.picture or 'sound alone'} {arguments.seconds} s; power: {power()}\n")
             sandbox.hold(total + 60)
             time.sleep(2)
             sandbox.tell("/hide")
@@ -628,7 +644,8 @@ def starts(arguments):
         again = re.search(r"stalled for (\d+) ms", text)
         line = (f"start {number}: playing after {start[1] if start else '-'} ms, "
                 f"{('STALLED' + (' for ' + again[1] + ' ms' if again else '')) if stalls else 'no stall'}"
-                f"; ready (paused) at {ready} ms; handed over by then: {seconds:.2f} s of both, {sent / 1e6:.2f} MB")
+                f"; ready (paused) at {ready} ms; handed over by then: {seconds:.2f} s of both, {sent / 1e6:.2f} MB"
+                f"; {power()}")
         print(line, flush=True)
         with open(out_path, "a", encoding="utf-8", newline="\n") as out:
             out.write(line + "\n")

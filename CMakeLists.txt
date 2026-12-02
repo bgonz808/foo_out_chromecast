@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.29)
 
 # Single source of truth for the component version (Semantic Versioning 2.0.0).
-project(foo_out_chromecast VERSION 0.0.71 LANGUAGES CXX RC)
+project(foo_out_chromecast VERSION 0.0.72 LANGUAGES CXX RC)
 
 # Compilers, by target architecture (always configure through CMakePresets.json;
 # cmake/toolchain.cmake explains the choice):
@@ -50,6 +50,15 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 # which must not be older than the toolset a component was built with. Linking the
 # runtime statically removes that coupling.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+# But the C runtime proper comes from Windows (the "hybrid" way): ucrtbase.dll is part of
+# Windows 10 and later with a fixed interface, and foobar2000 imports it itself, so it
+# is there wherever a component is loaded - unlike the C++ runtime above, it cannot be
+# too old for us. The C++ library and the compiler's own support stay linked in.
+# Release only: the debug C runtime's DLL is on no user's machine.
+option(FOC_UCRT_FROM_WINDOWS "Take the C runtime from Windows' ucrtbase.dll instead of linking it in" ON)
+if(FOC_UCRT_FROM_WINDOWS)
+  add_link_options("$<$<CONFIG:Release>:/NODEFAULTLIB:libucrt.lib>" "$<$<CONFIG:Release>:/DEFAULTLIB:ucrt.lib>")
+endif()
 
 # Release builds favour size: nearly all of this code runs a few times a second and
 # gains nothing from being optimised for speed (measured: 20% smaller). The two
