@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "../video/video_board.h"
 #include "charts.h"
@@ -196,9 +197,14 @@ std::string sync_axis_label(std::uint32_t lower_edge) {
   return std::format("{:+.0f}", static_cast<double>(offset) / kMicrosPerMilli);
 }
 
-// One timing: its histogram with the exact marks under the axis (the last ~2000
-// pictures), as the Chromecast page shows delivery delays. `axis` writes the axis's
-// edges, `marks` the marked values.
+// One timing: its histogram with exact marks under the axis, as the Chromecast page shows
+// delivery delays. Two sets of values are on it, and it says which is which: the bars
+// are the histogram's window (ten to fifteen minutes), the marks min to max are of the
+// most recent values alone (about half a minute) - those are the solid part of each bar,
+// what is older the faint part. Where the window reaches beyond the recent values, its
+// own smallest and largest are marked too ("low", "peak"): a bar outside min to max has
+// a mark of its own to answer for it. `axis` writes the axis's edges, `marks` the
+// marked values.
 template <typename Timing>
 void draw_marked(Canvas& canvas, std::string_view title, const Timing& timing,
                  std::string (*axis)(std::uint32_t), std::string (*marks)(std::uint32_t)) {
@@ -209,18 +215,45 @@ void draw_marked(Canvas& canvas, std::string_view title, const Timing& timing,
     canvas.text("-", true);
     return;
   }
-  std::array<std::string, kFractions.size()> labels;
-  std::array<Canvas::Marker, kFractions.size()> markers{};
+  // (Storage for the marks' words: the markers hold views of them.)
+  std::array<std::string, kFractions.size() + 2> labels;
+  std::vector<Canvas::Marker> markers;
+  markers.reserve(labels.size());
   std::string summary;
+  const std::uint32_t least = timing.percentile(kFractions.front());
+  const std::uint32_t most = timing.percentile(kFractions.back());
+  const auto window = timing.counts();
+  std::uint64_t in_window = 0;
+  for (const std::uint64_t count : window) {
+    in_window += count;
+  }
+  // (Only where it reads differently: "low 0.10" beside "min 0.10" says nothing.)
+  labels.at(kFractions.size()) = marks(timing.smallest());
+  labels.at(kFractions.size() + 1) = marks(timing.largest());
+  const bool lower =
+      in_window != 0 && timing.smallest() < least && labels.at(kFractions.size()) != marks(least);
+  const bool higher = timing.largest() > most && labels.at(kFractions.size() + 1) != marks(most);
+  if (lower) {
+    markers.push_back({.name = "low", .value_ms = timing.smallest(), .label = labels.at(kFractions.size())});
+  }
   for (std::size_t index = 0; index < kFractions.size(); ++index) {
     const std::uint32_t value = timing.percentile(kFractions.at(index));
     labels.at(index) = marks(value);
-    markers.at(index) =
-        Canvas::Marker{.name = kNames.at(index), .value_ms = value, .label = labels.at(index)};
+    markers.push_back({.name = kNames.at(index), .value_ms = value, .label = labels.at(index)});
     summary += std::format("{}{} {}", summary.empty() ? "" : "   ", kNames.at(index), labels.at(index));
   }
-  canvas.histogram(timing.counts(), Timing::ScaleType::kEdges, axis, markers, kSmallChart);
+  if (higher) {
+    markers.push_back({.name = "peak", .value_ms = timing.largest(), .label = labels.at(kFractions.size() + 1)});
+  }
+  const auto recent = timing.recent_counts();
+  canvas.histogram(window, Timing::ScaleType::kEdges, axis, markers, kSmallChart, recent);
   canvas.text(std::format("{}   (last {})", summary, timing.kept()), true);
+  if (lower || higher) {
+    canvas.text(std::format("of all {}:{}{}", in_window,
+                            lower ? std::format("   low {}", labels.at(kFractions.size())) : "",
+                            higher ? std::format("   peak {}", labels.at(kFractions.size() + 1)) : ""),
+                true);
+  }
 }
 
 // One stage: its histogram with the exact marks under the axis (the last ~2000
@@ -238,6 +271,8 @@ void draw_latency(Canvas& canvas, const VideoStatus& status) {
 }
 
 void draw_timing(Canvas& canvas, const VideoStatus& status) {
+  canvas.text("Charts below: solid bars and min to max are the most recent values.", true);
+  canvas.text("Faint bars are earlier (up to 15 min); low and peak are their extremes.", true);
   draw_stage(canvas, "Between the visualizer's pictures", status.between);
   draw_stage(canvas, "Taking a picture, on the visualizer's thread", status.take);
   if (status.compose_take.kept() != 0) {

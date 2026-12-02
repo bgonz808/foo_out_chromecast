@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
+#include "core/rolling_counts.h"
 #include "core/video/stats/stage_timing.h"
 #include "testing.h"
 
@@ -44,6 +46,82 @@ FOC_TEST(stage_timing_keeps_the_most_recent_values) {
   FOC_CHECK(timing.largest() == 30000);  // the histogram's window still has it
   // One frame at 60 a second, and two, are edges of their own.
   FOC_CHECK(StageScale::kEdges.at(StageScale::kEdges.size() - 2) == 16667);
+}
+
+// The chart shows the window's bars and the recent values' marks: two sets of values.
+// Seen on the page as a mistake (2026-12-01: "the max is sometimes incorrectly associated,
+// note the bars" - bars at 4 to 8 ms, "max 0.75"). What tells them apart must hold: the
+// recent values' own counts, whose first and last occupied buckets are where min and max
+// are; and the window's own smallest and largest for what lies outside those.
+FOC_TEST(stage_timing_says_which_bars_its_marks_speak_for) {
+  StageTiming timing;
+  const auto none = timing.recent_counts();
+  FOC_CHECK(std::ranges::all_of(none, [](std::uint64_t count) { return count == 0; }));
+  FOC_CHECK(timing.smallest() == 0 && timing.largest() == 0);
+
+  // A few outliers long ago - two slow ones, one fast one - then steady values.
+  timing.record(5000);
+  timing.record(7000);
+  timing.record(20);
+  for (std::size_t index = 0; index < StageTiming::kRecent; ++index) {
+    timing.record(60 + static_cast<std::uint32_t>(index % 700));  // 60 .. 759 us
+  }
+  const auto window = timing.counts();
+  const auto recent = timing.recent_counts();
+  std::uint64_t in_recent = 0;
+  for (std::size_t bucket = 0; bucket < recent.size(); ++bucket) {
+    in_recent += recent.at(bucket);
+    FOC_CHECK(recent.at(bucket) <= window.at(bucket));  // (nothing was forgotten yet)
+  }
+  FOC_CHECK(in_recent == timing.kept() && timing.kept() == StageTiming::kRecent);
+  // min and max lie in the first and the last bucket that has recent values...
+  const auto occupied = [&recent](std::size_t bucket) { return recent.at(bucket) != 0; };
+  std::size_t first = 0;
+  while (!occupied(first)) {
+    ++first;
+  }
+  std::size_t last = recent.size() - 1;
+  while (!occupied(last)) {
+    --last;
+  }
+  using Buckets = foc::RollingCounts<StageScale>;
+  FOC_CHECK(Buckets::bucket_of(timing.percentile(0.0)) == first);
+  FOC_CHECK(Buckets::bucket_of(timing.percentile(1.0)) == last);
+  FOC_CHECK(timing.percentile(0.0) == 60 && timing.percentile(1.0) == 759);
+  // ...every mark between them lies in a bucket that has recent values...
+  for (const double fraction : {0.5, 0.9, 0.99}) {
+    FOC_CHECK(occupied(Buckets::bucket_of(timing.percentile(fraction))));
+  }
+  // ...and the bars outside them are the window's alone, answered by its own extremes.
+  FOC_CHECK(window.at(Buckets::bucket_of(5000)) == 1 && recent.at(Buckets::bucket_of(5000)) == 0);
+  FOC_CHECK(window.at(Buckets::bucket_of(7000)) == 1 && recent.at(Buckets::bucket_of(7000)) == 0);
+  FOC_CHECK(window.at(0) == 1 && recent.at(0) == 0);
+  FOC_CHECK(timing.largest() == 7000 && timing.smallest() == 20);
+  FOC_CHECK(Buckets::bucket_of(timing.largest()) > last && Buckets::bucket_of(timing.smallest()) < first);
+
+  // Once the window has forgotten the outliers its extremes are the recent ones' again
+  // (a window forgets by generations: after as many rotations as it has).
+  for (std::size_t generation = 0; generation < Buckets::kGenerations; ++generation) {
+    timing.rotate();
+  }
+  FOC_CHECK(timing.largest() == 0 && timing.smallest() == 0);  // nothing in the window now
+  timing.record(300);
+  FOC_CHECK(timing.largest() == 300 && timing.smallest() == 300);
+  // The recent values are still all there: more of them in a bucket than the window
+  // has. (The page draws a bar as tall as the larger of the two.)
+  const auto after = timing.recent_counts();
+  FOC_CHECK(after.at(Buckets::bucket_of(300)) > timing.counts().at(Buckets::bucket_of(300)));
+}
+
+// Fewer values than are kept: the recent counts are the window's, bucket for bucket.
+FOC_TEST(stage_timing_recent_counts_are_the_histogram_s_while_everything_is_recent) {
+  StageTiming timing;
+  constexpr std::uint32_t kValues = 500;
+  for (std::uint32_t value = 0; value < kValues; ++value) {
+    timing.record(value * 37);  // 0 .. 18463 us: most buckets
+  }
+  FOC_CHECK(timing.recent_counts() == timing.counts());
+  FOC_CHECK(timing.smallest() == timing.percentile(0.0) && timing.largest() == timing.percentile(1.0));
 }
 
 }  // namespace

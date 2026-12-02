@@ -15,12 +15,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "core/attributes.h"
+#include "core/charts/chart_geometry.h"
 
 namespace foc {
 
@@ -84,6 +86,9 @@ inline void fill(HDC dc, const RECT& area, COLORREF colour) {
 // Draws the page top to bottom, keeping track of where the next row goes.
 class Canvas {
  public:
+  // A chart's height, in lines of text, unless told otherwise.
+  static constexpr int kDefaultChartLines = 4;
+
   Canvas(HDC dc FOC_LIFETIMEBOUND, const RECT& client, const Theme& theme FOC_LIFETIMEBOUND)
       : dc_(dc),
         theme_(theme),
@@ -173,14 +178,34 @@ class Canvas {
   };
 
   // `edges` are the buckets' lower edges and `label` names an edge on the axis (or
-  // returns nothing for an edge left unnamed).
+  // returns nothing for an edge left unnamed). `recent`, if given, are the counts of
+  // the values the marks were taken from, bucket by bucket: those are drawn solid and
+  // what `counts` has beyond them faint - a chart whose bars cover more than its marks
+  // (a window of minutes, marks of the last half minute) must show which bars the marks
+  // speak for, or a bar to the right of "max" reads as a mistake.
   void histogram(std::span<const std::uint64_t> counts, std::span<const std::uint32_t> edges,
                  std::string (*label_of)(std::uint32_t), std::span<const Marker> markers,
-                 int chart_lines = kChartLines) {
+                 int chart_lines = kDefaultChartLines, std::span<const std::uint64_t> recent = {}) {
     const int height = line_ * chart_lines;
     const int slot = std::max((right_ - left_) / static_cast<int>(counts.size()), kBarGap + 1);
-    const std::uint64_t highest = std::ranges::max(counts);
+    const auto recent_of = [recent](std::size_t index) {
+      return index < recent.size() ? recent[index] : std::uint64_t{0};
+    };
+    // (A bucket can hold more recent values than the window does, just after the window
+    // forgot a generation: the bar is as tall as the larger of the two.)
+    const auto all_of = [counts, recent_of](std::size_t index) { return std::max(counts[index], recent_of(index)); };
+    std::uint64_t highest = 0;
+    for (std::size_t index = 0; index < counts.size(); ++index) {
+      highest = std::max(highest, all_of(index));
+    }
     const double scale = highest > 0 ? std::log1p(static_cast<double>(highest)) : 1.0;
+    const auto bar_of = [scale, height](std::uint64_t count) {
+      return count == 0
+                 ? 0
+                 : std::max(2, static_cast<int>((std::log1p(static_cast<double>(count)) / scale) * height));
+    };
+    constexpr int kFaintShare = 38;
+    const COLORREF faint = blend(theme_.accent, theme_.background, kFaintShare);
     SetTextColor(dc_, theme_.dim);
     // The counts are drawn one point smaller than the rest: the bars are narrow.
     LOGFONTW smaller{};
@@ -190,22 +215,23 @@ class Canvas {
     smaller.lfHeight += smaller.lfHeight < 0 ? one_point : -one_point;
     HFONT count_font = CreateFontIndirectW(&smaller);
     HGDIOBJ normal_font = SelectObject(dc_, count_font);
+    const int floor = y_ + line_ + height;
     for (std::size_t index = 0; index < counts.size(); ++index) {
       const int column = left_ + (static_cast<int>(index) * slot);
-      const std::uint64_t count = counts[index];
-      const int bar =
-          count == 0
-              ? 0
-              : std::max(2, static_cast<int>((std::log1p(static_cast<double>(count)) / scale) * height));
-      fill(dc_, RECT{column, y_ + line_ + height - bar, column + slot - kBarGap, y_ + line_ + height},
-           theme_.accent);
+      const std::uint64_t count = all_of(index);
+      const int bar = bar_of(count);
+      const int solid = recent.empty() ? bar : std::min(bar_of(recent_of(index)), bar);
+      fill(dc_, RECT{column, floor - bar, column + slot - kBarGap, floor - solid}, faint);
+      fill(dc_, RECT{column, floor - solid, column + slot - kBarGap, floor}, theme_.accent);
       if (count != 0) {
         // Only where the number fits its bar: overlapping numbers are worse than none.
-        const std::wstring number = std::to_wstring(count);
+        // (Ten thousand and more are written short - "13k" - so that the tallest bar,
+        // the one most looked at, is not the one left without its number.)
+        const std::wstring number = wide(charts::compact_count(count));
         SIZE extent{};
         GetTextExtentPoint32W(dc_, number.c_str(), static_cast<int>(number.size()), &extent);
         if (extent.cx <= slot) {
-          TextOutW(dc_, column, y_ + line_ + height - bar - static_cast<int>(extent.cy), number.c_str(),
+          TextOutW(dc_, column, floor - bar - static_cast<int>(extent.cy), number.c_str(),
                    static_cast<int>(number.size()));
         }
       }
@@ -227,57 +253,77 @@ class Canvas {
       if (start < axis_free_from) {
         continue;
       }
-      TextOutW(dc_, start, y_ + line_ + height + 2, label.c_str(), static_cast<int>(label.size()));
+      TextOutW(dc_, start, floor + 2, label.c_str(), static_cast<int>(label.size()));
       axis_free_from = start + static_cast<int>(extent.cx) + kBarGap + kBarGap;
     }
     SelectObject(dc_, normal_font);
     y_ += (line_ * 2) + height + 2;
-    // Below the axis: a tick where each named value falls, with its name and, under
-    // that, its value in ms - both in the smaller font, and only where there is room.
-    const int tick = std::max(line_ / kStripDivisor, 2);
-    int free_from = left_ - margin_;
-    int row = line_;
-    SetTextColor(dc_, theme_.text);
-    SelectObject(dc_, count_font);
-    for (const Marker& marker : markers) {
-      const int column = left_ + axis_position(marker.value_ms, slot, edges);
-      fill(dc_, RECT{column, y_, column + 1, y_ + tick}, theme_.text);
-      const std::wstring name = wide(marker.name);
-      const std::wstring value = marker.label.empty() ? std::to_wstring(marker.value_ms) : wide(marker.label);
-      SIZE name_extent{};
-      SIZE value_extent{};
-      GetTextExtentPoint32W(dc_, name.c_str(), static_cast<int>(name.size()), &name_extent);
-      GetTextExtentPoint32W(dc_, value.c_str(), static_cast<int>(value.size()), &value_extent);
-      const int width = static_cast<int>(std::max(name_extent.cx, value_extent.cx));
-      row = static_cast<int>(name_extent.cy);
-      const int start = std::clamp(column - (width / 2), left_ - margin_, std::max(right_ - width, left_));
-      if (start >= free_from) {
-        TextOutW(dc_, start + ((width - static_cast<int>(name_extent.cx)) / 2), y_ + tick, name.c_str(),
-                 static_cast<int>(name.size()));
-        TextOutW(dc_, start + ((width - static_cast<int>(value_extent.cx)) / 2), y_ + tick + row,
-                 value.c_str(), static_cast<int>(value.size()));
-        free_from = start + width + kBarGap + kBarGap;
-      }
+    if (markers.empty()) {
+      y_ += line_ / 2;  // without marks, nothing goes below the axis
+    } else {
+      marks_below(markers, edges, slot, count_font);
     }
-    SelectObject(dc_, normal_font);
     DeleteObject(count_font);
-    // Without marks, nothing goes below the axis.
-    y_ += markers.empty() ? (line_ / 2) : tick + (row * 2) + (line_ / 4);
   }
 
-  // Where a delay falls along the histogram's axis, in pixels from its left edge:
-  // its bucket, and how far through that bucket it is.
-  [[nodiscard]] static int axis_position(std::uint32_t value_ms, int slot,
-                                         std::span<const std::uint32_t> edges) {
-    const auto above = std::ranges::upper_bound(edges, value_ms);
-    const auto bucket = static_cast<std::size_t>(above - edges.begin()) - 1;
-    const std::uint32_t low = edges[bucket];
-    // The last bucket has no upper edge; treat it as one more doubling.
-    const std::uint32_t high = bucket + 1 < edges.size() ? edges[bucket + 1] : low * 2;
-    const std::uint32_t within = std::min(value_ms, high) - low;
-    return (static_cast<int>(bucket) * slot) +
-           static_cast<int>((static_cast<std::uint64_t>(within) * static_cast<std::uint64_t>(slot)) /
-                            (high - low));
+  // The histogram's marks, under its axis (`slot`: a bucket's width; `count_font`: the
+  // smaller font of the counts).
+  void marks_below(std::span<const Marker> markers, std::span<const std::uint32_t> edges, int slot,
+                   HFONT count_font) {
+    // Below the axis: a short tick exactly where each named value falls; then its name
+    // and, under that, its value - in the smaller font. Values close together have
+    // their ticks close together and their labels side by side (chart_geometry.h), a
+    // line from each tick to its label: every mark keeps its words.
+    HGDIOBJ normal_font = SelectObject(dc_, count_font);
+    struct Words {
+      std::wstring name;
+      std::wstring value;
+      SIZE name_extent{};
+      SIZE value_extent{};
+    };
+    std::vector<Words> words(markers.size());
+    std::vector<charts::Label> labels(markers.size());
+    int row = line_;
+    for (std::size_t index = 0; index < markers.size(); ++index) {
+      const Marker& marker = markers[index];
+      Words& its = words[index];
+      its.name = wide(marker.name);
+      its.value = marker.label.empty() ? std::to_wstring(marker.value_ms) : wide(marker.label);
+      GetTextExtentPoint32W(dc_, its.name.c_str(), static_cast<int>(its.name.size()), &its.name_extent);
+      GetTextExtentPoint32W(dc_, its.value.c_str(), static_cast<int>(its.value.size()), &its.value_extent);
+      labels[index] = {.tick = left_ + charts::axis_position(marker.value_ms, slot, edges),
+                       .width = static_cast<int>(std::max(its.name_extent.cx, its.value_extent.cx))};
+      row = static_cast<int>(its.name_extent.cy);
+    }
+    constexpr int kLabelGap = 6;
+    const std::vector<std::optional<int>> starts =
+        charts::place_labels(labels, left_ - margin_, right_, kLabelGap);
+    const int tick = std::max(line_ / kStripDivisor, 3);
+    const int lead = std::max(line_ / 2, tick);
+    HPEN line_pen = CreatePen(PS_SOLID, 1, theme_.dim);
+    HGDIOBJ normal_pen = SelectObject(dc_, line_pen);
+    SetTextColor(dc_, theme_.text);
+    for (std::size_t index = 0; index < markers.size(); ++index) {
+      const int column = labels[index].tick;
+      fill(dc_, RECT{column, y_, column + 1, y_ + tick}, theme_.text);
+      const std::optional<int> placed = starts[index];
+      if (!placed.has_value()) {
+        continue;  // (no room for its words: the tick alone)
+      }
+      const int width = labels[index].width;
+      const int start = placed.value_or(column);
+      MoveToEx(dc_, column, y_ + tick, nullptr);
+      LineTo(dc_, start + (width / 2), y_ + tick + lead);
+      const Words& its = words[index];
+      TextOutW(dc_, start + ((width - static_cast<int>(its.name_extent.cx)) / 2), y_ + tick + lead,
+               its.name.c_str(), static_cast<int>(its.name.size()));
+      TextOutW(dc_, start + ((width - static_cast<int>(its.value_extent.cx)) / 2), y_ + tick + lead + row,
+               its.value.c_str(), static_cast<int>(its.value.size()));
+    }
+    SelectObject(dc_, normal_pen);
+    DeleteObject(line_pen);
+    SelectObject(dc_, normal_font);
+    y_ += tick + lead + (row * 2) + (line_ / 4);
   }
 
   // The axis names every other bucket or so - the 1-2-5 steps - and each unit once.
@@ -540,7 +586,6 @@ class Canvas {
 
   static constexpr int kMinWidthLines = 20;
   static constexpr int kRowGapDivisor = 4;
-  static constexpr int kChartLines = 4;
   static constexpr int kTimelineLines = 2;
   static constexpr int kBarGap = 2;
   static constexpr int kStripDivisor = 4;

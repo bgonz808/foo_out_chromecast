@@ -15,6 +15,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace foc {
 
@@ -37,6 +38,7 @@ class RollingCounts {
     Generation& current = generations_.front();
     ++current.counts.at(bucket);
     current.largest = std::max(current.largest, value);
+    current.smallest = std::min(current.smallest, value);
   }
 
   // Starts a new generation; the oldest one is forgotten.
@@ -72,6 +74,15 @@ class RollingCounts {
     return result;
   }
 
+  // The smallest value recorded in the window (exact); 0 when nothing has been.
+  [[nodiscard]] std::uint32_t smallest() const noexcept {
+    std::uint32_t result = kNothingYet;
+    for (const Generation& generation : generations_) {
+      result = std::min(result, generation.smallest);
+    }
+    return result == kNothingYet ? 0 : result;
+  }
+
   // The lower edge of the bucket below which `fraction` (0..1) of the values in the
   // window fall: 0.5 for the median, 0.99 for all but the worst hundredth. A bucket
   // edge, so as coarse as the scale. 0 when nothing has been recorded.
@@ -93,9 +104,11 @@ class RollingCounts {
   }
 
  private:
+  static constexpr std::uint32_t kNothingYet = std::numeric_limits<std::uint32_t>::max();
   struct Generation {
     Counts counts{};
     std::uint32_t largest = 0;
+    std::uint32_t smallest = kNothingYet;
   };
   // Newest first.
   std::array<Generation, kGenerations> generations_{};

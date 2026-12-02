@@ -80,8 +80,20 @@ class TimingOf {
   void rotate() noexcept { counts_.rotate(); }
 
   [[nodiscard]] RollingCounts<Scale>::Counts counts() const noexcept { return counts_.counts(); }
-  // The largest in the histogram's window (exact).
+  // The largest and the smallest in the histogram's window (exact).
   [[nodiscard]] std::uint32_t largest() const noexcept { return counts_.largest(); }
+  [[nodiscard]] std::uint32_t smallest() const noexcept { return counts_.smallest(); }
+  // The recent values alone, by the histogram's buckets: what the exact figures below
+  // are taken from. A chart that shows the window's bars and the recent values' marks
+  // shows two sets of values - a bar with nothing recent in it lies outside "min" to
+  // "max", and rightly; this is how a page tells the two apart.
+  [[nodiscard]] RollingCounts<Scale>::Counts recent_counts() const noexcept {
+    typename RollingCounts<Scale>::Counts counts{};
+    for (std::size_t index = 0; index < kept_; ++index) {
+      ++counts.at(RollingCounts<Scale>::bucket_of(recent_.at(index)));
+    }
+    return counts;
+  }
   // How many recent values the exact figures below are taken from.
   [[nodiscard]] std::size_t kept() const noexcept { return kept_; }
 

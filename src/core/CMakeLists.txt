@@ -27,6 +27,8 @@ add_library(foc_core STATIC
   stream_server.cpp
   stream_server.h
   attributes.h
+  charts/chart_geometry.cpp
+  charts/chart_geometry.h
   diagnostics/holdings.cpp
   diagnostics/holdings.h
   diagnostics/resource_ledger.cpp

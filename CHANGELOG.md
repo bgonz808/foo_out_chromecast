@@ -2,6 +2,18 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.70
+
+- The timing charts on the Video page and the delay chart on the Chromecast page no
+  longer look wrong: a chart's bars cover a longer time than its marks (min, med, p90,
+  p99, max are of the most recent values), so a bar could stand to the right of "max".
+  Now the recent values are the solid part of each bar and older ones the faint part,
+  and the older values' own extremes are marked "low" and "peak".
+- Marks that fall close together all keep their labels: each has a short tick where
+  its value is and a line to its label beside its neighbours'.
+- A bar's count of 10,000 or more is written short (13k), so the tallest bar has its
+  number too.
+
 ## 0.0.69
 
 - Playing again after a stop starts about 1.8 s sooner (4.4 s to 2.5 s on a Chromecast

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <span>
@@ -20,6 +21,8 @@
 #include "../status.h"
 #include "charts.h"
 #include "core/attributes.h"
+#include "core/delay_histogram.h"
+#include "core/rolling_counts.h"
 #include "live_page.h"
 #include "page_ids.h"
 
@@ -69,18 +72,29 @@ int draw(HDC dc, const RECT& client) {
   constexpr std::size_t kP90 = 90;
   constexpr std::size_t kP95 = 95;
   constexpr std::size_t kP99 = 99;
-  const std::array<Canvas::Marker, 7> markers{
-      {{.name = "min", .value_ms = seconds.smallest(), .label = {}},
-       {.name = "med", .value_ms = seconds.percentile(kP50), .label = {}},
-       {.name = "p70", .value_ms = seconds.percentile(kP70), .label = {}},
-       {.name = "p90", .value_ms = seconds.percentile(kP90), .label = {}},
-       {.name = "p95", .value_ms = seconds.percentile(kP95), .label = {}},
-       {.name = "p99", .value_ms = seconds.percentile(kP99), .label = {}},
-       {.name = "max", .value_ms = seconds.largest(), .label = {}}}};
-  canvas.heading("Delivery delays, seconds observed in each range (last 20 to 30 minutes)");
+  // The marks are of the last ten minutes (the timeline's seconds); the bars are the
+  // histogram's window, twenty to thirty. So the chart says which bars the marks speak
+  // for - solid: those ten minutes' seconds, bucket by bucket; faint: older - and marks
+  // the window's own worst ("peak") where it lies beyond the ten minutes' largest.
+  std::vector<Canvas::Marker> markers{{.name = "min", .value_ms = seconds.smallest(), .label = {}},
+                                      {.name = "med", .value_ms = seconds.percentile(kP50), .label = {}},
+                                      {.name = "p70", .value_ms = seconds.percentile(kP70), .label = {}},
+                                      {.name = "p90", .value_ms = seconds.percentile(kP90), .label = {}},
+                                      {.name = "p95", .value_ms = seconds.percentile(kP95), .label = {}},
+                                      {.name = "p99", .value_ms = seconds.percentile(kP99), .label = {}},
+                                      {.name = "max", .value_ms = seconds.largest(), .label = {}}};
+  if (status.worst_delay_ms > seconds.largest()) {
+    markers.push_back({.name = "peak", .value_ms = status.worst_delay_ms, .label = {}});
+  }
+  DelayHistogram::Counts recent{};
+  for (std::size_t ago = 0; ago < seconds.size(); ++ago) {
+    ++recent.at(RollingCounts<DelayScale>::bucket_of(seconds.ago(ago)));
+  }
+  canvas.heading("Delivery delays, seconds in each range (solid: last 10 minutes; faint: up to 30)");
   canvas.histogram(
       status.delays, DelayHistogram::kLowerEdgesMs, Canvas::delay_axis_label,
-      seconds.size() == 0 ? std::span<const Canvas::Marker>{} : std::span<const Canvas::Marker>(markers));
+      seconds.size() == 0 ? std::span<const Canvas::Marker>{} : std::span<const Canvas::Marker>(markers),
+      Canvas::kDefaultChartLines, recent);
   canvas.heading("Longest delay in each second, last 10 minutes");
   canvas.timeline(status.timeline);
   std::string summary;
