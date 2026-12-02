@@ -40,4 +40,25 @@ struct Label {
 [[nodiscard]] std::vector<std::optional<int>> place_labels(std::span<const Label> labels, int left, int right,
                                                            int gap);
 
+// A bar `height` pixels tall shared among several series (`counts`: one each, the
+// bottom one first): each one's part of it, in pixels. The parts add up to `height`,
+// each by its share of the counts - but a series that has any count at all gets a
+// pixel while there is one to give, taken from the largest part: one keyframe among
+// thousands of other frames is what such a bar is looked at for.
+[[nodiscard]] std::vector<int> split_bar(int height, std::span<const std::uint64_t> counts);
+
+// A piece of text's place.
+struct Box {
+  int left = 0;
+  int top = 0;
+  int right = 0;  // one past its last pixel, as is `bottom`
+  int bottom = 0;
+};
+
+// Which of `boxes` to draw so that no two drawn ones overlap: they are taken in the
+// order given - the most wanted first - and one that would overlap one already taken
+// is left out. (A bar's number is wider than a narrow bar; it may reach over its
+// neighbours where they have no number of their own in the way.)
+[[nodiscard]] std::vector<bool> keep_clear(std::span<const Box> boxes);
+
 }  // namespace foc::charts

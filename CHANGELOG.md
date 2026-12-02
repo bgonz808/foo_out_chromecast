@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.71
+
+- Video page: the frame size and quantiser charts show the frame types in one chart,
+  each bar shared among them by colour (P at the bottom, IDR on top, with a key), and
+  have twice as many bars: frame sizes two to a doubling, quantisers by twos.
+- A bar's number is centred over it and shown wherever it does not run into another.
+- For developers: an unlisted switch tells the device a stream is live instead of
+  buffered (foo_out_chromecast.stream_live; audited on a Chromecast Ultra: no
+  difference in when it starts or stalls); tools/size/size_by_feature.py says what a
+  release's DLL is made of.
+
 ## 0.0.70
 
 - The timing charts on the Video page and the delay chart on the Chromecast page no

@@ -152,4 +152,63 @@ std::vector<std::optional<int>> place_labels(std::span<const Label> labels, int 
   return placed;
 }
 
+std::vector<int> split_bar(int height, std::span<const std::uint64_t> counts) {
+  std::vector<int> parts(counts.size(), 0);
+  long double all = 0.0L;
+  for (const std::uint64_t count : counts) {
+    all += static_cast<long double>(count);
+  }
+  if (height <= 0 || all <= 0.0L) {
+    return parts;
+  }
+  int given = 0;
+  for (std::size_t index = 0; index < counts.size(); ++index) {
+    if (counts[index] != 0) {
+      const auto share = static_cast<int>((static_cast<long double>(counts[index]) / all) * height);
+      parts[index] = std::max(share, 1);
+      given += parts[index];
+    }
+  }
+  // What rounding left over goes to the largest part; what the "at least a pixel"
+  // took too much comes off the largest - and where there are more series than
+  // pixels, the smallest ones go without.
+  const auto largest = [&parts] { return std::ranges::max_element(parts); };
+  if (given < height) {
+    *largest() += height - given;
+    return parts;
+  }
+  while (given > height) {
+    const auto most = largest();
+    if (*most > 1) {
+      --*most;
+      --given;
+      continue;
+    }
+    std::size_t least = counts.size();
+    for (std::size_t index = 0; index < counts.size(); ++index) {
+      if (parts[index] != 0 && (least == counts.size() || counts[index] < counts[least])) {
+        least = index;
+      }
+    }
+    parts[least] = 0;
+    --given;
+  }
+  return parts;
+}
+
+std::vector<bool> keep_clear(std::span<const Box> boxes) {
+  std::vector<bool> kept(boxes.size(), false);
+  for (std::size_t index = 0; index < boxes.size(); ++index) {
+    const Box& box = boxes[index];
+    bool clear = box.right > box.left && box.bottom > box.top;
+    for (std::size_t before = 0; clear && before < index; ++before) {
+      const Box& other = boxes[before];
+      clear = !kept[before] || box.right <= other.left || other.right <= box.left || box.bottom <= other.top ||
+              other.bottom <= box.top;
+    }
+    kept[index] = clear;
+  }
+  return kept;
+}
+
 }  // namespace foc::charts

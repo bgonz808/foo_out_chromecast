@@ -45,12 +45,20 @@ struct FrameRecord {
   std::uint32_t draw_micros = 0;    // the visualiser's time for this frame
 };
 
+// A frame's size: two buckets to every doubling from a kilobyte up (1k, 1.5k, 2k, 3k,
+// 4k, ...), so that a picture's ordinary frames - within a doubling or two of each
+// other - spread over several bars and not over two. (One bucket a doubling until
+// 0.0.70.) The whole kilobytes that are powers of two are the edges an axis names.
 struct FrameBytesScale {
-  static constexpr std::array<std::uint32_t, 12> kEdges{0,     256,   1024,  2048,   4096,   8192,
-                                                        16384, 32768, 65536, 131072, 262144, 524288};
+  static constexpr std::array<std::uint32_t, 22> kEdges{
+      0,     256,   512,   1024,  1536,  2048,  3072,   4096,   6144,   8192,   12288,
+      16384, 24576, 32768, 49152, 65536, 98304, 131072, 196608, 262144, 393216, 524288};
 };
+// A quantiser: by twos (H.264's and HEVC's run from 0 to 51; a rate control moves a
+// picture's by a few steps, which buckets of four hid - until 0.0.70).
 struct QuantiserScale {
-  static constexpr std::array<std::uint32_t, 13> kEdges{0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48};
+  static constexpr std::array<std::uint32_t, 26> kEdges{0,  2,  4,  6,  8,  10, 12, 14, 16, 18, 20, 22, 24,
+                                                        26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50};
 };
 struct MicrosScale {
   static constexpr std::array<std::uint32_t, 10> kEdges{0,    250,  500,   1000,  2000,
@@ -112,8 +120,10 @@ class VideoStats {
       kind.quantiser_sum += frame.quantiser;
       ++kind.quantiser_frames;
       quantiser_.record(frame.quantiser);
+      quantiser_by_kind_.at(static_cast<std::size_t>(frame.kind)).record(frame.quantiser);
     }
     frame_bytes_.record(frame.bytes);
+    frame_bytes_by_kind_.at(static_cast<std::size_t>(frame.kind)).record(frame.bytes);
     encode_time_.record(frame.encode_micros);
     draw_time_.record(frame.draw_micros);
     if (frame.bytes < kNearEmptyBytes) {
@@ -179,6 +189,12 @@ class VideoStats {
   void rotate() noexcept {
     quantiser_.rotate();
     frame_bytes_.rotate();
+    for (auto& of_kind : quantiser_by_kind_) {
+      of_kind.rotate();
+    }
+    for (auto& of_kind : frame_bytes_by_kind_) {
+      of_kind.rotate();
+    }
     encode_time_.rotate();
     draw_time_.rotate();
     keyframe_gap_.rotate();
@@ -236,6 +252,15 @@ class VideoStats {
 
   [[nodiscard]] auto quantiser_counts() const noexcept { return quantiser_.counts(); }
   [[nodiscard]] auto frame_bytes_counts() const noexcept { return frame_bytes_.counts(); }
+  // The same two, one frame type's alone (the same window): a keyframe's size and
+  // quantiser are not a predicted frame's, and one histogram of all hides which is
+  // which. Over all the types they add up to the counts above.
+  [[nodiscard]] auto quantiser_counts(FrameKind which) const noexcept {
+    return quantiser_by_kind_.at(static_cast<std::size_t>(which)).counts();
+  }
+  [[nodiscard]] auto frame_bytes_counts(FrameKind which) const noexcept {
+    return frame_bytes_by_kind_.at(static_cast<std::size_t>(which)).counts();
+  }
   [[nodiscard]] auto encode_time_counts() const noexcept { return encode_time_.counts(); }
   [[nodiscard]] auto draw_time_counts() const noexcept { return draw_time_.counts(); }
   [[nodiscard]] auto keyframe_gap_counts() const noexcept { return keyframe_gap_.counts(); }
@@ -290,6 +315,8 @@ class VideoStats {
   std::array<PerKind, kKinds> kinds_{};
   RollingCounts<QuantiserScale> quantiser_;
   RollingCounts<FrameBytesScale> frame_bytes_;
+  std::array<RollingCounts<QuantiserScale>, kKinds> quantiser_by_kind_{};
+  std::array<RollingCounts<FrameBytesScale>, kKinds> frame_bytes_by_kind_{};
   RollingCounts<MicrosScale> encode_time_;
   RollingCounts<MicrosScale> draw_time_;
   RollingCounts<KeyframeGapScale> keyframe_gap_;

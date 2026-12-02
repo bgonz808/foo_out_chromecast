@@ -1,0 +1,44 @@
+Buffered against live (2026-12-01 22:37-22:57; Chromecast Ultra over Wi-Fi, 1080p60 H.264 at 8000 kbit/s;
+foc_perf.py starts, the stream 60 dB down; foo_out_chromecast.stream_live, unlisted). The laptop was put on
+mains power during the series (the user, about 22:44-22:46; on battery before, at 21 % at 22:46).
+
+== left to begin by itself (autoplay), LIVE
+start 1: playing after 1158 ms, STALLED for 4321 ms; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.73 MB
+start 2: playing after 1011 ms, STALLED for 1139 ms; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.63 MB
+start 3: playing after 962 ms, STALLED for 1640 ms; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.67 MB
+start 4: playing after 1165 ms, STALLED for 641 ms; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.62 MB
+start 5: playing after 1071 ms, STALLED for 1055 ms; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.71 MB
+# 2026-12-01 22:42:14 5 starts (1080x60): 5 stalled; playing after 962-1165 ms, median 1071 - REGRESSION
+
+== left to begin by itself (autoplay), BUFFERED
+start 1: playing after 1157 ms, STALLED for 1095 ms; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.69 MB
+start 2: playing after 1264 ms, STALLED for 661 ms; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.66 MB
+start 3: playing after 1230 ms, STALLED for 2753 ms; ready (paused) at 0 ms; handed over by then: 1.86 s of both, 1.74 MB
+start 4: playing after 1060 ms, STALLED for 1148 ms; ready (paused) at 0 ms; handed over by then: 1.67 s of both, 1.52 MB
+start 5: playing after 1080 ms, STALLED for 1647 ms; ready (paused) at 0 ms; handed over by then: 1.67 s of both, 1.55 MB
+# 2026-12-01 22:46:45 5 starts (1080x60): 5 stalled; playing after 1060-1264 ms, median 1157 - REGRESSION
+
+== told to play at 1.5 MB, LIVE
+start 1: playing after 1396 ms, no stall; ready (paused) at 1284 ms; handed over by then: 1.86 s of both, 1.73 MB
+start 2: playing after 1229 ms, STALLED for 573 ms; ready (paused) at 925 ms; handed over by then: 1.86 s of both, 1.70 MB
+start 3: playing after 1365 ms, no stall; ready (paused) at 1294 ms; handed over by then: 1.86 s of both, 1.75 MB
+start 4: playing after 1417 ms, no stall; ready (paused) at 1192 ms; handed over by then: 1.86 s of both, 1.77 MB
+start 5: playing after 1287 ms, STALLED for 516 ms; ready (paused) at 1033 ms; handed over by then: 1.86 s of both, 1.74 MB
+# 2026-12-01 22:50:49 5 starts (1080x60): 2 stalled; playing after 1229-1417 ms, median 1365 - REGRESSION
+
+== told to play at 1.5 MB, BUFFERED
+start 1: playing after 1310 ms, no stall; ready (paused) at 1201 ms; handed over by then: 1.86 s of both, 1.74 MB
+start 2: playing after 1183 ms, no stall; ready (paused) at 1084 ms; handed over by then: 1.86 s of both, 1.68 MB
+start 3: playing after 1314 ms, no stall; ready (paused) at 1257 ms; handed over by then: 1.86 s of both, 1.74 MB
+start 4: playing after 1324 ms, STALLED for 567 ms; ready (paused) at 1206 ms; handed over by then: 1.86 s of both, 1.68 MB
+start 5: playing after 1372 ms, no stall; ready (paused) at 1010 ms; handed over by then: 1.86 s of both, 1.74 MB
+# 2026-12-01 22:54:48 5 starts (1080x60): 1 stalled; playing after 1183-1372 ms, median 1314 - REGRESSION
+
+== told to play at 3 MB (the usual), LIVE
+start 1: playing after 2415 ms, no stall; ready (paused) at 1105 ms; handed over by then: 3.75 s of both, 4.04 MB
+start 2: playing after 2650 ms, no stall; ready (paused) at 1128 ms; handed over by then: 3.77 s of both, 4.10 MB
+start 3: playing after 2379 ms, no stall; ready (paused) at 1124 ms; handed over by then: 3.63 s of both, 3.97 MB
+# 2026-12-01 22:57:12 3 starts (1080x60): 0 stalled; playing after 2379-2650 ms, median 2415
+
+For comparison, 2026-11-30 (start-forty-2026-11-30.txt), told to play with 1.86 s of both in hand (1.7-1.8 MB),
+BUFFERED: 11 of 18 stalled.

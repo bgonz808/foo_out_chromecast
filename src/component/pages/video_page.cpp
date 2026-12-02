@@ -293,6 +293,63 @@ void draw_timing(Canvas& canvas, const VideoStatus& status) {
   }
 }
 
+// A quantiser's axis: every fourth one named (the buckets are by twos).
+std::string quantiser_axis_label(std::uint32_t lower_edge) {
+  constexpr std::uint32_t kEvery = 4;
+  return lower_edge % kEvery == 0 ? std::to_string(lower_edge) : std::string();
+}
+
+// Frame sizes and quantisers, each bar shared among the frame types that are in it (the
+// user, 2026-12-01: "should we do IDR/I P B breakdowns? In same histogram? Stacked or
+// not?"). One chart, stacked: the types mostly keep to bars of their own - keyframes
+// large, predicted frames small - so a colour says at a glance what a bar is, and where
+// two types do share one the split says how. These are the histogram's window (the last
+// ten to fifteen minutes), as before; the line "Frame types" above has the whole
+// stream's totals.
+void draw_by_frame_type(Canvas& canvas, const VideoStats& stats) {
+  struct Look {
+    FrameKind kind = FrameKind::Unknown;
+    std::string_view name;
+    COLORREF colour = 0;
+  };
+  constexpr int kHalf = 50;
+  constexpr int kFaint = 45;
+  const Theme& theme = canvas.theme();
+  // From the bottom of a bar up: the many first, the few on top where they are seen.
+  const std::array<Look, 5> looks{{{.kind = FrameKind::Predicted, .name = "P", .colour = theme.accent},
+                                   {.kind = FrameKind::Bidirectional,
+                                    .name = "B",
+                                    .colour = blend(theme.accent, theme.background, kFaint)},
+                                   {.kind = FrameKind::Intra,
+                                    .name = "I",
+                                    .colour = blend(theme.text, theme.accent, kHalf)},
+                                   {.kind = FrameKind::Key, .name = "IDR", .colour = theme.text},
+                                   {.kind = FrameKind::Unknown, .name = "other", .colour = theme.dim}}};
+  std::array<decltype(stats.frame_bytes_counts()), looks.size()> sizes{};
+  std::array<decltype(stats.quantiser_counts()), looks.size()> quantisers{};
+  std::array<Canvas::Series, looks.size()> size_series{};
+  std::array<Canvas::Series, looks.size()> quantiser_series{};
+  std::vector<Canvas::LegendEntry> named;
+  for (std::size_t index = 0; index < looks.size(); ++index) {
+    const Look& look = looks.at(index);
+    sizes.at(index) = stats.frame_bytes_counts(look.kind);
+    quantisers.at(index) = stats.quantiser_counts(look.kind);
+    size_series.at(index) = {.counts = sizes.at(index), .colour = look.colour};
+    quantiser_series.at(index) = {.counts = quantisers.at(index), .colour = look.colour};
+    if (stats.kind(look.kind).frames != 0) {
+      named.push_back({.name = look.name, .colour = look.colour});
+    }
+  }
+  canvas.heading("Frame size (bytes), by frame type, last 10 to 15 minutes");
+  canvas.legend(named);
+  canvas.stacked_histogram(size_series, video::FrameBytesScale::kEdges, Canvas::bytes_axis_label, kSmallChart);
+  if (stats.quantiser_counts() != decltype(stats.quantiser_counts()){}) {
+    canvas.heading("Quantiser (higher is coarser), by frame type");
+    canvas.stacked_histogram(quantiser_series, video::QuantiserScale::kEdges, quantiser_axis_label,
+                             kSmallChart);
+  }
+}
+
 void draw_output(Canvas& canvas, const VideoStatus& status) {
   const VideoStats& stats = status.stats;
   constexpr std::uint64_t kBitrateFloor = 1000;
@@ -332,14 +389,7 @@ void draw_output(Canvas& canvas, const VideoStatus& status) {
   canvas.heading("Bytes by frame type, per second");
   canvas.heat_map(stats.kind_bytes_over_time(), kKinds, 1);
 
-  canvas.heading("Frame size (bytes)");
-  canvas.histogram(stats.frame_bytes_counts(), video::FrameBytesScale::kEdges, Canvas::bytes_axis_label, {},
-                   kSmallChart);
-  if (stats.quantiser_counts() != decltype(stats.quantiser_counts()){}) {
-    canvas.heading("Quantiser (higher is coarser)");
-    canvas.histogram(stats.quantiser_counts(), video::QuantiserScale::kEdges, Canvas::number_axis_label, {},
-                     kSmallChart);
-  }
+  draw_by_frame_type(canvas, stats);
 
   canvas.heading("Keyframe interval (s)");
   canvas.histogram(stats.keyframe_gap_counts(), video::KeyframeGapScale::kEdges, Canvas::tenths_axis_label,

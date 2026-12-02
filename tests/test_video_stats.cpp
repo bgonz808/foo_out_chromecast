@@ -1,6 +1,9 @@
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
+#include "core/rolling_counts.h"
 #include "core/video/encode/frame_kind.h"
 #include "core/video/stats/video_stats.h"
 #include "testing.h"
@@ -112,12 +115,16 @@ FOC_TEST(video_stats_histograms_roll_and_count_still_frames) {
   stats.add(frame(FrameKind::Predicted, 20000, 29));  // quantiser bucket 28..31
   stats.add(frame(FrameKind::Predicted, 600000, 51));
   FOC_CHECK(stats.near_empty_frames() == 1);
+  using Sizes = foc::RollingCounts<foc::video::FrameBytesScale>;
+  using Quantisers = foc::RollingCounts<foc::video::QuantiserScale>;
+  const std::size_t twenty_thousand = Sizes::bucket_of(20000);
   const auto sizes = stats.frame_bytes_counts();
   FOC_CHECK(sizes.at(0) == 1);                 // under 256 bytes
-  FOC_CHECK(sizes.at(6) == 1);                 // 16384..32767
+  FOC_CHECK(sizes.at(twenty_thousand) == 1);   // 16384..24575
   FOC_CHECK(sizes.at(sizes.size() - 1) == 1);  // 524288 and up
   const auto quantisers = stats.quantiser_counts();
-  FOC_CHECK(quantisers.at(3) == 1 && quantisers.at(7) == 1 && quantisers.at(12) == 1);
+  FOC_CHECK(quantisers.at(Quantisers::bucket_of(13)) == 1 && quantisers.at(Quantisers::bucket_of(29)) == 1 &&
+            quantisers.at(quantisers.size() - 1) == 1);
 
   // Percentiles come back as scale edges; the slowest frame exactly.
   FOC_CHECK(stats.frame_bytes_percentile(0.5) == 16384);
@@ -126,10 +133,95 @@ FOC_TEST(video_stats_histograms_roll_and_count_still_frames) {
 
   stats.rotate();
   stats.rotate();
-  FOC_CHECK(stats.frame_bytes_counts().at(6) == 1);  // still inside the window
+  FOC_CHECK(stats.frame_bytes_counts().at(twenty_thousand) == 1);  // still inside the window
   stats.rotate();
-  FOC_CHECK(stats.frame_bytes_counts().at(6) == 0);         // and now out of it
-  FOC_CHECK(stats.kind(FrameKind::Predicted).frames == 3);  // totals are not windowed
+  FOC_CHECK(stats.frame_bytes_counts().at(twenty_thousand) == 0);  // and now out of it
+  FOC_CHECK(stats.kind(FrameKind::Predicted).frames == 3);         // totals are not windowed
+}
+
+// The two scales, as the page's bars need them (0.0.71; the user: "double the frame size
+// bin precision and quant precis?"): two buckets to a doubling of a frame's size, the
+// powers of two all edges (an axis names those); a quantiser by twos to the top of its
+// range.
+FOC_TEST(video_stats_scales_are_fine_enough_and_rise) {
+  using foc::video::FrameBytesScale;
+  using foc::video::QuantiserScale;
+  constexpr std::uint32_t kKilobyte = 1024;
+  constexpr std::uint32_t kLargestNamed = 512 * kKilobyte;
+  for (std::size_t index = 1; index < FrameBytesScale::kEdges.size(); ++index) {
+    FOC_CHECK(FrameBytesScale::kEdges.at(index) > FrameBytesScale::kEdges.at(index - 1));
+  }
+  for (std::uint32_t edge = kKilobyte; edge <= kLargestNamed; edge *= 2) {
+    const std::size_t bucket = foc::RollingCounts<FrameBytesScale>::bucket_of(edge);
+    FOC_CHECK(FrameBytesScale::kEdges.at(bucket) == edge);  // a power of two begins a bucket
+    if (edge < kLargestNamed) {
+      // ...and its doubling is two buckets on: one edge lies between, at one and a half.
+      FOC_CHECK(FrameBytesScale::kEdges.at(bucket + 1) == edge + (edge / 2));
+      FOC_CHECK(FrameBytesScale::kEdges.at(bucket + 2) == edge * 2);
+    }
+  }
+  constexpr std::uint32_t kHighestQuantiser = 51;
+  for (std::uint32_t quantiser = 0; quantiser <= kHighestQuantiser; ++quantiser) {
+    const std::size_t bucket = foc::RollingCounts<QuantiserScale>::bucket_of(quantiser);
+    FOC_CHECK(bucket == quantiser / 2);  // by twos, to the top
+  }
+}
+
+// One histogram of all frames hides which type is where (the user, 2026-12-01: "should we
+// do IDR/I P B breakdowns? In same histogram?"). Each type's own counts: they add up to
+// the histogram of all, bucket for bucket; they roll with it; and a type that has no
+// frames has no counts.
+FOC_TEST(video_stats_counts_each_frame_type_s_sizes_and_quantisers) {
+  VideoStats stats(60, 1920, 1080);
+  constexpr int kPredicted = 240;
+  for (int index = 0; index < kPredicted; ++index) {
+    stats.add(frame(FrameKind::Predicted, 9000 + static_cast<std::uint32_t>(index * 40), 22));
+  }
+  stats.add(frame(FrameKind::Key, 210000, 18));
+  stats.add(frame(FrameKind::Key, 190000, 19));
+  stats.add(frame(FrameKind::Intra, 150000, 20));
+  stats.add(frame(FrameKind::Bidirectional, 3000, 0));  // no quantiser told: sizes only
+
+  constexpr std::array<FrameKind, 5> kKinds{FrameKind::Unknown, FrameKind::Key, FrameKind::Intra,
+                                            FrameKind::Predicted, FrameKind::Bidirectional};
+  const auto sizes = stats.frame_bytes_counts();
+  const auto quantisers = stats.quantiser_counts();
+  for (std::size_t bucket = 0; bucket < sizes.size(); ++bucket) {
+    std::uint64_t sum = 0;
+    for (const FrameKind kind : kKinds) {
+      sum += stats.frame_bytes_counts(kind).at(bucket);
+    }
+    FOC_CHECK(sum == sizes.at(bucket));
+  }
+  for (std::size_t bucket = 0; bucket < quantisers.size(); ++bucket) {
+    std::uint64_t sum = 0;
+    for (const FrameKind kind : kKinds) {
+      sum += stats.quantiser_counts(kind).at(bucket);
+    }
+    FOC_CHECK(sum == quantisers.at(bucket));
+  }
+  using Sizes = foc::RollingCounts<foc::video::FrameBytesScale>;
+  using Quantisers = foc::RollingCounts<foc::video::QuantiserScale>;
+  // The keyframes are where keyframes are, and nowhere else.
+  const auto keys = stats.frame_bytes_counts(FrameKind::Key);
+  FOC_CHECK(keys.at(Sizes::bucket_of(210000)) == 1 && keys.at(Sizes::bucket_of(190000)) == 1);
+  FOC_CHECK(stats.frame_bytes_counts(FrameKind::Predicted).at(Sizes::bucket_of(210000)) == 0);
+  FOC_CHECK(stats.quantiser_counts(FrameKind::Key).at(Quantisers::bucket_of(18)) == 2);  // 18 and 19: one bucket
+  FOC_CHECK(stats.quantiser_counts(FrameKind::Predicted).at(Quantisers::bucket_of(22)) == kPredicted);
+  FOC_CHECK(stats.frame_bytes_counts(FrameKind::Bidirectional).at(Sizes::bucket_of(3000)) == 1);
+  const auto b_quantisers = stats.quantiser_counts(FrameKind::Bidirectional);
+  FOC_CHECK(std::ranges::all_of(b_quantisers, [](std::uint64_t count) { return count == 0; }));
+  const auto unknown = stats.frame_bytes_counts(FrameKind::Unknown);
+  FOC_CHECK(std::ranges::all_of(unknown, [](std::uint64_t count) { return count == 0; }));
+
+  // They forget with the histogram of all.
+  for (std::size_t generation = 0; generation < Sizes::kGenerations; ++generation) {
+    stats.rotate();
+  }
+  for (const FrameKind kind : kKinds) {
+    const auto of_kind = stats.frame_bytes_counts(kind);
+    FOC_CHECK(std::ranges::all_of(of_kind, [](std::uint64_t count) { return count == 0; }));
+  }
 }
 
 // Audio counted alongside shares the video's seconds, and the chart's top covers both.

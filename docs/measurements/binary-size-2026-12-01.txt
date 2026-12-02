@@ -1,0 +1,97 @@
+What the x64 release DLL is made of (2026-12-01, the tree of 0.0.71 before its release; lld-link with
+link-time optimisation; tools/size/size_by_feature.py on a link of its own). The package holds three such
+DLLs: x86 1,444,352, x64 1,706,496, ARM64EC 1,959,936 bytes (0.0.70), 2,364,865 packed.
+
+the DLL's sections (bytes):
+ 1,090,128   60.8%  .text
+   416,279   23.2%  .rdata
+   229,890   12.8%  .data
+    52,788    2.9%  .pdata
+     1,236    0.1%  _RDATA
+       886    0.0%  .ltfsmap
+       752    0.0%  .rsrc
+       477    0.0%  .tls
+       256    0.0%  .fptable
+ 1,792,692  100.0%  all
+
+code by feature (where the function was written; inlined code counts with its caller):
+   277,516   24.8%  C++ library's templates, as our code uses them
+   193,917   17.3%  component/video
+   186,420   16.7%  C and C++ runtime (linked in)
+    99,104    8.9%  component/pages
+    89,323    8.0%  core (its own files)
+    74,268    6.6%  component (its own files)
+    42,449    3.8%  core/flac
+    37,909    3.4%  foobar2000 SDK
+    22,000    2.0%  core/video/encode
+    17,601    1.6%  component/video/safety
+    16,360    1.5%  core/video/package
+    15,493    1.4%  core/video/gpu
+     8,796    0.8%  component/video/compose
+     8,362    0.7%  foobar2000 pfc
+     6,491    0.6%  component/video/capture
+     4,434    0.4%  core/diagnostics
+     4,294    0.4%  core/timing
+     3,296    0.3%  component/video/pacing
+     2,629    0.2%  core/video/stats
+     2,622    0.2%  core/video/host
+     2,615    0.2%  core/cast
+     1,682    0.2%  other: (unknown file name offset 680)
+       773    0.1%  Windows SDK headers
+       517    0.0%  component/session
+       436    0.0%  component/video/host
+       235    0.0%  core/video/stream
+         0    0.0%  (code with no source line: thunks, padding, assembly)
+ 1,119,542  100.0%  all
+
+the 22 largest pieces of data (tables, strings, static objects):
+   167,080   25.6%  .data   class foc::VideoBoard `public: static class foc::VideoBoard & __cdecl foc::VideoBoard::instance(void)'::`2'::board
+   114,456   17.5%  .rdata  unsigned __int64 const (*const std::__DOUBLE_POW5_INV_SPLIT)[2]
+     9,456    1.4%  .rdata  struct 0x958f0304::_Removing::_Tables<256, 8> const `anonymous namespace'::_Removing::_Tables_1_sse
+     8,316    1.3%  .rdata  struct std::_Unicode_property_data<enum std::_Grapheme_Break_property_values, 1386, 0> const std::_Grapheme_Break_proper
+     6,300    1.0%  .rdata  $cppxdata$?work@Worker@VideoPipeline@foc@@AEAAXXZ
+     4,864    0.7%  .data   class std::array<class foc::CopyClock, 32> `class std::array<class foc::CopyClock, 32> & __cdecl foc::`anonymous namespa
+     4,208    0.6%  .rdata  __exp_data
+     4,168    0.6%  .rdata  __pow_log_data
+     4,128    0.6%  .rdata  __log_256_lead
+     4,120    0.6%  .rdata  __log10_256_lead
+     4,080    0.6%  .rdata  public: static unsigned __int64 const *const std::_General_precision_tables_2<double>::_Special_X_table
+     4,032    0.6%  .data   class foc::StatusBoard `public: static class foc::StatusBoard & __cdecl foc::StatusBoard::instance(void)'::`2'::board
+     3,688    0.6%  .rdata  $cppxdata$?draw@?A0x991ED81F@foc@@YAHPEAUHDC__@@AEBUtagRECT@@@Z
+     3,648    0.6%  .rdata  struct 0x881e4c05::LcidToLocaleName const *const `anonymous namespace'::LcidToLocaleNameTable
+     3,648    0.6%  .rdata  struct 0x881e4c05::LocaleNameIndex const *const `anonymous namespace'::LocaleNameToIndexTable
+     3,388    0.5%  .rdata  $cppxdata$?run_test@?A0xE05B3871@foc@@YAXU_GUID@@V?$service_ptr_t@Vmetadb_handle@@@@_NUPictureFormat@settings@2@@Z
+     3,360    0.5%  .rdata  $cppxdata$?on_init@CrashCheck@?A0xE29D84D1@visualizer_guard@foc@@UEAAXXZ
+     3,148    0.5%  .rdata  $cppxdata$?make_frames@Worker@VideoPipeline@foc@@AEAAX_K@Z
+     2,840    0.4%  .rdata  struct std::_Unicode_property_data<enum std::_Indic_Conjunct_Break_property_values, 473, 0> const std::_Indic_Conjunct_B
+     2,468    0.4%  .rdata  $cppxdata$??$_Invoke@V?$tuple@V<lambda_1>@?0???0LoadedCopy@?A0x18AABDEB@foc@@QEAA@V?$basic_string@_WU?$char_traits@_W@st
+     2,328    0.4%  .rdata  $cppxdata$?open@Impl@VideoEncoder@video@foc@@AEAA_N_N@Z
+     2,312    0.4%  .rdata  unsigned int const *const std::_Large_power_data
+   287,370   44.0%  (5200 more)
+   653,406  100.0%  all
+
+the 22 largest source files by code:
+    74,212    6.6%  src/component/video/video_pipeline.cpp
+    47,606    4.3%  Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.52.37025/include/format
+    46,184    4.1%  src/component/output_chromecast.cpp
+    42,817    3.8%  src/core/cast_session.cpp
+    42,449    3.8%  src/core/flac/encoder.cpp
+    40,701    3.6%  src/component/video/copy_graphics.cpp
+    34,984    3.1%  src/component/pages/video_page.cpp
+    31,253    2.8%  Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.52.37025/include/thread
+    30,485    2.7%  src/component/video/vis_host.cpp
+    24,434    2.2%   Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.52.37025/include/regex
+    20,869    1.9%  s (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.52.37025/include/functional
+    20,491    1.8%  Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.52.37025/include/vector
+    20,261    1.8%  src/component/video/picture_test.cpp
+    18,625    1.7%  src/component/video/video_preview.cpp
+    17,885    1.6%  src/core/video/encode/video_encoder.cpp
+    17,804    1.6%  src/core/stream_server.cpp
+    17,601    1.6%  src/component/video/safety/visualizer_guard.cpp
+    16,799    1.5%  src/component/pages/charts.h
+    16,565    1.5%  l Studio/18/BuildTools/VC/Tools/MSVC/14.52.37025/include/__msvc_ranges_tuple_formatter.hpp
+    14,735    1.3%  es (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.52.37025/include/algorithm
+    14,390    1.3%  src/component/pages/render_page.cpp
+    13,412    1.2%  src/component/pages/resources_page.cpp
+   494,980   44.2%  (486 more)
+ 1,119,542  100.0%  all

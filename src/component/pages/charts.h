@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -206,40 +207,170 @@ class Canvas {
     };
     constexpr int kFaintShare = 38;
     const COLORREF faint = blend(theme_.accent, theme_.background, kFaintShare);
+    HFONT count_font = smaller_font();
+    const int floor = y_ + line_ + height;
+    std::vector<std::uint64_t> totals(counts.size());
+    std::vector<int> bars(counts.size());
+    for (std::size_t index = 0; index < counts.size(); ++index) {
+      const int column = left_ + (static_cast<int>(index) * slot);
+      totals[index] = all_of(index);
+      bars[index] = bar_of(totals[index]);
+      const int solid = recent.empty() ? bars[index] : std::min(bar_of(recent_of(index)), bars[index]);
+      fill(dc_, RECT{column, floor - bars[index], column + slot - kBarGap, floor - solid}, faint);
+      fill(dc_, RECT{column, floor - solid, column + slot - kBarGap, floor}, theme_.accent);
+    }
+    bar_numbers(totals, bars, slot, floor, count_font);
+    axis_names(counts.size(), slot, edges, label_of, floor, count_font);
+    y_ += (line_ * 2) + height + 2;
+    if (markers.empty()) {
+      y_ += line_ / 2;  // without marks, nothing goes below the axis
+    } else {
+      marks_below(markers, edges, slot, count_font);
+    }
+    DeleteObject(count_font);
+  }
+
+  // One of the series a bar is shared among: its counts by bucket, and its colour.
+  struct Series {
+    std::span<const std::uint64_t> counts;
+    COLORREF colour = 0;
+  };
+
+  // The same bars - as tall as all their series' counts together, on the same
+  // logarithmic height - each shared among the series by their counts, the first at
+  // the bottom (chart_geometry.h split_bar: by share, and a series with a single
+  // count in a bucket still has its pixel there). What kind of thing is where, in one
+  // chart: a keyframe's size is not a predicted frame's, and one colour for all hid
+  // which bars were which.
+  void stacked_histogram(std::span<const Series> series, std::span<const std::uint32_t> edges,
+                         std::string (*label_of)(std::uint32_t), int chart_lines = kDefaultChartLines) {
+    const std::size_t buckets = edges.size();
+    if (series.empty() || buckets == 0) {
+      return;
+    }
+    const int height = line_ * chart_lines;
+    const int slot = std::max((right_ - left_) / static_cast<int>(buckets), kBarGap + 1);
+    const auto count_of = [](const Series& one, std::size_t index) {
+      return index < one.counts.size() ? one.counts[index] : std::uint64_t{0};
+    };
+    std::vector<std::uint64_t> totals(buckets, 0);
+    for (const Series& one : series) {
+      for (std::size_t index = 0; index < buckets; ++index) {
+        totals[index] += count_of(one, index);
+      }
+    }
+    const std::uint64_t highest = std::ranges::max(totals);
+    const double scale = highest > 0 ? std::log1p(static_cast<double>(highest)) : 1.0;
+    HFONT count_font = smaller_font();
+    const int floor = y_ + line_ + height;
+    std::vector<int> bars(buckets, 0);
+    std::vector<std::uint64_t> shares(series.size());
+    for (std::size_t index = 0; index < buckets; ++index) {
+      if (totals[index] == 0) {
+        continue;
+      }
+      bars[index] =
+          std::max(2, static_cast<int>((std::log1p(static_cast<double>(totals[index])) / scale) * height));
+      for (std::size_t which = 0; which < series.size(); ++which) {
+        shares[which] = count_of(series[which], index);
+      }
+      const std::vector<int> parts = charts::split_bar(bars[index], shares);
+      const int column = left_ + (static_cast<int>(index) * slot);
+      int base = floor;
+      for (std::size_t which = 0; which < series.size(); ++which) {
+        fill(dc_, RECT{column, base - parts[which], column + slot - kBarGap, base}, series[which].colour);
+        base -= parts[which];
+      }
+    }
+    bar_numbers(totals, bars, slot, floor, count_font);
+    axis_names(buckets, slot, edges, label_of, floor, count_font);
+    DeleteObject(count_font);
+    y_ += (line_ * 2) + height + 2 + (line_ / 2);
+  }
+
+  // A row of named colours: what a chart's colours stand for.
+  struct LegendEntry {
+    std::string_view name;
+    COLORREF colour = 0;
+  };
+  void legend(std::span<const LegendEntry> entries) {
+    const int square = std::max((line_ * 2) / 3, 4);
+    int across = left_;
     SetTextColor(dc_, theme_.dim);
-    // The counts are drawn one point smaller than the rest: the bars are narrow.
+    for (const LegendEntry& entry : entries) {
+      const int top = y_ + ((line_ - square) / 2);
+      fill(dc_, RECT{across, top, across + square, top + square}, entry.colour);
+      across += square + (square / 2);
+      const std::wstring name = wide(entry.name);
+      SIZE extent{};
+      GetTextExtentPoint32W(dc_, name.c_str(), static_cast<int>(name.size()), &extent);
+      TextOutW(dc_, across, y_, name.c_str(), static_cast<int>(name.size()));
+      across += static_cast<int>(extent.cx) + line_;
+    }
+    y_ += line_ + (line_ / kRowGapDivisor);
+  }
+
+  // The font of a chart's small print - the counts over its bars, its axis, its marks:
+  // one point smaller than the page's (the bars are narrow). The caller deletes it.
+  [[nodiscard]] HFONT smaller_font() const {
     LOGFONTW smaller{};
     GetObjectW(theme_.font, sizeof(smaller), &smaller);
     constexpr int kPointsPerInch = 72;
     const int one_point = std::max(MulDiv(1, GetDeviceCaps(dc_, LOGPIXELSY), kPointsPerInch), 1);
     smaller.lfHeight += smaller.lfHeight < 0 ? one_point : -one_point;
-    HFONT count_font = CreateFontIndirectW(&smaller);
-    HGDIOBJ normal_font = SelectObject(dc_, count_font);
-    const int floor = y_ + line_ + height;
-    for (std::size_t index = 0; index < counts.size(); ++index) {
-      const int column = left_ + (static_cast<int>(index) * slot);
-      const std::uint64_t count = all_of(index);
-      const int bar = bar_of(count);
-      const int solid = recent.empty() ? bar : std::min(bar_of(recent_of(index)), bar);
-      fill(dc_, RECT{column, floor - bar, column + slot - kBarGap, floor - solid}, faint);
-      fill(dc_, RECT{column, floor - solid, column + slot - kBarGap, floor}, theme_.accent);
-      if (count != 0) {
-        // Only where the number fits its bar: overlapping numbers are worse than none.
-        // (Ten thousand and more are written short - "13k" - so that the tallest bar,
-        // the one most looked at, is not the one left without its number.)
-        const std::wstring number = wide(charts::compact_count(count));
-        SIZE extent{};
-        GetTextExtentPoint32W(dc_, number.c_str(), static_cast<int>(number.size()), &extent);
-        if (extent.cx <= slot) {
-          TextOutW(dc_, column, floor - bar - static_cast<int>(extent.cy), number.c_str(),
-                   static_cast<int>(number.size()));
-        }
+    return CreateFontIndirectW(&smaller);
+  }
+
+  // Each bar's count over it, centred - where it is clear of the numbers already drawn,
+  // the tallest bars' first (chart_geometry.h keep_clear): a number wider than its bar
+  // reaches over its neighbours' if theirs are not in the way, and overlapping numbers
+  // are worse than none. (Ten thousand and more are written short - "13k".)
+  void bar_numbers(std::span<const std::uint64_t> totals, std::span<const int> bars, int slot, int floor,
+                   HFONT count_font) {
+    std::vector<std::size_t> order;
+    for (std::size_t index = 0; index < totals.size(); ++index) {
+      if (totals[index] != 0) {
+        order.push_back(index);
       }
     }
-    // The axis's labels, in the smaller font too, and only where a label does not run
-    // into the one before: a crowded axis keeps every other one rather than a smear.
+    std::ranges::stable_sort(order, [totals](std::size_t one, std::size_t other) {
+      return totals[one] > totals[other];
+    });
+    HGDIOBJ normal_font = SelectObject(dc_, count_font);
+    SetTextColor(dc_, theme_.dim);
+    std::vector<std::wstring> numbers(order.size());
+    std::vector<charts::Box> boxes(order.size());
+    for (std::size_t place = 0; place < order.size(); ++place) {
+      const std::size_t index = order[place];
+      numbers[place] = wide(charts::compact_count(totals[index]));
+      SIZE extent{};
+      GetTextExtentPoint32W(dc_, numbers[place].c_str(), static_cast<int>(numbers[place].size()), &extent);
+      const int width = static_cast<int>(extent.cx);
+      const int middle = left_ + (static_cast<int>(index) * slot) + ((slot - kBarGap) / 2);
+      const int start = std::clamp(middle - (width / 2), left_, std::max(right_ - width, left_));
+      const int top = floor - bars[index] - static_cast<int>(extent.cy);
+      // (A pixel of air either side: two numbers end to end read as one.)
+      boxes[place] = {.left = start - 1, .top = top, .right = start + width + 1, .bottom = floor - bars[index]};
+    }
+    const std::vector<bool> clear = charts::keep_clear(boxes);
+    for (std::size_t place = 0; place < order.size(); ++place) {
+      if (clear[place]) {
+        TextOutW(dc_, boxes[place].left + 1, boxes[place].top, numbers[place].c_str(),
+                 static_cast<int>(numbers[place].size()));
+      }
+    }
+    SelectObject(dc_, normal_font);
+  }
+
+  // The axis's names under the bars, in the smaller font, and only where a name does
+  // not run into the one before: a crowded axis keeps every other one rather than a
+  // smear.
+  void axis_names(std::size_t buckets, int slot, std::span<const std::uint32_t> edges,
+                  std::string (*label_of)(std::uint32_t), int floor, HFONT count_font) {
+    HGDIOBJ normal_font = SelectObject(dc_, count_font);
+    SetTextColor(dc_, theme_.dim);
     int axis_free_from = left_ - margin_;
-    for (std::size_t index = 0; index < counts.size(); ++index) {
+    for (std::size_t index = 0; index < buckets; ++index) {
       const int column = left_ + (static_cast<int>(index) * slot);
       const std::wstring label = wide(label_of(edges[index]));
       if (label.empty()) {
@@ -257,13 +388,6 @@ class Canvas {
       axis_free_from = start + static_cast<int>(extent.cx) + kBarGap + kBarGap;
     }
     SelectObject(dc_, normal_font);
-    y_ += (line_ * 2) + height + 2;
-    if (markers.empty()) {
-      y_ += line_ / 2;  // without marks, nothing goes below the axis
-    } else {
-      marks_below(markers, edges, slot, count_font);
-    }
-    DeleteObject(count_font);
   }
 
   // The histogram's marks, under its axis (`slot`: a bucket's width; `count_font`: the
@@ -557,12 +681,17 @@ class Canvas {
     }
     return std::to_string(lower_edge_us / kMicrosPerMilli);
   }
+  // A size's axis: 0, and the whole kilobytes that are powers of two ("1k", "2k", "4k");
+  // the edges between them (512, 1.5k, 3k, ...) have their bars and no name.
   [[nodiscard]] static std::string bytes_axis_label(std::uint32_t lower_edge) {
     constexpr std::uint32_t kKilo = 1024;
-    return lower_edge < kKilo ? std::to_string(lower_edge) : std::to_string(lower_edge / kKilo) + "k";
-  }
-  [[nodiscard]] static std::string number_axis_label(std::uint32_t lower_edge) {
-    return std::to_string(lower_edge);
+    if (lower_edge == 0) {
+      return "0";
+    }
+    if (lower_edge < kKilo || !std::has_single_bit(lower_edge)) {
+      return {};
+    }
+    return std::to_string(lower_edge / kKilo) + "k";
   }
   [[nodiscard]] static std::string tenths_axis_label(std::uint32_t lower_edge_tenths) {
     constexpr std::uint32_t kTenths = 10;
