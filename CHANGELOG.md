@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.76
+
+- A picture in "quality" mode is now kept under its stream's ceiling by the component
+  itself, frame by frame: when it is too heavy, the encoder's quantiser is raised a step
+  at a time, and let down again when the picture lightens - no restart, no hiccup. If
+  even the coarsest quantiser is not enough, every other new picture is held (shown a
+  frame longer) until the stream fits again. Both are counted on the Video page and said
+  in the events.
+
 ## 0.0.75
 
 - Fixed: a picture stream could be far heavier than the device can take (2160p60 HEVC in

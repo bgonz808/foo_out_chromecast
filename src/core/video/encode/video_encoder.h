@@ -112,6 +112,13 @@ class VideoEncoder {
   // and is left as it is). Ask for a keyframe with the next picture after this. False if
   // the encoder refused any of it; settings_taken() then says what.
   [[nodiscard]] bool retune(const EncoderSettings& settings);
+  // The quantiser for the pictures given from now on (0: the encoder's own again). Only
+  // in quality mode, where an encoder that honours it encodes each picture at that QP:
+  // our own rate control, frame by frame, with no restart and no change to the stream's
+  // parameter sets. Told to the encoder as a setting when it changes (False if it
+  // refused that) and on every picture as the picture's own (Chromium does both: which
+  // an encoder heeds is its own affair - tests/test_encoder_qp.cpp measures it).
+  [[nodiscard]] bool set_frame_quantiser(std::uint32_t qp);
   // The encoder's graphics device and the card it is on (while gpu()): pictures made
   // there can be encoded without leaving it.
   [[nodiscard]] ID3D11Device* device() const noexcept;

@@ -72,6 +72,7 @@ add_library(foc_core STATIC
   video/host/step_rules.h
   video/host/stepped_counter.h
   video/encode/level_limits.h
+  video/encode/rate_guard.h
   video/encode/media_foundation.h
   video/encode/nv12.cpp
   video/encode/nv12.h

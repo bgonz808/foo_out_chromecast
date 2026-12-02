@@ -38,6 +38,7 @@
 #include "core/video/encode/nv12.h"
 #include "core/diagnostics/own_heap.h"
 #include "core/video/encode/level_limits.h"
+#include "core/video/encode/rate_guard.h"
 #include "core/video/encode/video_encoder.h"
 #include "core/video/gpu/gpu_nv12.h"
 #include "core/video/package/fmp4.h"
@@ -315,6 +316,53 @@ class VideoPipeline::Worker {
     }
   }
 
+  // A frame's size to the guard, and what it does about it said - once each time it takes
+  // the quantiser over and each time it calls for help - and counted for the Video page.
+  void watch_guard(video::RateGuard& guard, const video::EncodedFrame& frame) {
+    const video::RateGuard::Figures before = guard.figures();
+    guard.came_out(frame.bytes.size(), frame.quantiser);
+    const video::RateGuard::Figures& now = guard.figures();
+    if (now.episodes != before.episodes) {
+      VideoBoard::instance().add_event(
+          std::format("Picture too heavy: over {} kbit/s - the quantiser is ours now, raised from {} to {}",
+                      ceiling(), frame.quantiser != 0 ? frame.quantiser : video::RateGuard::kFallbackBase,
+                      guard.next_quantiser()));
+    }
+    if (now.help_episodes != before.help_episodes) {
+      const std::string told = std::format(
+          "still over {} kbit/s at the coarsest quantiser: every other picture held until it is under again. "
+          "The picture is too heavy for this stream: a lower size, rate or quality would carry it.",
+          ceiling());
+      log(LogLevel::Warning, "picture: {}", told);
+      VideoBoard::instance().add_event("Picture needs help: " + told);
+    }
+    status_.weight = video::WeightFigures{.frames_raised = now.frames_raised,
+                                          .highest = now.highest,
+                                          .held = now.held,
+                                          .episodes = now.episodes,
+                                          .help_episodes = now.help_episodes,
+                                          .quantiser = guard.next_quantiser(),
+                                          .helping = guard.helping()};
+  }
+
+  // The quantiser for the picture given now: the guard's, if it steers (else the
+  // encoder's own: 0).
+  [[nodiscard]] std::uint32_t quantiser() const noexcept {
+    return guard_.has_value() ? guard_->next_quantiser() : 0;
+  }
+
+  // Whether a new picture is still to be encoded: not when the guard calls for help and
+  // this is one of the pictures it holds (every other one) - then it is as a picture that
+  // did not change: the frame before stays a frame longer, nothing is converted or
+  // encoded. (The layout's change, if it was one, is kept for the next picture.)
+  [[nodiscard]] bool kept_for_weight(bool changed) {
+    if (!changed || key_wanted_ || !guard_.has_value() || !guard_->hold_for_weight()) {
+      return changed;
+    }
+    layout_changed_ = true;
+    return false;
+  }
+
   // The most kbit/s this picture's stream may carry: as set, or its level's ceiling.
   [[nodiscard]] std::uint32_t ceiling() const noexcept {
     return setup_.ceiling_kbps != 0
@@ -329,6 +377,9 @@ class VideoPipeline::Worker {
   // pipeline, where the user looks - a stream that heavy does not play (2026-12-02: 85
   // Mbit/s made, the device at half speed and buffering every second and a half).
   void watch_ceiling() {
+    if (guard_.has_value()) {
+      return;  // (quality mode: the guard keeps it, and says what it does)
+    }
     constexpr std::uint64_t kPercent = 100;
     constexpr std::uint64_t kOverPercent = 125;
     constexpr std::uint8_t kSecondsOver = 3;
@@ -573,6 +624,12 @@ class VideoPipeline::Worker {
       feed.emplace(encoder, std::chrono::microseconds(std::chrono::seconds(1)) / setup_.frames_per_second,
                    [this] { encoder_spoke(); });
       feed_ = &*feed;
+      // In quality mode the encoder spends what a picture asks: kept under the ceiling by
+      // our own hand (rate_guard.h). The other modes keep to their bitrate themselves.
+      guard_.reset();
+      if (setup_.rate_control == video::RateControl::Quality) {
+        guard_.emplace(ceiling(), setup_.frames_per_second);
+      }
     }
     life_stages::took(Part::All, Way::SetUp, time_since(began_));
 
@@ -902,6 +959,7 @@ class VideoPipeline::Worker {
       bool changed = fresh;
       // The layout's own changes (the elapsed time's second) make a new picture too.
       changed = refresh_times() || changed;
+      changed = kept_for_weight(changed);
       if (changed) {
         changed = convert_picture();
         const std::uint32_t convert = micros_since(converting);
@@ -930,8 +988,8 @@ class VideoPipeline::Worker {
       if (new_picture) {
         record_sync(number);
       }
-      const bool given =
-          card_picture_ != nullptr ? feed_->give(*card_picture_, key) : feed_->give(nv12_, key);
+      const bool given = card_picture_ != nullptr ? feed_->give(*card_picture_, key, quantiser())
+                                                  : feed_->give(nv12_, key, quantiser());
       if (!given) {
         fail(feed_->problem());
         return;
@@ -1255,6 +1313,9 @@ class VideoPipeline::Worker {
       }
       frame.number = given->number;
       frame.finished = given->finished;
+      if (guard_) {
+        watch_guard(*guard_, frame);
+      }
       if (given->finished != Clock::time_point{}) {
         timings_.age_encoded.record(micros_since(given->finished));
       }
@@ -1331,6 +1392,9 @@ class VideoPipeline::Worker {
 
   // A slot that is not encoded: the frame before stays on screen. No bytes.
   void hold() {
+    if (guard_) {
+      guard_->held();
+    }
     ++frames_made_;
     ++second_.frames;
     ++second_.repeats;
@@ -1514,6 +1578,7 @@ class VideoPipeline::Worker {
   std::unique_ptr<video::GpuNv12> on_card_;
   ID3D11Texture2D* card_picture_ = nullptr;
   video::EncoderFeed* feed_ = nullptr;  // the encoder's thread, while there is one (work())
+  std::optional<video::RateGuard> guard_;  // quality mode: the stream kept under its ceiling (rate_guard.h)
   // The layout (Setup::layout): its composer, what it shows, and the size the
   // visualizer is hosted at.
   std::unique_ptr<CastComposer> composer_;

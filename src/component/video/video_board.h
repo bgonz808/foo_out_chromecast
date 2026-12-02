@@ -18,6 +18,7 @@
 #include "core/video/encode/video_encoder.h"
 #include "core/video/stats/stage_timing.h"
 #include "core/video/stats/video_stats.h"
+#include "core/video/encode/rate_guard.h"
 #include "core/video/stream/video_frames.h"
 #include "video_settings.h"
 #include "vis_host.h"
@@ -87,6 +88,8 @@ struct VideoStatus {
   // keyframes) and what the sender did with it.
   video::VideoStats stats{video_settings::kFramesPerSecond, video_settings::kWidth, video_settings::kHeight};
   video::SendFigures sent;
+  // What the rate guard did (quality mode): rate_guard.h.
+  video::WeightFigures weight;
   std::uint64_t dropped = 0;  // frames the queue dropped because nobody took them
   std::size_t queued = 0;
 

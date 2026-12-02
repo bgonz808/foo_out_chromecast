@@ -29,14 +29,15 @@ void EncoderFeed::stop() {
   }
 }
 
-bool EncoderFeed::give(ID3D11Texture2D& nv12, bool key) {
+bool EncoderFeed::give(ID3D11Texture2D& nv12, bool key, std::uint32_t quantiser) {
   Picture picture;
   picture.texture = &nv12;
   picture.key = key;
+  picture.quantiser = quantiser;
   return hand(picture);
 }
 
-bool EncoderFeed::give(std::span<const std::byte> nv12, bool key) {
+bool EncoderFeed::give(std::span<const std::byte> nv12, bool key, std::uint32_t quantiser) {
   Picture picture;
   {
     // Into a buffer the encoder is done with, if there is one.
@@ -45,6 +46,7 @@ bool EncoderFeed::give(std::span<const std::byte> nv12, bool key) {
   }
   picture.bytes.assign(nv12.begin(), nv12.end());
   picture.key = key;
+  picture.quantiser = quantiser;
   return hand(picture);
 }
 
@@ -141,6 +143,7 @@ void EncoderFeed::run() {
       continue;
     }
     changed_.notify_all();  // room for the next picture
+    (void)encoder_.set_frame_quantiser(picture.quantiser);
     const bool encoded = picture.texture != nullptr
                              ? encoder_.encode(*picture.texture.Get(), picture.key, out)
                              : encoder_.encode(picture.bytes, picture.key, out);

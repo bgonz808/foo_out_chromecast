@@ -12,6 +12,7 @@ add_executable(foc_tests
   test_chart_geometry.cpp
   test_copy_names.cpp
   test_level_limits.cpp
+  test_rate_guard.cpp
   test_holdings.cpp
   test_frames_in_flight.cpp
   test_picture_clock.cpp
@@ -32,6 +33,7 @@ add_executable(foc_tests
   test_encoder_feed.cpp
   test_encoder_hand_over.cpp
   test_opengl_probe.cpp
+  test_encoder_qp.cpp
   test_encoder_retune.cpp
   test_stage_timing.cpp
   test_step_rules.cpp

@@ -84,6 +84,10 @@ constexpr GUID kAVLowLatencyMode = {.Data1 = 0x9c27891a,
                                     .Data2 = 0xed7a,
                                     .Data3 = 0x40e1,
                                     .Data4 = {0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}};
+constexpr GUID kAVEncVideoEncodeQP = {.Data1 = 0x2cb5696b,
+                                     .Data2 = 0x23fb,
+                                     .Data3 = 0x4ce1,
+                                     .Data4 = {0xa0, 0xf9, 0xef, 0x5b, 0x90, 0xfd, 0x55, 0xca}};
 constexpr GUID kAVEncVideoForceKeyFrame = {.Data1 = 0x398c1b98,
                                            .Data2 = 0x8353,
                                            .Data3 = 0x475a,
@@ -365,6 +369,20 @@ class VideoEncoder::Impl {
 
   [[nodiscard]] HandOver last_hand_over() const noexcept { return hand_over_; }
 
+  [[nodiscard]] bool set_frame_quantiser(std::uint32_t qp) {
+    if (qp == frame_qp_) {
+      return true;
+    }
+    frame_qp_ = qp;
+    if (api_ == nullptr || qp == 0) {
+      return api_ != nullptr;
+    }
+    VARIANT setting{};
+    setting.vt = VT_UI8;  // NOLINT(cppcoreguidelines-pro-type-union-access): VARIANT is a union by its nature
+    setting.ullVal = qp;  // NOLINT(cppcoreguidelines-pro-type-union-access): VARIANT is a union by its nature
+    return api_->SetValue(&kAVEncVideoEncodeQP, &setting) >= 0;
+  }
+
   [[nodiscard]] static std::uint32_t micros_since(std::chrono::steady_clock::time_point from) noexcept {
     return static_cast<std::uint32_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - from)
@@ -381,6 +399,9 @@ class VideoEncoder::Impl {
     }
     if (key) {
       set_number(api_.Get(), kAVEncVideoForceKeyFrame, 1);
+    }
+    if (frame_qp_ != 0) {
+      (void)picture->SetUINT64(MFSampleExtension_VideoEncodeQP, frame_qp_);
     }
     if (events_ != nullptr) {
       // An encoder of this kind says when it wants a picture: wait for that.
@@ -987,6 +1008,7 @@ class VideoEncoder::Impl {
   std::size_t next_texture_ = 0;
   std::optional<std::uint64_t> card_;  // the card device_ is on
   std::uint32_t level_ = 0;            // the level asked for (level_idc), see configure()
+  std::uint32_t frame_qp_ = 0;         // the pictures' quantiser (set_frame_quantiser); 0: the encoder's
   std::string problem_;
   std::string name_;
   std::uint64_t fed_ = 0;  // pictures given so far
@@ -1023,6 +1045,9 @@ bool VideoEncoder::gpu() const noexcept {
 }
 bool VideoEncoder::retune(const EncoderSettings& settings) {
   return impl_->retune(settings);
+}
+bool VideoEncoder::set_frame_quantiser(std::uint32_t qp) {
+  return impl_->set_frame_quantiser(qp);
 }
 std::span<const std::string> VideoEncoder::passed_over() const noexcept {
   return impl_->passed_over();

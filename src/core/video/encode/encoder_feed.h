@@ -48,8 +48,11 @@ class EncoderFeed {
   // its frame has come out), or NV12 bytes (copied: the caller's stay as they are).
   // `key` asks for a keyframe. Returns once the picture before it has been taken by the
   // thread. False if the encoder has failed.
-  [[nodiscard]] bool give(ID3D11Texture2D& nv12, bool key) FOC_EXCLUDES(mutex_);
-  [[nodiscard]] bool give(std::span<const std::byte> nv12, bool key) FOC_EXCLUDES(mutex_);
+  // `quantiser`: the QP to encode it at (VideoEncoder::set_frame_quantiser); 0: the
+  // encoder's own.
+  [[nodiscard]] bool give(ID3D11Texture2D& nv12, bool key, std::uint32_t quantiser = 0) FOC_EXCLUDES(mutex_);
+  [[nodiscard]] bool give(std::span<const std::byte> nv12, bool key, std::uint32_t quantiser = 0)
+      FOC_EXCLUDES(mutex_);
 
   // What has come out since the last call: the frames, in order (appended), and the
   // hand-over of each picture the encoder has taken since (appended).
@@ -61,6 +64,7 @@ class EncoderFeed {
   struct Picture {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;  // or
     std::vector<std::byte> bytes;
+    std::uint32_t quantiser = 0;
     bool key = false;
   };
   [[nodiscard]] bool hand(Picture& picture) FOC_EXCLUDES(mutex_);

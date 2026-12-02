@@ -142,6 +142,16 @@ void draw_sending(Canvas& canvas, const VideoStatus& status) {
   canvas.text(std::format("queued {}   dropped {}   video {} KB   audio {} KB", status.queued, status.dropped,
                           sent.video_bytes / kKilo, sent.audio_bytes / kKilo),
               true);
+  // What it took to keep the picture under its ceiling (quality mode; rate_guard.h): only
+  // when it took anything - a picture that fits shows nothing here.
+  const video::WeightFigures& weight = status.weight;
+  if (weight.episodes != 0) {
+    canvas.text(std::format("too heavy {} times: quantiser {} now (coarsest {}), {} frames raised   held for weight {} "
+                            "pictures in {} calls for help{}",
+                            weight.episodes, weight.quantiser, weight.highest, weight.frames_raised, weight.held,
+                            weight.help_episodes, weight.helping ? " - holding now" : ""),
+                !weight.helping);
+  }
 }
 
 // Microseconds as milliseconds: two decimals below one, one above.
