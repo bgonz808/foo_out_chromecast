@@ -320,13 +320,14 @@ class VideoPipeline::Worker {
   // the quantiser over and each time it calls for help - and counted for the Video page.
   void watch_guard(video::RateGuard& guard, const video::EncodedFrame& frame) {
     const video::RateGuard::Figures before = guard.figures();
-    guard.came_out(frame.bytes.size(), frame.quantiser);
+    guard.came_out(frame.bytes.size(), frame.quantiser, frame.key);
     const video::RateGuard::Figures& now = guard.figures();
     if (now.episodes != before.episodes) {
       VideoBoard::instance().add_event(
-          std::format("Picture too heavy: over {} kbit/s - the quantiser is ours now, raised from {} to {}",
+          std::format("Picture too heavy: over {} kbit/s - the quantisers are ours now (from {}): predicted frames "
+                      "{}, keyframes {}",
                       ceiling(), frame.quantiser != 0 ? frame.quantiser : video::RateGuard::kFallbackBase,
-                      guard.next_quantiser()));
+                      guard.next_quantiser(false), guard.next_quantiser(true)));
     }
     if (now.help_episodes != before.help_episodes) {
       const std::string told = std::format(
@@ -341,14 +342,15 @@ class VideoPipeline::Worker {
                                           .held = now.held,
                                           .episodes = now.episodes,
                                           .help_episodes = now.help_episodes,
-                                          .quantiser = guard.next_quantiser(),
+                                          .quantiser = guard.next_quantiser(false),
+                                          .key_quantiser = guard.next_quantiser(true),
                                           .helping = guard.helping()};
   }
 
   // The quantiser for the picture given now: the guard's, if it steers (else the
   // encoder's own: 0).
-  [[nodiscard]] std::uint32_t quantiser() const noexcept {
-    return guard_.has_value() ? guard_->next_quantiser() : 0;
+  [[nodiscard]] std::uint32_t quantiser(bool key) const noexcept {
+    return guard_.has_value() ? guard_->next_quantiser(key) : 0;
   }
 
   // Whether a new picture is still to be encoded: not when the guard calls for help and
@@ -628,7 +630,7 @@ class VideoPipeline::Worker {
       // our own hand (rate_guard.h). The other modes keep to their bitrate themselves.
       guard_.reset();
       if (setup_.rate_control == video::RateControl::Quality) {
-        guard_.emplace(ceiling(), setup_.frames_per_second);
+        guard_.emplace(ceiling(), setup_.frames_per_second, std::max<std::uint32_t>(setup_.keyframe_seconds, 1));
       }
     }
     life_stages::took(Part::All, Way::SetUp, time_since(began_));
@@ -988,8 +990,8 @@ class VideoPipeline::Worker {
       if (new_picture) {
         record_sync(number);
       }
-      const bool given = card_picture_ != nullptr ? feed_->give(*card_picture_, key, quantiser())
-                                                  : feed_->give(nv12_, key, quantiser());
+      const bool given = card_picture_ != nullptr ? feed_->give(*card_picture_, key, quantiser(key))
+                                                  : feed_->give(nv12_, key, quantiser(key));
       if (!given) {
         fail(feed_->problem());
         return;

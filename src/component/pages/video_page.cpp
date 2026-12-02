@@ -146,10 +146,11 @@ void draw_sending(Canvas& canvas, const VideoStatus& status) {
   // when it took anything - a picture that fits shows nothing here.
   const video::WeightFigures& weight = status.weight;
   if (weight.episodes != 0) {
-    canvas.text(std::format("too heavy {} times: quantiser {} now (coarsest {}), {} frames raised   held for weight {} "
-                            "pictures in {} calls for help{}",
-                            weight.episodes, weight.quantiser, weight.highest, weight.frames_raised, weight.held,
-                            weight.help_episodes, weight.helping ? " - holding now" : ""),
+    canvas.text(std::format("too heavy {} times: QP {} now, keyframes {} (coarsest {}), {} frames raised   held for "
+                            "weight {} pictures in {} calls for help{}",
+                            weight.episodes, weight.quantiser, weight.key_quantiser, weight.highest,
+                            weight.frames_raised, weight.held, weight.help_episodes,
+                            weight.helping ? " - holding now" : ""),
                 !weight.helping);
   }
 }

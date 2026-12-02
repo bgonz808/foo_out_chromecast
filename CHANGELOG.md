@@ -2,6 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.77
+
+- The quality-mode guard now predicts instead of stepping: it learns, as frames come out,
+  how much each kind of frame (keyframes, and the rest) shrinks per quantiser step, and
+  goes straight to the finest quantisers that fit - keyframes a little finer than the
+  rest, but never one so heavy it fills the buffer. A picture that gets heavier is
+  brought under in a frame or two (was eight to ten).
+
 ## 0.0.76
 
 - A picture in "quality" mode is now kept under its stream's ceiling by the component
