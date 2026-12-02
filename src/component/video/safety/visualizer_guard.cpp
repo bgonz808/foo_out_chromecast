@@ -11,7 +11,6 @@
 #include <iterator>
 #include <map>
 #include <optional>
-#include <regex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -20,6 +19,7 @@
 
 #include "component/video/video_board.h"
 #include "core/log.h"
+#include "core/video/host/copy_names.h"
 #include "foc_version.h"
 
 namespace foc::visualizer_guard {
@@ -143,13 +143,7 @@ std::set<std::string> copies_in(const std::string& report) {
   if (stack == std::string::npos) {
     return found;
   }
-  static const std::regex copy_pattern("foc-vis-copy-[0-9]+-[0-9]+");
-  const std::string tail = report.substr(stack);
-  for (auto match = std::sregex_iterator(tail.begin(), tail.end(), copy_pattern);
-       match != std::sregex_iterator(); ++match) {
-    found.insert(match->str());
-  }
-  return found;
+  return video::copy_names_in(std::string_view(report).substr(stack));
 }
 
 // Keeps a crash report and its minidump in our folder.

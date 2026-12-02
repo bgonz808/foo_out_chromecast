@@ -10,6 +10,7 @@ add_executable(foc_tests
   test_flac_wasted_bits.cpp
   test_life_stages.cpp
   test_chart_geometry.cpp
+  test_copy_names.cpp
   test_holdings.cpp
   test_frames_in_flight.cpp
   test_picture_clock.cpp

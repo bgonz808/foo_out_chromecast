@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -22,8 +23,11 @@ std::string clock_time() {
 }  // namespace
 
 VideoBoard& VideoBoard::instance() {
-  static VideoBoard board;
-  return board;
+  // Made when first asked for, not kept in the DLL: as a static object it was 167 KB of
+  // each DLL's file (every timing's kept values, as they start out - mostly noughts; a
+  // tenth of the file, binary-size-2026-12-01.txt).
+  static const std::unique_ptr<VideoBoard> board(new VideoBoard());  // (its constructor is its own)
+  return *board;
 }
 
 void VideoBoard::publish(const VideoStatus& status) {

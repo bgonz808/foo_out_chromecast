@@ -63,6 +63,8 @@ add_library(foc_core STATIC
   video/encode/encoder_feed.h
   video/encode/video_encoder.cpp
   video/encode/video_encoder.h
+  video/host/copy_names.cpp
+  video/host/copy_names.h
   video/host/import_redirect.cpp
   video/host/import_redirect.h
   video/host/step_rules.h
