@@ -20,9 +20,12 @@
 
 namespace foc::video {
 
-// Working memory for spectrum(), kept by the caller so that it is reused.
+// Working memory for spectrum(), kept by the caller so that it is reused: sized by the
+// first spectrum asked of it, it allocates nothing for the next of that size.
 struct SpectrumScratch {
   std::vector<std::complex<double>> values;
+  std::vector<float> samples;     // one channel's stretch
+  std::vector<float> magnitudes;  // its spectrum
 };
 
 // The magnitudes of the lower half of a spectrum of `samples` (one channel; its

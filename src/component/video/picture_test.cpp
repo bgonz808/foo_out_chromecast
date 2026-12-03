@@ -16,6 +16,7 @@
 #include <deque>
 #include <exception>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <memory>
 #include <span>
@@ -26,6 +27,7 @@
 #include "component/settings.h"
 #include "compose/seek_watch.h"
 #include "core/attributes.h"
+#include "core/diagnostics/own_heap.h"
 #include "core/pcm_stream.h"
 #include "core/thread_name.h"
 #include "core/video/package/av_muxer.h"
@@ -61,6 +63,9 @@ constexpr const char* kGlDirectKey = "foo_out_chromecast.video.picture_test_gl_d
 constexpr const char* kGlReadbackKey = "foo_out_chromecast.video.picture_test_gl_readback";
 constexpr const char* kCanvasInMemoryKey = "foo_out_chromecast.video.picture_test_canvas_in_memory";
 constexpr std::chrono::milliseconds kTick{20};
+// A FOC_ALLOC_SITES build counts our allocations by call stack from this far into the test
+// (past the set-up), until its end (own_heap.h).
+constexpr std::chrono::seconds kSitesFrom{5};
 // The packaging runs this far behind the sound that has arrived, like the server.
 constexpr double kSendBehindSeconds = 1.0;
 constexpr std::chrono::milliseconds kVideoPatience{0};
@@ -139,6 +144,42 @@ class Burst {
 
 // The stream's header goes first, once the first keyframe has come; until then the
 // sound waits (the pipeline is fed meanwhile, so the keyframe can come). Never blocks.
+// What our code asks of the heap during the test, past its set-up (kSitesFrom): how many
+// allocations a second, and what it holds at the end - in any build; in a FOC_ALLOC_SITES
+// build also by call stack, written beside the test's file (own_heap.h).
+class HeapWatch {
+ public:
+  void at(Clock::duration into_test) {
+    if (!watching_ && into_test >= kSitesFrom) {
+      watching_ = true;
+      from_ = own_heap::figures();
+      since_ = Clock::now();
+      own_heap::record_sites(true);
+    }
+  }
+
+  void tell(VideoBoard& board, const std::filesystem::path& sites) const {
+    if (own_heap::write_sites(sites.c_str())) {
+      board.add_event("Picture test: our allocations by call stack written to " + sites.string());
+    }
+    if (!watching_) {
+      return;
+    }
+    constexpr double kMegabyte = 1024.0 * 1024.0;
+    const own_heap::Figures now = own_heap::figures();
+    const double took = std::max(std::chrono::duration<double>(Clock::now() - since_).count(), 1e-3);
+    board.add_event(std::format(
+        "Picture test: our allocations {:.0f} a second (from {} s on); our heap {:.1f} MB in {} blocks",
+        static_cast<double>(now.allocations - from_.allocations) / took, kSitesFrom.count(),
+        static_cast<double>(now.bytes) / kMegabyte, now.blocks));
+  }
+
+ private:
+  bool watching_ = false;
+  own_heap::Figures from_;
+  Clock::time_point since_;
+};
+
 bool header_written(video::AvMuxer& muxer, std::uint64_t& written, std::ofstream& file) {
   if (written != 0) {
     return true;
@@ -236,8 +277,10 @@ void run_test(GUID visualiser, metadb_handle_ptr playing, bool burst_on,
   const std::chrono::seconds pause_at{fb2k::configStore::get()->getConfigInt(kTestPauseAtKey, 0)};
   const std::chrono::seconds pause_for{fb2k::configStore::get()->getConfigInt(kTestPauseSecondsKey, 0)};
   board.add_event("Picture test: started, " + std::to_string(length.count()) + " s");
+  HeapWatch heap;
   while (Clock::now() - started < length) {
     std::this_thread::sleep_for(kTick);
+    heap.at(Clock::now() - started);
     double now = 0.0;
     if (!feed->get_absolute_time(now)) {
       continue;  // nothing playing
@@ -291,6 +334,7 @@ void run_test(GUID visualiser, metadb_handle_ptr playing, bool burst_on,
       out.clear();
     }
   }
+  heap.tell(board, path.parent_path() / L"foo_out_chromecast-alloc-sites.txt");
   if (muxer != nullptr && header_written(*muxer, written, file)) {
     chunk_bytes.assign(waiting.begin(), waiting.end());
     muxer->add(chunk_bytes, kVideoPatience, out);

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.29)
 
 # Single source of truth for the component version (Semantic Versioning 2.0.0).
-project(foo_out_chromecast VERSION 0.0.77 LANGUAGES CXX RC)
+project(foo_out_chromecast VERSION 0.0.78 LANGUAGES CXX RC)
 
 # Compilers, by target architecture (always configure through CMakePresets.json;
 # cmake/toolchain.cmake explains the choice):
@@ -38,6 +38,12 @@ cmake_dependent_option(FOC_ENABLE_CLANG_TIDY
 option(FOC_BUILD_TESTS "Build unit tests" ON)
 option(FOC_BUILD_TOOLS "Build the cast_probe diagnostic tool" ON)
 option(FOC_BUILD_EXPERIMENTS "Build throwaway experiments (never released)" OFF)
+# Diagnostics only, never released: every allocation of ours counted by its call stack
+# while the picture test runs, written beside its file (core/diagnostics/own_heap.h).
+option(FOC_ALLOC_SITES "Count our allocations by call stack in the picture test (never released)" OFF)
+if(FOC_ALLOC_SITES)
+  add_compile_definitions(FOC_ALLOC_SITES=1)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

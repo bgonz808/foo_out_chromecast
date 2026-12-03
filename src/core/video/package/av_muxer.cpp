@@ -205,6 +205,7 @@ void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std
   for (const EncodedFrame& frame : taken_) {
     place(frame, origin_frame);
   }
+  video_->give_back(taken_);  // copied into the fragment: the encoder's again
   // Holds up to the end of this fragment: the last picture stays on screen until then.
   // At the very end the frames not made yet never will be: it stays on screen to the
   // end of the sound.

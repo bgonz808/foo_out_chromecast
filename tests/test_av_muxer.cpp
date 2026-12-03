@@ -1,6 +1,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -279,6 +280,65 @@ FOC_TEST(video_frames_are_bounded_and_end) {
   FOC_CHECK(taken.size() == 5 && taken.back().number == 24);
   foc::video::VideoParameters parameters;
   FOC_CHECK(video.parameters(milliseconds(0), parameters) && parameters.complete());
+}
+
+// The frames' memory goes round: a frame written into a fragment, or dropped because
+// nobody took it, gives its buffer back to the pool the encoder takes from, and the
+// next frames are made in it - once warm, sending allocates no frame buffers at all.
+FOC_TEST(video_frames_give_their_buffers_back) {
+  using Pool = foc::BufferPool<std::byte>;
+  const auto pool =
+      std::make_shared<Pool>(Pool::Limits{.spares = 100, .largest = 1U << 20U, .idle_takes = 0});
+  const auto pooled = [&pool](std::uint64_t number, bool key) {
+    EncodedFrame made = frame(number, key);
+    std::vector<std::byte> bytes = pool->take(made.bytes.size());
+    bytes.assign(made.bytes.begin(), made.bytes.end());
+    made.bytes = std::move(bytes);
+    return made;
+  };
+  // Dropped: a queue of 10 given 15 drops 5, each handing its buffer to the next frame.
+  VideoFrames small(1920, 1080, 60, 10, foc::video::Codec::H264, pool);
+  for (std::uint64_t number = 0; number < 15; ++number) {
+    small.push(pooled(number, number % 60 == 0));
+  }
+  Pool::Figures figures = pool->figures();
+  FOC_CHECK(small.dropped() == 5 && figures.made == 11 && figures.reused == 4 && figures.kept == 1);
+
+  // Written: what a fragment took comes back, and the frames of the next second reuse
+  // it. Frames are made as the sound goes (about 61.3 a fragment), one ahead of it.
+  VideoFrames video(1920, 1080, 60, 600, foc::video::Codec::H264, pool);
+  video.push(pooled(0, true));
+  AvMuxer muxer(kCd, video, 0);
+  std::vector<std::byte> out;
+  std::uint64_t next = 1;
+  const auto second = [&](std::uint64_t fragment) {
+    const std::uint64_t ends =
+        ((fragment * kBlock * kBlocksPerFragment * 60) + kCd.sample_rate - 1) / kCd.sample_rate;
+    for (; next <= ends; ++next) {
+      video.push(pooled(next, next % 60 == 0));
+    }
+    muxer.add(silence(kBlock * kBlocksPerFragment), milliseconds(0), out);
+    out.clear();
+  };
+  second(1);
+  const Pool::Figures warm = pool->figures();
+  FOC_CHECK(warm.kept >= 60);  // the first fragment's frames, back
+  for (std::uint64_t fragment = 2; fragment <= 6; ++fragment) {
+    second(fragment);
+  }
+  figures = pool->figures();
+  FOC_CHECK(figures.made == warm.made);  // not one new buffer after the first second
+  FOC_CHECK(figures.reused > warm.reused + 300);
+  FOC_CHECK(muxer.video_frames_written() > 360);
+
+  // After the stream's end no frames are made for it: what it still gives back is freed.
+  const std::size_t kept = pool->figures().kept;
+  const std::uint64_t written = muxer.video_frames_written();
+  video.end();
+  muxer.add(silence(kBlock / 2), milliseconds(0), out);
+  muxer.finish(milliseconds(0), out);  // (takes the frame still queued)
+  FOC_CHECK(muxer.video_frames_written() > written);
+  FOC_CHECK(pool->figures().kept == kept);
 }
 
 }  // namespace

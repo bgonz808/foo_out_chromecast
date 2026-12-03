@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "core/diagnostics/own_heap.h"
 #include "core/video/package/fmp4.h"
 #include "testing.h"
 
@@ -80,6 +81,39 @@ FOC_TEST(fmp4_turns_start_codes_into_lengths) {
   std::vector<std::byte> none;
   FOC_CHECK(frame_for_mp4(foc::video::Codec::H264, bytes({1, 2, 3}), none, nullptr) == 0);
   FOC_CHECK(none.empty());
+}
+
+// The parameter sets read where they are find what the full conversion finds - and,
+// for a keyframe of any size, allocate only the sets themselves (the conversion made a
+// copy of the whole frame, ~880 KB at 2160p, twice a keyframe, only to throw it away).
+FOC_TEST(fmp4_finds_parameters_without_a_copy) {
+  std::vector<std::byte> key = bytes({0, 0, 0, 1,   0x67, 0x64, 0x00, 0x2A, 0xAC,  // sequence set
+                                      0, 0, 0, 1,   0x68, 0xEE, 0x3C,              // picture set
+                                      0, 0, 1, 0x65});                             // the picture...
+  key.resize(key.size() + 900'000, std::byte{0x5A});                               // ...large
+  VideoParameters converted;
+  std::vector<std::byte> unused;
+  (void)frame_for_mp4(foc::video::Codec::H264, key, unused, &converted);
+  VideoParameters found;
+  const std::uint64_t before = foc::own_heap::figures().allocations;
+  const std::int64_t held = foc::own_heap::figures().bytes;
+  foc::video::find_parameters(foc::video::Codec::H264, key, found);
+  FOC_CHECK(foc::own_heap::figures().allocations - before == 2);  // the two sets
+  FOC_CHECK(foc::own_heap::figures().bytes - held < 1024);
+  FOC_CHECK(found.complete() && found.codec == foc::video::Codec::H264);
+  FOC_CHECK(found.sequence == converted.sequence && found.picture == converted.picture);
+
+  // HEVC: three sets, the same as converted.
+  const std::vector<std::byte> hevc = bytes({0, 0, 1, 0x40, 0x01, 0x0C,  // video set (type 32)
+                                             0, 0, 1, 0x42, 0x01, 0x01,  // sequence set (33)
+                                             0, 0, 1, 0x44, 0x01, 0xC1,  // picture set (34)
+                                             0, 0, 1, 0x26, 0x01, 0xAF});
+  VideoParameters hevc_converted;
+  (void)frame_for_mp4(foc::video::Codec::Hevc, hevc, unused, &hevc_converted);
+  VideoParameters hevc_found;
+  foc::video::find_parameters(foc::video::Codec::Hevc, hevc, hevc_found);
+  FOC_CHECK(hevc_found.video == hevc_converted.video && hevc_found.sequence == hevc_converted.sequence &&
+            hevc_found.picture == hevc_converted.picture && !hevc_found.video.empty());
 }
 
 // The initialisation part is a file-type box followed by one movie box that says

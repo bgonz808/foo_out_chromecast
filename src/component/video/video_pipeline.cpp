@@ -25,8 +25,10 @@
 #include "copy_graphics.h"
 #include "core/attributes.h"
 #include "core/diagnostics/holdings.h"
+#include "core/diagnostics/own_heap.h"
 #include "core/diagnostics/resource_ledger.h"
 #include "core/log.h"
+#include "core/memory/buffer_pool.h"
 #include "core/sync.h"
 #include "core/thread_name.h"
 #include "core/timing/delays.h"
@@ -35,9 +37,8 @@
 #include "core/trace.h"
 #include "core/video/encode/encoder_feed.h"
 #include "core/video/encode/frame_kind.h"
-#include "core/video/encode/nv12.h"
-#include "core/diagnostics/own_heap.h"
 #include "core/video/encode/level_limits.h"
+#include "core/video/encode/nv12.h"
 #include "core/video/encode/rate_guard.h"
 #include "core/video/encode/video_encoder.h"
 #include "core/video/gpu/gpu_nv12.h"
@@ -172,7 +173,7 @@ class VideoPipeline::Worker {
       }
       frames = std::make_shared<video::VideoFrames>(
           setup_.width, setup_.height, setup_.frames_per_second,
-          static_cast<std::size_t>(setup_.frames_per_second) * kQueuedSeconds, codec_.load());
+          static_cast<std::size_t>(setup_.frames_per_second) * kQueuedSeconds, codec_.load(), frame_buffers_);
       frames->seed_parameters(parameters_);
       written_ = 0;
       writing_ = Piece{.stream = ++streams_,
@@ -195,11 +196,17 @@ class VideoPipeline::Worker {
     if (incoming_.empty() || incoming_.back().stream != writing_.stream) {
       incoming_.push_back(writing_);
     }
+    // Into a buffer the pipeline gave back, if one has room; a piece grows by half again
+    // when it must (sound arriving while the pipeline's thread is busy), never by each
+    // chunk's size: one reallocation in many chunks, not one in every.
     std::vector<float>& samples = incoming_.back().samples;
-    samples.reserve(samples.size() + interleaved.size());
-    for (const audio_sample sample : interleaved) {
-      samples.push_back(static_cast<float>(sample));
+    if (samples.capacity() == 0) {
+      samples = sound_buffers_.take(interleaved.size());
     }
+    const std::size_t at = samples.size();
+    samples.resize(at + interleaved.size());
+    std::ranges::transform(interleaved, samples.begin() + static_cast<std::ptrdiff_t>(at),
+                           [](audio_sample sample) { return static_cast<float>(sample); });
     written_ += interleaved.size() / std::max<std::size_t>(writing_.channels, 1);
     arrived_.notify_all();  // an idle thread sleeps until something arrives
   }
@@ -573,6 +580,7 @@ class VideoPipeline::Worker {
     encoding.prefer_vendor =
         fb2k::configStore::get()->getConfigString("foo_out_chromecast.video.encoder_vendor", "")->c_str();
     encoding.codec = codec_.load();
+    encoding.buffers = frame_buffers_;
     pfc::string8 visualiser;
     if (!ui_element::g_get_name(visualiser, setup_.visualiser)) {
       visualiser = "(not installed)";
@@ -635,7 +643,7 @@ class VideoPipeline::Worker {
     }
     life_stages::took(Part::All, Way::SetUp, time_since(began_));
 
-    std::deque<Piece> taken;
+    std::vector<Piece> taken;
     for (;;) {
       if (!next_work(taken)) {
         break;
@@ -644,6 +652,7 @@ class VideoPipeline::Worker {
       take_cover();
       for (Piece& piece : taken) {
         take(piece);
+        sound_buffers_.give(std::move(piece.samples));  // its sound is the visualizer's now
       }
       taken.clear();
       tell_holding();
@@ -665,6 +674,7 @@ class VideoPipeline::Worker {
     if (active_.frames != nullptr) {
       active_.frames->end();
       life_stages::stream_ended();
+      tell_frame_buffers();
     }
     if (feed) {
       const life_stages::Timed timed(Part::EncoderThread, Way::LetGo);
@@ -719,7 +729,7 @@ class VideoPipeline::Worker {
 
   // Waits for something to do and takes it. False when the thread is to end (stopping,
   // or resting: see rest_at).
-  [[nodiscard]] bool next_work(std::deque<Piece>& taken) FOC_EXCLUDES(mutex_) {
+  [[nodiscard]] bool next_work(std::vector<Piece>& taken) FOC_EXCLUDES(mutex_) {
     MutexLock lock(mutex_);
     if (incoming_.empty() && !stopping_ && !encoder_spoke_) {
       // Until the next frame is due (or sound, a stream, a track arrives); idle: rarely;
@@ -743,7 +753,7 @@ class VideoPipeline::Worker {
       rested_orphaned_ = orphaned_.has_value();
       return false;
     }
-    taken.swap(incoming_);
+    taken.swap(incoming_);  // (incoming_ gets the emptied list, its memory kept)
     std::ranges::move(marks_in_, std::back_inserter(marks_));
     marks_in_.clear();
     return true;
@@ -807,6 +817,7 @@ class VideoPipeline::Worker {
         active_.frames->end();
         trace::picture_stream(active_.stream, false);
         life_stages::stream_ended();
+        tell_frame_buffers();
       }
       if (piece.stream != 0) {
         trace::picture_stream(piece.stream, true);
@@ -816,6 +827,9 @@ class VideoPipeline::Worker {
       last_sent_ = video::SendFigures{};
       if (piece.stream == 0) {
         streamless_since_ = Clock::now();
+        // No stream: the buffers kept for its frames and sound wait for nothing.
+        frame_buffers_->let_go_all();
+        sound_buffers_.let_go_all();
       }
       const bool follows_song = active_.stream != 0 && piece.stream != 0;
       active_ = Piece{.stream = piece.stream,
@@ -1334,9 +1348,8 @@ class VideoPipeline::Worker {
   // The parameter sets in a keyframe: the same for every stream this encoder makes, so
   // a new stream's header can be written before its own first keyframe.
   void learn_parameters(const video::EncodedFrame& frame) FOC_EXCLUDES(mutex_) {
-    std::vector<std::byte> unused;
     video::VideoParameters found;
-    (void)video::frame_for_mp4(codec_.load(), frame.bytes, unused, &found);
+    video::find_parameters(codec_.load(), frame.bytes, found);
     if (!found.complete()) {
       return;
     }
@@ -1433,6 +1446,19 @@ class VideoPipeline::Worker {
     record.draw_micros = picture_.read_micros;
     status_.stats.add(record);
     second_.video_bytes += record.bytes;
+  }
+
+  // How the encoded frames' buffers went round (since the pipeline started): taken again,
+  // made, let go, kept now. Once a stream.
+  void tell_frame_buffers() {
+    const BufferPool<std::byte>::Figures buffers = frame_buffers_->figures();
+    const std::uint64_t takes = buffers.reused + buffers.made;
+    VideoBoard::instance().add_event(
+        std::format("Picture: frame buffers {} % reused ({} of {}; {} made beside kept ones), let go {} "
+                    "(full {}, idle {}, large {}), {} kept ({} KB)",
+                    takes == 0 ? 0 : (buffers.reused * 100) / takes, buffers.reused, takes,
+                    buffers.made_beside, buffers.let_go, buffers.let_go_full, buffers.let_go_idle,
+                    buffers.let_go_large, buffers.kept, buffers.kept_bytes / 1024));
   }
 
   // Once a second: the second's figures into the histories, the board and the trace.
@@ -1552,7 +1578,9 @@ class VideoPipeline::Worker {
   Setup setup_;
   mutable Mutex mutex_;
   CondVar arrived_;
-  std::deque<Piece> incoming_ FOC_GUARDED_BY(mutex_);
+  // What the output handed over, waiting for this thread: the two lists - this and the
+  // one the thread takes them into - change places, each keeping its memory.
+  std::vector<Piece> incoming_ FOC_GUARDED_BY(mutex_);
   Piece writing_ FOC_GUARDED_BY(mutex_);  // the stream the output is writing (its samples unused)
   video::VideoParameters parameters_ FOC_GUARDED_BY(mutex_);  // the encoder's, once known
   std::uint64_t streams_ FOC_GUARDED_BY(mutex_) = 0;
@@ -1580,10 +1608,10 @@ class VideoPipeline::Worker {
   std::unique_ptr<video::GpuNv12> on_card_;
   ID3D11Texture2D* card_picture_ = nullptr;
   video::EncoderFeed* feed_ = nullptr;  // the encoder's thread, while there is one (work())
-  std::optional<video::RateGuard> guard_;  // quality mode: the stream kept under its ceiling (rate_guard.h)
-  // The layout (Setup::layout): its composer, what it shows, and the size the
-  // visualizer is hosted at.
+  // The layout's composer (Setup::layout; beside the other pointers for the x86 layout).
   std::unique_ptr<CastComposer> composer_;
+  std::optional<video::RateGuard> guard_;  // quality mode: the stream kept under its ceiling (rate_guard.h)
+  // The layout: what it shows, and the size the visualizer is hosted at.
   layout::NowPlaying now_;
   std::array<titleformat_object::ptr, layout::kScripts.size()> scripts_;
   std::shared_ptr<CoverDrop> cover_ = std::make_shared<CoverDrop>();
@@ -1667,6 +1695,28 @@ class VideoPipeline::Worker {
   video::SendFigures last_sent_;            // the active stream's figures at the last publish
   std::uint64_t last_distinct_ = 0;
   std::uint64_t seconds_published_ = 0;
+  // (Below: the pools, kept apart from the members above for the x86 layout.)
+  // The pieces' sound buffers, kept between them: one or two in use, the rest of a burst
+  // (the thread held up) let go when they are not taken again.
+  static constexpr std::size_t kMostKeptSound = std::size_t{1} << 17U;  // floats: 0.74 s of 44.1 kHz stereo
+  BufferPool<float> sound_buffers_{{.spares = 4,
+                                    .largest = kMostKeptSound,
+                                    .most_bytes = 4 * kMostKeptSound * sizeof(float),
+                                    .idle_takes = 256}};
+  // The encoded frames' buffers, from the encoder to the fragment they are copied into
+  // and back (see BufferPool): a fragment is about a second, so about that many come
+  // back at once, and are taken again one a frame. Kept no longer than a keyframe
+  // interval and a little more unused - the keyframe's large one stays for the next -
+  // and never more than kMostKeptFrameBytes in all (a second of 2160p at ~50 Mbit/s; past
+  // that, a heavier stream makes some of its buffers anew, as every one was before).
+  static constexpr std::size_t kMostKeptFrameBytes = std::size_t{8} << 20U;
+  std::shared_ptr<BufferPool<std::byte>> frame_buffers_ =
+      std::make_shared<BufferPool<std::byte>>(BufferPool<std::byte>::Limits{
+          .spares = (static_cast<std::size_t>(setup_.frames_per_second) * 3 / 2) + 4,
+          .largest = video::nv12_bytes(setup_.width, setup_.height),
+          .most_bytes = kMostKeptFrameBytes,
+          .idle_takes = static_cast<std::uint64_t>(setup_.frames_per_second) *
+                        (std::max<std::uint32_t>(setup_.keyframe_seconds, 1) + 2)});
   std::thread thread_;  // last: it uses everything above
 };
 

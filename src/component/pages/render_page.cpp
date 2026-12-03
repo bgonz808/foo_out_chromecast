@@ -215,6 +215,9 @@ void draw_hooks(Canvas& canvas, const VideoStatus& status) {
       std::format("Direct2D on our texture {}   OpenGL contexts {}   draws held back {}   failed presents {}",
                   graphics.drawn_on_card, graphics.gl_contexts, graphics.paced, graphics.present_failures),
       true);
+  canvas.text(std::format("GDI paints widened past the screen {}   scrolls in our canvas {}",
+                          graphics.paints_widened, graphics.scrolls_ours),
+              true);
   canvas.text(std::format("clock asked {}   \"is it visible\" answered {}   notifications kept from it {}",
                           status.clock.reads,
                           graphics.visible_questions + graphics.iconic_questions + graphics.cloak_questions,

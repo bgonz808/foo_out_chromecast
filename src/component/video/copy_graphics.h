@@ -112,6 +112,11 @@ struct GraphicsFigures {
   std::uint32_t share_result = 0;
   std::uint64_t unmatched = 0;  // presents of a size no hosted window has
   std::uint32_t longest_capture_us = 0;
+  // GDI painting (see copy_graphics.cpp begin_paint, scroll_window_ex): paints given more
+  // than BeginPaint's share (what lies off this screen), and scrolls done in our canvas
+  // alone, the strip left at the window's own edge.
+  std::uint64_t paints_widened = 0;
+  std::uint64_t scrolls_ours = 0;
 };
 
 // Redirects the copy's graphics imports (see above). Call right after loading the

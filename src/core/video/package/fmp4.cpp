@@ -387,17 +387,10 @@ std::vector<std::byte>* parameter_set(const UnitTypes& types, std::uint32_t type
   return type == types.picture_set ? &parameters->picture : nullptr;
 }
 
-}  // namespace
-
-std::size_t frame_for_mp4(Codec codec, std::span<const std::byte> frame, std::vector<std::byte>& out,
-                          VideoParameters* parameters) {
+// Calls `each` with every unit of a frame in start-code form, in order.
+template <class Each>
+void for_each_unit(std::span<const std::byte> frame, const Each& each) {
   constexpr std::size_t kStartCodeBytes = 3;
-  const UnitTypes& types = codec == Codec::Hevc ? kHevcUnits : kH264Units;
-  if (parameters != nullptr) {
-    parameters->codec = codec;
-  }
-  const std::size_t before = out.size();
-  Boxes writer(out);
   for (std::size_t start = next_start_code(frame, 0); start < frame.size();) {
     const std::size_t begin = start + kStartCodeBytes;
     std::size_t end = next_start_code(frame, begin);
@@ -408,18 +401,43 @@ std::size_t frame_for_mp4(Codec codec, std::span<const std::byte> frame, std::ve
       --end;
     }
     if (begin < end) {
-      const std::span<const std::byte> unit = frame.subspan(begin, end - begin);
-      const std::uint32_t type = types.type_of(unit.front());
-      if (std::vector<std::byte>* set = parameter_set(types, type, parameters); set != nullptr) {
-        set->assign(unit.begin(), unit.end());
-      } else if (!types.is_parameter_set(type) && type != types.delimiter) {
-        writer.u32(static_cast<std::uint32_t>(unit.size()));
-        writer.bytes(unit);
-      }
+      each(frame.subspan(begin, end - begin));
     }
     start = next;
   }
+}
+
+}  // namespace
+
+std::size_t frame_for_mp4(Codec codec, std::span<const std::byte> frame, std::vector<std::byte>& out,
+                          VideoParameters* parameters) {
+  const UnitTypes& types = codec == Codec::Hevc ? kHevcUnits : kH264Units;
+  if (parameters != nullptr) {
+    parameters->codec = codec;
+  }
+  const std::size_t before = out.size();
+  Boxes writer(out);
+  for_each_unit(frame, [&](std::span<const std::byte> unit) {
+    const std::uint32_t type = types.type_of(unit.front());
+    if (std::vector<std::byte>* set = parameter_set(types, type, parameters); set != nullptr) {
+      set->assign(unit.begin(), unit.end());
+    } else if (!types.is_parameter_set(type) && type != types.delimiter) {
+      writer.u32(static_cast<std::uint32_t>(unit.size()));
+      writer.bytes(unit);
+    }
+  });
   return out.size() - before;
+}
+
+void find_parameters(Codec codec, std::span<const std::byte> frame, VideoParameters& parameters) {
+  const UnitTypes& types = codec == Codec::Hevc ? kHevcUnits : kH264Units;
+  parameters.codec = codec;
+  for_each_unit(frame, [&](std::span<const std::byte> unit) {
+    if (std::vector<std::byte>* set = parameter_set(types, types.type_of(unit.front()), &parameters);
+        set != nullptr) {
+      set->assign(unit.begin(), unit.end());
+    }
+  });
 }
 
 std::vector<std::byte> flac_stream_info(std::span<const std::byte> stream_header) {

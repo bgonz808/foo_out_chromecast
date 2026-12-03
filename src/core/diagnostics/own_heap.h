@@ -31,4 +31,12 @@ struct Figures {
 // As it is at this moment. Any thread.
 [[nodiscard]] Figures figures() noexcept;
 
+// Where the allocations come from - only in a build made with FOC_ALLOC_SITES (never
+// released; elsewhere both do nothing). From record_sites(true) on, each allocation's
+// call stack is counted; write_sites stops that and writes one line a stack: count,
+// bytes, then each frame as module+offset (tools/soak/alloc_sites.py names them from
+// the PDB). Any thread.
+void record_sites(bool on) noexcept;
+bool write_sites(const wchar_t* path) noexcept;
+
 }  // namespace foc::own_heap

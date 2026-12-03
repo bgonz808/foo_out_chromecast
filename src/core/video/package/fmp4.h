@@ -78,6 +78,11 @@ struct TrackRun {
 std::size_t frame_for_mp4(Codec codec, std::span<const std::byte> frame, std::vector<std::byte>& out,
                           VideoParameters* parameters);
 
+// The parameter sets in a frame as the encoder handed it over, read where they are:
+// what frame_for_mp4 stores, without making the frame's MP4 copy (a keyframe at 2160p
+// is most of a megabyte). Sets the codec; a set the frame lacks is left as it was.
+void find_parameters(Codec codec, std::span<const std::byte> frame, VideoParameters& parameters);
+
 // The stream description out of a FLAC stream header ("fLaC" + description), as
 // FlacEncoder::stream_header() returns it. Empty if that is not what it was given.
 [[nodiscard]] std::vector<std::byte> flac_stream_info(std::span<const std::byte> stream_header);

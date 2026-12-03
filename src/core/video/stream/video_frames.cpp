@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <utility>
 #include <vector>
@@ -11,21 +12,22 @@
 namespace foc::video {
 
 VideoFrames::VideoFrames(std::uint32_t width, std::uint32_t height, std::uint32_t frames_per_second,
-                         std::size_t most, Codec codec)
+                         std::size_t most, Codec codec, std::shared_ptr<BufferPool<std::byte>> buffers)
     : width_(width),
       height_(height),
       frames_per_second_(std::max<std::uint32_t>(frames_per_second, 1)),
       most_(std::max<std::size_t>(most, 1)),
-      codec_(codec) {}
+      codec_(codec),
+      buffers_(std::move(buffers)) {}
 
 void VideoFrames::push(EncodedFrame frame) {
+  std::vector<std::byte> dropped;  // a frame nobody took: its memory goes back after the lock
   {
     const MutexLock lock(mutex_);
     if (frame.key) {
       // Only the parameter sets are wanted here; the frame itself is kept as it came.
-      std::vector<std::byte> unused;
       VideoParameters found;
-      (void)frame_for_mp4(codec_.load(), frame.bytes, unused, &found);
+      find_parameters(codec_.load(), frame.bytes, found);
       if (found.complete()) {
         parameters_ = std::move(found);
       }
@@ -36,6 +38,9 @@ void VideoFrames::push(EncodedFrame frame) {
     frames_.push_back(std::move(frame));
     bool lost = false;
     while (frames_.size() > most_) {
+      if (buffers_ != nullptr && dropped.capacity() == 0) {
+        dropped = std::move(frames_.front().bytes);
+      }
       frames_.pop_front();
       ++dropped_;
       lost = true;
@@ -45,6 +50,23 @@ void VideoFrames::push(EncodedFrame frame) {
     }
   }
   changed_.notify_all();
+  if (buffers_ != nullptr) {
+    buffers_->give(std::move(dropped));
+  }
+}
+
+void VideoFrames::give_back(std::vector<EncodedFrame>& done) {
+  bool keep = buffers_ != nullptr;
+  if (keep) {
+    const MutexLock lock(mutex_);
+    keep = !ended_;
+  }
+  if (keep) {
+    for (EncodedFrame& frame : done) {
+      buffers_->give(std::move(frame.bytes));
+    }
+  }
+  done.clear();
 }
 
 void VideoFrames::decided(std::uint64_t end) {

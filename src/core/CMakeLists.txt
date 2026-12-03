@@ -18,6 +18,7 @@ add_library(foc_core STATIC
   json.h
   log.cpp
   log.h
+  memory/buffer_pool.h
   net.cpp
   net.h
   rolling_counts.h
@@ -51,6 +52,8 @@ add_library(foc_core STATIC
   timing/start_timeline.cpp
   timing/start_timeline.h
   video/codec.h
+  video/host/scroll_area.cpp
+  video/host/scroll_area.h
   video/encode/encoder_catalog.cpp
   video/encode/encoder_catalog.h
   video/package/av_muxer.cpp

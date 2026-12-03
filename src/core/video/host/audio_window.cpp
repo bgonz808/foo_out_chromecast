@@ -158,8 +158,10 @@ void AudioWindow::spectrum(double time, std::size_t size, bool mono, std::vector
   const std::int64_t first =
       static_cast<std::int64_t>(std::floor(time * sample_rate_)) - static_cast<std::int64_t>(count / 2);
   out.assign(bins * out_channels, 0.0F);
-  std::vector<float> one(count);
-  std::vector<float> magnitudes(bins);
+  std::vector<float>& one = scratch.samples;
+  std::vector<float>& magnitudes = scratch.magnitudes;
+  one.resize(count);
+  magnitudes.resize(bins);
   for (std::uint32_t channel = 0; channel < out_channels; ++channel) {
     for (std::size_t index = 0; index < count; ++index) {
       const std::int64_t frame = first + static_cast<std::int64_t>(index);

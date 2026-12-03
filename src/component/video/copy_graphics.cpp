@@ -19,6 +19,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -35,6 +36,7 @@
 #include "core/sync.h"
 #include "core/video/gpu/shared_pictures.h"
 #include "core/video/host/import_redirect.h"
+#include "core/video/host/scroll_area.h"
 #include "core/video/host/step_rules.h"
 
 namespace foc {
@@ -1806,17 +1808,47 @@ HWND WINAPI window_from_point(POINT point) {
   return at;
 }
 
+// Whether `window` is (in) a hosted window.
+bool is_hosted(HWND window) {
+  Registry& registry = Registry::instance();
+  const MutexLock lock(registry.mutex);
+  return hosted_root(registry, window) != nullptr;
+}
+
 // The copy's BeginPaint: a hosted window paints into a canvas of ours instead of the
 // screen (nobody sees it there anyway), and the picture is taken when it is done.
+//
+// All of what is to be painted, not BeginPaint's share of it. BeginPaint hands over only
+// what lies on this screen - a hosted window is wider than the screen at 2160p (3600
+// pixels on a 2560-pixel laptop screen) - and then forgets the rest: a visualizer drawn
+// with GDI (the Spectrogram) drew 71 % of its picture, measured. What Windows keeps to be
+// painted is the whole window's (GetUpdateRgn, read before BeginPaint, says so), and that
+// is what the visualizer is given, in our canvas, where the screen's edge is nothing.
 HDC WINAPI begin_paint(HWND window, PAINTSTRUCT* paint) {
+  HRGN update = nullptr;
+  if (paint != nullptr && is_hosted(window)) {
+    update = CreateRectRgn(0, 0, 0, 0);
+    if (update != nullptr && GetUpdateRgn(window, update, FALSE) == ERROR) {
+      DeleteObject(update);
+      update = nullptr;
+    }
+  }
   HDC real = BeginPaint(window, paint);
+  const auto forget_update = [&update] {
+    if (update != nullptr) {
+      DeleteObject(update);
+      update = nullptr;
+    }
+  };
   if (real == nullptr || paint == nullptr) {
+    forget_update();
     return real;
   }
   Registry& registry = Registry::instance();
   const MutexLock lock(registry.mutex);
   HWND root = hosted_root(registry, window);
   if (root == nullptr) {
+    forget_update();
     return real;
   }
   // The canvas is the whole hosted window's picture; this window paints its part of
@@ -1827,6 +1859,7 @@ HDC WINAPI begin_paint(HWND window, PAINTSTRUCT* paint) {
     canvas = std::make_unique<Canvas>();
   }
   if (!canvas->fit(static_cast<int>(sink.width), static_cast<int>(sink.height))) {
+    forget_update();
     return real;
   }
   RECT client{};
@@ -1837,10 +1870,23 @@ HDC WINAPI begin_paint(HWND window, PAINTSTRUCT* paint) {
   SetViewportOrgEx(memory, place.x, place.y, nullptr);
   // As on the screen, painting reaches only what Windows says is to be painted (inside
   // the window): the canvas's mirror on the card is brought up to date with just that.
+  // What was to be painted (all of it), and BeginPaint's share besides, inside the window.
   RECT wanted{};
   IntersectRect(&wanted, &paint->rcPaint, &client);
-  HRGN area = CreateRectRgn(place.x + wanted.left, place.y + wanted.top, place.x + wanted.right,
-                            place.y + wanted.bottom);
+  HRGN area = CreateRectRgnIndirect(&wanted);
+  if (update != nullptr) {
+    HRGN inside = CreateRectRgnIndirect(&client);
+    CombineRgn(update, update, inside, RGN_AND);
+    DeleteObject(inside);
+    CombineRgn(area, area, update, RGN_OR);
+    forget_update();
+    RECT all{};
+    if (GetRgnBox(area, &all) != NULLREGION && EqualRect(&all, &wanted) == FALSE) {
+      ++registry.figures.paints_widened;
+      paint->rcPaint = all;
+    }
+  }
+  OffsetRgn(area, place.x, place.y);
   SelectClipRgn(memory, area);
   DeleteObject(area);
   canvas->set_real(real);
@@ -1850,25 +1896,28 @@ HDC WINAPI begin_paint(HWND window, PAINTSTRUCT* paint) {
 
 // A hosted window scrolls: what it shows moves on the screen and only the uncovered strip
 // is painted again (a scrolling spectrogram moves one column at a time). Its picture in
-// our canvas moves the same way, or the canvas would hold only the newest strip.
-void scroll_canvas(HWND window, int dx, int dy, const RECT* scroll, const RECT* clip) {
+// our canvas moves the same way, or the canvas would hold only the newest strip. Returns
+// what the scroll leaves to be painted, for the whole window (see scroll_area.h) - none if
+// the window is not one of ours with a canvas.
+std::optional<video::ScrollArea> scroll_canvas(HWND window, int dx, int dy, const RECT* scroll,
+                                               const RECT* clip) {
   Registry& registry = Registry::instance();
   const MutexLock lock(registry.mutex);
   HWND root = hosted_root(registry, window);
   const auto found = root != nullptr ? registry.canvases.find(root) : registry.canvases.end();
   if (found == registry.canvases.end() || found->second->memory() == nullptr) {
-    return;
+    return std::nullopt;
   }
   RECT client{};
   GetClientRect(window, &client);
   const RECT area = scroll != nullptr ? *scroll : client;
   RECT limit = clip != nullptr ? *clip : client;
   IntersectRect(&limit, &limit, &client);
+  const video::ScrollArea left = video::scroll_area(client, scroll, clip, dx, dy);
   // What lands inside the clip, taken from where it was.
-  RECT moved = area;
-  OffsetRect(&moved, dx, dy);
-  if (IntersectRect(&moved, &moved, &limit) == 0) {
-    return;
+  const RECT moved = left.moved;
+  if (IsRectEmpty(&moved) != 0) {
+    return left;
   }
   POINT place{};
   MapWindowPoints(window, root, &place, 1);
@@ -1884,16 +1933,64 @@ void scroll_canvas(HWND window, int dx, int dy, const RECT* scroll, const RECT* 
   RECT limit_on_canvas = limit;
   OffsetRect(&limit_on_canvas, place.x, place.y);
   found->second->card().scrolled(area_on_canvas, limit_on_canvas, dx, dy);
+  ++registry.figures.scrolls_ours;
+  return left;
 }
 
+// What a scroll leaves, as ScrollWindowEx hands it over: into `update` and `updated` if
+// given, painted again later if `invalidate`. Returns the region's kind, as it does.
+int give_scroll_area(HWND window, const video::ScrollArea& left, HRGN update, RECT* updated, bool invalidate,
+                     bool erase) {
+  HRGN region = CreateRectRgn(0, 0, 0, 0);
+  int kind = NULLREGION;
+  for (std::size_t index = 0; index < left.count; ++index) {
+    HRGN strip = CreateRectRgnIndirect(&left.uncovered.at(index));
+    kind = CombineRgn(region, region, strip, RGN_OR);
+    DeleteObject(strip);
+  }
+  if (update != nullptr) {
+    CombineRgn(update, region, nullptr, RGN_COPY);
+  }
+  if (updated != nullptr) {
+    GetRgnBox(region, updated);
+  }
+  if (invalidate && kind != NULLREGION) {
+    InvalidateRgn(window, region, erase ? TRUE : FALSE);
+  }
+  DeleteObject(region);
+  return kind;
+}
+
+// A hosted window is cloaked: what it shows on this screen is never seen, and Windows'
+// scroll of it would leave the strip to paint at the screen's edge (see scroll_area.h).
+// Scrolled in our canvas alone, the strip at the window's own edge - unless child windows
+// are to move with it (Windows does that; none of the visualizers measured asks).
 int WINAPI scroll_window_ex(HWND window, int dx, int dy, const RECT* scroll, const RECT* clip, HRGN update,
                             RECT* updated, UINT flags) {
-  scroll_canvas(window, dx, dy, scroll, clip);
+  const bool children = (flags & SW_SCROLLCHILDREN) != 0 && GetWindow(window, GW_CHILD) != nullptr;
+  if (!children) {
+    if (const std::optional<video::ScrollArea> left = scroll_canvas(window, dx, dy, scroll, clip); left) {
+      return give_scroll_area(window, *left, update, updated, (flags & SW_INVALIDATE) != 0,
+                              (flags & SW_ERASE) != 0);
+    }
+  } else {
+    (void)scroll_canvas(window, dx, dy, scroll, clip);
+  }
   return ScrollWindowEx(window, dx, dy, scroll, clip, update, updated, flags);
 }
 
+// ScrollWindow: the same, the strip always painted again (and with no `scroll` the
+// children move too).
 BOOL WINAPI scroll_window(HWND window, int dx, int dy, const RECT* scroll, const RECT* clip) {
-  scroll_canvas(window, dx, dy, scroll, clip);
+  const bool children = scroll == nullptr && GetWindow(window, GW_CHILD) != nullptr;
+  if (!children) {
+    if (const std::optional<video::ScrollArea> left = scroll_canvas(window, dx, dy, scroll, clip); left) {
+      (void)give_scroll_area(window, *left, nullptr, nullptr, true, false);
+      return TRUE;
+    }
+  } else {
+    (void)scroll_canvas(window, dx, dy, scroll, clip);
+  }
   return ScrollWindow(window, dx, dy, scroll, clip);
 }
 

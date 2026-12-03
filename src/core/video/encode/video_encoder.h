@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "core/attributes.h"
+#include "core/memory/buffer_pool.h"
 #include "encoder_catalog.h"
 
 // Direct3D's, declared here so that this header needs none of Windows'.
@@ -81,6 +82,9 @@ class VideoEncoder {
     // Of the hardware encoders, those of this vendor are tried first ("VEN_10DE": NVIDIA,
     // "VEN_8086": Intel, "VEN_1002": AMD); empty: in Windows' order of graphics cards.
     std::string prefer_vendor;
+    // Where each frame's bytes are put: buffers given back by whoever sent the frames
+    // before (see VideoFrames::give_back). None: a new buffer a frame.
+    std::shared_ptr<BufferPool<std::byte>> buffers;
   };
 
   VideoEncoder();

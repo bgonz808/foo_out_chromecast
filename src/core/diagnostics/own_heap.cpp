@@ -8,8 +8,75 @@
 #include <cstdlib>
 #include <new>
 
+#ifdef FOC_ALLOC_SITES
+#include <Windows.h>
+
+#include <array>
+#include <cstdio>
+#include <cwchar>
+#endif
+
 namespace foc::own_heap {
 namespace {
+
+#ifdef FOC_ALLOC_SITES
+// Diagnostics build only: each allocation's call stack, counted while recording. A table
+// with no allocation of its own (it is asked from inside operator new), under a spin lock.
+constexpr std::size_t kDepth = 14;
+constexpr std::size_t kSites = 16384;
+
+struct Site {
+  std::uint64_t count = 0;
+  std::uint64_t bytes = 0;
+  std::array<void*, kDepth> frames{};
+  unsigned long hash = 0;
+  unsigned short depth = 0;
+};
+
+struct Sites {
+  std::atomic<bool> on{false};
+  std::atomic_flag busy;
+  std::atomic<std::int64_t> since{0};
+  std::uint64_t lost = 0;
+  std::array<Site, kSites> table{};
+};
+
+Sites& sites() noexcept {
+  constinit static Sites kept;
+  return kept;
+}
+
+void lock(Sites& all) noexcept {
+  while (all.busy.test_and_set(std::memory_order_acquire)) {
+    YieldProcessor();
+  }
+}
+
+void note_site(std::size_t bytes) noexcept {
+  Sites& all = sites();
+  if (!all.on.load(std::memory_order_relaxed)) {
+    return;
+  }
+  Site seen;
+  seen.depth = RtlCaptureStackBackTrace(1, static_cast<DWORD>(kDepth), seen.frames.data(), &seen.hash);
+  lock(all);
+  std::size_t at = seen.hash % kSites;
+  bool kept = false;
+  for (std::size_t probe = 0; probe < kSites && !kept; ++probe, at = (at + 1) % kSites) {
+    Site& site = all.table[at];
+    if (site.count == 0) {
+      site = seen;
+    }
+    if (site.hash == seen.hash && site.depth == seen.depth && site.frames == seen.frames) {
+      ++site.count;
+      site.bytes += bytes;
+      kept = true;
+    }
+  }
+  all.lost += kept ? 0 : 1;
+  all.busy.clear(std::memory_order_release);
+}
+#endif
 
 // Plain atomics, constant-initialised (operator new runs before any constructor of
 // ours, from the first static object on).
@@ -29,6 +96,9 @@ void took(std::size_t bytes) noexcept {
   now.bytes.fetch_add(static_cast<std::int64_t>(bytes), std::memory_order_relaxed);
   now.blocks.fetch_add(1, std::memory_order_relaxed);
   now.allocations.fetch_add(1, std::memory_order_relaxed);
+#ifdef FOC_ALLOC_SITES
+  note_site(bytes);
+#endif
 }
 
 void gave(std::size_t bytes) noexcept {
@@ -106,6 +176,69 @@ Figures figures() noexcept {
                  .blocks = now.blocks.load(std::memory_order_relaxed),
                  .allocations = now.allocations.load(std::memory_order_relaxed)};
 }
+
+#ifdef FOC_ALLOC_SITES
+void record_sites(bool on) noexcept {
+  Sites& all = sites();
+  if (on) {
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    all.since.store(now.QuadPart);
+  }
+  all.on.store(on);
+}
+
+bool write_sites(const wchar_t* path) noexcept {
+  Sites& all = sites();
+  all.on.store(false);
+  lock(all);  // (a note under way has finished)
+  all.busy.clear(std::memory_order_release);
+  LARGE_INTEGER now{};
+  LARGE_INTEGER rate{};
+  QueryPerformanceCounter(&now);
+  QueryPerformanceFrequency(&rate);
+  FILE* file = nullptr;
+  if (_wfopen_s(&file, path, L"w") != 0 || file == nullptr) {
+    return false;
+  }
+  std::fprintf(file, "seconds %.3f lost %llu\n",
+               static_cast<double>(now.QuadPart - all.since.load()) / static_cast<double>(rate.QuadPart),
+               static_cast<unsigned long long>(all.lost));
+  for (Site& site : all.table) {
+    if (site.count == 0) {
+      continue;
+    }
+    std::fprintf(file, "%llu %llu", static_cast<unsigned long long>(site.count),
+                 static_cast<unsigned long long>(site.bytes));
+    for (unsigned short i = 0; i < site.depth; ++i) {
+      HMODULE module = nullptr;
+      std::array<wchar_t, MAX_PATH> name{};
+      if (GetModuleHandleExW(
+              GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+              static_cast<LPCWSTR>(site.frames.at(i)), &module) != 0 &&
+          module != nullptr) {
+        GetModuleFileNameW(module, name.data(), MAX_PATH);
+        const wchar_t* base = std::wcsrchr(name.data(), L'\\');
+        std::fprintf(file, " %ls+0x%llx", base != nullptr ? base + 1 : name.data(),
+                     static_cast<unsigned long long>(static_cast<const char*>(site.frames.at(i)) -
+                                                     reinterpret_cast<const char*>(module)));
+      } else {
+        std::fprintf(file, " ?+%p", site.frames.at(i));
+      }
+    }
+    std::fputc('\n', file);
+    site = Site{};
+  }
+  all.lost = 0;
+  std::fclose(file);
+  return true;
+}
+#else
+void record_sites(bool /*on*/) noexcept {}
+bool write_sites(const wchar_t* /*path*/) noexcept {
+  return false;
+}
+#endif
 
 }  // namespace foc::own_heap
 

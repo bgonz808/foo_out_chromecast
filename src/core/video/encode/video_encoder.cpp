@@ -975,8 +975,11 @@ class VideoEncoder::Impl {
       return false;
     }
     EncodedFrame frame;
-    frame.bytes.resize(length);
-    std::memcpy(frame.bytes.data(), bytes, length);
+    if (setup_.buffers != nullptr) {
+      frame.bytes = setup_.buffers->take(length);
+    }
+    const std::span<const std::byte> encoded = std::as_bytes(std::span(bytes, length));
+    frame.bytes.assign(encoded.begin(), encoded.end());
     buffer->Unlock();
     LONGLONG time = 0;
     if (sample.GetSampleTime(&time) >= 0 && time >= 0) {

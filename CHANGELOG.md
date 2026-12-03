@@ -2,6 +2,18 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.78
+
+- Fixed: at 2160p on a screen narrower than the picture's visualizer area (a 2560-pixel
+  laptop screen, a 3600-pixel area), visualizers drawn with Windows' GDI - the built-in
+  Spectrogram, and the built-in Spectrum, Oscilloscope and Peak Meter with Direct2D off -
+  drew only the part that fit on the screen: the right quarter or third stayed black or
+  stale. They now draw their whole width, at full resolution.
+- Far fewer memory allocations while a picture is cast: buffers for sound, spectra and
+  encoded frames are kept and reused instead of made anew every frame (in the sandbox,
+  525 a second down to 18). Kept buffers are bounded and let go when the picture stops.
+- The Resources page builds what it shows once a second instead of twice.
+
 ## 0.0.77
 
 - The quality-mode guard now predicts instead of stepping: it learns, as frames come out,

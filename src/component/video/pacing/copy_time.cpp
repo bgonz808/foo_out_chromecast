@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -305,7 +306,20 @@ std::size_t fire_frame_timers(HWND root) {
   }
   std::erase_if(t_timers,
                 [](const Timer& timer) { return timer.window != nullptr && IsWindow(timer.window) == 0; });
-  const std::vector<Timer> timers = t_timers;  // (what a timer does may set and stop timers)
+  // Fired from a copy of the list as it is now (what a timer does may set and stop
+  // timers). A visualizer keeps one or two: the copy is on the stack, not the heap, as
+  // this runs every frame; only a thread with more than kOnStack timers makes one there.
+  constexpr std::size_t kOnStack = 16;
+  std::array<Timer, kOnStack> on_stack{};
+  std::vector<Timer> many;
+  std::span<const Timer> timers;
+  if (t_timers.size() <= kOnStack) {
+    std::ranges::copy(t_timers, on_stack.begin());
+    timers = std::span<const Timer>(on_stack).first(t_timers.size());
+  } else {
+    many = t_timers;
+    timers = many;
+  }
   std::size_t fired = 0;
   for (const Timer& timer : timers) {
     if (timer.every_ms > kFrameTimerMs || timer.window == nullptr ||

@@ -4,6 +4,7 @@
 #include <numbers>
 #include <vector>
 
+#include "core/diagnostics/own_heap.h"
 #include "core/video/host/audio_window.h"
 #include "testing.h"
 
@@ -114,6 +115,28 @@ FOC_TEST(audio_window_gives_a_spectrum) {
   FOC_CHECK(out.size() == kSize / 2);
   window.spectrum(5.0, kSize, true, out, scratch);
   FOC_CHECK(out.at(64) == 0.0F);
+}
+
+// A visualizer asks for a spectrum every frame: with its scratch and its output kept,
+// each one after the first allocates nothing (each used to cost four blocks, 53 KB).
+// Reading samples back the same.
+FOC_TEST(audio_window_reads_without_allocating_once_warm) {
+  constexpr std::uint32_t kRate = 48000;
+  AudioWindow window(kRate, 2, 1.0);
+  std::vector<float> sound(static_cast<std::size_t>(kRate), 0.25F);
+  window.append(sound);
+  SpectrumScratch scratch;
+  std::vector<float> out;
+  window.spectrum(0.5, 4096, false, out, scratch);  // warm: sized here
+  window.read(0.5, 2048, false, out);
+  const std::uint64_t before = foc::own_heap::figures().allocations;
+  for (int frame = 0; frame < 120; ++frame) {
+    const double time = 0.25 + (frame * 0.001);
+    window.spectrum(time, 4096, frame % 2 == 0, out, scratch);
+    window.spectrum(time, 1024, false, out, scratch);  // smaller: fits in what is there
+    window.read(time, 2048, frame % 3 == 0, out);
+  }
+  FOC_CHECK(foc::own_heap::figures().allocations - before == 0);
 }
 
 }  // namespace

@@ -239,8 +239,7 @@ class Story {
       return rate;
     }
     channels = mono ? 1 : sound_->channels();
-    video::SpectrumScratch scratch;
-    sound_->spectrum(time, size, mono, out, scratch);
+    sound_->spectrum(time, size, mono, out, spectrum_scratch_);
     return rate;
   }
 
@@ -294,6 +293,8 @@ class Story {
  private:
   mutable Mutex mutex_;
   std::unique_ptr<video::AudioWindow> sound_ FOC_GUARDED_BY(mutex_);
+  // A spectrum's working memory, kept: the visualizer asks the same size every frame.
+  mutable video::SpectrumScratch spectrum_scratch_ FOC_GUARDED_BY(mutex_);
   double clock_ FOC_GUARDED_BY(mutex_) = 0.0;
   double speed_ FOC_GUARDED_BY(mutex_) = 1.0;
   double last_told_ FOC_GUARDED_BY(mutex_) = 0.0;
@@ -337,17 +338,19 @@ class StandInStream : public visualisation_stream_v3 {
     return true;
   }
   bool get_chunk_absolute(audio_chunk& chunk, double offset, double length) override {
-    std::vector<float> samples;
+    const MutexLock lock(mutex_);
     std::uint32_t channels = 0;
-    const std::uint32_t rate = story_->read_sound(offset, length, samples, channels);
-    put_samples(chunk, samples, rate, channels);
+    const std::uint32_t rate = story_->read_sound(offset, length, samples_, channels);
+    put_samples(chunk, samples_, rate, channels);
+    let_go_if_huge(samples_);
     return true;
   }
   bool get_spectrum_absolute(audio_chunk& chunk, double offset, unsigned fft_size) override {
-    std::vector<float> bins;
+    const MutexLock lock(mutex_);
     std::uint32_t channels = 0;
-    const std::uint32_t rate = story_->read_spectrum(offset, fft_size, bins, channels);
-    put_samples(chunk, bins, rate, channels);
+    const std::uint32_t rate = story_->read_spectrum(offset, fft_size, samples_, channels);
+    put_samples(chunk, samples_, rate, channels);
+    let_go_if_huge(samples_);
     return true;
   }
   void make_fake_chunk_absolute(audio_chunk& chunk, double offset, double length) override {
@@ -370,25 +373,43 @@ class StandInStream : public visualisation_stream_v3 {
     const std::size_t first =
         centre > size / 2 ? std::min(centre - size / 2, frames > size ? frames - size : 0) : 0;
     const audio_sample* source = chunk.get_data();
-    std::vector<float> all((size / 2) * channels);
-    std::vector<float> one(size);
-    std::vector<float> bins(size / 2);
-    video::SpectrumScratch scratch;
+    const MutexLock lock(mutex_);
+    std::vector<float>& all = samples_;
+    std::vector<float>& one = scratch_.samples;
+    std::vector<float>& bins = scratch_.magnitudes;
+    all.assign((size / 2) * channels, 0.0F);
+    one.resize(size);
+    bins.resize(size / 2);
     for (unsigned channel = 0; channel < channels; ++channel) {
       for (std::size_t index = 0; index < size; ++index) {
         const std::size_t frame = first + index;
         one[index] = frame < frames ? static_cast<float>(source[frame * channels + channel]) : 0.0F;
       }
-      video::magnitude_spectrum(one, bins, scratch);
+      video::magnitude_spectrum(one, bins, scratch_);
       for (std::size_t bin = 0; bin < bins.size(); ++bin) {
         all[bin * channels + channel] = bins[bin];
       }
     }
     put_samples(spectrum, all, chunk.get_srate(), channels);
+    let_go_if_huge(all);
   }
 
  private:
+  // What a visualizer asks for is sized alike frame after frame, so the memory it was
+  // answered with is kept for the next answer - unless one ask was far larger than
+  // any visualizer makes each frame (seconds of sound): that is given back at once.
+  static void let_go_if_huge(std::vector<float>& kept) {
+    constexpr std::size_t kMostKept = std::size_t{1} << 18;  // floats: 1 MB
+    if (kept.capacity() > kMostKept) {
+      std::vector<float>().swap(kept);
+    }
+  }
+
   Story* story_;
+  // (One visualizer may ask from more than one thread: the answers' memory is shared.)
+  Mutex mutex_;
+  std::vector<float> samples_;
+  video::SpectrumScratch scratch_;
 };
 
 class StandInManager : public visualisation_manager {
@@ -986,14 +1007,16 @@ class LoadedCopy {
     for (;;) {
       // Until a message, a task, a callback - or the next thing its residents have due.
       MsgWaitForMultipleObjects(1, &wake_, FALSE, wait_ms(), QS_ALLINPUT);
-      std::vector<std::function<void()>> tasks;
+      // The tasks are taken into a list kept for it, and the list they were posted to
+      // handed back empty: the two take turns, neither freed nor asked for again.
+      running_.clear();
       bool quitting = false;
       {
         const MutexLock lock(mutex_);
-        tasks.swap(tasks_);
+        running_.swap(tasks_);
         quitting = quitting_;
       }
-      for (const std::function<void()>& task : tasks) {
+      for (const std::function<void()>& task : running_) {
         task();
       }
       if (quitting) {
@@ -1014,9 +1037,13 @@ class LoadedCopy {
           break;
         }
       }
-      for (const std::shared_ptr<OnCopyThread>& resident : std::vector(residents_)) {
+      // (From a copy of the list - kept, so not made anew each time round: a resident
+      // may leave in what it does.)
+      calling_.assign(residents_.begin(), residents_.end());
+      for (const std::shared_ptr<OnCopyThread>& resident : calling_) {
         resident->picture();  // each decides whether one is due
       }
+      calling_.clear();
     }
     for (const std::shared_ptr<OnCopyThread>& resident : std::exchange(residents_, {})) {
       resident->close();
@@ -1077,6 +1104,8 @@ class LoadedCopy {
   foobar2000_client* client_ = nullptr;
   std::string problem_;
   std::vector<std::shared_ptr<OnCopyThread>> residents_;
+  std::vector<std::shared_ptr<OnCopyThread>> calling_;  // residents_ as it was when their pictures were asked
+  std::vector<std::function<void()>> running_;          // the tasks being run
   std::thread thread_;  // last: it uses everything above
 };
 

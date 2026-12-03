@@ -136,8 +136,18 @@ class ResourcesContent : public PageContent {
     if (samples_.empty()) {
       sample(now);
     }
-    const std::vector<Row> before = std::move(rows_);
-    rows_ = model(now);
+    // The rows the tick just built, when this painting follows it (the tick found rows
+    // changed and asked for them): built once a second, not twice. Otherwise built now.
+    // Either way fresh_ is left holding the rows as last painted (before).
+    constexpr milliseconds kSameTick{250};
+    if (fresh_at_ && now - *fresh_at_ < kSameTick && fresh_.size() == rows_.size()) {
+      rows_.swap(fresh_);
+    } else {
+      fresh_.swap(rows_);
+      model(now, rows_);
+    }
+    fresh_at_.reset();
+    std::vector<Row>& before = fresh_;
     RECT clip{};
     GetClipBox(dc, &clip);
     fill(dc, clip, theme.background);
@@ -158,7 +168,7 @@ class ResourcesContent : public PageContent {
       const bool painted = row.bottom + static_cast<int>(area.top) > clip.top &&
                            row.top + static_cast<int>(area.top) < clip.bottom;
       if (!painted && before.size() == rows_.size()) {
-        row.shown = before[at].shown;
+        row.shown.swap(before[at].shown);  // (before is built again at the next tick)
       }
     }
     SelectObject(dc, old_font);
@@ -169,13 +179,14 @@ class ResourcesContent : public PageContent {
   [[nodiscard]] std::optional<std::vector<Rows>> changed_rows() override {
     const Clock::time_point now = Clock::now();
     sample(now);
-    const std::vector<Row> fresh = model(now);
-    if (fresh.size() != rows_.size()) {
+    model(now, fresh_);
+    fresh_at_ = now;  // (kept for the painting this asks for)
+    if (fresh_.size() != rows_.size()) {
       return std::nullopt;  // rows came or went: all of it
     }
     std::vector<Rows> changed;
-    for (std::size_t at = 0; at < fresh.size(); ++at) {
-      if (fresh[at].shown != rows_[at].shown) {
+    for (std::size_t at = 0; at < fresh_.size(); ++at) {
+      if (fresh_[at].shown != rows_[at].shown) {
         changed.push_back(Rows{.top = rows_[at].top, .bottom = rows_[at].bottom});
       }
     }
@@ -271,10 +282,10 @@ class ResourcesContent : public PageContent {
     }
   }
 
-  // What the page would show now, row by row.
-  std::vector<Row> model(Clock::time_point now) {
+  // What the page would show now, row by row, into `rows` (a list kept: its memory reused).
+  void model(Clock::time_point now, std::vector<Row>& rows) {
     const holdings::Snapshot& record = book();
-    std::vector<Row> rows;
+    rows.clear();
     rows.push_back(Row{.kind = Kind::Signals, .index = 0, .shown = signals_text() + "\n" + resources::text()});
     for (std::size_t index = 0; index < holdings::kParts; ++index) {
       const PartText text = part_text(record.rows.at(index), now);
@@ -306,7 +317,6 @@ class ResourcesContent : public PageContent {
                          .index = at,
                          .shown = std::format("{} ago  {}", ago(change.at, now), holdings::text(change))});
     }
-    return rows;
   }
 
   // A row is drawn only if any of it is to be painted (`clip`, in the drawing's own
@@ -591,7 +601,9 @@ class ResourcesContent : public PageContent {
   }
 
   std::vector<Hit> hits_;
-  std::vector<Row> rows_;
+  std::vector<Row> rows_;   // as painted
+  std::vector<Row> fresh_;  // as the last tick built them; after a painting, as painted before it
+  std::optional<Clock::time_point> fresh_at_;
   std::deque<Sample> samples_;
   holdings::Snapshot book_;
   std::optional<std::uint64_t> book_version_;
