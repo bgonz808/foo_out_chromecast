@@ -841,6 +841,7 @@ class VideoPipeline::Worker {
                       .start_seconds = piece.start_seconds};
       sound_frames_ = 0;
       frames_made_ = 0;
+      ahead_frame_ = kNoFrame;  // (a picture asked for ahead was for the stream before)
       origin_frame_ = 0;
       origin_seconds_ = piece.start_seconds;
       told_second_ = -1;
@@ -930,15 +931,19 @@ class VideoPipeline::Worker {
   void step_host() {
     constexpr std::chrono::milliseconds kPatience{100};
     constexpr std::chrono::milliseconds kSecond{1000};
-    constexpr double kMiddle = 0.5;
     if (!setup_.stepped) {
       return;
     }
     const Clock::time_point asked = Clock::now();
-    const double time =
-        (static_cast<double>(frames_made_) + kMiddle) / static_cast<double>(setup_.frames_per_second);
-    const std::uint64_t before = host_.step(time);
-    ++steps_.asked;
+    const double time = frame_time(frames_made_);
+    std::uint64_t before = 0;
+    if (ahead_frame_ == frames_made_) {
+      before = ahead_before_;  // asked for while the frame before was encoded (ask_ahead)
+    } else {
+      before = host_.step(time);
+      ++steps_.asked;
+    }
+    ahead_frame_ = kNoFrame;
     steps_.answers =
         host_.wait_picture(before, time, steps_.answers ? kPatience : kSecond / setup_.frames_per_second);
     steps_.came += steps_.answers ? 1 : 0;
@@ -946,13 +951,39 @@ class VideoPipeline::Worker {
     timings_.ask.record(micros_since(asked));
   }
 
+  // The middle of frame `number`'s time on screen, in the stream.
+  [[nodiscard]] double frame_time(std::uint64_t number) const noexcept {
+    constexpr double kMiddle = 0.5;
+    return (static_cast<double>(number) + kMiddle) / static_cast<double>(setup_.frames_per_second);
+  }
+
+  // Frames on demand: the next frame's picture asked for now, so that the visualizer
+  // draws it while this frame is given to the encoder - one after the other they took
+  // the sum of both (at 2160p HEVC ~7 ms to draw and ~12 for the encoder to take the
+  // next picture: ~13 ms a frame), side by side the slower of them. Only for a frame
+  // before `until`, whose sound has come: never a picture drawn from sound not there
+  // yet. (Asked for and then not made - the frames held, a stream ended - it is asked
+  // for again when its turn comes.)
+  void ask_ahead(std::uint64_t until) {
+    if (!setup_.stepped || frames_made_ >= until) {
+      return;
+    }
+    ahead_before_ = host_.step(frame_time(frames_made_));
+    ahead_frame_ = frames_made_;
+    ++steps_.asked;
+    ++steps_.ahead;
+  }
+
   void tell_steps() const {
     if (!setup_.stepped || steps_.asked == 0) {
       return;
     }
     VideoBoard::instance().add_event("Picture: frames on demand - " + std::to_string(steps_.asked) +
-                                     " asked for, " + std::to_string(steps_.came) + " drawn, " +
-                                     std::to_string(steps_.waited_us / steps_.asked) + " us each");
+                                     " asked for (" + std::to_string(steps_.ahead) +
+                                     " while the frame before "
+                                     "was encoded), " +
+                                     std::to_string(steps_.came) + " drawn, " +
+                                     std::to_string(steps_.waited_us / steps_.asked) + " us waited for each");
   }
 
   // Encodes the frames before number `until`, each showing the visualiser's latest
@@ -1005,6 +1036,7 @@ class VideoPipeline::Worker {
       if (new_picture) {
         record_sync(number);
       }
+      ask_ahead(until);
       const bool given = card_picture_ != nullptr ? feed_->give(*card_picture_, key, quantiser(key))
                                                   : feed_->give(nv12_, key, quantiser(key));
       if (!given) {
@@ -1674,11 +1706,15 @@ class VideoPipeline::Worker {
   // time from each ask to its picture (or to giving up on it).
   struct Steps {
     std::uint64_t asked = 0;
+    std::uint64_t ahead = 0;  // of those, while the frame before was encoded
     std::uint64_t came = 0;
     std::uint64_t waited_us = 0;
     bool answers = false;  // the last ask got its picture
   };
   Steps steps_;
+  static constexpr std::uint64_t kNoFrame = UINT64_MAX;
+  std::uint64_t ahead_frame_ = kNoFrame;  // the frame whose picture was asked for ahead
+  std::uint64_t ahead_before_ = 0;        // the newest picture's number as it was asked
   bool host_failure_told_ = false;
   bool catching_up_ = false;
   bool layout_changed_ = false;
@@ -1754,7 +1790,9 @@ VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings:
                .height = format.height,
                .frames_per_second = format.frames_per_second,
                .kbps = format.kbps,
-               .write_seconds = false,
+               // A test aid (unlisted): each second's figures to the seconds file in a cast too.
+               .write_seconds =
+                   fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.seconds_file", 0) != 0,
                .stepped = settings::picture_on_demand(),
                .zero_copy = format.zero_copy,
                .layout = format.layout,

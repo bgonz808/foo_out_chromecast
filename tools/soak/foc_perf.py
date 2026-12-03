@@ -986,8 +986,7 @@ def faults(arguments):
                            "-Like", sandbox, "-Delay", str(arguments.delay), "-Seconds", str(arguments.seconds),
                            "-Top", str(arguments.top), "-Symbols", symbols, "-Every", str(arguments.every)],
                           capture_output=True, text=True, check=False)
-    print((done.stdout + done.stderr).replace("
-", "").strip())
+    print((done.stdout + done.stderr).replace(chr(13), "").strip())
     return done.returncode
 
 

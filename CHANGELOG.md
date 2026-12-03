@@ -2,6 +2,16 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.80
+
+- With frames on demand, the visualizer now draws the next frame's picture while the
+  encoder takes the one before, instead of after it: the picture catches up faster
+  after a cast's start (at 1080p, 161-168 frames a second up to 175; at 2160p HEVC the
+  encoder alone sets the pace).
+- The picture test's cast simulator packages on a thread of its own, as the server
+  does: at 2160p HEVC it had stopped feeding sound after its first burst (and with it
+  the picture), which also spoiled the audits that use it.
+
 ## 0.0.79
 
 - Far fewer page faults and less memory while a scrolling GDI visualizer (the built-in

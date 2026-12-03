@@ -13,7 +13,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <exception>
 #include <filesystem>
 #include <format>
@@ -30,6 +29,7 @@
 #include "core/attributes.h"
 #include "core/diagnostics/own_heap.h"
 #include "core/pcm_stream.h"
+#include "core/sync.h"
 #include "core/thread_name.h"
 #include "core/video/package/av_muxer.h"
 #include "core/video/stream/video_frames.h"
@@ -118,6 +118,12 @@ class Burst {
       started_ = true;
       first_ = now;
     }
+    // (Kept in one vector, read from the front: a deque of samples is a small block of
+    // the heap for every few of them.)
+    if (front_ > held_.size() / 2) {
+      held_.erase(held_.begin(), held_.begin() + static_cast<std::ptrdiff_t>(front_));
+      front_ = 0;
+    }
     held_.insert(held_.end(), arrived.begin(), arrived.end());
     const double since = std::chrono::duration<double>(now - first_).count();
     double seconds = 0.0;
@@ -127,10 +133,11 @@ class Burst {
                                      : kAtOnce + kQuickly + (after - kQuicklyOver);
     }
     const auto due = static_cast<std::size_t>(seconds * rate) * channels;
-    const std::size_t take = due > given_ ? std::min(due - given_, held_.size()) : 0;
+    const std::size_t take = due > given_ ? std::min(due - given_, held_.size() - front_) : 0;
     given_ += take;
-    out_.assign(held_.begin(), held_.begin() + static_cast<std::ptrdiff_t>(take));
-    held_.erase(held_.begin(), held_.begin() + static_cast<std::ptrdiff_t>(take));
+    const std::span<const audio_sample> taken = std::span<const audio_sample>(held_).subspan(front_, take);
+    out_.assign(taken.begin(), taken.end());
+    front_ += take;
     return out_;
   }
 
@@ -138,7 +145,8 @@ class Burst {
   bool on_;
   bool started_ = false;
   Clock::time_point first_;
-  std::deque<audio_sample> held_;
+  std::vector<audio_sample> held_;
+  std::size_t front_ = 0;  // where what is held begins
   std::vector<audio_sample> out_;
   std::size_t given_ = 0;  // samples given in all
 };
@@ -196,8 +204,7 @@ void tell_canvas(VideoBoard& board, const GraphicsFigures& from, Clock::time_poi
       "Picture test: GDI canvas to the card: {} pictures, whole {} (new {}, two scrolls {}, painted outside "
       "{}, "
       "no copy on the card {}, unrolled {}), scrolls moved on the card {}, rolled {}; uploaded {:.0f} MB, "
-      "{:.1f} MB a "
-      "second",
+      "{:.1f} MB a second",
       pictures, now.canvas_whole - from.canvas_whole, now.canvas_whole_new - from.canvas_whole_new,
       now.canvas_whole_two_scrolls - from.canvas_whole_two_scrolls,
       now.canvas_whole_painted_outside - from.canvas_whole_painted_outside,
@@ -218,6 +225,111 @@ bool header_written(video::AvMuxer& muxer, std::uint64_t& written, std::ofstream
   write_out(file, header);
   return true;
 }
+
+// The packaging - the stream's header, then fragments of what is more than `keep` bytes
+// old - on a thread of its own, as the server's is: a fragment may wait for its frames
+// (at a start) without holding up the sound. On the test's own thread it was held up
+// seconds by the burst's fragments (2160p HEVC, the encoder ready only as the burst came),
+// and foobar2000's visualization feed no longer had the sound the test asked for next:
+// none came after that (measured 2026-12-03).
+class Packager {
+ public:
+  Packager(video::AvMuxer& muxer FOC_LIFETIMEBOUND, std::ofstream& file FOC_LIFETIMEBOUND, std::size_t keep,
+           std::size_t frame_bytes)
+      : muxer_(&muxer), file_(&file), keep_(keep), frame_bytes_(std::max<std::size_t>(frame_bytes, 1)) {
+    thread_ = std::thread([this] { run(); });
+  }
+  Packager(const Packager&) = delete;
+  Packager& operator=(const Packager&) = delete;
+  Packager(Packager&&) = delete;
+  Packager& operator=(Packager&&) = delete;
+  ~Packager() {
+    try {
+      (void)finish();
+    } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a test's stream, ended either way
+    }
+  }
+
+  void give(std::span<const std::byte> pcm) FOC_EXCLUDES(mutex_) {
+    {
+      const MutexLock lock(mutex_);
+      pending_.insert(pending_.end(), pcm.begin(), pcm.end());
+    }
+    more_.notify_one();
+  }
+
+  // What is left packaged and the stream finished (after the thread is done); the bytes
+  // written in all.
+  std::uint64_t finish() FOC_EXCLUDES(mutex_) {
+    {
+      const MutexLock lock(mutex_);
+      done_ = true;
+    }
+    more_.notify_one();
+    if (!thread_.joinable()) {
+      return written_;
+    }
+    thread_.join();
+    take_pending();
+    if (header_written(*muxer_, written_, *file_)) {
+      muxer_->add(waiting_, kVideoPatience, out_);
+      muxer_->finish(kEndPatience, out_);
+      written_ += out_.size();
+      write_out(*file_, out_);
+      out_.clear();
+    }
+    return written_;
+  }
+
+ private:
+  void run() FOC_EXCLUDES(mutex_) {
+    name_this_thread(L"foo_out_chromecast: picture test packaging");
+    for (;;) {
+      {
+        MutexLock lock(mutex_);
+        while (pending_.empty() && !done_) {
+          more_.wait(lock);
+        }
+        if (done_) {
+          return;
+        }
+      }
+      take_pending();
+      if (waiting_.size() > keep_ && header_written(*muxer_, written_, *file_)) {
+        const std::size_t take = ((waiting_.size() - keep_) / frame_bytes_) * frame_bytes_;
+        muxer_->add(std::span<const std::byte>(waiting_).first(take), kVideoPatience, out_);
+        written_ += out_.size();
+        write_out(*file_, out_);
+        out_.clear();
+        waiting_.erase(waiting_.begin(), waiting_.begin() + static_cast<std::ptrdiff_t>(take));
+      }
+    }
+  }
+
+  void take_pending() FOC_EXCLUDES(mutex_) {
+    {
+      const MutexLock lock(mutex_);
+      taking_.swap(pending_);
+    }
+    waiting_.insert(waiting_.end(), taking_.begin(), taking_.end());
+    taking_.clear();
+  }
+
+  video::AvMuxer* muxer_;
+  std::ofstream* file_;
+  const std::size_t keep_;
+  const std::size_t frame_bytes_;
+  Mutex mutex_;
+  CondVar more_;
+  std::vector<std::byte> pending_ FOC_GUARDED_BY(mutex_);  // given, not yet taken
+  bool done_ FOC_GUARDED_BY(mutex_) = false;
+  // (The packaging thread's own, then finish()'s.)
+  std::vector<std::byte> taking_;
+  std::vector<std::byte> waiting_;  // taken, not yet packaged
+  std::vector<std::byte> out_;
+  std::uint64_t written_ = 0;
+  std::thread thread_;  // last: it uses everything above
+};
 
 // The test itself, on a thread of its own.
 // A test aid: the pipeline is kept this long with no sound after the test, as after a cast
@@ -289,10 +401,8 @@ void run_test(GUID visualiser, metadb_handle_ptr playing, bool burst_on,
   std::shared_ptr<video::VideoFrames> frames;
   std::unique_ptr<video::AvMuxer> muxer;
   PcmFormat format{};
-  std::deque<std::byte> waiting;  // PCM given to the pipeline, not yet packaged
+  std::unique_ptr<Packager> packager;  // (after the muxer and the file: it goes first)
   std::vector<std::byte> converted;
-  std::vector<std::byte> out;
-  std::vector<std::byte> chunk_bytes;
   audio_chunk_impl chunk;
   Burst burst(burst_on);
   double fed_until = -1.0;
@@ -335,6 +445,9 @@ void run_test(GUID visualiser, metadb_handle_ptr playing, bool burst_on,
       pipeline->set_track(playing);  // as the output does: what the visualizer may show
       muxer = std::make_unique<video::AvMuxer>(format, *frames, 0);
       muxer->start_small();  // as the server does
+      // Packaged a second behind what has arrived, as the server sends behind what has
+      // been written; with the burst at once (the server sends what the output gives).
+      packager = std::make_unique<Packager>(*muxer, file, burst.keep(format), format.bytes_per_frame());
     }
     if (chunk.get_channels() != format.channels || chunk.get_srate() != format.sample_rate) {
       break;  // a change of format: the test ends there
@@ -346,29 +459,13 @@ void run_test(GUID visualiser, metadb_handle_ptr playing, bool burst_on,
     pipeline->sound(samples);
     converted.clear();
     convert_float_to_pcm(samples, kBitsPerSample, converted);
-    waiting.insert(waiting.end(), converted.begin(), converted.end());
-    // Package what is more than a second old, as the server would send it (with the
-    // burst: at once, as the server sends what the output gives it).
-    const std::size_t keep = burst.keep(format);
-    if (waiting.size() > keep && header_written(*muxer, written, file)) {
-      const std::size_t take =
-          ((waiting.size() - keep) / format.bytes_per_frame()) * format.bytes_per_frame();
-      chunk_bytes.assign(waiting.begin(), waiting.begin() + static_cast<std::ptrdiff_t>(take));
-      waiting.erase(waiting.begin(), waiting.begin() + static_cast<std::ptrdiff_t>(take));
-      muxer->add(chunk_bytes, kVideoPatience, out);
-      written += out.size();
-      write_out(file, out);
-      out.clear();
-    }
+    packager->give(converted);
   }
   heap.tell(board, path.parent_path() / L"foo_out_chromecast-alloc-sites.txt");
   tell_canvas(board, canvas_from, started);
-  if (muxer != nullptr && header_written(*muxer, written, file)) {
-    chunk_bytes.assign(waiting.begin(), waiting.end());
-    muxer->add(chunk_bytes, kVideoPatience, out);
-    muxer->finish(kEndPatience, out);
-    written += out.size();
-    write_out(file, out);
+  if (packager != nullptr) {
+    written = packager->finish();
+    packager.reset();
   }
   file.close();
   idle_tail(board, pipeline.get());
