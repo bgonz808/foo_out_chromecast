@@ -192,7 +192,7 @@ bool SharedPictureRing::make(ID3D11Device& device, const D3D11_TEXTURE2D_DESC& l
   return true;
 }
 
-std::optional<SharedPicture> SharedPictureRing::put(ID3D11Texture2D& source) {
+std::optional<SharedPicture> SharedPictureRing::put(ID3D11Texture2D& source, UINT roll) {
   D3D11_TEXTURE2D_DESC description{};
   source.GetDesc(&description);
   if (description.SampleDesc.Count != 1 || (description.Format != DXGI_FORMAT_B8G8R8A8_UNORM &&
@@ -217,13 +217,31 @@ std::optional<SharedPicture> SharedPictureRing::put(ID3D11Texture2D& source) {
     if (slot.lock->AcquireSync(kFree, kNoWait) != S_OK && slot.lock->AcquireSync(kFilled, kNoWait) != S_OK) {
       continue;
     }
+    const auto copy = [&] {
+      if (roll == 0 || roll >= description.Width) {
+        context_->CopyResource(slot.texture.Get(), &source);
+        return;
+      }
+      // Round: the source's columns from `roll` on first, then those before it.
+      const D3D11_BOX after{.left = roll,
+                            .top = 0,
+                            .front = 0,
+                            .right = description.Width,
+                            .bottom = description.Height,
+                            .back = 1};
+      const D3D11_BOX before{
+          .left = 0, .top = 0, .front = 0, .right = roll, .bottom = description.Height, .back = 1};
+      context_->CopySubresourceRegion(slot.texture.Get(), 0, 0, 0, 0, &source, 0, &after);
+      context_->CopySubresourceRegion(slot.texture.Get(), 0, description.Width - roll, 0, 0, &source, 0,
+                                      &before);
+    };
     if (!slot.written) {
       // (The processor's part of a texture's first use; the card's own comes after it.)
       const life_stages::Timed timed(life_stages::Part::RingFirstWrite, life_stages::Way::SetUp);
-      context_->CopyResource(slot.texture.Get(), &source);
+      copy();
       slots_.at(index).written = true;
     } else {
-      context_->CopyResource(slot.texture.Get(), &source);
+      copy();
     }
     slot.lock->ReleaseSync(kFilled);
     return SharedPicture{.ring = ring_, .slot = index};

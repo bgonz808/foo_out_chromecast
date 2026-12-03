@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <span>
 #include <vector>
 
 #include "core/video/encode/encoder_catalog.h"
@@ -264,7 +265,7 @@ FOC_TEST(h264_encoder_turns_pictures_into_frames) {
   FOC_CHECK(in_order);
   if (frames.size() == kPictures) {
     FOC_CHECK(frames.front().key);
-    FOC_CHECK(foc::video::classify_frame(foc::video::Codec::H264, frames.front().bytes) ==
+    FOC_CHECK(foc::video::classify_frame(foc::video::Codec::H264, frames.front().bytes.view()) ==
               foc::video::FrameKind::Key);
     FOC_CHECK(frames.at(kForcedKey).key);
     FOC_CHECK(!frames.at(kForcedKey - 1).key);
@@ -304,18 +305,17 @@ FOC_TEST(h264_encoder_still_picture_is_cheap) {
   std::size_t later_bytes = 0;
   std::array<std::size_t, 32> unit_bytes{};
   for (std::size_t index = 1; index < frames.size(); ++index) {
-    const std::vector<std::byte>& bytes = frames.at(index).bytes;
+    const std::span<const std::byte> bytes = frames.at(index).bytes.view();
     later_bytes += bytes.size();
     // Units: after each start code 00 00 01, the type is the low five bits.
     std::size_t start = 0;
     std::size_t type = 0;
     for (std::size_t at = 0; at + 3 < bytes.size(); ++at) {
-      if (bytes.at(at) == std::byte{0} && bytes.at(at + 1) == std::byte{0} &&
-          bytes.at(at + 2) == std::byte{1}) {
+      if (bytes[at] == std::byte{0} && bytes[at + 1] == std::byte{0} && bytes[at + 2] == std::byte{1}) {
         if (start != 0) {
           unit_bytes.at(type) += at - start;
         }
-        type = std::to_integer<std::size_t>(bytes.at(at + 3)) & 0x1FU;
+        type = std::to_integer<std::size_t>(bytes[at + 3]) & 0x1FU;
         start = at + 3;
       }
     }

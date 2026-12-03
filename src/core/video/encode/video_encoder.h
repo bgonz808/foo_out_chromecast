@@ -23,7 +23,7 @@
 #include <vector>
 
 #include "core/attributes.h"
-#include "core/memory/buffer_pool.h"
+#include "core/memory/byte_ring.h"
 #include "encoder_catalog.h"
 
 // Direct3D's, declared here so that this header needs none of Windows'.
@@ -46,11 +46,11 @@ struct HandOver {
 };
 
 struct EncodedFrame {
-  std::vector<std::byte> bytes;  // one frame, its units separated by start codes
-  std::uint64_t number = 0;      // which picture this is, counting from 0
-  bool key = false;              // a decoder can start here
-  std::uint32_t quantiser = 0;   // how hard it was squeezed (0 if the encoder does not say)
-  bool after_loss = false;       // frames before it were lost on the way (see VideoFrames)
+  RingBytes bytes;              // one frame, its units separated by start codes
+  std::uint64_t number = 0;     // which picture this is, counting from 0
+  bool key = false;             // a decoder can start here
+  std::uint32_t quantiser = 0;  // how hard it was squeezed (0 if the encoder does not say)
+  bool after_loss = false;      // frames before it were lost on the way (see VideoFrames)
   // When the visualizer finished the picture it shows, if it is a new one (not a picture
   // given again for a keyframe): its age is measured on the way (latency).
   std::chrono::steady_clock::time_point finished;
@@ -82,9 +82,9 @@ class VideoEncoder {
     // Of the hardware encoders, those of this vendor are tried first ("VEN_10DE": NVIDIA,
     // "VEN_8086": Intel, "VEN_1002": AMD); empty: in Windows' order of graphics cards.
     std::string prefer_vendor;
-    // Where each frame's bytes are put: buffers given back by whoever sent the frames
-    // before (see VideoFrames::give_back). None: a new buffer a frame.
-    std::shared_ptr<BufferPool<std::byte>> buffers;
+    // Where each frame's bytes are put: one after another in a ring, let go as the
+    // frames are sent or dropped (see ByteRing). None: memory of its own a frame.
+    std::shared_ptr<ByteRing> ring;
   };
 
   VideoEncoder();

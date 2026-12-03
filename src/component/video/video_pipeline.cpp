@@ -29,6 +29,7 @@
 #include "core/diagnostics/resource_ledger.h"
 #include "core/log.h"
 #include "core/memory/buffer_pool.h"
+#include "core/memory/byte_ring.h"
 #include "core/sync.h"
 #include "core/thread_name.h"
 #include "core/timing/delays.h"
@@ -173,7 +174,7 @@ class VideoPipeline::Worker {
       }
       frames = std::make_shared<video::VideoFrames>(
           setup_.width, setup_.height, setup_.frames_per_second,
-          static_cast<std::size_t>(setup_.frames_per_second) * kQueuedSeconds, codec_.load(), frame_buffers_);
+          static_cast<std::size_t>(setup_.frames_per_second) * kQueuedSeconds, codec_.load());
       frames->seed_parameters(parameters_);
       written_ = 0;
       writing_ = Piece{.stream = ++streams_,
@@ -580,7 +581,7 @@ class VideoPipeline::Worker {
     encoding.prefer_vendor =
         fb2k::configStore::get()->getConfigString("foo_out_chromecast.video.encoder_vendor", "")->c_str();
     encoding.codec = codec_.load();
-    encoding.buffers = frame_buffers_;
+    encoding.ring = frame_ring_;
     pfc::string8 visualiser;
     if (!ui_element::g_get_name(visualiser, setup_.visualiser)) {
       visualiser = "(not installed)";
@@ -827,8 +828,8 @@ class VideoPipeline::Worker {
       last_sent_ = video::SendFigures{};
       if (piece.stream == 0) {
         streamless_since_ = Clock::now();
-        // No stream: the buffers kept for its frames and sound wait for nothing.
-        frame_buffers_->let_go_all();
+        // No stream: the memory kept for its frames and sound waits for nothing.
+        frame_ring_->let_go_all();
         sound_buffers_.let_go_all();
       }
       const bool follows_song = active_.stream != 0 && piece.stream != 0;
@@ -1348,16 +1349,18 @@ class VideoPipeline::Worker {
   // The parameter sets in a keyframe: the same for every stream this encoder makes, so
   // a new stream's header can be written before its own first keyframe.
   void learn_parameters(const video::EncodedFrame& frame) FOC_EXCLUDES(mutex_) {
-    video::VideoParameters found;
-    video::find_parameters(codec_.load(), frame.bytes, found);
-    if (!found.complete()) {
+    found_.clear();
+    video::find_parameters(codec_.load(), frame.bytes.view(), found_);
+    if (!found_.complete()) {
       return;
     }
     bool first = false;
     {
       const MutexLock lock(mutex_);
       first = !parameters_.complete();
-      parameters_ = std::move(found);
+      if (parameters_ != found_) {
+        parameters_ = found_;
+      }
     }
     if (first) {
       VideoBoard::instance().add_event("Picture: encoder ready after " +
@@ -1430,7 +1433,7 @@ class VideoPipeline::Worker {
   // frame itself), its size, and what it cost.
   void record(const video::EncodedFrame& frame, std::uint32_t encode_micros) {
     video::FrameRecord record;
-    record.kind = video::classify_frame(codec_.load(), frame.bytes);
+    record.kind = video::classify_frame(codec_.load(), frame.bytes.view());
     // Frames leave the encoder in the order pictures went in (B-frames 0 is asked for;
     // measured), so an HEVC B slice refers to earlier pictures only: Intel's "GPB", a P
     // frame in all but name. Counted as one.
@@ -1448,23 +1451,39 @@ class VideoPipeline::Worker {
     second_.video_bytes += record.bytes;
   }
 
-  // How the encoded frames' buffers went round (since the pipeline started): taken again,
-  // made, let go, kept now. Once a stream.
+  // How the encoded frames' ring went (since the pipeline started): blocks made, the
+  // most in flight, frames that had memory of their own. Once a stream.
   void tell_frame_buffers() {
-    const BufferPool<std::byte>::Figures buffers = frame_buffers_->figures();
-    const std::uint64_t takes = buffers.reused + buffers.made;
+    const ByteRing::Figures ring = frame_ring_->figures();
     VideoBoard::instance().add_event(
-        std::format("Picture: frame buffers {} % reused ({} of {}; {} made beside kept ones), let go {} "
-                    "(full {}, idle {}, large {}), {} kept ({} KB)",
-                    takes == 0 ? 0 : (buffers.reused * 100) / takes, buffers.reused, takes,
-                    buffers.made_beside, buffers.let_go, buffers.let_go_full, buffers.let_go_idle,
-                    buffers.let_go_large, buffers.kept, buffers.kept_bytes / 1024));
+        std::format("Picture: frame ring {} blocks for {} frames (grown {}, made smaller {}, let go idle "
+                    "{}), at most {} KB "
+                    "in flight, {} KB now; {} frames in memory of their own, {} blocks refused",
+                    ring.blocks, ring.pieces, ring.grown, ring.shrunk, ring.idled, ring.most_in_flight / 1024,
+                    ring.block / 1024, ring.own, ring.refused));
+  }
+
+  // Once a second: the ring made smaller after a calm even while no frames come (a
+  // picture held); a block refused said at once, the first time.
+  void tend_frame_ring() {
+    frame_ring_->tend();
+    const ByteRing::Figures ring = frame_ring_->figures();
+    if (ring.refused > ring_refused_told_) {
+      if (ring_refused_told_ == 0) {
+        VideoBoard::instance().add_event(std::format(
+            "Picture: the frame ring's next block ({} KB) could not be had - memory short of room "
+            "in one piece (32-bit); frames get memory of their own meanwhile",
+            ring.refused_size / 1024));
+      }
+      ring_refused_told_ = ring.refused;
+    }
   }
 
   // Once a second: the second's figures into the histories, the board and the trace.
   void publish_second() {
     constexpr std::uint32_t kMillisecondsPerSecond = 1000;
     second_started_ = Clock::now();
+    tend_frame_ring();
     video::SendFigures sent;
     if (active_.frames != nullptr) {
       sent = active_.frames->send_figures();
@@ -1628,6 +1647,7 @@ class VideoPipeline::Worker {
   std::vector<std::byte> nv12_;     // the same, as the encoder takes it
   std::vector<video::EncodedFrame> encoded_;
   std::vector<video::HandOver> hand_overs_;
+  video::VideoParameters found_;        // a keyframe's parameter sets, read in (the memory kept)
   Piece active_;                        // the stream frames are being made for (its samples unused)
   std::uint64_t sound_frames_ = 0;      // of that stream's sound taken so far
   std::uint64_t frames_made_ = 0;       // for that stream
@@ -1703,20 +1723,22 @@ class VideoPipeline::Worker {
                                     .largest = kMostKeptSound,
                                     .most_bytes = 4 * kMostKeptSound * sizeof(float),
                                     .idle_takes = 256}};
-  // The encoded frames' buffers, from the encoder to the fragment they are copied into
-  // and back (see BufferPool): a fragment is about a second, so about that many come
-  // back at once, and are taken again one a frame. Kept no longer than a keyframe
-  // interval and a little more unused - the keyframe's large one stays for the next -
-  // and never more than kMostKeptFrameBytes in all (a second of 2160p at ~50 Mbit/s; past
-  // that, a heavier stream makes some of its buffers anew, as every one was before).
-  static constexpr std::size_t kMostKeptFrameBytes = std::size_t{8} << 20U;
-  std::shared_ptr<BufferPool<std::byte>> frame_buffers_ =
-      std::make_shared<BufferPool<std::byte>>(BufferPool<std::byte>::Limits{
-          .spares = (static_cast<std::size_t>(setup_.frames_per_second) * 3 / 2) + 4,
-          .largest = video::nv12_bytes(setup_.width, setup_.height),
-          .most_bytes = kMostKeptFrameBytes,
-          .idle_takes = static_cast<std::uint64_t>(setup_.frames_per_second) *
-                        (std::max<std::uint32_t>(setup_.keyframe_seconds, 1) + 2)});
+  // The encoded frames, one after another from the encoder to the fragment they are
+  // copied into (see ByteRing): what is in flight is about a fragment - a second - of
+  // the stream, up to the queue's kQueuedSeconds when the sending falls behind. Starts
+  // at 256 KB (a still picture's second at 2160p); made smaller after 10 s under a
+  // quarter; never past 64 MB (16 MB in a 32-bit process: room in one piece is scarcer
+  // there) - a frame past that gets memory of its own, as every one did before.
+  static constexpr std::size_t kFirstRingBytes = std::size_t{256} << 10U;
+  static constexpr std::size_t kMostRingBytes =
+      sizeof(void*) == 4 ? std::size_t{16} << 20U : std::size_t{64} << 20U;
+  static constexpr std::chrono::seconds kRingCalm{10};
+  std::shared_ptr<ByteRing> frame_ring_ = std::make_shared<ByteRing>(
+      ByteRing::Limits{.first = kFirstRingBytes,
+                       .most = kMostRingBytes,
+                       .places = static_cast<std::size_t>(setup_.frames_per_second) * (kQueuedSeconds + 2),
+                       .calm = kRingCalm});
+  std::uint64_t ring_refused_told_ = 0;
   std::thread thread_;  // last: it uses everything above
 };
 

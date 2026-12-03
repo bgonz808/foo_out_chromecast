@@ -140,7 +140,7 @@ void AvMuxer::place(const EncodedFrame& frame, std::uint64_t origin_frame) {
     return;
   }
   asked_for_key_ = false;
-  const std::size_t bytes = frame_for_mp4(video_->codec(), frame.bytes, pictures_, nullptr);
+  const std::size_t bytes = frame_for_mp4_bytes(video_->codec(), frame.bytes.view());
   if (bytes == 0) {
     ++video_skipped_;
     waiting_for_key_ = true;
@@ -157,6 +157,8 @@ void AvMuxer::place(const EncodedFrame& frame, std::uint64_t origin_frame) {
     picture_samples_.back().duration +=
         static_cast<std::uint32_t>((frame.number - next_video_) * kUnitsPerFrame);
   }
+  placed_.push_back(frame.bytes.view());
+  picture_bytes_ += bytes;
   picture_samples_.push_back(
       FragmentSample{.bytes = static_cast<std::uint32_t>(bytes),
                      .duration = static_cast<std::uint32_t>((frame.number + 1 - starts) * kUnitsPerFrame),
@@ -200,12 +202,12 @@ void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std
   const std::uint64_t decided = video_->take_before(end_frame, patience, taken_);
   const auto waited =
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - wait_started);
-  pictures_.clear();
+  placed_.clear();
+  picture_bytes_ = 0;
   picture_samples_.clear();
   for (const EncodedFrame& frame : taken_) {
     place(frame, origin_frame);
   }
-  video_->give_back(taken_);  // copied into the fragment: the encoder's again
   // Holds up to the end of this fragment: the last picture stays on screen until then.
   // At the very end the frames not made yet never will be: it stays on screen to the
   // end of the sound.
@@ -222,24 +224,42 @@ void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std
     runs.at(count++) = TrackRun{.track = kVideoTrackId,
                                 .decode_time = (run_start_ - origin_frame) * kUnitsPerFrame,
                                 .samples = picture_samples_,
-                                .data = pictures_};
+                                .data = {}};  // (written below, frame by frame)
   }
   runs.at(count++) =
       TrackRun{.track = kAudioTrackId, .decode_time = fragment_starts_, .samples = blocks_, .data = sound_};
-  fmp4_fragment(out, ++sequence_, std::span<const TrackRun>(runs).first(count));
+  // Room for the whole fragment at once - half as large again when it must grow - not
+  // a reallocation part-way through it. (Its index: a few boxes, 12 bytes a sample.)
+  constexpr std::size_t kIndexBoxes = 256;
+  constexpr std::size_t kIndexPerSample = 12;
+  const std::size_t needed = out.size() + kIndexBoxes +
+                             (kIndexPerSample * (picture_samples_.size() + blocks_.size())) + picture_bytes_ +
+                             sound_.size();
+  if (out.capacity() < needed) {
+    out.reserve(needed + (needed / 2));
+  }
+  (void)fmp4_fragment_head(out, ++sequence_, std::span<const TrackRun>(runs).first(count));
+  for (const std::span<const std::byte> frame : placed_) {
+    (void)frame_for_mp4(video_->codec(), frame, out, nullptr);
+  }
+  out.insert(out.end(), sound_.begin(), sound_.end());
+  placed_.clear();
+  taken_.clear();  // written into the fragment: their room in the ring is the next frames'
   video_->note_fragment(video_written_ - written_before, video_skipped_ - skipped_before, sound_.size(),
-                        pictures_.size(), static_cast<std::uint32_t>(waited.count()));
+                        picture_bytes_, static_cast<std::uint32_t>(waited.count()));
   if (!sent_ages_.empty()) {
     video_->note_sent_ages(sent_ages_);
     sent_ages_.clear();
   }
   if (start_timeline::noting()) {
-    start_timeline::note(std::format(
-        "fragment {}: sound to {:.2f} s ({} bytes), picture +{} frames to {:.2f} s ({} bytes, {} left out), waited {} of "
-        "{} ms for them",
-        sequence_, static_cast<double>(audio_frames_) / static_cast<double>(rate), sound_.size(),
-        video_written_ - written_before, static_cast<double>(next_video_ - origin_frame) / static_cast<double>(fps),
-        pictures_.size(), video_skipped_ - skipped_before, waited.count(), patience.count()));
+    start_timeline::note(
+        std::format("fragment {}: sound to {:.2f} s ({} bytes), picture +{} frames to {:.2f} s ({} bytes, {} "
+                    "left out), waited {} of "
+                    "{} ms for them",
+                    sequence_, static_cast<double>(audio_frames_) / static_cast<double>(rate), sound_.size(),
+                    video_written_ - written_before,
+                    static_cast<double>(next_video_ - origin_frame) / static_cast<double>(fps),
+                    picture_bytes_, video_skipped_ - skipped_before, waited.count(), patience.count()));
   }
   fragment_starts_ = audio_frames_;
   blocks_.clear();

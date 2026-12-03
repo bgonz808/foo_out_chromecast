@@ -2,6 +2,7 @@
 
 #include "core/attributes.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -429,6 +430,19 @@ std::size_t frame_for_mp4(Codec codec, std::span<const std::byte> frame, std::ve
   return out.size() - before;
 }
 
+std::size_t frame_for_mp4_bytes(Codec codec, std::span<const std::byte> frame) noexcept {
+  constexpr std::size_t kLengthBytes = 4;
+  const UnitTypes& types = codec == Codec::Hevc ? kHevcUnits : kH264Units;
+  std::size_t bytes = 0;
+  for_each_unit(frame, [&](std::span<const std::byte> unit) {
+    const std::uint32_t type = types.type_of(unit.front());
+    if (!types.is_parameter_set(type) && type != types.delimiter) {
+      bytes += kLengthBytes + unit.size();
+    }
+  });
+  return bytes;
+}
+
 void find_parameters(Codec codec, std::span<const std::byte> frame, VideoParameters& parameters) {
   const UnitTypes& types = codec == Codec::Hevc ? kHevcUnits : kH264Units;
   parameters.codec = codec;
@@ -515,7 +529,15 @@ std::vector<std::byte> fmp4_initialisation(const VideoTrack& video, const AudioT
   return out;
 }
 
-void fmp4_fragment(std::vector<std::byte>& out, std::uint32_t sequence, std::span<const TrackRun> runs) {
+namespace {
+
+// A run a track: two at most, picture and sound.
+constexpr std::size_t kMostRuns = 2;
+
+// The index of a fragment whose runs' data are `data_bytes` each, and the head of its
+// payload; the data itself follows.
+void fragment_head(std::vector<std::byte>& out, std::uint32_t sequence, std::span<const TrackRun> runs,
+                   const std::array<std::size_t, kMostRuns>& data_bytes) {
   constexpr std::uint32_t kOffsetsFromThisFragment = 0x020000;
   // Each sample states its duration, size and flags; the data offset is given.
   constexpr std::uint32_t kRunLayout = 0x000001U | 0x000100U | 0x000200U | 0x000400U;
@@ -531,8 +553,8 @@ void fmp4_fragment(std::vector<std::byte>& out, std::uint32_t sequence, std::spa
 
   // Where each run's "data starts here" field is, to be filled in once the index's
   // size is known.
-  std::vector<std::size_t> offset_fields;
-  offset_fields.reserve(runs.size());
+  std::array<std::size_t, kMostRuns> offset_fields{};
+  std::size_t fields = 0;
   for (const TrackRun& run : runs) {
     const std::size_t track = box.open("traf");
     const std::size_t track_header = box.open("tfhd", 0, kOffsetsFromThisFragment);
@@ -545,7 +567,7 @@ void fmp4_fragment(std::vector<std::byte>& out, std::uint32_t sequence, std::spa
 
     const std::size_t samples = box.open("trun", 0, kRunLayout);
     box.u32(static_cast<std::uint32_t>(run.samples.size()));
-    offset_fields.push_back(box.position());
+    offset_fields.at(fields++) = box.position();
     box.u32(0);
     for (const FragmentSample& sample : run.samples) {
       box.u32(sample.duration);
@@ -560,16 +582,43 @@ void fmp4_fragment(std::vector<std::byte>& out, std::uint32_t sequence, std::spa
   // The data follows the index: each run's share starts where the one before ended,
   // counted from the fragment's first byte.
   std::size_t data_offset = (box.position() - fragment) + kBoxHeader;
+  std::size_t payload = 0;
   for (std::size_t index = 0; index < runs.size(); ++index) {
     box.put_u32(offset_fields.at(index), static_cast<std::uint32_t>(data_offset));
-    data_offset += runs[index].data.size();
+    data_offset += data_bytes.at(index);
+    payload += data_bytes.at(index);
   }
+  box.u32(static_cast<std::uint32_t>(kBoxHeader + payload));
+  box.text("mdat");
+}
 
-  const std::size_t payload = box.open("mdat");
-  for (const TrackRun& run : runs) {
-    box.bytes(run.data);
+}  // namespace
+
+void fmp4_fragment(std::vector<std::byte>& out, std::uint32_t sequence, std::span<const TrackRun> runs) {
+  runs = runs.first(std::min(runs.size(), kMostRuns));
+  std::array<std::size_t, kMostRuns> data_bytes{};
+  for (std::size_t index = 0; index < runs.size(); ++index) {
+    data_bytes.at(index) = runs[index].data.size();
   }
-  box.close(payload);
+  fragment_head(out, sequence, runs, data_bytes);
+  for (const TrackRun& run : runs) {
+    out.insert(out.end(), run.data.begin(), run.data.end());
+  }
+}
+
+std::size_t fmp4_fragment_head(std::vector<std::byte>& out, std::uint32_t sequence,
+                               std::span<const TrackRun> runs) {
+  runs = runs.first(std::min(runs.size(), kMostRuns));
+  std::array<std::size_t, kMostRuns> data_bytes{};
+  std::size_t payload = 0;
+  for (std::size_t index = 0; index < runs.size(); ++index) {
+    for (const FragmentSample& sample : runs[index].samples) {
+      data_bytes.at(index) += sample.bytes;
+    }
+    payload += data_bytes.at(index);
+  }
+  fragment_head(out, sequence, runs, data_bytes);
+  return payload;
 }
 
 void fmp4_fragment(std::vector<std::byte>& out, std::uint32_t sequence, std::uint64_t decode_time,

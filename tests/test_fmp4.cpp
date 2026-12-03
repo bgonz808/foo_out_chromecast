@@ -291,3 +291,52 @@ FOC_TEST(fmp4_fragment_carries_two_tracks) {
 }
 
 }  // namespace
+
+namespace {
+
+// Written in two steps - the index and payload head first, the frames straight after
+// in MP4 form - a fragment is byte for byte the one gathered first and written whole;
+// and a frame's MP4 bytes are known before they are written.
+FOC_TEST(fmp4_fragment_written_straight_is_the_same) {
+  const std::vector<std::byte> key = bytes({0, 0, 0, 1,    0x67, 0x64, 0x00, 0x2A, 0, 0, 1, 0x68, 0xEE, 0x3C,
+                                            0, 0, 1, 0x65, 0x11, 0x22, 0x33, 0,    0, 0, 1, 0x65, 0x44});
+  const std::vector<std::byte> later = bytes({0, 0, 0, 1, 0x09, 0xF0, 0, 0, 1, 0x41, 0x44, 0x55, 0x66});
+  const std::vector<std::byte> hevc = bytes({0, 0, 0, 1,    0x40, 0x01, 0x0C, 0, 0, 1,    0x42, 0x01, 0x01,
+                                             0, 0, 1, 0x44, 0x01, 0xC1, 0,    0, 1, 0x26, 0x01, 0xAF, 0x09});
+  std::vector<std::byte> gathered;
+  std::array<FragmentSample, 2> frames{};
+  for (std::size_t index = 0; index < 2; ++index) {
+    const std::vector<std::byte>& frame = index == 0 ? key : later;
+    const std::size_t counted = foc::video::frame_for_mp4_bytes(foc::video::Codec::H264, frame);
+    const std::size_t written = frame_for_mp4(foc::video::Codec::H264, frame, gathered, nullptr);
+    FOC_CHECK(counted == written && written != 0);
+    frames.at(index) =
+        FragmentSample{.bytes = static_cast<std::uint32_t>(written), .duration = 1000, .key = index == 0};
+  }
+  std::vector<std::byte> unused;
+  FOC_CHECK(foc::video::frame_for_mp4_bytes(foc::video::Codec::Hevc, hevc) ==
+            frame_for_mp4(foc::video::Codec::Hevc, hevc, unused, nullptr));
+  FOC_CHECK(foc::video::frame_for_mp4_bytes(foc::video::Codec::H264, bytes({1, 2, 3})) == 0);
+
+  const std::vector<std::byte> sound = bytes({0xFF, 0xF8, 9, 9, 9, 0xFF, 0xF8, 8, 8});
+  const std::array<FragmentSample, 2> blocks{FragmentSample{.bytes = 5, .duration = 4096, .key = true},
+                                             FragmentSample{.bytes = 4, .duration = 4096, .key = true}};
+  std::array<foc::video::TrackRun, 2> runs{
+      foc::video::TrackRun{
+          .track = foc::video::kVideoTrackId, .decode_time = 0, .samples = frames, .data = gathered},
+      foc::video::TrackRun{
+          .track = foc::video::kAudioTrackId, .decode_time = 8192, .samples = blocks, .data = sound}};
+  std::vector<std::byte> whole;
+  fmp4_fragment(whole, 3, runs);
+
+  runs.at(0).data = {};  // not read
+  std::vector<std::byte> straight;
+  const std::size_t payload = foc::video::fmp4_fragment_head(straight, 3, runs);
+  FOC_CHECK(payload == gathered.size() + sound.size());
+  (void)frame_for_mp4(foc::video::Codec::H264, key, straight, nullptr);
+  (void)frame_for_mp4(foc::video::Codec::H264, later, straight, nullptr);
+  straight.insert(straight.end(), sound.begin(), sound.end());
+  FOC_CHECK(straight == whole);
+}
+
+}  // namespace

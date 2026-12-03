@@ -26,7 +26,6 @@
 #include <utility>
 #include <vector>
 
-#include "capture/canvas_card.h"
 #include "capture/d2d_target_proxy.h"
 #include "capture/gl_interop.h"
 #include "capture/gl_readback.h"
@@ -34,6 +33,7 @@
 #include "core/attributes.h"
 #include "core/diagnostics/resource_ledger.h"
 #include "core/sync.h"
+#include "core/video/gpu/canvas_card.h"
 #include "core/video/gpu/shared_pictures.h"
 #include "core/video/host/import_redirect.h"
 #include "core/video/host/scroll_area.h"
@@ -2020,6 +2020,20 @@ void hand_over_canvas(Registry& registry, HWND root, Canvas& canvas) FOC_EXCLUDE
       const std::optional<video::SharedPicture> picture =
           device != nullptr ? canvas.card().put(*device.Get(), canvas.bits(), canvas.width(), canvas.height())
                             : std::nullopt;
+      if (const CanvasCard::Figures done = canvas.card().take_figures(); done.pictures != 0) {
+        const MutexLock lock(registry.mutex);
+        GraphicsFigures& figures = registry.figures;
+        figures.canvas_pictures += done.pictures;
+        figures.canvas_whole += done.whole;
+        figures.canvas_whole_new += done.whole_new;
+        figures.canvas_whole_two_scrolls += done.whole_two_scrolls;
+        figures.canvas_whole_painted_outside += done.whole_painted_outside;
+        figures.canvas_whole_no_overlap += done.whole_no_overlap;
+        figures.canvas_moves += done.moves;
+        figures.canvas_rolls += done.rolls;
+        figures.canvas_whole_unrolled += done.whole_unrolled;
+        figures.canvas_bytes += done.bytes;
+      }
       if (picture) {
         note_route(PictureRoute::GdiCard);
         hand_over_shared(registry, root, width, height, *picture, finished, false);

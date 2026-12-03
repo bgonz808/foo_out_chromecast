@@ -79,9 +79,11 @@ class AvMuxer {
   std::uint64_t audio_frames_ = 0;     // audio frames encoded into blocks so far, from 0
   std::uint64_t first_frame_;          // where 0 is, in the audio as a whole
 
-  // The picture.
+  // The picture: the frames taken for the fragment being built, and of those the ones
+  // it carries - written straight into the fragment, in MP4 form, once its index is.
   std::vector<EncodedFrame> taken_;
-  std::vector<std::byte> pictures_;
+  std::vector<std::span<const std::byte>> placed_;  // (in taken_'s frames)
+  std::size_t picture_bytes_ = 0;                   // theirs, in MP4 form
   std::vector<FragmentSample> picture_samples_;
   std::uint64_t next_video_ = 0;  // where the picture written so far ends (a frame number)
   bool video_started_ = false;    // a keyframe has been written

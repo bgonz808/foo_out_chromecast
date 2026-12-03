@@ -12,24 +12,24 @@
 namespace foc::video {
 
 VideoFrames::VideoFrames(std::uint32_t width, std::uint32_t height, std::uint32_t frames_per_second,
-                         std::size_t most, Codec codec, std::shared_ptr<BufferPool<std::byte>> buffers)
+                         std::size_t most, Codec codec)
     : width_(width),
       height_(height),
       frames_per_second_(std::max<std::uint32_t>(frames_per_second, 1)),
       most_(std::max<std::size_t>(most, 1)),
-      codec_(codec),
-      buffers_(std::move(buffers)) {}
+      codec_(codec) {}
 
 void VideoFrames::push(EncodedFrame frame) {
-  std::vector<std::byte> dropped;  // a frame nobody took: its memory goes back after the lock
+  EncodedFrame dropped;  // a frame nobody took: let go after the lock
   {
     const MutexLock lock(mutex_);
     if (frame.key) {
-      // Only the parameter sets are wanted here; the frame itself is kept as it came.
-      VideoParameters found;
-      find_parameters(codec_.load(), frame.bytes, found);
-      if (found.complete()) {
-        parameters_ = std::move(found);
+      // Only the parameter sets are wanted here, read into memory kept for them; the
+      // frame itself is kept as it came.
+      found_.clear();
+      find_parameters(codec_.load(), frame.bytes.view(), found_);
+      if (found_.complete() && found_ != parameters_) {
+        parameters_ = found_;
       }
     }
     next_number_ = std::max(next_number_, frame.number + 1);
@@ -38,9 +38,7 @@ void VideoFrames::push(EncodedFrame frame) {
     frames_.push_back(std::move(frame));
     bool lost = false;
     while (frames_.size() > most_) {
-      if (buffers_ != nullptr && dropped.capacity() == 0) {
-        dropped = std::move(frames_.front().bytes);
-      }
+      dropped = std::move(frames_.front());
       frames_.pop_front();
       ++dropped_;
       lost = true;
@@ -50,23 +48,6 @@ void VideoFrames::push(EncodedFrame frame) {
     }
   }
   changed_.notify_all();
-  if (buffers_ != nullptr) {
-    buffers_->give(std::move(dropped));
-  }
-}
-
-void VideoFrames::give_back(std::vector<EncodedFrame>& done) {
-  bool keep = buffers_ != nullptr;
-  if (keep) {
-    const MutexLock lock(mutex_);
-    keep = !ended_;
-  }
-  if (keep) {
-    for (EncodedFrame& frame : done) {
-      buffers_->give(std::move(frame.bytes));
-    }
-  }
-  done.clear();
 }
 
 void VideoFrames::decided(std::uint64_t end) {

@@ -24,6 +24,8 @@ add_executable(foc_tests
   test_stream_server.cpp
   test_audio_window.cpp
   test_buffer_pool.cpp
+  test_byte_ring.cpp
+  test_canvas_card.cpp
   test_card_memory.cpp
   test_av_muxer.cpp
   test_gpu_pictures.cpp

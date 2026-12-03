@@ -29,6 +29,7 @@ constexpr double kMedian = 0.5;
 constexpr double kNinetyNine = 0.99;
 constexpr std::uint32_t kMicrosPerSecond = 1'000'000;
 constexpr double kMicrosPerMilli = 1000.0;
+constexpr std::uint64_t kBytesPerMegabyte = std::uint64_t{1} << 20U;
 
 std::string ms(std::uint32_t micros) {
   return micros < kMicrosPerMilli ? std::format("{} us", micros)
@@ -218,6 +219,13 @@ void draw_hooks(Canvas& canvas, const VideoStatus& status) {
   canvas.text(std::format("GDI paints widened past the screen {}   scrolls in our canvas {}",
                           graphics.paints_widened, graphics.scrolls_ours),
               true);
+  canvas.text(
+      std::format(
+          "GDI canvas to the card: pictures {}   whole {}   scrolls rolled {}   moved on the card {}   "
+          "uploaded {} MB",
+          graphics.canvas_pictures, graphics.canvas_whole, graphics.canvas_rolls, graphics.canvas_moves,
+          graphics.canvas_bytes / kBytesPerMegabyte),
+      true);
   canvas.text(std::format("clock asked {}   \"is it visible\" answered {}   notifications kept from it {}",
                           status.clock.reads,
                           graphics.visible_questions + graphics.iconic_questions + graphics.cloak_questions,

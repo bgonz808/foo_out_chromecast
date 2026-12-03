@@ -131,7 +131,7 @@ Run run(VideoEncoder& encoder, Codec codec, const Pictures& pictures, int count,
     if (frame.key && !kept) {
       std::vector<std::byte> unused;
       VideoParameters found;
-      (void)foc::video::frame_for_mp4(codec, frame.bytes, unused, &found);
+      (void)foc::video::frame_for_mp4(codec, frame.bytes.view(), unused, &found);
       if (found.complete()) {
         parameters = found;
         kept = true;

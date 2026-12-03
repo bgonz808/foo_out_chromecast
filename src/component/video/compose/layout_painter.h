@@ -66,8 +66,8 @@ struct CoverPixels {
 void decode_cover(std::span<const std::byte> file, CoverPixels& out);
 
 [[nodiscard]] std::wstring wide(std::string_view text);
-// "3:07".
-[[nodiscard]] std::wstring clock_text(int seconds);
+// "3:07", into `out` (its memory kept).
+void clock_text(int seconds, std::wstring& out);
 // Elapsed and total as text, updated in `now` when their whole second changed; true if so.
 bool set_times(NowPlaying& now, double position, double length);
 

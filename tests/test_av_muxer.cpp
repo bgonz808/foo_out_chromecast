@@ -5,8 +5,10 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
+#include "core/memory/byte_ring.h"
 #include "core/pcm_stream.h"
 #include "core/video/encode/video_encoder.h"
 #include "core/video/package/av_muxer.h"
@@ -26,12 +28,13 @@ EncodedFrame frame(std::uint64_t number, bool key) {
   EncodedFrame made;
   made.number = number;
   made.key = key;
-  const auto unit = [&made](std::initializer_list<int> bytes) {
+  std::vector<std::byte> bytes;
+  const auto unit = [&bytes](std::initializer_list<int> values) {
     for (const int value : {0, 0, 1}) {
-      made.bytes.push_back(static_cast<std::byte>(value));
+      bytes.push_back(static_cast<std::byte>(value));
     }
-    for (const int value : bytes) {
-      made.bytes.push_back(static_cast<std::byte>(value));
+    for (const int value : values) {
+      bytes.push_back(static_cast<std::byte>(value));
     }
   };
   if (key) {
@@ -41,6 +44,7 @@ EncodedFrame frame(std::uint64_t number, bool key) {
   } else {
     unit({0x41, 0x44, 0x55});
   }
+  made.bytes = foc::RingBytes(std::move(bytes));
   return made;
 }
 
@@ -282,32 +286,34 @@ FOC_TEST(video_frames_are_bounded_and_end) {
   FOC_CHECK(video.parameters(milliseconds(0), parameters) && parameters.complete());
 }
 
-// The frames' memory goes round: a frame written into a fragment, or dropped because
-// nobody took it, gives its buffer back to the pool the encoder takes from, and the
-// next frames are made in it - once warm, sending allocates no frame buffers at all.
-FOC_TEST(video_frames_give_their_buffers_back) {
-  using Pool = foc::BufferPool<std::byte>;
-  const auto pool =
-      std::make_shared<Pool>(Pool::Limits{.spares = 100, .largest = 1U << 20U, .idle_takes = 0});
-  const auto pooled = [&pool](std::uint64_t number, bool key) {
+// The frames' memory goes round: frames are written one after another into the
+// encoder's ring, and a frame written into a fragment, or dropped because nobody took
+// it, lets its room go to the frames after it - once warm, sending makes no new memory
+// for frames at all, and none is held past the stream.
+FOC_TEST(video_frames_let_their_ring_room_go) {
+  const auto ring = std::make_shared<foc::ByteRing>(
+      foc::ByteRing::Limits{.first = 4096, .most = 1U << 20U, .places = 700, .calm = {}});
+  const auto in_ring = [&ring](std::uint64_t number, bool key) {
     EncodedFrame made = frame(number, key);
-    std::vector<std::byte> bytes = pool->take(made.bytes.size());
-    bytes.assign(made.bytes.begin(), made.bytes.end());
-    made.bytes = std::move(bytes);
+    made.bytes = ring->copy(made.bytes.view());
+    FOC_CHECK(made.bytes.in_ring());
     return made;
   };
-  // Dropped: a queue of 10 given 15 drops 5, each handing its buffer to the next frame.
-  VideoFrames small(1920, 1080, 60, 10, foc::video::Codec::H264, pool);
-  for (std::uint64_t number = 0; number < 15; ++number) {
-    small.push(pooled(number, number % 60 == 0));
+  // Dropped: a queue of 10 given 15 drops 5; their room is let go as they are.
+  {
+    VideoFrames small(1920, 1080, 60, 10, foc::video::Codec::H264);
+    for (std::uint64_t number = 0; number < 15; ++number) {
+      small.push(in_ring(number, number % 60 == 0));
+    }
+    FOC_CHECK(small.dropped() == 5 && ring->figures().blocks == 1);
   }
-  Pool::Figures figures = pool->figures();
-  FOC_CHECK(small.dropped() == 5 && figures.made == 11 && figures.reused == 4 && figures.kept == 1);
+  ring->let_go_all();
 
-  // Written: what a fragment took comes back, and the frames of the next second reuse
-  // it. Frames are made as the sound goes (about 61.3 a fragment), one ahead of it.
-  VideoFrames video(1920, 1080, 60, 600, foc::video::Codec::H264, pool);
-  video.push(pooled(0, true));
+  // Written: what a fragment took is let go, and the frames of the next second go into
+  // the same block. Frames are made as the sound goes (about 61.3 a fragment), one ahead
+  // of it.
+  VideoFrames video(1920, 1080, 60, 600, foc::video::Codec::H264);
+  video.push(in_ring(0, true));
   AvMuxer muxer(kCd, video, 0);
   std::vector<std::byte> out;
   std::uint64_t next = 1;
@@ -315,30 +321,31 @@ FOC_TEST(video_frames_give_their_buffers_back) {
     const std::uint64_t ends =
         ((fragment * kBlock * kBlocksPerFragment * 60) + kCd.sample_rate - 1) / kCd.sample_rate;
     for (; next <= ends; ++next) {
-      video.push(pooled(next, next % 60 == 0));
+      video.push(in_ring(next, next % 60 == 0));
     }
     muxer.add(silence(kBlock * kBlocksPerFragment), milliseconds(0), out);
     out.clear();
   };
   second(1);
-  const Pool::Figures warm = pool->figures();
-  FOC_CHECK(warm.kept >= 60);  // the first fragment's frames, back
+  const foc::ByteRing::Figures warm = ring->figures();
   for (std::uint64_t fragment = 2; fragment <= 6; ++fragment) {
     second(fragment);
   }
-  figures = pool->figures();
-  FOC_CHECK(figures.made == warm.made);  // not one new buffer after the first second
-  FOC_CHECK(figures.reused > warm.reused + 300);
+  const foc::ByteRing::Figures figures = ring->figures();
+  FOC_CHECK(figures.blocks == warm.blocks);  // not one new block after the first second
+  FOC_CHECK(figures.pieces > warm.pieces + 300 && figures.own == 0);
+  FOC_CHECK(figures.most_in_flight < figures.block);
   FOC_CHECK(muxer.video_frames_written() > 360);
 
-  // After the stream's end no frames are made for it: what it still gives back is freed.
-  const std::size_t kept = pool->figures().kept;
+  // At the stream's end: the frames still queued are written and let go, and the ring,
+  // let go, holds nothing.
   const std::uint64_t written = muxer.video_frames_written();
   video.end();
+  ring->let_go_all();
   muxer.add(silence(kBlock / 2), milliseconds(0), out);
   muxer.finish(milliseconds(0), out);  // (takes the frame still queued)
   FOC_CHECK(muxer.video_frames_written() > written);
-  FOC_CHECK(pool->figures().kept == kept);
+  FOC_CHECK(ring->figures().block == 0);
 }
 
 }  // namespace

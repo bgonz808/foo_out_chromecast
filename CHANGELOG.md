@@ -2,6 +2,19 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.79
+
+- Far fewer page faults and less memory while a scrolling GDI visualizer (the built-in
+  Spectrogram) is cast at 2160p: its scroll is no longer copied on the graphics card
+  every frame - the picture is kept rolled and put straight as it is handed over, which
+  it was anyway. Intel's driver had remade a 17.6 MB buffer for that copy every few
+  seconds. In the sandbox, settled: page faults 753-941 a second down to 26-49, private
+  memory 779 MB down to 699, at the same processor work.
+- Encoded frames are kept one after another in one ring instead of a buffer each: a
+  handful of allocations a cast instead of one in every few frames while the picture
+  grows, and fragments are written straight from them (one copy of the picture fewer).
+  Our allocations while casting: 1-4 a second.
+
 ## 0.0.78
 
 - Fixed: at 2160p on a screen narrower than the picture's visualizer area (a 2560-pixel

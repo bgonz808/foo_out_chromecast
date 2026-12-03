@@ -25,7 +25,6 @@
 #include <span>
 #include <vector>
 
-#include "core/memory/buffer_pool.h"
 #include "core/sync.h"
 #include "core/video/codec.h"
 #include "core/video/encode/video_encoder.h"
@@ -49,10 +48,10 @@ struct SendFigures {
 
 class VideoFrames {
  public:
-  // `most` frames are kept at most. `buffers`: where the frames' bytes go back to once
-  // they are sent or dropped (the encoder's - see VideoEncoder::Setup); none: freed.
+  // `most` frames are kept at most. (A frame's bytes are let go with it: back to the
+  // encoder's ring, if they are in one - see VideoEncoder::Setup.)
   VideoFrames(std::uint32_t width, std::uint32_t height, std::uint32_t frames_per_second, std::size_t most,
-              Codec codec = Codec::H264, std::shared_ptr<BufferPool<std::byte>> buffers = nullptr);
+              Codec codec = Codec::H264);
 
   [[nodiscard]] std::uint32_t width() const noexcept { return width_; }
   [[nodiscard]] std::uint32_t height() const noexcept { return height_; }
@@ -87,11 +86,10 @@ class VideoFrames {
   // Moves every queued frame numbered below `end` to `out`, in order. Waits up to
   // `timeout` for everything below `end` to be decided. Returns how far frames were
   // decided at that moment: up to there, a number without a frame is a hold.
+  // (Frames taken are let go - out.clear() - once their bytes are copied out: in a ring,
+  // their room is the next frames'.)
   std::uint64_t take_before(std::uint64_t end, std::chrono::milliseconds timeout,
                             std::vector<EncodedFrame>& out) FOC_EXCLUDES(mutex_);
-  // Frames taken and done with (their bytes copied out): emptied, their memory going
-  // back to the encoder for the frames to come - none come after end(): freed then.
-  void give_back(std::vector<EncodedFrame>& done) FOC_EXCLUDES(mutex_);
 
   // The sending side reports each fragment it wrote: how many of its frames were
   // written and left out, its bytes, and how long the sound waited for the picture.
@@ -118,12 +116,12 @@ class VideoFrames {
   const std::uint32_t frames_per_second_;
   const std::size_t most_;
   std::atomic<Codec> codec_;
-  const std::shared_ptr<BufferPool<std::byte>> buffers_;
 
   mutable Mutex mutex_;
   mutable CondVar changed_;
   std::deque<EncodedFrame> frames_ FOC_GUARDED_BY(mutex_);
   VideoParameters parameters_ FOC_GUARDED_BY(mutex_);
+  VideoParameters found_ FOC_GUARDED_BY(mutex_);  // a keyframe's, read in (its memory kept)
   std::atomic<bool> key_wanted_{false};
   std::uint64_t next_number_ FOC_GUARDED_BY(mutex_) = 0;  // one past the newest frame pushed
   std::uint64_t decided_ FOC_GUARDED_BY(mutex_) = 0;      // everything below it pushed or held

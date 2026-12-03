@@ -62,7 +62,8 @@ FOC_TEST(hevc_encodes_and_is_described_for_mp4) {
 
   VideoParameters parameters;
   std::vector<std::byte> converted;
-  const std::size_t bytes = foc::video::frame_for_mp4(Codec::Hevc, out.front().bytes, converted, &parameters);
+  const std::size_t bytes =
+      foc::video::frame_for_mp4(Codec::Hevc, out.front().bytes.view(), converted, &parameters);
   FOC_CHECK(bytes > 0);
   FOC_CHECK(parameters.codec == Codec::Hevc && parameters.complete());  // VPS, SPS and PPS
 

@@ -26,6 +26,7 @@
 
 #include "component/settings.h"
 #include "compose/seek_watch.h"
+#include "copy_graphics.h"
 #include "core/attributes.h"
 #include "core/diagnostics/own_heap.h"
 #include "core/pcm_stream.h"
@@ -180,6 +181,31 @@ class HeapWatch {
   Clock::time_point since_;
 };
 
+// A GDI visualizer's canvas on its way to the card over the test: how much went up, and
+// how often the whole of it (copy_graphics.h, canvas_card.h).
+void tell_canvas(VideoBoard& board, const GraphicsFigures& from, Clock::time_point since) {
+  const GraphicsFigures now = graphics_figures();
+  const std::uint64_t pictures = now.canvas_pictures - from.canvas_pictures;
+  if (pictures == 0) {
+    return;
+  }
+  constexpr double kMegabyte = 1024.0 * 1024.0;
+  const double took = std::max(std::chrono::duration<double>(Clock::now() - since).count(), 1e-3);
+  const double megabytes = static_cast<double>(now.canvas_bytes - from.canvas_bytes) / kMegabyte;
+  board.add_event(std::format(
+      "Picture test: GDI canvas to the card: {} pictures, whole {} (new {}, two scrolls {}, painted outside "
+      "{}, "
+      "no copy on the card {}, unrolled {}), scrolls moved on the card {}, rolled {}; uploaded {:.0f} MB, "
+      "{:.1f} MB a "
+      "second",
+      pictures, now.canvas_whole - from.canvas_whole, now.canvas_whole_new - from.canvas_whole_new,
+      now.canvas_whole_two_scrolls - from.canvas_whole_two_scrolls,
+      now.canvas_whole_painted_outside - from.canvas_whole_painted_outside,
+      now.canvas_whole_no_overlap - from.canvas_whole_no_overlap,
+      now.canvas_whole_unrolled - from.canvas_whole_unrolled, now.canvas_moves - from.canvas_moves,
+      now.canvas_rolls - from.canvas_rolls, megabytes, megabytes / took));
+}
+
 bool header_written(video::AvMuxer& muxer, std::uint64_t& written, std::ofstream& file) {
   if (written != 0) {
     return true;
@@ -278,6 +304,7 @@ void run_test(GUID visualiser, metadb_handle_ptr playing, bool burst_on,
   const std::chrono::seconds pause_for{fb2k::configStore::get()->getConfigInt(kTestPauseSecondsKey, 0)};
   board.add_event("Picture test: started, " + std::to_string(length.count()) + " s");
   HeapWatch heap;
+  const GraphicsFigures canvas_from = graphics_figures();
   while (Clock::now() - started < length) {
     std::this_thread::sleep_for(kTick);
     heap.at(Clock::now() - started);
@@ -335,6 +362,7 @@ void run_test(GUID visualiser, metadb_handle_ptr playing, bool burst_on,
     }
   }
   heap.tell(board, path.parent_path() / L"foo_out_chromecast-alloc-sites.txt");
+  tell_canvas(board, canvas_from, started);
   if (muxer != nullptr && header_written(*muxer, written, file)) {
     chunk_bytes.assign(waiting.begin(), waiting.end());
     muxer->add(chunk_bytes, kVideoPatience, out);

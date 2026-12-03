@@ -34,6 +34,13 @@ struct VideoParameters {
   [[nodiscard]] bool complete() const noexcept {
     return !sequence.empty() && !picture.empty() && (codec != Codec::Hevc || !video.empty());
   }
+  // Emptied, the memory kept for the next sets read in.
+  void clear() noexcept {
+    video.clear();
+    sequence.clear();
+    picture.clear();
+  }
+  [[nodiscard]] bool operator==(const VideoParameters&) const = default;
 };
 
 struct VideoTrack {
@@ -77,6 +84,9 @@ struct TrackRun {
 // Returns the number of bytes appended (0 if the frame held no picture).
 std::size_t frame_for_mp4(Codec codec, std::span<const std::byte> frame, std::vector<std::byte>& out,
                           VideoParameters* parameters);
+// The bytes frame_for_mp4 appends for `frame` (0: no picture in it), counted without
+// writing them.
+[[nodiscard]] std::size_t frame_for_mp4_bytes(Codec codec, std::span<const std::byte> frame) noexcept;
 
 // The parameter sets in a frame as the encoder handed it over, read where they are:
 // what frame_for_mp4 stores, without making the frame's MP4 copy (a keyframe at 2160p
@@ -91,9 +101,16 @@ void find_parameters(Codec codec, std::span<const std::byte> frame, VideoParamet
 [[nodiscard]] std::vector<std::byte> fmp4_initialisation(const VideoTrack& video,
                                                          const AudioTrack* audio = nullptr);
 
-// Appends one fragment to `out`: one index covering every run, then the runs' data
-// in the same order. `sequence` counts fragments from 1.
+// Appends one fragment to `out`: one index covering every run (a run a track: two at
+// most), then the runs' data in the same order. `sequence` counts fragments from 1.
 void fmp4_fragment(std::vector<std::byte>& out, std::uint32_t sequence, std::span<const TrackRun> runs);
+
+// The same in two steps, for data that is written straight into `out` instead of
+// gathered first: appends the index and the head of the payload, for runs whose data
+// the caller appends next, in the same order - each run's samples, as many bytes as
+// `samples` says (`data` is not read). Returns the payload's bytes, to be appended.
+std::size_t fmp4_fragment_head(std::vector<std::byte>& out, std::uint32_t sequence,
+                               std::span<const TrackRun> runs);
 
 // The same for video alone.
 void fmp4_fragment(std::vector<std::byte>& out, std::uint32_t sequence, std::uint64_t decode_time,

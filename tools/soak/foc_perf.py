@@ -54,6 +54,13 @@ any process.
     threads <pid | sandbox | player> [--seconds N] [--each]
             Whose threads: every thread of a process placed with its component and
             summed (read-only; "player": the foobar2000 that is not the sandbox).
+    faults  [--delay S] [--seconds N] [--top N] [--pdb FOLDER] [--every S]
+            Who makes the sandbox's page faults: by thread, by code (module!function),
+            by memory (heap, image, mapped, a stack, other private memory by size),
+            and how many land on a page that already faulted (memory given back and
+            taken again). Windows' working-set watch - no administrator, but it stays
+            on in that process: the sandbox only, never the player. A sample (it
+            misses most faults on fresh private memory; see faults.ps1).
     verdict <table.tsv> [--baseline FILE] [--write-baseline FILE]
             A gate's table against a baseline, or kept as the next one.
     summary <matrix.tsv>
@@ -965,6 +972,25 @@ def threads(arguments):
     return 0
 
 
+# ---- faults
+
+def faults(arguments):
+    """Who makes the sandbox's page faults (faults.ps1: the working-set watch - sandbox
+    only, it stays on in that process). PowerShell 7 if there is one: the readout is C#."""
+    shell = "pwsh.exe" if subprocess.run(["where", "pwsh.exe"], capture_output=True, check=False).returncode == 0         else "powershell.exe"
+    symbols = f"srv*{Path(os.environ.get('LOCALAPPDATA', '.')) / 'foc-symbols'}*https://msdl.microsoft.com/download/symbols"
+    if arguments.pdb:
+        symbols = f"{arguments.pdb};{symbols}"
+    sandbox = Path(os.environ.get("FOC_SANDBOX", "fb2k-helper")).name
+    done = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(HERE / "faults.ps1"),
+                           "-Like", sandbox, "-Delay", str(arguments.delay), "-Seconds", str(arguments.seconds),
+                           "-Top", str(arguments.top), "-Symbols", symbols, "-Every", str(arguments.every)],
+                          capture_output=True, text=True, check=False)
+    print((done.stdout + done.stderr).replace("
+", "").strip())
+    return done.returncode
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1036,6 +1062,12 @@ def main():
     one.add_argument("process")
     one.add_argument("--seconds", type=int, default=10)
     one.add_argument("--each", action="store_true")
+    one = commands.add_parser("faults")
+    one.add_argument("--delay", type=int, default=0)
+    one.add_argument("--seconds", type=int, default=16)
+    one.add_argument("--top", type=int, default=25)
+    one.add_argument("--pdb", help="a folder with the component's PDB")
+    one.add_argument("--every", type=int, default=0, help="also the busiest threads' faults every N seconds")
     one = commands.add_parser("verdict")
     one.add_argument("table")
     one.add_argument("--baseline")
@@ -1069,6 +1101,8 @@ def main():
         return fit(arguments.starts)
     if arguments.command == "threads":
         return threads(arguments)
+    if arguments.command == "faults":
+        return faults(arguments)
     if arguments.command == "verdict":
         return perf_gate.verdict(arguments.table, baseline=arguments.baseline, write=arguments.write_baseline)
     leak_summary.summary(arguments.results)

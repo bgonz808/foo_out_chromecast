@@ -77,9 +77,14 @@ std::wstring wide(std::string_view text) {
   return out;
 }
 
-std::wstring clock_text(int seconds) {
+void clock_text(int seconds, std::wstring& out) {
   constexpr int kSecondsPerMinute = 60;
-  return std::format(L"{}:{:02}", seconds / kSecondsPerMinute, seconds % kSecondsPerMinute);
+  // Written in place, then into `out`'s own memory: once a second, and (std::format
+  // asks for a string of its own each time) no allocation for it.
+  std::array<wchar_t, 32> text{};
+  const auto written = std::format_to_n(text.data(), text.size(), L"{}:{:02}", seconds / kSecondsPerMinute,
+                                        seconds % kSecondsPerMinute);
+  out.assign(text.data(), std::min<std::size_t>(static_cast<std::size_t>(written.size), text.size()));
 }
 
 bool set_times(NowPlaying& now, double position, double length) {
@@ -89,13 +94,21 @@ bool set_times(NowPlaying& now, double position, double length) {
   const int second = now.playing ? static_cast<int>(now.position) : -1;
   if (second != now.second) {
     now.second = second;
-    now.elapsed = second >= 0 ? clock_text(second) : std::wstring();
+    if (second >= 0) {
+      clock_text(second, now.elapsed);
+    } else {
+      now.elapsed.clear();
+    }
     changed = true;
   }
   const int total_second = now.playing ? static_cast<int>(now.length) : -1;
   if (total_second != now.total_second) {
     now.total_second = total_second;
-    now.total = total_second > 0 ? clock_text(total_second) : std::wstring(now.playing ? L"live" : L"");
+    if (total_second > 0) {
+      clock_text(total_second, now.total);
+    } else {
+      now.total.assign(now.playing ? L"live" : L"");
+    }
     changed = true;
   }
   return changed;

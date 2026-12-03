@@ -19,6 +19,8 @@ add_library(foc_core STATIC
   log.cpp
   log.h
   memory/buffer_pool.h
+  memory/byte_ring.cpp
+  memory/byte_ring.h
   net.cpp
   net.h
   rolling_counts.h
@@ -79,6 +81,8 @@ add_library(foc_core STATIC
   video/encode/media_foundation.h
   video/encode/nv12.cpp
   video/encode/nv12.h
+  video/gpu/canvas_card.cpp
+  video/gpu/canvas_card.h
   video/gpu/gpu_nv12.cpp
   video/gpu/gpu_nv12.h
   video/gpu/shared_pictures.cpp

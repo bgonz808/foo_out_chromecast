@@ -99,8 +99,10 @@ class SharedPictureRing {
 
   // Copies `source` (a finished picture, B8G8R8A8 or R8G8B8A8, one sample a pixel) into
   // a free texture on the card; the picture as handed over, or none (every texture is
-  // being read, or they could not be made).
-  [[nodiscard]] std::optional<SharedPicture> put(ID3D11Texture2D& source);
+  // being read, or they could not be made). `roll`: the picture's first column is the
+  // source's column `roll`, the columns before it its last (a scrolling canvas kept
+  // round and round, see canvas_card.h) - put straight in the copy, which costs the same.
+  [[nodiscard]] std::optional<SharedPicture> put(ID3D11Texture2D& source, UINT roll = 0);
 
   // For whoever draws a picture into a slot itself, instead of having put() copy one
   // there (an OpenGL visualizer's, through its Direct3D interop). ready(): the ring is

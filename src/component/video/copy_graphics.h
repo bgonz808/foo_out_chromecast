@@ -117,6 +117,19 @@ struct GraphicsFigures {
   // alone, the strip left at the window's own edge.
   std::uint64_t paints_widened = 0;
   std::uint64_t scrolls_ours = 0;
+  // GDI canvases mirrored on the card (canvas_card.h): pictures, of those with the whole
+  // canvas uploaded (and why: made anew, two different scrolls, painted outside the
+  // scroll, no copying within a texture), scrolls moved on the card, bytes uploaded.
+  std::uint64_t canvas_pictures = 0;
+  std::uint64_t canvas_whole = 0;
+  std::uint64_t canvas_whole_new = 0;
+  std::uint64_t canvas_whole_two_scrolls = 0;
+  std::uint64_t canvas_whole_painted_outside = 0;
+  std::uint64_t canvas_whole_no_overlap = 0;
+  std::uint64_t canvas_whole_unrolled = 0;
+  std::uint64_t canvas_moves = 0;
+  std::uint64_t canvas_rolls = 0;  // whole-canvas sideways scrolls kept by rolling the mirror (nothing moved)
+  std::uint64_t canvas_bytes = 0;
 };
 
 // Redirects the copy's graphics imports (see above). Call right after loading the
