@@ -676,6 +676,7 @@ class VideoPipeline::Worker {
       active_.frames->end();
       life_stages::stream_ended();
       tell_frame_buffers();
+      tell_stream_heap();
     }
     if (feed) {
       const life_stages::Timed timed(Part::EncoderThread, Way::LetGo);
@@ -819,11 +820,14 @@ class VideoPipeline::Worker {
         trace::picture_stream(active_.stream, false);
         life_stages::stream_ended();
         tell_frame_buffers();
+        tell_stream_heap();
       }
       if (piece.stream != 0) {
         trace::picture_stream(piece.stream, true);
         ++status_.streams;
         life_stages::stream_began();
+        stream_heap_from_ = own_heap::figures();
+        stream_heap_since_ = Clock::now();
       }
       last_sent_ = video::SendFigures{};
       if (piece.stream == 0) {
@@ -1495,6 +1499,33 @@ class VideoPipeline::Worker {
                     ring.block / 1024, ring.own, ring.refused));
   }
 
+  // What our code asked of the heap over the stream (any build): the whole way of a cast
+  // - the output, the server, the picture - not only the picture test's part. With
+  // record_sites (a FOC_ALLOC_SITES build) also by call stack, from 10 s in.
+  void tell_stream_heap() {
+    constexpr double kMegabyte = 1024.0 * 1024.0;
+    const own_heap::Figures now = own_heap::figures();
+    const double took = std::chrono::duration<double>(Clock::now() - stream_heap_since_).count();
+    if (took >= 1.0) {
+      VideoBoard::instance().add_event(
+          std::format("Picture: our allocations {:.0f} a second over the stream ({:.0f} s, all our threads); "
+                      "our heap {:.1f} MB "
+                      "in {} blocks",
+                      static_cast<double>(now.allocations - stream_heap_from_.allocations) / took, took,
+                      static_cast<double>(now.bytes) / kMegabyte, now.blocks));
+    }
+    if (std::exchange(recording_sites_, false)) {
+      std::wstring folder(MAX_PATH + 1, L'\0');
+      folder.resize(GetTempPathW(static_cast<DWORD>(folder.size()), folder.data()));
+      const std::filesystem::path sites =
+          std::filesystem::path(folder) / L"foo_out_chromecast-alloc-sites.txt";
+      if (own_heap::write_sites(sites.c_str())) {
+        VideoBoard::instance().add_event("Picture: our allocations by call stack written to " +
+                                         sites.string());
+      }
+    }
+  }
+
   // Once a second: the ring made smaller after a calm even while no frames come (a
   // picture held); a block refused said at once, the first time.
   void tend_frame_ring() {
@@ -1514,8 +1545,14 @@ class VideoPipeline::Worker {
   // Once a second: the second's figures into the histories, the board and the trace.
   void publish_second() {
     constexpr std::uint32_t kMillisecondsPerSecond = 1000;
+    constexpr std::chrono::seconds kSitesFrom{10};
     second_started_ = Clock::now();
     tend_frame_ring();
+    if (setup_.record_sites && active_.stream != 0 && !recording_sites_ &&
+        second_started_ - stream_heap_since_ >= kSitesFrom) {
+      own_heap::record_sites(true);
+      recording_sites_ = true;
+    }
     video::SendFigures sent;
     if (active_.frames != nullptr) {
       sent = active_.frames->send_figures();
@@ -1716,6 +1753,7 @@ class VideoPipeline::Worker {
   std::uint64_t ahead_frame_ = kNoFrame;  // the frame whose picture was asked for ahead
   std::uint64_t ahead_before_ = 0;        // the newest picture's number as it was asked
   bool host_failure_told_ = false;
+  bool recording_sites_ = false;  // our allocations by call stack (record_sites)
   bool catching_up_ = false;
   bool layout_changed_ = false;
   bool idle_ = false;  // no sound for a while (see idle_when_quiet); this thread only
@@ -1775,6 +1813,8 @@ class VideoPipeline::Worker {
                        .places = static_cast<std::size_t>(setup_.frames_per_second) * (kQueuedSeconds + 2),
                        .calm = kRingCalm});
   std::uint64_t ring_refused_told_ = 0;
+  own_heap::Figures stream_heap_from_;  // as the stream began
+  Clock::time_point stream_heap_since_ = Clock::now();
   std::thread thread_;  // last: it uses everything above
 };
 
@@ -1785,24 +1825,26 @@ VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings:
   } else if (format.rate == settings::PictureRate::Quality) {
     rate = video::RateControl::Quality;
   }
-  return Setup{.visualiser = visualiser,
-               .width = format.width,
-               .height = format.height,
-               .frames_per_second = format.frames_per_second,
-               .kbps = format.kbps,
-               // A test aid (unlisted): each second's figures to the seconds file in a cast too.
-               .write_seconds =
-                   fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.seconds_file", 0) != 0,
-               .stepped = settings::picture_on_demand(),
-               .zero_copy = format.zero_copy,
-               .layout = format.layout,
-               .codec = format.hevc ? video::Codec::Hevc : video::Codec::H264,
-               .rate_control = rate,
-               .quality = format.quality,
-               .effort = settings::effort_of(format.speed),
-               .keyframe_seconds = format.keyframe_seconds,
-               .references = format.references,
-               .ceiling_kbps = format.ceiling_kbps};
+  return Setup{
+      .visualiser = visualiser,
+      .width = format.width,
+      .height = format.height,
+      .frames_per_second = format.frames_per_second,
+      .kbps = format.kbps,
+      // A test aid (unlisted): each second's figures to the seconds file in a cast too.
+      .write_seconds =
+          fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.seconds_file", 0) != 0,
+      .record_sites = fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.alloc_sites", 0) != 0,
+      .stepped = settings::picture_on_demand(),
+      .zero_copy = format.zero_copy,
+      .layout = format.layout,
+      .codec = format.hevc ? video::Codec::Hevc : video::Codec::H264,
+      .rate_control = rate,
+      .quality = format.quality,
+      .effort = settings::effort_of(format.speed),
+      .keyframe_seconds = format.keyframe_seconds,
+      .references = format.references,
+      .ceiling_kbps = format.ceiling_kbps};
 }
 
 VideoPipeline::VideoPipeline(const Setup& setup) : worker_(std::make_shared<Worker>(setup)) {}

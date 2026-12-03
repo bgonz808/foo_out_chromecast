@@ -12,6 +12,10 @@ Versions follow [Semantic Versioning](https://semver.org).
   graphics card by way of a texture of our own, never as a copy of the picture onto
   itself (which made Intel's driver remake a buffer the picture's size every few
   seconds). Whole-window sideways scrolls stay rolled (nothing moved).
+- The connection to the device keeps its 16 KB read buffer instead of making one for
+  each read (a device sends ~5 status messages a second while it plays).
+- Each picture stream ends with our allocations a second over it, all our threads (the
+  events): a cast's whole way, not only the picture test's part.
 - The picture test's cast simulator packages on a thread of its own, as the server
   does: at 2160p HEVC it had stopped feeding sound after its first burst (and with it
   the picture), which also spoiled the audits that use it.

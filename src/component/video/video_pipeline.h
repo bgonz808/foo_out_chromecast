@@ -42,6 +42,10 @@ class VideoPipeline {
     std::uint32_t kbps = 0;
     // A test aid: each second's figures also go to %TEMP%\foo_out_chromecast-seconds.csv.
     bool write_seconds = false;
+    // A test aid (a FOC_ALLOC_SITES build): our allocations by call stack from 10 s into
+    // each stream to its end, to %TEMP%\foo_out_chromecast-alloc-sites.txt - a cast's
+    // whole way (output, server, picture), which the picture test does not run.
+    bool record_sites = false;
     // Frames on demand: instead of following a clock that runs beside the sound, every
     // frame up to the sound that has arrived is made at once - the visualizer's clocks
     // stepped to the frame's time, one picture drawn there asked for and taken (see

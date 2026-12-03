@@ -618,7 +618,13 @@ class CastSession::Worker {
   }
 
   [[nodiscard]] bool drain_socket() {
-    std::vector<std::byte> chunk(kReceiveChunk);
+    // (Made once, kept: a device sends ~5 status messages a second while it plays, and
+    // 16 KB made anew for each read was a block the heap gave back each time - past its
+    // small blocks' 16 KB; measured on a cast, 2026-12-03.)
+    std::vector<std::byte>& chunk = receive_buffer_;
+    if (chunk.size() != kReceiveChunk) {
+      chunk.resize(kReceiveChunk);
+    }
     while (true) {
       // The sockets API takes char*; std::byte and char may alias.
       // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
@@ -1479,7 +1485,8 @@ class CastSession::Worker {
   SocketAddress peer_address_;  // the device, as connected to
   TlsClient tls_;
   CastFrameAssembler assembler_;
-  ByteBuffer out_;  // ciphertext waiting for the socket
+  ByteBuffer out_;                         // ciphertext waiting for the socket
+  std::vector<std::byte> receive_buffer_;  // what recv() fills (drain_socket)
   std::size_t out_sent_ = 0;
 
   SessionSnapshot local_;
