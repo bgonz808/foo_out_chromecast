@@ -13,7 +13,11 @@
 // frame), Intel's driver made a buffer the mirror's size for it, anew every five
 // seconds: 4,500 page faults each time, ~900 a second (measured 2026-12-03: gone with
 // the canvas in memory, which costs twice the cycles; not with the Spectrum Analyzer,
-// drawn by Direct3D into the same ring). Other scrolls are still moved on the card.
+// drawn by Direct3D into the same ring). Every other scroll (a part of the window, up or
+// down) is moved on the card by way of a texture of our own (the scratch): the moved
+// pixels copied out, then back where they land - never a copy of the mirror onto
+// itself. The roll is a qualified case of that (the whole window, sideways), raised with
+// the user (2026-12-03); set_rolling(false) moves those by the scratch too (a test aid).
 //
 // What was painted goes up straight (UpdateSubresource). (Tried and dropped, 2026-12-03:
 // by way of a small texture of our own mapped with WRITE_DISCARD and copied on the card
@@ -46,7 +50,8 @@ class CanvasCard {
     std::uint64_t whole_painted_outside = 0;  //  painted outside what then scrolled
     std::uint64_t whole_no_overlap = 0;       //   the card cannot copy within one texture
     std::uint64_t whole_unrolled = 0;         //   another scroll, the mirror rolled
-    std::uint64_t moves = 0;                  // scrolls done on the card (copied within the mirror)
+    std::uint64_t moves = 0;                  // scrolls moved on the card (by way of the scratch)
+    std::uint64_t moves_onto_itself = 0;      // of those, copied within the mirror (no scratch to be had)
     std::uint64_t rolls = 0;                  // scrolls done by rolling the mirror (nothing copied)
     std::uint64_t uploads = 0;                // uploads, whole or not
     std::uint64_t bytes = 0;                  // uploaded
@@ -70,6 +75,9 @@ class CanvasCard {
   [[nodiscard]] std::optional<video::SharedPicture> put(ID3D11Device& device, const std::byte* bits,
                                                         int width, int height);
 
+  // A test aid: whole-window sideways scrolls rolled (the default) or moved like the rest.
+  static void set_rolling(bool on) noexcept;
+
  private:
   [[nodiscard]] bool fit(ID3D11Device& device, int width, int height);
   // `area` of the canvas into the mirror at `to_left` (none: where it is in the canvas).
@@ -78,11 +86,17 @@ class CanvasCard {
   void place(const std::byte* bits, const RECT& area);
   void roll_or_unroll(const RECT& canvas, int width);
   void upload_whole(const std::byte* bits, const RECT& canvas);
-  void move_on_card(const std::byte* bits, const RECT& canvas);
+  // False: it could not be moved on the card (everything goes up instead).
+  [[nodiscard]] bool move_on_card(const std::byte* bits, const RECT& canvas);
+  // The scratch at least this size (half as large again when it grows, at most the canvas).
+  [[nodiscard]] bool scratch_for(int width, int height);
 
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
   Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> mirror_;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> scratch_;  // a scroll's pixels, on their way back into the mirror
+  int scratch_width_ = 0;
+  int scratch_height_ = 0;
   LONG roll_ = 0;  // the mirror's column of the canvas's first (0 to width - 1)
   video::SharedPictureRing ring_;
   int width_ = 0;

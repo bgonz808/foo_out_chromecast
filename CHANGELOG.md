@@ -8,6 +8,10 @@ Versions follow [Semantic Versioning](https://semver.org).
   encoder takes the one before, instead of after it: the picture catches up faster
   after a cast's start (at 1080p, 161-168 frames a second up to 175; at 2160p HEVC the
   encoder alone sets the pace).
+- A GDI visualizer's scrolls of part of its window, or up and down, are moved on the
+  graphics card by way of a texture of our own, never as a copy of the picture onto
+  itself (which made Intel's driver remake a buffer the picture's size every few
+  seconds). Whole-window sideways scrolls stay rolled (nothing moved).
 - The picture test's cast simulator packages on a thread of its own, as the server
   does: at 2160p HEVC it had stopped feeding sound after its first burst (and with it
   the picture), which also spoiled the audits that use it.

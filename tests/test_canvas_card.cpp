@@ -155,6 +155,45 @@ FOC_TEST(canvas_card_rolls_a_sideways_scroll) {
   FOC_CHECK(after.whole == 1 && after.whole_unrolled == 1 && after.rolls == 1);
 }
 
+// Any other scroll - a part of the window, up and down - moved on the card by way of the
+// scratch (never a copy of the mirror onto itself); and, with rolling off, the whole
+// window's sideways scrolls the same way. The canvas each time, pixel for pixel.
+FOC_TEST(canvas_card_moves_other_scrolls_by_its_scratch) {
+  const ComPtr<ID3D11Device> device = card_device();
+  if (device == nullptr) {
+    std::cout << "  (no graphics card here: skipped)\n";
+    return;
+  }
+  CanvasCard card;
+  Canvas canvas;
+  (void)canvas.paint(0, kWidth);
+  FOC_CHECK(matches(card, *device.Get(), canvas));
+  const RECT left{.left = 0, .top = 0, .right = kWidth / 2, .bottom = kHeight};
+  bool all_matched = true;
+  for (int frame = 0; frame < 20; ++frame) {
+    canvas.scroll(0, kWidth / 2, -5);
+    card.scrolled(left, left, -5, 0);
+    card.painted(canvas.paint((kWidth / 2) - 5, kWidth / 2));
+    all_matched = matches(card, *device.Get(), canvas) && all_matched;
+  }
+  FOC_CHECK(all_matched);
+  const CanvasCard::Figures part = card.take_figures();
+  FOC_CHECK(part.moves == 20 && part.moves_onto_itself == 0 && part.rolls == 0 && part.whole == 1);
+
+  CanvasCard::set_rolling(false);
+  const RECT all{.left = 0, .top = 0, .right = kWidth, .bottom = kHeight};
+  for (int frame = 0; frame < 20; ++frame) {
+    canvas.scroll(0, kWidth, -7);
+    card.scrolled(all, all, -7, 0);
+    card.painted(canvas.paint(kWidth - 7, kWidth));
+    all_matched = matches(card, *device.Get(), canvas) && all_matched;
+  }
+  CanvasCard::set_rolling(true);
+  FOC_CHECK(all_matched);
+  const CanvasCard::Figures moved = card.take_figures();
+  FOC_CHECK(moved.moves == 20 && moved.rolls == 0 && moved.whole == 0);
+}
+
 // The ring's own part: a picture put rolled is the source with its columns put straight.
 FOC_TEST(shared_ring_puts_a_rolled_picture_straight) {
   const ComPtr<ID3D11Device> device = card_device();

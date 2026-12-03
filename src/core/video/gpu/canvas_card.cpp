@@ -1,5 +1,7 @@
 #include "canvas_card.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <span>
@@ -9,8 +11,14 @@ namespace foc {
 namespace {
 
 constexpr std::size_t kBytesPerPixel = 4;
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): a test aid, set before a picture starts
+std::atomic<bool> g_rolling{true};  // (set_rolling)
 
 }  // namespace
+
+void CanvasCard::set_rolling(bool on) noexcept {
+  g_rolling.store(on, std::memory_order_relaxed);
+}
 
 void CanvasCard::painted(const RECT& area) noexcept {
   if (whole_ || IsRectEmpty(&area) != 0) {
@@ -51,6 +59,9 @@ bool CanvasCard::fit(ID3D11Device& device, int width, int height) {
     return true;
   }
   mirror_.Reset();
+  scratch_.Reset();
+  scratch_width_ = 0;
+  scratch_height_ = 0;
   roll_ = 0;
   context_.Reset();
   device_ = &device;
@@ -121,9 +132,10 @@ void CanvasCard::upload(const std::byte* bits, const RECT& area, LONG to_left) {
 void CanvasCard::roll_or_unroll(const RECT& canvas, int width) {
   RECT covered{};
   const bool sideways =
-      moved_ && !whole_ && dy_ == 0 && dx_ != 0 && std::abs(dx_) < width &&
-      IntersectRect(&covered, &moved_area_, &canvas) != 0 && EqualRect(&covered, &canvas) != 0 &&
-      IntersectRect(&covered, &moved_limit_, &canvas) != 0 && EqualRect(&covered, &canvas) != 0;
+      g_rolling.load(std::memory_order_relaxed) && moved_ && !whole_ && dy_ == 0 && dx_ != 0 &&
+      std::abs(dx_) < width && IntersectRect(&covered, &moved_area_, &canvas) != 0 &&
+      EqualRect(&covered, &canvas) != 0 && IntersectRect(&covered, &moved_limit_, &canvas) != 0 &&
+      EqualRect(&covered, &canvas) != 0;
   if (sideways) {
     roll_ = (((roll_ - dx_) % width) + width) % width;
     ++figures_.rolls;
@@ -132,11 +144,33 @@ void CanvasCard::roll_or_unroll(const RECT& canvas, int width) {
     whole_ = true;
     why_ = Why::Unrolled;
   }
-  // A scroll the card cannot do within one texture: everything again.
-  if (moved_ && !overlap_ && !whole_) {
-    whole_ = true;
-    why_ = Why::NoOverlap;
+}
+
+bool CanvasCard::scratch_for(int width, int height) {
+  if (scratch_ != nullptr && width <= scratch_width_ && height <= scratch_height_) {
+    return true;
   }
+  const int wide = std::min(width_, std::max(width, scratch_width_ + (scratch_width_ / 2)));
+  const int high = std::min(height_, std::max(height, scratch_height_ + (scratch_height_ / 2)));
+  scratch_.Reset();
+  scratch_width_ = 0;
+  scratch_height_ = 0;
+  D3D11_TEXTURE2D_DESC description{};
+  description.Width = static_cast<UINT>(wide);
+  description.Height = static_cast<UINT>(high);
+  description.MipLevels = 1;
+  description.ArraySize = 1;
+  description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  description.SampleDesc.Count = 1;
+  description.Usage = D3D11_USAGE_DEFAULT;
+  description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  if (device_->CreateTexture2D(&description, nullptr, scratch_.GetAddressOf()) < 0) {
+    scratch_.Reset();
+    return false;
+  }
+  scratch_width_ = wide;
+  scratch_height_ = high;
+  return true;
 }
 
 void CanvasCard::upload_whole(const std::byte* bits, const RECT& canvas) {
@@ -152,13 +186,13 @@ void CanvasCard::upload_whole(const std::byte* bits, const RECT& canvas) {
 
 // A scroll that is not rolled: what lands inside the limit, moved on the card from where
 // it was (or, from outside the canvas, uploaded as painted).
-void CanvasCard::move_on_card(const std::byte* bits, const RECT& canvas) {
+bool CanvasCard::move_on_card(const std::byte* bits, const RECT& canvas) {
   RECT to = moved_area_;
   OffsetRect(&to, dx_, dy_);
   RECT bounds{};
   IntersectRect(&bounds, &moved_limit_, &canvas);
   if (IntersectRect(&to, &to, &bounds) == 0) {
-    return;
+    return true;
   }
   const D3D11_BOX from{.left = static_cast<UINT>(to.left - dx_),
                        .top = static_cast<UINT>(to.top - dy_),
@@ -169,13 +203,34 @@ void CanvasCard::move_on_card(const std::byte* bits, const RECT& canvas) {
   const RECT source{
       .left = to.left - dx_, .top = to.top - dy_, .right = to.right - dx_, .bottom = to.bottom - dy_};
   RECT kept{};
-  if (IntersectRect(&kept, &source, &canvas) != 0 && EqualRect(&kept, &source) != 0) {
-    ++figures_.moves;
-    context_->CopySubresourceRegion(mirror_.Get(), 0, static_cast<UINT>(to.left), static_cast<UINT>(to.top),
-                                    0, mirror_.Get(), 0, &from);
-  } else {
-    place(bits, to);
+  if (IntersectRect(&kept, &source, &canvas) == 0 || EqualRect(&kept, &source) == 0) {
+    place(bits, to);  // (it came from outside the canvas: as painted)
+    return true;
   }
+  const int width = to.right - to.left;
+  const int height = to.bottom - to.top;
+  if (scratch_for(width, height)) {
+    // Out to the scratch, and back where it lands: two copies that never overlap.
+    const D3D11_BOX back{.left = 0,
+                         .top = 0,
+                         .front = 0,
+                         .right = static_cast<UINT>(width),
+                         .bottom = static_cast<UINT>(height),
+                         .back = 1};
+    context_->CopySubresourceRegion(scratch_.Get(), 0, 0, 0, 0, mirror_.Get(), 0, &from);
+    context_->CopySubresourceRegion(mirror_.Get(), 0, static_cast<UINT>(to.left), static_cast<UINT>(to.top),
+                                    0, scratch_.Get(), 0, &back);
+    ++figures_.moves;
+    return true;
+  }
+  if (!overlap_) {
+    return false;  // no scratch, and the card cannot copy within one texture
+  }
+  ++figures_.moves;
+  ++figures_.moves_onto_itself;
+  context_->CopySubresourceRegion(mirror_.Get(), 0, static_cast<UINT>(to.left), static_cast<UINT>(to.top), 0,
+                                  mirror_.Get(), 0, &from);
+  return true;
 }
 
 std::optional<video::SharedPicture> CanvasCard::put(ID3D11Device& device, const std::byte* bits, int width,
@@ -189,8 +244,9 @@ std::optional<video::SharedPicture> CanvasCard::put(ID3D11Device& device, const 
   if (whole_) {
     upload_whole(bits, canvas);
   } else {
-    if (moved_ && (dx_ != 0 || dy_ != 0)) {
-      move_on_card(bits, canvas);
+    if (moved_ && (dx_ != 0 || dy_ != 0) && !move_on_card(bits, canvas)) {
+      why_ = Why::NoOverlap;
+      upload_whole(bits, canvas);
     }
     RECT painted_inside{};
     if (IntersectRect(&painted_inside, &dirty_, &canvas) != 0) {
