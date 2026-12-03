@@ -12,6 +12,9 @@ Versions follow [Semantic Versioning](https://semver.org).
   graphics card by way of a texture of our own, never as a copy of the picture onto
   itself (which made Intel's driver remake a buffer the picture's size every few
   seconds). Whole-window sideways scrolls stay rolled (nothing moved).
+- 12 MB less memory at 2160p while casting: the picture's copy in memory (for the
+  encoder, when a picture travels through memory) is made only when one does; with the
+  picture on the graphics card it was held all cast long for one blank frame at the start.
 - The connection to the device keeps its 16 KB read buffer instead of making one for
   each read (a device sends ~5 status messages a second while it plays).
 - Each picture stream ends with our allocations a second over it, all our threads (the

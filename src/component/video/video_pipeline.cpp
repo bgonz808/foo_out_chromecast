@@ -145,8 +145,7 @@ struct CoverDrop {
 
 class VideoPipeline::Worker {
  public:
-  explicit Worker(const Setup& setup)
-      : setup_(setup), nv12_(video::nv12_bytes(setup.width, setup.height)), thread_([this] { run(); }) {}
+  explicit Worker(const Setup& setup) : setup_(setup), thread_([this] { run(); }) {}
   ~Worker() {
     {
       const MutexLock lock(mutex_);
@@ -627,6 +626,12 @@ class VideoPipeline::Worker {
       learn_parameters_first(encoder);
     }
     start_host(encoder);
+    // The picture in memory was wanted for the first keyframe (above); with pictures
+    // converted on the card it is wanted again only if one comes in memory - 12.4 MB at
+    // 2160p held all cast long for nothing, until 0.0.80.
+    if (on_card_ != nullptr) {
+      std::vector<std::byte>().swap(nv12_);
+    }
     // From here the encoder is its own thread's: pictures are handed to it and the next
     // one is made meanwhile.
     std::optional<video::EncoderFeed> feed;
@@ -955,6 +960,18 @@ class VideoPipeline::Worker {
     timings_.ask.record(micros_since(asked));
   }
 
+  // The picture to the encoder: converted on the card, or in memory - black when there is
+  // none yet (the memory's picture is made only when wanted).
+  [[nodiscard]] bool give_picture(bool key) {
+    if (card_picture_ != nullptr) {
+      return feed_->give(*card_picture_, key, quantiser(key));
+    }
+    if (nv12_.empty()) {
+      blank();
+    }
+    return feed_->give(nv12_, key, quantiser(key));
+  }
+
   // The middle of frame `number`'s time on screen, in the stream.
   [[nodiscard]] double frame_time(std::uint64_t number) const noexcept {
     constexpr double kMiddle = 0.5;
@@ -1041,8 +1058,7 @@ class VideoPipeline::Worker {
         record_sync(number);
       }
       ask_ahead(until);
-      const bool given = card_picture_ != nullptr ? feed_->give(*card_picture_, key, quantiser(key))
-                                                  : feed_->give(nv12_, key, quantiser(key));
+      const bool given = give_picture(key);
       if (!given) {
         fail(feed_->problem());
         return;
@@ -1199,6 +1215,7 @@ class VideoPipeline::Worker {
       return true;
     }
     card_picture_ = nullptr;
+    nv12_.resize(video::nv12_bytes(setup_.width, setup_.height));
     video::bgra_to_nv12(picture_.pixels, setup_.width, setup_.height, nv12_);
     timings_.convert.record(micros_since(converting));
     return true;
@@ -1656,6 +1673,7 @@ class VideoPipeline::Worker {
   }
 
   void blank() {
+    nv12_.resize(video::nv12_bytes(setup_.width, setup_.height));
     const std::size_t area = static_cast<std::size_t>(setup_.width) * setup_.height;
     std::fill(nv12_.begin(), nv12_.begin() + static_cast<std::ptrdiff_t>(std::min(area, nv12_.size())),
               kBlackLuma);
@@ -1713,7 +1731,7 @@ class VideoPipeline::Worker {
   SIZE hosted_{};
   HostedFrame picture_;             // the visualiser's latest picture
   Clock::time_point stream_began_;  // the stream being written began (its clock from 0)
-  std::vector<std::byte> nv12_;     // the same, as the encoder takes it
+  std::vector<std::byte> nv12_;     // the same, as the encoder takes it (made when wanted)
   std::vector<video::EncodedFrame> encoded_;
   std::vector<video::HandOver> hand_overs_;
   video::VideoParameters found_;        // a keyframe's parameter sets, read in (the memory kept)
