@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -261,6 +262,116 @@ FOC_TEST(byte_ring_follows_a_growing_stream_in_a_few_blocks) {
   FOC_CHECK(figures.own == 0 && figures.blocks <= 12);
   FOC_CHECK(figures.blocks * 10 < pooled.made);
   FOC_CHECK(figures.block < std::size_t{16} << 20U);  // what it holds follows the stream
+}
+
+// The flow of a real session, told what comes: 25 Mbit/s at 60 fps, the frames in flight
+// deepening from one second to nine over the first minute (the device's lead deepening).
+// Grown step by step that made 11 blocks, 256 KB to 30 MB (75 MB committed, measured
+// 2026-12-04); told the flow's bitrate over the seconds kept, the ring makes one block and
+// asks nothing more of the heap - and once the flow stops, lets it go after a calm.
+FOC_TEST(byte_ring_told_what_comes_makes_one_block) {
+  constexpr std::size_t kFps = 60;
+  constexpr std::size_t kFrame = 52000;  // ~25 Mbit/s
+  constexpr std::size_t kSlots = kFps * 10;
+  ByteRing ring({.first = std::size_t{256} << 10U,
+                 .most = std::size_t{64} << 20U,
+                 .places = kSlots,
+                 .calm = seconds(10)});
+  std::vector<RingBytes> flight(kSlots);  // (made once: the test asks nothing of the heap either)
+  const std::vector<std::byte> source = bytes_of(kFrame, 0);
+  const Clock::time_point start = Clock::now();
+  ring.expect(kFrame * kFps * 9);  // the pipeline at its start: the bitrate set, over 8 s kept and a fragment
+  std::uint64_t asked = 0;
+  for (std::size_t frame = 0; frame < kFps * 90; ++frame) {
+    const Clock::time_point now = start + std::chrono::milliseconds((frame * 1000) / kFps);
+    if (frame % kFps == 0) {
+      ring.expect(kFrame * kFps * 9);  // once a second, measured
+      ring.tend(now);
+    }
+    flight.at(frame % kSlots) = ring.copy(source, now);
+    const std::size_t deep = std::min<std::size_t>(1 + (frame / (kFps * 7)), 9) * kFps;
+    if (frame >= deep) {
+      flight.at((frame - deep) % kSlots).reset();  // sent
+    }
+    if (frame == 0) {
+      asked = allocations();
+    }
+  }
+  const ByteRing::Figures figures = ring.figures();
+  FOC_CHECK(figures.own == 0 && figures.blocks == 1 && figures.grown == 0 && figures.shrunk == 0);
+  FOC_CHECK(allocations() == asked);  // after the first frame: nothing asked of the heap
+  FOC_CHECK(figures.block >= figures.most_in_flight && figures.block <= std::size_t{40} << 20U);
+
+  // The flow stops: nothing expected, nothing in flight - let go after a calm.
+  for (RingBytes& piece : flight) {
+    piece.reset();
+  }
+  ring.expect(0);
+  for (int second = 91; second <= 125; second += 11) {  // (the first calm still remembers the flow)
+    ring.tend(start + seconds(second));
+  }
+  FOC_CHECK(ring.figures().block == 0 && ring.figures().idled == 1);
+}
+
+// A picture filling the screen: frames from 600 B to 52 KB over the first 40 s, and the
+// flow measured each second. Told at first what the bitrate set allows, the ring makes
+// that block and keeps it through the rise - a minute's calm while frames flow - where
+// shrunk after 10 s of small frames it was grown three times more (measured 2026-12-04).
+FOC_TEST(byte_ring_a_rising_flow_keeps_its_first_block) {
+  constexpr std::size_t kFps = 60;
+  constexpr std::size_t kSlots = kFps * 10;
+  constexpr std::size_t kDeep = kFps * 4;  // four seconds in flight
+  ByteRing ring({.first = std::size_t{256} << 10U,
+                 .most = std::size_t{64} << 20U,
+                 .places = kSlots,
+                 .calm = seconds(10),
+                 .calm_flowing = seconds(60)});
+  std::vector<RingBytes> flight(kSlots);
+  const std::vector<std::byte> source = bytes_of(std::size_t{64} << 10U, 0);
+  const Clock::time_point start = Clock::now();
+  ring.expect(std::size_t{52000} * kFps * 9);  // the bitrate set, over the seconds kept
+  double size = 600.0;
+  for (std::size_t frame = 0; frame < kFps * 90; ++frame) {
+    const Clock::time_point now = start + std::chrono::milliseconds((frame * 1000) / kFps);
+    if (frame < kFps * 40) {
+      size *= 1.0 + (1.0 / (9.0 * kFps));  // (to ~51 KB at 40 s)
+    }
+    if (frame % kFps == 0 && frame > 0) {
+      ring.expect(static_cast<std::size_t>(size) * kFps * 4);  // measured: this second's rate over 4 s
+      ring.tend(now);
+    }
+    flight.at(frame % kSlots) = ring.copy(std::span(source).first(static_cast<std::size_t>(size)), now);
+    if (frame >= kDeep) {
+      flight.at((frame - kDeep) % kSlots).reset();
+    }
+  }
+  const ByteRing::Figures figures = ring.figures();
+  FOC_CHECK(figures.own == 0 && figures.blocks == 1 && figures.shrunk == 0);
+}
+
+// Told what comes, the ring is not made smaller than that while the flow goes on, even
+// with little in flight (the device's lead short for now): a block made again and again
+// costs more than one kept.
+FOC_TEST(byte_ring_not_made_smaller_than_the_flow_expects) {
+  ByteRing ring(limits(4096));
+  const Clock::time_point start = Clock::now();
+  ring.expect(400000);
+  std::deque<RingBytes> pieces;
+  for (int tenth = 0; tenth < 300; ++tenth) {
+    pieces.push_back(ring.copy(bytes_of(4000, 0), start + std::chrono::milliseconds(tenth * 100)));
+    if (pieces.size() > 10) {
+      pieces.pop_front();
+    }
+  }
+  FOC_CHECK(ring.figures().blocks == 1 && ring.figures().shrunk == 0 && ring.figures().block >= 400000);
+  ring.expect(0);  // the flow says nothing now: the calm rule as before
+  for (int tenth = 300; tenth < 450; ++tenth) {
+    pieces.push_back(ring.copy(bytes_of(4000, 0), start + std::chrono::milliseconds(tenth * 100)));
+    if (pieces.size() > 10) {
+      pieces.pop_front();
+    }
+  }
+  FOC_CHECK(ring.figures().shrunk == 1 && ring.figures().block < 400000);
 }
 
 // Two threads, as in the player: the encoder's copies, the sender letting them go.

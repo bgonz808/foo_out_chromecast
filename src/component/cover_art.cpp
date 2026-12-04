@@ -28,7 +28,7 @@ constexpr std::size_t kMaxImageBytes = std::size_t{8} * 1024 * 1024;
 // The covers read lately (track_cover): a fixed shelf of four, the oldest place taken next.
 class CoverShelf {
  public:
-  using Bytes = std::shared_ptr<const std::vector<std::byte>>;
+  using Bytes = std::shared_ptr<const CoverBytes>;
 
   Bytes get(const metadb_handle_ptr& track, abort_callback& abort) FOC_EXCLUDES(mutex_) {
     constexpr std::chrono::milliseconds kLook{50};
@@ -74,8 +74,7 @@ class CoverShelf {
     if (image.is_empty() || image->size() == 0) {
       return nullptr;
     }
-    const std::span<const std::byte> bytes(static_cast<const std::byte*>(image->data()), image->size());
-    return std::make_shared<const std::vector<std::byte>>(bytes.begin(), bytes.end());
+    return std::make_shared<const CoverBytes>(image);  // foobar2000's own, not copied
   }
 
   // Into its place, ready; identical bytes already kept become the same object.
@@ -84,8 +83,8 @@ class CoverShelf {
       const MutexLock lock(mutex_);
       if (bytes != nullptr) {
         for (const Place& kept : places_) {
-          if (kept.ready && kept.bytes != nullptr && kept.bytes->size() == bytes->size() &&
-              std::memcmp(kept.bytes->data(), bytes->data(), bytes->size()) == 0) {
+          if (kept.ready && kept.bytes != nullptr && kept.bytes->bytes().size() == bytes->bytes().size() &&
+              std::memcmp(kept.bytes->bytes().data(), bytes->bytes().data(), bytes->bytes().size()) == 0) {
             bytes = kept.bytes;
             break;
           }
@@ -116,11 +115,11 @@ CoverShelf& shelf() {
 // Returns the track's front cover, or nullptr if it has none a Cast device can show.
 std::shared_ptr<const StreamServer::Resource> fetch_cover(const metadb_handle_ptr& track,
                                                           abort_callback& abort) {
-  const std::shared_ptr<const std::vector<std::byte>> image = track_cover(track, abort);
-  if (image == nullptr || image->size() > kMaxImageBytes) {
+  const std::shared_ptr<const CoverBytes> image = track_cover(track, abort);
+  if (image == nullptr || image->bytes().size() > kMaxImageBytes) {
     return nullptr;
   }
-  const std::span<const std::byte> bytes(*image);
+  const std::span<const std::byte> bytes = image->bytes();
   const ImageType type = sniff_image_type(bytes);
   if (type.content_type.empty()) {
     return nullptr;
@@ -128,15 +127,15 @@ std::shared_ptr<const StreamServer::Resource> fetch_cover(const metadb_handle_pt
   auto resource = std::make_shared<StreamServer::Resource>();
   resource->content_type = type.content_type;
   resource->extension = type.extension;
-  resource->data.assign(bytes.begin(), bytes.end());
+  resource->view = bytes;  // shared: the track's cover, read once
+  resource->keeper = image;
   log(LogLevel::Debug, "cover art: {} bytes of {}", bytes.size(), type.content_type);
   return resource;
 }
 
 }  // namespace
 
-std::shared_ptr<const std::vector<std::byte>> track_cover(const metadb_handle_ptr& track,
-                                                          abort_callback& abort) {
+std::shared_ptr<const CoverBytes> track_cover(const metadb_handle_ptr& track, abort_callback& abort) {
   return shelf().get(track, abort);
 }
 
@@ -167,7 +166,7 @@ CoverArtRequest::CoverArtRequest(const metadb_handle_ptr& track, std::shared_ptr
     }
     const auto took =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
-    trace::art_loaded(static_cast<std::uint32_t>(cover ? cover->data.size() : 0),
+    trace::art_loaded(static_cast<std::uint32_t>(cover ? cover->bytes().size() : 0),
                       static_cast<std::uint32_t>(took.count()));
     // Answers a device that is already waiting for the picture. A no-op if the
     // request was destroyed meanwhile: the reserved path has been withdrawn.

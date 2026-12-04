@@ -60,12 +60,18 @@ class FlacEncoder {
   void encode_block(std::size_t frames, std::vector<std::byte>& out);
 
   // Working memory for a block, kept from one block to the next: a block is encoded
-  // ten times a second, and asking for the memory again each time showed in traces.
+  // ten times a second, and asking for the memory again each time showed in traces. And
+  // kept from one encoder to the next - a stream ends at a skip and the next begins - on
+  // a shelf the encoders share: each new encoder grew it all again from nothing, its
+  // first blocks reallocating as they went (seen in a page-fault trace, 2026-12-04).
   struct Workspace;
+  struct Shelf;
+  [[nodiscard]] static Shelf& shelf();
+  [[nodiscard]] static std::unique_ptr<Workspace> take_workspace();
+  static void keep_workspace(std::unique_ptr<Workspace> workspace) noexcept;
 
   Format format_;
-  std::vector<std::vector<std::int32_t>> pending_;  // one vector of samples per channel
-  std::vector<double> window_;                      // analysis window for a full block
+  std::vector<std::vector<std::int32_t>> pending_;  // one vector of samples per channel (the workspace's)
   std::unique_ptr<Workspace> workspace_;
   std::uint32_t frame_number_ = 0;
 };

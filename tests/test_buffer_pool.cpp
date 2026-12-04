@@ -216,4 +216,34 @@ FOC_TEST(buffer_pool_steady_flow_allocates_nothing) {
   FOC_CHECK(pool.figures().kept_bytes < 2'000'000);  // ~30 small frames' and a keyframe's room
 }
 
+// A skip, as the sound's pieces see it: the device's lead of sound arrives at once, a
+// dozen pieces out before any comes back. Counted (most_out), and a pool with room to keep
+// that many makes none anew at the next skip - one keeping 8 made 4 again every time.
+FOC_TEST(buffer_pool_counts_what_is_out_and_keeps_a_skips_worth) {
+  constexpr std::size_t kPiece = 192000;  // half a second of 48 kHz stereo, as floats' bytes
+  constexpr std::size_t kOut = 12;
+  const auto skips = [&](std::size_t spares) {
+    Pool pool({.spares = spares, .largest = 1U << 20U, .idle_takes = 256});
+    std::vector<std::vector<std::byte>> out;
+    out.reserve(kOut);
+    std::uint64_t made_after_the_first = 0;
+    for (int skip = 0; skip < 5; ++skip) {
+      const std::uint64_t made = pool.figures().made;
+      for (std::size_t piece = 0; piece < kOut; ++piece) {
+        out.push_back(pool.take(kPiece));
+      }
+      FOC_CHECK(pool.figures().out == kOut);
+      for (std::vector<std::byte>& back : out) {
+        pool.give(std::move(back));
+      }
+      out.clear();
+      made_after_the_first += skip > 0 ? pool.figures().made - made : 0;
+    }
+    FOC_CHECK(pool.figures().most_out == kOut && pool.figures().out == 0);
+    return made_after_the_first;
+  };
+  FOC_CHECK(skips(8) == std::uint64_t{4} * (kOut - 8));
+  FOC_CHECK(skips(24) == 0);
+}
+
 }  // namespace

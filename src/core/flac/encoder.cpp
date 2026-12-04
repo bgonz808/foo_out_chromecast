@@ -5,6 +5,7 @@
 #include <Windows.h>
 
 #include "../attributes.h"
+#include "../sync.h"
 
 #include <algorithm>
 #include <array>
@@ -14,7 +15,9 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <span>
 #include <utility>
+#include <vector>
 
 namespace foc {
 namespace {
@@ -934,6 +937,7 @@ void write_frame_number(BitWriter& bits, std::uint32_t number) {
 constexpr std::size_t kMaxCandidates = 4;
 
 struct FlacEncoder::Workspace {
+  std::vector<std::vector<std::int32_t>> pending;  // the encoder's pending_ while it is lent
   std::vector<std::int32_t> mid;
   std::vector<std::int32_t> side;
   // A candidate channel without its wasted bits (see wasted_bits()), when it has any.
@@ -942,7 +946,61 @@ struct FlacEncoder::Workspace {
   Scratch scratch;
 };
 
-FlacEncoder::~FlacEncoder() = default;
+// Workspaces of encoders gone, for the next: one encoder each for a stream's sound, its
+// picture's sound and the stream server's, and one more while a skip has two streams.
+struct FlacEncoder::Shelf {
+  static constexpr std::size_t kKept = 4;
+  Mutex mutex;
+  std::array<std::unique_ptr<Workspace>, kKept> kept FOC_GUARDED_BY(mutex);
+  std::size_t count FOC_GUARDED_BY(mutex) = 0;
+};
+
+FlacEncoder::Shelf& FlacEncoder::shelf() {
+  // Never destroyed: an encoder may go after the DLL's statics do.
+  static Shelf& shelf = *new Shelf;  // NOLINT(cppcoreguidelines-owning-memory)
+  return shelf;
+}
+
+std::unique_ptr<FlacEncoder::Workspace> FlacEncoder::take_workspace() {
+  Shelf& kept = shelf();
+  {
+    const MutexLock lock(kept.mutex);
+    if (kept.count > 0) {
+      return std::move(kept.kept.at(--kept.count));
+    }
+  }
+  // A new one has room for a whole block at once: grown as the blocks came, it was made
+  // again and again.
+  auto workspace = std::make_unique<Workspace>();
+  for (std::vector<std::int32_t>* samples :
+       {&workspace->mid, &workspace->side, &workspace->scratch.candidate.residual}) {
+    samples->reserve(kBlockSize);
+  }
+  for (std::size_t index = 0; index < kMaxCandidates; ++index) {
+    workspace->shifted.at(index).reserve(kBlockSize);
+    workspace->subframes.at(index).residual.reserve(kBlockSize);
+  }
+  workspace->scratch.windowed.reserve(kBlockSize);
+  return workspace;
+}
+
+void FlacEncoder::keep_workspace(std::unique_ptr<Workspace> workspace) noexcept {
+  std::unique_ptr<Workspace> going;  // (a shelf full: freed after the lock)
+  Shelf& kept = shelf();
+  const MutexLock lock(kept.mutex);
+  if (kept.count < Shelf::kKept) {
+    kept.kept.at(kept.count++) = std::move(workspace);
+  } else {
+    going = std::move(workspace);
+  }
+}
+
+FlacEncoder::~FlacEncoder() {
+  if (workspace_ != nullptr) {
+    workspace_->pending = std::move(pending_);
+    keep_workspace(std::move(workspace_));
+  }
+}
 
 void FlacEncoder::set_instruction_set(InstructionSet set) noexcept {
   g_requested.store(set, std::memory_order_relaxed);
@@ -952,22 +1010,38 @@ const char* FlacEncoder::instruction_set_name() noexcept {
   return kernels().name;
 }
 
-FlacEncoder::FlacEncoder(const Format& format)
-    : format_(format),
-      pending_(format.channels),
-      window_(kBlockSize),
-      workspace_(std::make_unique<Workspace>()) {
-  // A Tukey window with half its length tapered: the reference encoder's default.
-  constexpr double kTaperedShare = 0.5;
-  std::ranges::fill(window_, 1.0);
-  const auto taper = static_cast<std::ptrdiff_t>((kTaperedShare / 2.0) * static_cast<double>(kBlockSize)) - 1;
-  for (std::ptrdiff_t index = 0; index <= taper; ++index) {
-    const double value =
-        0.5 - (0.5 * std::cos(std::numbers::pi * static_cast<double>(index) / static_cast<double>(taper)));
-    window_.at(static_cast<std::size_t>(index)) = value;
-    window_.at(kBlockSize - 1 - static_cast<std::size_t>(index)) = value;
+FlacEncoder::FlacEncoder(const Format& format) : format_(format), workspace_(take_workspace()) {
+  pending_ = std::move(workspace_->pending);
+  pending_.resize(format.channels);
+  for (std::vector<std::int32_t>& samples : pending_) {
+    samples.clear();
+    samples.reserve(kBlockSize);
   }
 }
+
+namespace {
+
+// A Tukey window with half its length tapered (the reference encoder's default), for a
+// full block: the same for every encoder, made once.
+std::span<const double> tukey_window() {
+  static const std::array<double, FlacEncoder::kBlockSize> window = [] {
+    constexpr double kTaperedShare = 0.5;
+    constexpr std::size_t kSize = FlacEncoder::kBlockSize;
+    std::array<double, kSize> made{};
+    std::ranges::fill(made, 1.0);
+    const auto taper = static_cast<std::ptrdiff_t>((kTaperedShare / 2.0) * static_cast<double>(kSize)) - 1;
+    for (std::ptrdiff_t index = 0; index <= taper; ++index) {
+      const double value =
+          0.5 - (0.5 * std::cos(std::numbers::pi * static_cast<double>(index) / static_cast<double>(taper)));
+      made.at(static_cast<std::size_t>(index)) = value;
+      made.at(kSize - 1 - static_cast<std::size_t>(index)) = value;
+    }
+    return made;
+  }();
+  return window;
+}
+
+}  // namespace
 
 std::vector<std::byte> FlacEncoder::stream_header() const {
   constexpr unsigned kLastBlockOfTypeStreamInfo = 0x80;
@@ -1084,8 +1158,7 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   constexpr std::size_t kFrameSlack = 64;
 
   const unsigned bits_per_sample = format_.bits_per_sample;
-  const std::span<const double> window =
-      frames == kBlockSize ? std::span<const double>(window_) : std::span<const double>{};
+  const std::span<const double> window = frames == kBlockSize ? tukey_window() : std::span<const double>{};
 
   // Candidate channels. For stereo: left, right, mid and side; the frame uses the
   // cheapest pair that still lets the decoder rebuild left and right.

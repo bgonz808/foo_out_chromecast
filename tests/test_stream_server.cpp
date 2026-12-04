@@ -53,6 +53,30 @@ std::string fetch(std::uint16_t port, std::string_view request) {
   return response;
 }
 
+// A skip, as the fragment buffers see it: the device opens the next stream before it
+// closes the last. Two buffers are kept, so both connections get one grown already - with
+// one kept, the second grew its own from nothing every skip. Given back with both kept,
+// the smallest goes.
+FOC_TEST(stream_server_keeps_a_fragment_buffer_for_each_of_a_skips_connections) {
+  StreamServer server(0);
+  const auto with_room = [](std::size_t room) {
+    std::vector<std::byte> buffer;
+    buffer.reserve(room);
+    return buffer;
+  };
+  server.keep_spare(with_room(4000000));
+  server.keep_spare(with_room(3000000));
+  for (int skip = 0; skip < 3; ++skip) {
+    std::vector<std::byte> last = server.take_spare();
+    std::vector<std::byte> next = server.take_spare();
+    FOC_CHECK(last.capacity() == 4000000 && next.capacity() == 3000000);
+    server.keep_spare(std::move(next));
+    server.keep_spare(std::move(last));
+  }
+  server.keep_spare(with_room(1000));  // smaller than both kept: it goes
+  FOC_CHECK(server.take_spare().capacity() == 4000000 && server.take_spare().capacity() == 3000000);
+}
+
 FOC_TEST(stream_server_serves_a_published_stream) {
   StreamServer server(0);
   FOC_CHECK(server.ok());
@@ -163,9 +187,11 @@ std::shared_ptr<StreamServer::Resource> make_resource(std::string_view content_t
   auto resource = std::make_shared<StreamServer::Resource>();
   resource->content_type = content_type;
   resource->extension = extension;
+  std::vector<std::byte> bytes;
   for (const char ch : payload) {
-    resource->data.push_back(static_cast<std::byte>(ch));
+    bytes.push_back(static_cast<std::byte>(ch));
   }
+  resource->hold(std::move(bytes));
   return resource;
 }
 

@@ -224,7 +224,7 @@ std::string StreamServer::publish(std::shared_ptr<PcmStream> stream) {
 }
 
 std::string StreamServer::publish_locked(std::shared_ptr<const Resource> resource) {
-  const std::optional<std::string> digest = sha256_hex(resource->data);
+  const std::optional<std::string> digest = sha256_hex(resource->bytes());
   if (!digest) {
     return {};
   }
@@ -488,16 +488,16 @@ void StreamServer::serve(Socket client) {
       (void)send_text(client.get(), response_head("404 Not Found", {}), stop_requested_);
       return;
     }
-    const std::string head_text = response_head("200 OK", resource->content_type, resource->data.size());
+    const std::string head_text = response_head("200 OK", resource->content_type, resource->bytes().size());
     if (send_text(client.get(), head_text, stop_requested_) && !is_head) {
       const auto found = std::chrono::steady_clock::now();
       const bool complete =
-          send_all(client.get(), resource->data, [this] { return !stop_requested_.load(); });
+          send_all(client.get(), resource->bytes(), [this] { return !stop_requested_.load(); });
       const auto elapsed_ms = [](std::chrono::steady_clock::duration time) {
         return static_cast<std::uint32_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(time).count());
       };
-      trace::art_served(static_cast<std::uint32_t>(resource->data.size()), elapsed_ms(found - asked),
+      trace::art_served(static_cast<std::uint32_t>(resource->bytes().size()), elapsed_ms(found - asked),
                         elapsed_ms(std::chrono::steady_clock::now() - found), complete);
     }
     shutdown(client.get(), SD_SEND);
@@ -640,8 +640,9 @@ class StreamEncoder {
   StreamEncoder(StreamEncoder&&) = delete;
   StreamEncoder& operator=(StreamEncoder&&) = delete;
   // With a picture. `first_frame` is where in the audio this connection starts.
-  StreamEncoder(const PcmFormat& format, video::VideoFrames& video, std::uint64_t first_frame)
-      : muxer_(std::in_place, format, video, first_frame) {
+  StreamEncoder(const PcmFormat& format, video::VideoFrames& video FOC_LIFETIMEBOUND,
+                std::uint64_t first_frame)
+      : video_(&video), muxer_(std::in_place, format, video, first_frame) {
     muxer_->start_small();
   }
 
@@ -656,6 +657,12 @@ class StreamEncoder {
                                                   std::span<const std::byte> second) FOC_LIFETIMEBOUND {
     encoded_.clear();
     if (muxer_) {
+      // Room for a fragment - a second and a quarter of the stream - made once, not grown
+      // half again fragment by fragment as the picture fills the screen.
+      const std::size_t fragment = video_->bytes_per_second() + (video_->bytes_per_second() / 4);
+      if (encoded_.capacity() < fragment) {
+        encoded_.reserve(fragment);
+      }
       muxer_->add(first, kVideoPatience, encoded_);
       muxer_->add(second, kVideoPatience, encoded_);
     } else if (flac_) {
@@ -688,6 +695,7 @@ class StreamEncoder {
   }
 
  private:
+  video::VideoFrames* video_ = nullptr;  // (with a picture: the queue the muxer takes from)
   std::optional<FlacEncoder> flac_;
   std::optional<video::AvMuxer> muxer_;
   std::vector<std::byte> encoded_;
@@ -829,17 +837,21 @@ void StreamServer::copy_sent_streams(bool on) noexcept {
 
 std::vector<std::byte> StreamServer::take_spare() noexcept {
   const MutexLock lock(spare_mutex_);
-  return std::move(spare_);
+  const auto largest = std::ranges::max_element(
+      spares_, {}, [](const std::vector<std::byte>& spare) { return spare.capacity(); });
+  return std::move(*largest);
 }
 
 void StreamServer::keep_spare(std::vector<std::byte> buffer) noexcept {
   {
     const MutexLock lock(spare_mutex_);
-    if (buffer.capacity() > spare_.capacity()) {
-      std::swap(buffer, spare_);
+    const auto smallest = std::ranges::min_element(
+        spares_, {}, [](const std::vector<std::byte>& spare) { return spare.capacity(); });
+    if (buffer.capacity() > smallest->capacity()) {
+      std::swap(buffer, *smallest);
     }
   }
-  // (the smaller, freed here - after the lock)
+  // (the smallest, freed here - after the lock)
 }
 
 void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {

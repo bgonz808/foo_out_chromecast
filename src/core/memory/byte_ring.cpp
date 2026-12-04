@@ -168,6 +168,17 @@ std::size_t ByteRing::block_for(std::size_t bytes) const noexcept {
   return std::min(std::max(rounded, limits_.first), limits_.most);
 }
 
+std::size_t ByteRing::block_expected() const {
+  if (expected_ == 0) {
+    return 0;
+  }
+  // A quarter more: room the end leaves unused as the pieces go round it.
+  constexpr std::size_t kPage = 4096;
+  const std::size_t wanted = expected_ + (expected_ / 4);
+  const std::size_t rounded = ((wanted + kPage - 1) / kPage) * kPage;
+  return std::min(std::max(rounded, limits_.first), limits_.most);
+}
+
 bool ByteRing::replace_block(std::size_t size, std::shared_ptr<ring_detail::Block>& replaced) {
   // Not zeroed: every byte is written before it is read. Not had (a 32-bit process short
   // of room in one piece): the pieces get memory of their own instead, and it is counted.
@@ -191,15 +202,19 @@ void ByteRing::look(Clock::time_point now, std::shared_ptr<ring_detail::Block>& 
     looked_ = now;
     return;
   }
-  if (now - looked_ < limits_.calm) {
+  const Clock::duration calm =
+      expected_ > 0 && limits_.calm_flowing > limits_.calm ? limits_.calm_flowing : limits_.calm;
+  if (now - looked_ < calm) {
     return;
   }
   constexpr std::size_t kQuarter = 4;
   const std::size_t in_flight = block_->in_flight();
   high_ = std::max(high_, in_flight);
   if (high_ * kQuarter < block_->size()) {
-    const std::size_t smaller = block_for((high_ * 4) / 3);  // twice what was in flight, at most
-    if (in_flight == 0) {
+    // Twice what was in flight, at most - never less than the flow expects.
+    const std::size_t expected = block_expected();
+    const std::size_t smaller = std::max(block_for((high_ * 4) / 3), expected);
+    if (in_flight == 0 && expected == 0) {
       // Nothing in it: let go until pieces come again - in a block for the flow before.
       replaced = std::move(block_);
       next_ = block_for((std::max(was_high_, high_) * 4) / 3);
@@ -233,10 +248,12 @@ RingBytes ByteRing::copy(std::span<const std::byte> bytes, Clock::time_point now
       if (!placed.ok) {
         // Outgrown (or none yet): a block half as large again as what is in flight, and
         // than the block it replaces.
-        std::size_t size = std::max(block_for(bytes.size()), next_);
+        // (Or at once as large as the flow expects to have in flight.)
+        std::size_t size = std::max({block_for(bytes.size()), next_, block_expected()});
         const bool had = block_ != nullptr;
         if (had) {
-          size = std::max(block_for(block_->in_flight() + bytes.size()), block_for(block_->size()));
+          size = std::max(
+              {block_for(block_->in_flight() + bytes.size()), block_for(block_->size()), block_expected()});
         }
         if (size >= bytes.size() && replace_block(size, outgrown)) {
           figures_.grown += had ? 1 : 0;
@@ -270,6 +287,11 @@ void ByteRing::tend(Clock::time_point now) {
   look(now, replaced);
 }
 
+void ByteRing::expect(std::size_t bytes) {
+  const MutexLock lock(mutex_);
+  expected_ = bytes;
+}
+
 void ByteRing::let_go_all() {
   std::shared_ptr<ring_detail::Block> going;  // let go after the lock
   const MutexLock lock(mutex_);
@@ -282,6 +304,7 @@ ByteRing::Figures ByteRing::figures() const {
   const MutexLock lock(mutex_);
   Figures now = figures_;
   now.block = block_ != nullptr ? block_->size() : 0;
+  now.expected = expected_;
   return now;
 }
 

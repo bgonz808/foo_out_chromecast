@@ -14,7 +14,10 @@
 //
 // The block grows when what is in flight outgrows it: a new block half as large again as
 // what was in flight (and than the block), the old one let go once its last piece is -
-// pieces never move. It is made smaller when what was in flight stayed under a quarter
+// pieces never move. A flow that says what it will have in flight (expect) gets a block
+// that large at once instead: a stream whose in-flight rises for a minute (the device's
+// lead deepening) made 11 blocks one after another, 256 KB to 30 MB - 75 MB committed for
+// one session (measured 2026-12-04). It is made smaller when what was in flight stayed under a quarter
 // of it for `calm`: back to twice that, or - nothing in it - let go until pieces come
 // again (a picture held: no frames are made), when they get one as large as the flow
 // before the calm wanted. Growing is at once, shrinking slow, and
@@ -87,6 +90,8 @@ class ByteRing {
     std::size_t most = 0;         // bytes: no block larger (a piece larger gets memory of its own)
     std::size_t places = 0;       // pieces one block holds at once, at most
     Clock::duration calm{};       // under a quarter of the block this long: made smaller (zero: never)
+    Clock::duration calm_flowing{};  // the same while the flow expects something (zero: `calm`): a
+                                     // block made again costs more than one kept a while longer
     Allocate allocate = nullptr;  // (tests) none: new (std::nothrow)
   };
   struct Figures {
@@ -101,6 +106,7 @@ class ByteRing {
     std::uint64_t idled = 0;         // blocks let go after a calm with nothing in them
     std::size_t block = 0;           // the block's size now (0: none)
     std::size_t most_in_flight = 0;  // bytes in the block at once, at most
+    std::size_t expected = 0;        // bytes the flow says it will have in flight
   };
 
   explicit ByteRing(Limits limits) noexcept;
@@ -114,6 +120,10 @@ class ByteRing {
   void tend(Clock::time_point now = Clock::now()) FOC_EXCLUDES(mutex_);
   // Nothing flows now: the block is let go (once its last piece is).
   void let_go_all() FOC_EXCLUDES(mutex_);
+  // What the flow will have in flight, in bytes (0: it does not know, or it stopped),
+  // from its owner once a second: a block outgrown is made that large (and a quarter) at
+  // once, and none is made smaller than that after a calm.
+  void expect(std::size_t bytes) FOC_EXCLUDES(mutex_);
   [[nodiscard]] Figures figures() const FOC_EXCLUDES(mutex_);
 
   // The size a block is made with for `bytes` in flight: half as large again, in whole
@@ -128,6 +138,8 @@ class ByteRing {
   // be let go after the lock). False: its memory could not be had (counted).
   [[nodiscard]] bool replace_block(std::size_t size, std::shared_ptr<ring_detail::Block>& replaced)
       FOC_REQUIRES(mutex_);
+  // The block for what the flow expects (0: nothing expected).
+  [[nodiscard]] std::size_t block_expected() const FOC_REQUIRES(mutex_);
 
   const Limits limits_;
   mutable Mutex mutex_;
@@ -136,6 +148,7 @@ class ByteRing {
   std::size_t was_high_ FOC_GUARDED_BY(mutex_) = 0;  // the same, the look before
   Clock::time_point looked_ FOC_GUARDED_BY(mutex_);
   std::size_t next_ FOC_GUARDED_BY(mutex_) = 0;  // the next block's size, after one was let go idle
+  std::size_t expected_ FOC_GUARDED_BY(mutex_) = 0;  // see expect
   Figures figures_ FOC_GUARDED_BY(mutex_);
 };
 

@@ -405,7 +405,7 @@ std::shared_ptr<foc::StreamServer::Resource> make_test_image() {
   auto image = std::make_shared<foc::StreamServer::Resource>();
   image->content_type = "image/bmp";
   image->extension = ".bmp";
-  std::vector<std::byte>& out = image->data;
+  std::vector<std::byte> out;
   const auto put = [&out](std::uint32_t value, unsigned bytes) {
     for (unsigned index = 0; index < bytes; ++index) {
       out.push_back(static_cast<std::byte>((value >> (index * 8U)) & 0xFFU));
@@ -432,6 +432,7 @@ std::shared_ptr<foc::StreamServer::Resource> make_test_image() {
       out.push_back(static_cast<std::byte>(channel));
     }
   }
+  image->hold(std::move(out));
   return image;
 }
 
@@ -877,10 +878,12 @@ int video_test(const foc::CastEndpoint& endpoint, std::span<const std::string_vi
   resource->content_type = "video/mp4";
   resource->extension = ".mp4";
   foc::tools::VideoSpec spec;
-  if (!prepare_clip(arguments.subspan(kFirstSpecArgument), spec, resource->data)) {
+  std::vector<std::byte> clip;
+  if (!prepare_clip(arguments.subspan(kFirstSpecArgument), spec, clip)) {
     return 1;
   }
-  std::cout << "clip size: " << resource->data.size() << " bytes\n";
+  resource->hold(std::move(clip));
+  std::cout << "clip size: " << resource->bytes().size() << " bytes\n";
   foc::StreamServer server(0);
   if (!server.ok()) {
     std::cout << "error: " << server.error() << '\n';

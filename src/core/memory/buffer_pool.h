@@ -58,6 +58,8 @@ class BufferPool {
     std::uint64_t let_go_large = 0;  //   given back with room past `largest` (or `most_bytes`)
     std::size_t kept = 0;            // kept now
     std::size_t kept_bytes = 0;
+    std::size_t out = 0;       // taken and not given back, now
+    std::size_t most_out = 0;  //   at most: more than `spares` is a pool too small for the flow
   };
 
   explicit BufferPool(Limits limits) : limits_(limits) { spares_.reserve(limits.spares); }
@@ -69,6 +71,8 @@ class BufferPool {
     {
       const MutexLock lock(mutex_);
       ++takes_;
+      ++out_;
+      figures_.most_out = std::max(figures_.most_out, out_);
       idle = idle_one();
       // Of those with room enough the smallest; of equals the one given back last (its
       // memory still in the cache; the others are left to go idle and be let go). Never
@@ -115,6 +119,7 @@ class BufferPool {
     }
     const std::size_t bytes = going.capacity() * sizeof(T);
     const MutexLock lock(mutex_);  // (after `going`: let go before it is freed)
+    out_ -= out_ > 0 ? 1 : 0;
     if (going.capacity() > limits_.largest || bytes > limits_.most_bytes || limits_.spares == 0) {
       ++figures_.let_go;
       ++figures_.let_go_large;
@@ -161,6 +166,7 @@ class BufferPool {
     Figures now = figures_;
     now.kept = spares_.size();
     now.kept_bytes = kept_bytes_;
+    now.out = out_;
     return now;
   }
 
@@ -206,6 +212,7 @@ class BufferPool {
   std::vector<Spare> spares_ FOC_GUARDED_BY(mutex_);
   std::size_t kept_bytes_ FOC_GUARDED_BY(mutex_) = 0;
   std::uint64_t takes_ FOC_GUARDED_BY(mutex_) = 0;
+  std::size_t out_ FOC_GUARDED_BY(mutex_) = 0;
   Figures figures_ FOC_GUARDED_BY(mutex_);
 };
 

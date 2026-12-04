@@ -98,6 +98,9 @@ class VideoPipeline {
   void end_streams();
   // What the visualiser should believe is playing.
   void set_track(const metadb_handle_ptr& track);
+  // The lead the device's buffer is to have, in ms (its target): sizes what the encoded
+  // frames are kept in - none is made further ahead.
+  void set_lead(std::uint32_t lead_ms);
 
   // True once the picture cannot be made (no visualiser, no encoder): the sound
   // should go on without it. problem() says why, in a sentence.

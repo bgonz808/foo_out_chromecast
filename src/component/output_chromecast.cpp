@@ -603,6 +603,9 @@ class OutputChromecast : public output_impl {
       log(LogLevel::Info, "\"{}\": device buffer lead {} -> {} ms (longest delivery delay recently: {} ms)",
           device_name_, lead_target_ms_, wanted, worst);
       lead_target_ms_ = wanted;
+      if (picture_ != nullptr) {
+        picture_->set_lead(lead_target_ms_);
+      }
     }
     // What the stream runs with: the target, or on the way to it (ramped_lead).
     if (!steady_since_) {
@@ -981,6 +984,9 @@ class OutputChromecast : public output_impl {
       frames = picture_->begin_stream(format_.sample_rate, format_.channels, start);
     }
     picture_sent_ = frames != nullptr;
+    if (picture_ != nullptr) {
+      picture_->set_lead(lead_target_ms_);
+    }
     return frames;
   }
 

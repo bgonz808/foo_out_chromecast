@@ -12,12 +12,26 @@
 
 #include <cstddef>
 #include <memory>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/stream_server.h"
 
 namespace foc {
+
+// A track's front cover as foobar2000 read it: its own object kept, the bytes never copied.
+class CoverBytes {
+ public:
+  explicit CoverBytes(album_art_data_ptr data) noexcept : data_(std::move(data)) {}
+  [[nodiscard]] std::span<const std::byte> bytes() const noexcept {
+    return {static_cast<const std::byte*>(data_->data()), data_->size()};
+  }
+
+ private:
+  album_art_data_ptr data_;
+};
 
 // The track's front cover as its file's bytes, read once and shared: the output (the device's
 // artwork) and the picture (its layout) ask for the same track within moments of each other,
@@ -26,8 +40,8 @@ namespace foc {
 // tracks' are kept; identical bytes are one object (an album's tracks share theirs), so "the
 // same cover" is a pointer comparison. nullptr: none. Never on the playback thread: it waits on
 // I/O. Throws when `abort` is set.
-[[nodiscard]] std::shared_ptr<const std::vector<std::byte>> track_cover(const metadb_handle_ptr& track,
-                                                                        abort_callback& abort);
+[[nodiscard]] std::shared_ptr<const CoverBytes> track_cover(const metadb_handle_ptr& track,
+                                                            abort_callback& abort);
 
 class CoverArtRequest {
  public:

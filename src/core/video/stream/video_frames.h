@@ -59,6 +59,11 @@ class VideoFrames {
   [[nodiscard]] Codec codec() const noexcept { return codec_.load(); }
   // Before the first frame only: the encoder that was wanted would not start.
   void set_codec(Codec codec) noexcept { codec_.store(codec); }
+  // The stream's bytes a second, as its maker expects them (the bitrate set, or what it
+  // made if more): a fragment's buffer is made that large once, instead of grown half
+  // again as the picture fills the screen (8 times a session, measured 2026-12-04).
+  void expect_bytes_per_second(std::size_t bytes) noexcept { bytes_per_second_.store(bytes); }
+  [[nodiscard]] std::size_t bytes_per_second() const noexcept { return bytes_per_second_.load(); }
 
   // ---- the encoding side
 
@@ -125,6 +130,7 @@ class VideoFrames {
   const std::uint32_t frames_per_second_;
   const std::size_t most_;
   std::atomic<Codec> codec_;
+  std::atomic<std::size_t> bytes_per_second_{0};
 
   mutable Mutex mutex_;
   mutable CondVar changed_;

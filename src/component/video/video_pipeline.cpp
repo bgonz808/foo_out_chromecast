@@ -74,6 +74,7 @@ constexpr std::chrono::milliseconds kIdleTick{1000};
 // encoder, layout and hosted visualizer are let go, and its thread ends.
 // Frames a stream's queue keeps when nobody is taking them.
 constexpr std::size_t kQueuedSeconds = 8;
+constexpr std::size_t kBytesPerKilobit = 125;
 constexpr double kMicrosEachMilli = 1000.0;
 // Figures are published this often; the histograms start a new generation every
 // few minutes, so that they show what it has been like lately.
@@ -199,7 +200,7 @@ class CoverWorker {
           created != nullptr) {
         imaging.Attach(static_cast<IWICImagingFactory*>(created));
       }
-      std::shared_ptr<const std::vector<std::byte>> shown;  // the bytes of the cover the layout has
+      std::shared_ptr<const CoverBytes> shown;  // the cover the layout has
       for (;;) {
         metadb_handle_ptr track;
         std::uint64_t generation = 0;
@@ -224,10 +225,10 @@ class CoverWorker {
   }
 
   // One cover asked for: what the layout has afterwards.
-  std::shared_ptr<const std::vector<std::byte>> make(const metadb_handle_ptr& track, std::uint64_t generation,
-                                                     IWICImagingFactory* imaging,
-                                                     std::shared_ptr<const std::vector<std::byte>> shown) {
-    std::shared_ptr<const std::vector<std::byte>> bytes;
+  std::shared_ptr<const CoverBytes> make(const metadb_handle_ptr& track, std::uint64_t generation,
+                                         IWICImagingFactory* imaging,
+                                         std::shared_ptr<const CoverBytes> shown) {
+    std::shared_ptr<const CoverBytes> bytes;
     try {
       if (track.is_valid()) {
         bytes = track_cover(track, abort_);
@@ -238,7 +239,7 @@ class CoverWorker {
     const bool same = bytes != nullptr && bytes == shown;
     layout::CoverPixels found;
     if (!same && bytes != nullptr && imaging != nullptr) {
-      layout::decode_cover(*imaging, *bytes, found);
+      layout::decode_cover(*imaging, bytes->bytes(), found);
     }
     const MutexLock lock(drop_->mutex);
     if (drop_->generation != generation) {
@@ -265,7 +266,9 @@ class CoverWorker {
 
 class VideoPipeline::Worker {
  public:
-  explicit Worker(const Setup& setup) : setup_(setup), thread_([this] { run(); }) {}
+  explicit Worker(const Setup& setup) : setup_(setup), thread_([this] { run(); }) {
+    frame_ring_->expect(in_flight_for(setup_.kbps));  // (measured from the first second on)
+  }
   ~Worker() {
     {
       const MutexLock lock(mutex_);
@@ -295,6 +298,8 @@ class VideoPipeline::Worker {
           setup_.width, setup_.height, setup_.frames_per_second,
           static_cast<std::size_t>(timing().frames_in(kQueuedSeconds)), codec_.load());
       frames->seed_parameters(parameters_);
+      frames->expect_bytes_per_second(std::size_t{setup_.kbps} *
+                                      kBytesPerKilobit);  // (measured, once a second)
       written_ = 0;
       writing_ = Piece{.stream = ++streams_,
                        .frames = frames,
@@ -352,6 +357,10 @@ class VideoPipeline::Worker {
     }
     arrived_.notify_all();
   }
+
+  // The lead the device's buffer is to have (the output's target): no frame is made
+  // further ahead than that.
+  void set_lead(std::uint32_t lead_ms) noexcept { lead_ms_.store(lead_ms); }
 
   [[nodiscard]] bool failed() const noexcept { return failed_.load(); }
   [[nodiscard]] bool resting() const noexcept { return resting_.load(); }
@@ -1676,15 +1685,22 @@ class VideoPipeline::Worker {
   }
 
   // How the encoded frames' ring went (since the pipeline started): blocks made, the
-  // most in flight, frames that had memory of their own. Once a stream.
+  // most in flight, frames that had memory of their own; and the sound's pieces. Once a
+  // stream.
   void tell_frame_buffers() {
-    const ByteRing::Figures ring = frame_ring_->figures();
+    const BufferPool<float>::Figures pieces = sound_buffers_.figures();
     VideoBoard::instance().add_event(
-        std::format("Picture: frame ring {} blocks for {} frames (grown {}, made smaller {}, let go idle "
-                    "{}), at most {} KB "
-                    "in flight, {} KB now; {} frames in memory of their own, {} blocks refused",
-                    ring.blocks, ring.pieces, ring.grown, ring.shrunk, ring.idled, ring.most_in_flight / 1024,
-                    ring.block / 1024, ring.own, ring.refused));
+        std::format("Picture: sound pieces {} made, {} reused, at most {} out at once ({} kept at most); "
+                    "{} let go ({} with the kept full, {} idle)",
+                    pieces.made, pieces.reused, pieces.most_out, kKeptSoundPieces, pieces.let_go,
+                    pieces.let_go_full, pieces.let_go_idle));
+    const ByteRing::Figures ring = frame_ring_->figures();
+    VideoBoard::instance().add_event(std::format(
+        "Picture: frame ring {} blocks for {} frames (grown {}, made smaller {}, let go idle "
+        "{}), at most {} KB "
+        "in flight, {} KB now ({} KB expected); {} frames in memory of their own, {} blocks refused",
+        ring.blocks, ring.pieces, ring.grown, ring.shrunk, ring.idled, ring.most_in_flight / 1024,
+        ring.block / 1024, ring.expected / 1024, ring.own, ring.refused));
   }
 
   // The visualizer's reads against the sound it had, over the stream: a frame must not
@@ -1735,9 +1751,35 @@ class VideoPipeline::Worker {
     }
   }
 
-  // Once a second: the ring made smaller after a calm even while no frames come (a
-  // picture held); a block refused said at once, the first time.
+  // The bytes in flight for frames of `kbps`: kept for the queue's kQueuedSeconds, or the
+  // device's lead if shorter (no frame is made further ahead), and a fragment being made.
+  [[nodiscard]] std::size_t in_flight_for(std::uint32_t kbps) const noexcept {
+    constexpr double kFragmentSeconds = 1.0;
+    constexpr double kMillisecondsPerSecond = 1000.0;
+    const double lead_seconds = lead_ms_.load() / kMillisecondsPerSecond;
+    const auto queued = static_cast<double>(kQueuedSeconds);
+    const double kept = (lead_seconds > 0.0 ? std::min(lead_seconds, queued) : queued) + kFragmentSeconds;
+    return static_cast<std::size_t>(kbps * static_cast<double>(kBytesPerKilobit) * kept);
+  }
+
+  // Once a second: what the ring will have in flight - the stream's bitrate (the most of
+  // its last three seconds) over the frames kept: the queue's kQueuedSeconds, or the
+  // device's lead if shorter (no frame is made further ahead), and the fragment being made.
+  // Nothing made lately: nothing expected, and the ring may be made smaller after a calm.
+  // Then the ring made smaller after a calm even while no frames come (a picture held); a
+  // block refused said at once, the first time.
   void tend_frame_ring() {
+    constexpr std::size_t kRateSeconds = 3;
+    std::uint32_t kbps = 0;
+    for (std::size_t ago = 0; ago < kRateSeconds; ++ago) {
+      kbps = std::max(kbps, status_.stats.kbps_seconds_ago(ago));
+    }
+    // (Before a second is measured: the bitrate set.)
+    frame_ring_->expect(in_flight_for(status_.stats.seconds() == 0 ? setup_.kbps : kbps));
+    // And what a fragment of the stream will need: the bitrate set, or what was made if more.
+    if (active_.frames != nullptr) {
+      active_.frames->expect_bytes_per_second(std::size_t{std::max(kbps, setup_.kbps)} * kBytesPerKilobit);
+    }
     frame_ring_->tend();
     const ByteRing::Figures ring = frame_ring_->figures();
     if (ring.refused > ring_refused_told_) {
@@ -1897,6 +1939,7 @@ class VideoPipeline::Worker {
   // The codec in use: as set up, or H.264 when HEVC would not start. Changed under
   // mutex_ with the queued streams.
   std::atomic<video::Codec> codec_{setup_.codec};
+  std::atomic<std::uint32_t> lead_ms_{0};  // see set_lead (here: in the hole after the three above)
   Clock::time_point streamless_since_ = Clock::now();  // this thread only
   // Its output closed then, and the keeper has it (picture_keeper.h); none: an output has.
   std::optional<Clock::time_point> orphaned_ FOC_GUARDED_BY(mutex_);
@@ -2020,26 +2063,37 @@ class VideoPipeline::Worker {
   // through 256 others taken goes.
   static constexpr std::size_t kMostKeptSound =
       std::size_t{192000};  // floats: half a second of 192 kHz stereo
-  static constexpr std::size_t kKeptSoundPieces = 8;
+  // After a skip foobar2000's output buffer of sound arrives at once, faster than the
+  // thread takes it while the encoder starts: 24 pieces out at once with a 3 s lead
+  // (measured 2026-12-04; 8 kept made 4-5 new pieces a skip, given back again). Kept: as
+  // many as come back, up to 64 and 16 MB (8 MB in a 32-bit process) - one left unused
+  // through 256 takes goes.
+  static constexpr std::size_t kKeptSoundPieces = 64;
+  static constexpr std::size_t kKeptSoundBytes =
+      sizeof(void*) == 4 ? std::size_t{8} << 20U : std::size_t{16} << 20U;
   BufferPool<float> sound_buffers_{{.spares = kKeptSoundPieces,
                                     .largest = kMostKeptSound,
-                                    .most_bytes = kKeptSoundPieces * kMostKeptSound * sizeof(float),
+                                    .most_bytes = kKeptSoundBytes,
                                     .idle_takes = 256}};
   // The encoded frames, one after another from the encoder to the fragment they are
   // copied into (see ByteRing): what is in flight is about a fragment - a second - of
   // the stream, up to the queue's kQueuedSeconds when the sending falls behind. Starts
   // at 256 KB (a still picture's second at 2160p); made smaller after 10 s under a
-  // quarter; never past 64 MB (16 MB in a 32-bit process: room in one piece is scarcer
-  // there) - a frame past that gets memory of its own, as every one did before.
+  // quarter (a minute while frames flow: the picture filling the screen starts small, and
+  // a block shrunk then is grown again three times - measured 2026-12-04); never past 64 MB
+  // (16 MB in a 32-bit process: room in one piece is scarcer there) - a frame past that
+  // gets memory of its own, as every one did before.
   static constexpr std::size_t kFirstRingBytes = std::size_t{256} << 10U;
   static constexpr std::size_t kMostRingBytes =
       sizeof(void*) == 4 ? std::size_t{16} << 20U : std::size_t{64} << 20U;
   static constexpr std::chrono::seconds kRingCalm{10};
+  static constexpr std::chrono::seconds kRingCalmFlowing{60};
   std::shared_ptr<ByteRing> frame_ring_ = std::make_shared<ByteRing>(
       ByteRing::Limits{.first = kFirstRingBytes,
                        .most = kMostRingBytes,
                        .places = static_cast<std::size_t>(timing().frames_in(kQueuedSeconds + 2)),
-                       .calm = kRingCalm});
+                       .calm = kRingCalm,
+                       .calm_flowing = kRingCalmFlowing});
   std::uint64_t ring_refused_told_ = 0;
   own_heap::Figures stream_heap_from_;  // as the stream began
   Clock::time_point stream_heap_since_ = Clock::now();
@@ -2093,6 +2147,9 @@ void VideoPipeline::end_streams() {
 }
 void VideoPipeline::set_track(const metadb_handle_ptr& track) {
   worker_->set_track(track);
+}
+void VideoPipeline::set_lead(std::uint32_t lead_ms) {
+  worker_->set_lead(lead_ms);
 }
 bool VideoPipeline::resting() const {
   return worker_->resting();

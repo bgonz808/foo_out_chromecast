@@ -6,12 +6,14 @@
 // fetched by whoever was given its URL (the Cast device we told to load it).
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -31,7 +33,18 @@ class StreamServer {
     std::string content_type;
     // File extension for its URL, including the dot (".jpg"); may be empty.
     std::string extension;
-    std::vector<std::byte> data;
+    // The bytes, and what keeps them: shared with whoever has them already - a track's
+    // cover is served from foobar2000's own copy, read once - not copied (~1 MB a track,
+    // twice, seen in a page-fault trace).
+    std::shared_ptr<const void> keeper;
+    std::span<const std::byte> view;
+    [[nodiscard]] std::span<const std::byte> bytes() const noexcept { return view; }
+    // Bytes of its own.
+    void hold(std::vector<std::byte> own) {
+      auto kept = std::make_shared<const std::vector<std::byte>>(std::move(own));
+      view = *kept;
+      keeper = std::move(kept);
+    }
   };
 
   // Binds and starts listening. `port` 0 picks an ephemeral port. Check ok().
@@ -40,8 +53,10 @@ class StreamServer {
   // The buffer a connection's fragments are built in (the largest by far: a keyframe's
   // second at 2160p is ~5 MB) is the server's, lent to each connection in turn: a skip's
   // new connection takes the one the last left, instead of growing its own again
-  // (measured 2026-12-04: 76 MB a minute committed for it while skipping). One is kept -
-  // the larger of two given back; a second connection at once makes its own.
+  // (measured 2026-12-04: 76 MB a minute committed for it while skipping). Two are kept:
+  // at a skip the device opens the next stream before it closes the last, and with one
+  // kept the second connection grew its own from nothing each skip (6 times in 70 s).
+  // Given back with both kept, the smallest of the three goes.
   [[nodiscard]] std::vector<std::byte> take_spare() noexcept FOC_EXCLUDES(spare_mutex_);
   void keep_spare(std::vector<std::byte> buffer) noexcept FOC_EXCLUDES(spare_mutex_);
 
@@ -124,8 +139,9 @@ class StreamServer {
   std::map<std::string, ResourceSlot, std::less<>> resources_ FOC_GUARDED_BY(mutex_);
   CondVar resource_changed_;
   std::vector<Connection> connections_ FOC_GUARDED_BY(mutex_);
+  static constexpr std::size_t kKeptSpares = 2;
   Mutex spare_mutex_;
-  std::vector<std::byte> spare_ FOC_GUARDED_BY(spare_mutex_);
+  std::array<std::vector<std::byte>, kKeptSpares> spares_ FOC_GUARDED_BY(spare_mutex_);
 
   std::thread accept_thread_;
 };
