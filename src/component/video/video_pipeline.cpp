@@ -20,6 +20,11 @@
 #include <utility>
 #include <vector>
 
+#include <SDK/abort_callback_impl.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+
+#include "component/cover_art.h"
 #include "component/video/compose/cast_composer.h"
 #include "component/video/compose/layout_painter.h"
 #include "copy_graphics.h"
@@ -142,6 +147,118 @@ struct CoverDrop {
   std::uint64_t generation FOC_GUARDED_BY(mutex) = 0;
   layout::CoverPixels cover FOC_GUARDED_BY(mutex);
   bool ready FOC_GUARDED_BY(mutex) = false;
+  bool same FOC_GUARDED_BY(mutex) = false;  // the cover shown already: the layout keeps it
+};
+
+// The layout's covers, made by one thread for the pipeline's life - COM set up and one imaging
+// factory made once, below normal priority (it was a new thread, COM and factory for every
+// track). The newest track asked wins; its cover's bytes are shared with the output's artwork
+// (track_cover: read once); the same bytes as the cover shown - an album's tracks - are not
+// decoded again, and the layout keeps its picture.
+class CoverWorker {
+ public:
+  explicit CoverWorker(std::shared_ptr<CoverDrop> drop) : drop_(std::move(drop)) {
+    thread_ = std::thread([this] { run(); });
+  }
+  CoverWorker(const CoverWorker&) = delete;
+  CoverWorker& operator=(const CoverWorker&) = delete;
+  CoverWorker(CoverWorker&&) = delete;
+  CoverWorker& operator=(CoverWorker&&) = delete;
+  ~CoverWorker() {
+    {
+      const MutexLock lock(mutex_);
+      quitting_ = true;
+    }
+    abort_.set();
+    asked_.notify_all();
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+  }
+
+  void ask(const metadb_handle_ptr& track, std::uint64_t generation) FOC_EXCLUDES(mutex_) {
+    {
+      const MutexLock lock(mutex_);
+      track_ = track;
+      generation_ = generation;
+      pending_ = true;
+    }
+    asked_.notify_one();
+  }
+
+ private:
+  void run() FOC_EXCLUDES(mutex_) {
+    name_this_thread(L"foo_out_chromecast: covers");
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    {
+      Microsoft::WRL::ComPtr<IWICImagingFactory> imaging;
+      void* created = nullptr;
+      if (CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory,
+                           &created) >= 0 &&
+          created != nullptr) {
+        imaging.Attach(static_cast<IWICImagingFactory*>(created));
+      }
+      std::shared_ptr<const std::vector<std::byte>> shown;  // the bytes of the cover the layout has
+      for (;;) {
+        metadb_handle_ptr track;
+        std::uint64_t generation = 0;
+        {
+          MutexLock lock(mutex_);
+          while (!pending_ && !quitting_) {
+            asked_.wait(lock);
+          }
+          if (quitting_) {
+            break;
+          }
+          track = std::move(track_);
+          generation = generation_;
+          pending_ = false;
+        }
+        shown = make(track, generation, imaging.Get(), std::move(shown));
+      }
+    }
+    if (com >= 0) {
+      CoUninitialize();
+    }
+  }
+
+  // One cover asked for: what the layout has afterwards.
+  std::shared_ptr<const std::vector<std::byte>> make(const metadb_handle_ptr& track, std::uint64_t generation,
+                                                     IWICImagingFactory* imaging,
+                                                     std::shared_ptr<const std::vector<std::byte>> shown) {
+    std::shared_ptr<const std::vector<std::byte>> bytes;
+    try {
+      if (track.is_valid()) {
+        bytes = track_cover(track, abort_);
+      }
+    } catch (const std::exception&) {
+      bytes = nullptr;  // no cover, or it cannot be read: the layout shows none
+    }
+    const bool same = bytes != nullptr && bytes == shown;
+    layout::CoverPixels found;
+    if (!same && bytes != nullptr && imaging != nullptr) {
+      layout::decode_cover(*imaging, *bytes, found);
+    }
+    const MutexLock lock(drop_->mutex);
+    if (drop_->generation != generation) {
+      return shown;  // a newer one was asked for meanwhile: this one is not shown
+    }
+    drop_->same = same;
+    drop_->cover = std::move(found);
+    drop_->ready = true;
+    return bytes;
+  }
+
+  std::shared_ptr<CoverDrop> drop_;
+  abort_callback_impl abort_;
+  Mutex mutex_;
+  CondVar asked_;
+  metadb_handle_ptr track_ FOC_GUARDED_BY(mutex_);
+  std::uint64_t generation_ FOC_GUARDED_BY(mutex_) = 0;
+  bool pending_ FOC_GUARDED_BY(mutex_) = false;
+  bool quitting_ FOC_GUARDED_BY(mutex_) = false;
+  std::thread thread_;
 };
 
 }  // namespace
@@ -1347,36 +1464,15 @@ class VideoPipeline::Worker {
     request_cover(track);
   }
 
-  // Reads and decodes the track's front cover on a background thread.
+  // The track's front cover, made by the cover worker. The cover shown stays until the next
+  // is ready: the same one (an album's next track) is kept without a flash.
   void request_cover(const metadb_handle_ptr& track) {
     std::uint64_t generation = 0;
     {
       const MutexLock lock(cover_->mutex);
       generation = ++cover_->generation;
-      cover_->cover = layout::CoverPixels{};
-      cover_->ready = true;  // the old cover goes at once
     }
-    if (track.is_empty()) {
-      return;
-    }
-    fb2k::splitTask([drop = cover_, track, generation] {
-      layout::CoverPixels found;
-      try {
-        const album_art_extractor_instance_v2::ptr extractor = album_art_manager_v2::get()->open(
-            pfc::list_single(track), pfc::list_single(album_art_ids::cover_front), fb2k::noAbort);
-        const album_art_data_ptr image = extractor->query(album_art_ids::cover_front, fb2k::noAbort);
-        if (image.is_valid() && image->size() > 0) {
-          layout::decode_cover(std::span(static_cast<const std::byte*>(image->data()), image->size()), found);
-        }
-      } catch (const std::exception&) {
-        found.pixels.clear();  // no cover, or it cannot be read: the layout shows none
-      }
-      const MutexLock lock(drop->mutex);
-      if (drop->generation == generation) {
-        drop->cover = std::move(found);
-        drop->ready = true;
-      }
-    });
+    cover_worker_.ask(track, generation);
   }
 
   // A cover that has been read goes to the composer.
@@ -1387,8 +1483,8 @@ class VideoPipeline::Worker {
     layout::CoverPixels cover;
     {
       const MutexLock lock(cover_->mutex);
-      if (!std::exchange(cover_->ready, false)) {
-        return;
+      if (!std::exchange(cover_->ready, false) || std::exchange(cover_->same, false)) {
+        return;  // (the same cover: the layout keeps the one it has)
       }
       cover = std::move(cover_->cover);
       cover_->cover = layout::CoverPixels{};
@@ -1821,6 +1917,7 @@ class VideoPipeline::Worker {
   layout::NowPlaying now_;
   std::array<titleformat_object::ptr, layout::kScripts.size()> scripts_;
   std::shared_ptr<CoverDrop> cover_ = std::make_shared<CoverDrop>();
+  CoverWorker cover_worker_{cover_};
   double track_length_ = 0.0;
   Clock::time_point last_picture_at_;  // when the visualizer's last new picture came
   Clock::time_point last_sound_ = Clock::now();

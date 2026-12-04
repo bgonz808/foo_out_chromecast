@@ -10,6 +10,8 @@
 #include <dwrite.h>
 #include <wrl/client.h>
 
+struct IWICImagingFactory;
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -64,6 +66,8 @@ struct CoverPixels {
 // Decodes a picture file (the bytes of a JPEG, PNG, ...) and scales it so that its longer
 // side is at most 512 pixels. For a background thread.
 void decode_cover(std::span<const std::byte> file, CoverPixels& out);
+// The same with an imaging factory kept by the caller (made once on its thread: COM set up).
+void decode_cover(IWICImagingFactory& imaging, std::span<const std::byte> file, CoverPixels& out);
 
 [[nodiscard]] std::wstring wide(std::string_view text);
 // "3:07", into `out` (its memory kept).

@@ -10,12 +10,24 @@
 
 #include <SDK/foobar2000.h>
 
+#include <cstddef>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "core/stream_server.h"
 
 namespace foc {
+
+// The track's front cover as its file's bytes, read once and shared: the output (the device's
+// artwork) and the picture (its layout) ask for the same track within moments of each other,
+// and the one asking second waits for the first read instead of reading it again (each read is
+// the file's - sometimes the network's - I/O, and a buffer of up to megabytes). The last four
+// tracks' are kept; identical bytes are one object (an album's tracks share theirs), so "the
+// same cover" is a pointer comparison. nullptr: none. Never on the playback thread: it waits on
+// I/O. Throws when `abort` is set.
+[[nodiscard]] std::shared_ptr<const std::vector<std::byte>> track_cover(const metadb_handle_ptr& track,
+                                                                        abort_callback& abort);
 
 class CoverArtRequest {
  public:

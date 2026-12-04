@@ -116,35 +116,47 @@ bool set_times(NowPlaying& now, double position, double length) {
 
 // The bytes are read in place, not copied.
 void decode_cover(std::span<const std::byte> file, CoverPixels& out) {
-  constexpr UINT kLongestSide = 512;
-  constexpr UINT kBytesPerPixel = 4;
   if (file.empty()) {
     return;
   }
   // This thread may or may not have COM set up; set it up for the time being.
   const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   {
-    ComPtr<IWICImagingFactory> imaging;
+    void* created = nullptr;
+    if (CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory,
+                         &created) >= 0 &&
+        created != nullptr) {
+      ComPtr<IWICImagingFactory> imaging;
+      imaging.Attach(static_cast<IWICImagingFactory*>(created));
+      decode_cover(*imaging.Get(), file, out);
+    }
+  }
+  if (com >= 0) {
+    CoUninitialize();
+  }
+}
+
+void decode_cover(IWICImagingFactory& imaging, std::span<const std::byte> file, CoverPixels& out) {
+  constexpr UINT kLongestSide = 512;
+  constexpr UINT kBytesPerPixel = 4;
+  if (file.empty()) {
+    return;
+  }
+  {
     ComPtr<IWICStream> stream;
     ComPtr<IWICBitmapDecoder> decoder;
     ComPtr<IWICBitmapFrameDecode> source;
     ComPtr<IWICBitmapScaler> scaler;
     ComPtr<IWICFormatConverter> converter;
-    void* created = nullptr;
     // The decoder takes the bytes as writable but only reads them.
     // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast,cppcoreguidelines-pro-type-reinterpret-cast)
     auto* bytes = const_cast<BYTE*>(reinterpret_cast<const BYTE*>(file.data()));
     // NOLINTEND(cppcoreguidelines-pro-type-const-cast,cppcoreguidelines-pro-type-reinterpret-cast)
     UINT width = 0;
     UINT height = 0;
-    if (CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory,
-                         &created) >= 0 &&
-        created != nullptr) {
-      imaging.Attach(static_cast<IWICImagingFactory*>(created));
-    }
-    if (imaging != nullptr && imaging->CreateStream(&stream) >= 0 &&
+    if (imaging.CreateStream(&stream) >= 0 &&
         stream->InitializeFromMemory(bytes, static_cast<DWORD>(file.size())) >= 0 &&
-        imaging->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder) >=
+        imaging.CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder) >=
             0 &&
         decoder->GetFrame(0, &source) >= 0 && source->GetSize(&width, &height) >= 0 && width > 0 &&
         height > 0) {
@@ -154,10 +166,10 @@ void decode_cover(std::span<const std::byte> file, CoverPixels& out) {
       const UINT scaled_height =
           longest > kLongestSide ? std::max(1U, (height * kLongestSide) / longest) : height;
       std::vector<BYTE> pixels(static_cast<std::size_t>(scaled_width) * scaled_height * kBytesPerPixel);
-      if (imaging->CreateBitmapScaler(&scaler) >= 0 &&
+      if (imaging.CreateBitmapScaler(&scaler) >= 0 &&
           scaler->Initialize(source.Get(), scaled_width, scaled_height, WICBitmapInterpolationModeFant) >=
               0 &&
-          imaging->CreateFormatConverter(&converter) >= 0 &&
+          imaging.CreateFormatConverter(&converter) >= 0 &&
           converter->Initialize(scaler.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr,
                                 0.0, WICBitmapPaletteTypeMedianCut) >= 0 &&
           converter->CopyPixels(nullptr, scaled_width * kBytesPerPixel, static_cast<UINT>(pixels.size()),
@@ -167,9 +179,6 @@ void decode_cover(std::span<const std::byte> file, CoverPixels& out) {
         out.height = scaled_height;
       }
     }
-  }
-  if (com >= 0) {
-    CoUninitialize();
   }
 }
 
