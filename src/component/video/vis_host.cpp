@@ -32,6 +32,7 @@
 #include "core/timing/life_stages.h"
 #include "core/video/host/audio_window.h"
 #include "core/video/host/step_rules.h"
+#include "core/video/stream/frame_timing.h"
 #include "host/stand_in_playlists.h"
 #include "layout_colours.h"
 #include "pacing/copy_time.h"
@@ -119,12 +120,12 @@ class Story {
     }
   }
 
-  // From here on the clock is whoever calls this's to set.
-  void set_clock(double time, double speed) FOC_EXCLUDES(mutex_) {
-    constexpr double kOneFrame = 1.0 / 60.0;
+  // From here on the clock is whoever calls this's to set. Moved on by more than a
+  // picture's time (`frame_seconds`) from where it would be, it counts as a jump.
+  void set_clock(double time, double speed, double frame_seconds) FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
     const double was = clock_ + (std::chrono::duration<double>(Clock::now() - clock_set_).count() * speed_);
-    if (!clock_follows_sound_ && time - was > kOneFrame) {
+    if (!clock_follows_sound_ && time - was > frame_seconds) {
       ++clock_figures_.jumps;
     }
     clock_follows_sound_ = false;
@@ -1197,7 +1198,8 @@ class VisualiserHost::Session : public OnCopyThread,
         which_(which),
         width_(width),
         height_(height),
-        picture_every_(std::chrono::microseconds(std::chrono::seconds(1)) / std::max(pictures_per_second, 1)),
+        picture_every_(video::FrameTiming(static_cast<std::uint32_t>(std::max(pictures_per_second, 1)))
+                           .frame_duration()),
         settings_(std::move(settings)) {}
 
   [[nodiscard]] LoadedCopy* copy() const noexcept { return copy_; }
@@ -1384,6 +1386,8 @@ class VisualiserHost::Session : public OnCopyThread,
   }
 
   [[nodiscard]] GUID which() const noexcept { return which_; }
+  // One picture's time at the rate this session was started with.
+  [[nodiscard]] std::chrono::microseconds picture_every() const noexcept { return picture_every_; }
 
   // On the copy's thread: the element's settings as the user has just changed them in
   // the preview's instance of it.
@@ -1755,7 +1759,8 @@ void VisualiserHost::set_track(const metadb_handle_ptr& track) {
 
 void VisualiserHost::set_clock(double time, double speed) {
   if (session_ != nullptr) {
-    session_->copy()->story().set_clock(time, speed);
+    session_->copy()->story().set_clock(time, speed,
+                                        std::chrono::duration<double>(session_->picture_every()).count());
   }
   // Faster than real time (catching up): pictures taken, and drawn, that much faster.
   set_picture_speed(speed);

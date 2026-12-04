@@ -38,8 +38,7 @@ constexpr double kSpeedStep = 0.005;  // smaller changes are not worth a new anc
 
 }  // namespace
 
-PictureClock::PictureClock(std::uint32_t frames_per_second) noexcept
-    : rate_(static_cast<double>(std::max<std::uint32_t>(frames_per_second, 1))) {}
+PictureClock::PictureClock(std::uint32_t frames_per_second) noexcept : timing_(frames_per_second) {}
 
 void PictureClock::begin(double now, bool follows_song) noexcept {
   follows_song_ = follows_song;
@@ -68,7 +67,7 @@ void PictureClock::anchor(double now, double position, double speed) noexcept {
 }
 
 PictureClock::Step PictureClock::step(double now, std::uint64_t head_frames, std::uint64_t made) noexcept {
-  const double head = static_cast<double>(head_frames) / rate_;
+  const double head = timing_.seconds_of(head_frames);
   double at = position(now);
   Step result;
   if (head_frames == 0) {
@@ -86,7 +85,7 @@ PictureClock::Step PictureClock::step(double now, std::uint64_t head_frames, std
     // Never ahead of the sound that has arrived (before a stream's first sound, it
     // waits at the start): the visualizer, asked for a moment without its sound,
     // draws the same empty picture (measured: no new picture for the first 5 s).
-    const bool moved = at - head > 1.0 / rate_;
+    const bool moved = at - head > timing_.frame_seconds();
     at = head;
     anchor(now, at, speed_);
     result.retold = moved;
@@ -111,7 +110,7 @@ PictureClock::Step PictureClock::step(double now, std::uint64_t head_frames, std
       result.retold = true;
     }
   }
-  const auto reached = static_cast<std::uint64_t>(std::max(at, 0.0) * rate_);
+  const std::uint64_t reached = timing_.frames_over_by(at);
   result.until = std::min(head_frames, std::max(reached, made));
   // Once the stream's first sound has come, the visualizer is told the clock at least
   // once (its own clock stands still at the start until then).

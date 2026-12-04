@@ -16,6 +16,7 @@ add_executable(foc_tests
   test_holdings.cpp
   test_frames_in_flight.cpp
   test_picture_clock.cpp
+  test_frame_timing.cpp
   test_frame_kind.cpp
   test_image_type.cpp
   test_json.cpp

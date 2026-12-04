@@ -27,7 +27,10 @@ inline constexpr const char* kSendPictureTurnsKey = "foo_out_chromecast.video.se
 // any more: what an older version noted is forgotten, which is a try for the device.)
 inline constexpr const char* kPictureFailedWithPrefix = "foo_out_chromecast.video.failed_with.";
 
-// The picture as cast, for now fixed: full HD, 60 frames a second.
+// The picture's shipped format: full HD, 60 frames a second, 8 Mbit/s - the defaults
+// Preferences start from (settings.cpp default_picture_format), and what the Video page
+// shows until a stream tells its own. A stream's timing comes from its own rate
+// (core/video/stream/frame_timing.h), never from these.
 inline constexpr std::uint32_t kWidth = 1920;
 inline constexpr std::uint32_t kHeight = 1080;
 inline constexpr std::uint32_t kFramesPerSecond = 60;

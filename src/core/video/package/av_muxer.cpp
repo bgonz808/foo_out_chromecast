@@ -1,6 +1,7 @@
 #include "av_muxer.h"
 
 #include "core/timing/start_timeline.h"
+#include "core/video/stream/frame_timing.h"
 
 #include <algorithm>
 #include <format>
@@ -178,15 +179,13 @@ void AvMuxer::place(const EncodedFrame& frame, std::uint64_t origin_frame) {
 }
 
 void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std::byte>& out, bool last) {
-  const std::uint64_t rate = format_.sample_rate;
-  const std::uint64_t fps = video_->frames_per_second();
+  const FrameTiming timing(video_->frames_per_second());
   // The video frames that belong before the end of this fragment's sound: frame n
-  // sits at n / fps seconds of the audio as a whole.
-  const std::uint64_t ends_at = first_frame_ + audio_frames_;
-  const std::uint64_t end_frame = ((ends_at * fps) + (rate - 1)) / rate;
+  // sits at n / rate seconds of the audio as a whole.
+  const std::uint64_t end_frame = timing.first_frame_at(first_frame_ + audio_frames_, format_.sample_rate);
   // And where this connection's time starts, as a frame number: earlier frames are
   // from before it and are not for this stream.
-  const std::uint64_t origin_frame = ((first_frame_ * fps) + (rate - 1)) / rate;
+  const std::uint64_t origin_frame = timing.first_frame_at(first_frame_, format_.sample_rate);
   taken_.clear();
   const std::uint64_t written_before = video_written_;
   const std::uint64_t skipped_before = video_skipped_;
@@ -252,14 +251,13 @@ void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std
     sent_ages_.clear();
   }
   if (start_timeline::noting()) {
-    start_timeline::note(
-        std::format("fragment {}: sound to {:.2f} s ({} bytes), picture +{} frames to {:.2f} s ({} bytes, {} "
-                    "left out), waited {} of "
-                    "{} ms for them",
-                    sequence_, static_cast<double>(audio_frames_) / static_cast<double>(rate), sound_.size(),
-                    video_written_ - written_before,
-                    static_cast<double>(next_video_ - origin_frame) / static_cast<double>(fps),
-                    picture_bytes_, video_skipped_ - skipped_before, waited.count(), patience.count()));
+    start_timeline::note(std::format(
+        "fragment {}: sound to {:.2f} s ({} bytes), picture +{} frames to {:.2f} s ({} bytes, {} "
+        "left out), waited {} of "
+        "{} ms for them",
+        sequence_, static_cast<double>(audio_frames_) / static_cast<double>(format_.sample_rate),
+        sound_.size(), video_written_ - written_before, timing.seconds_of(next_video_ - origin_frame),
+        picture_bytes_, video_skipped_ - skipped_before, waited.count(), patience.count()));
   }
   fragment_starts_ = audio_frames_;
   blocks_.clear();

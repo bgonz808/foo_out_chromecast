@@ -10,6 +10,8 @@
 
 #include <cstdint>
 
+#include "core/video/stream/frame_timing.h"
+
 namespace foc::video {
 
 class PictureClock {
@@ -42,7 +44,7 @@ class PictureClock {
  private:
   void anchor(double now, double position, double speed) noexcept;
 
-  double rate_;
+  FrameTiming timing_;
   bool follows_song_ = false;
   bool still_ = true;  // no sound yet: it stands at the start
   bool told_ = false;  // the visualizer has been told this stream's clock

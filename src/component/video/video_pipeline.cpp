@@ -44,6 +44,7 @@
 #include "core/video/encode/video_encoder.h"
 #include "core/video/gpu/gpu_nv12.h"
 #include "core/video/package/fmp4.h"
+#include "core/video/stream/frame_timing.h"
 #include "core/video/stream/frames_in_flight.h"
 #include "core/video/stream/picture_clock.h"
 #include "core/video/stream/video_frames.h"
@@ -174,7 +175,7 @@ class VideoPipeline::Worker {
       }
       frames = std::make_shared<video::VideoFrames>(
           setup_.width, setup_.height, setup_.frames_per_second,
-          static_cast<std::size_t>(setup_.frames_per_second) * kQueuedSeconds, codec_.load());
+          static_cast<std::size_t>(timing().frames_in(kQueuedSeconds)), codec_.load());
       frames->seed_parameters(parameters_);
       written_ = 0;
       writing_ = Piece{.stream = ++streams_,
@@ -639,8 +640,7 @@ class VideoPipeline::Worker {
     std::optional<video::EncoderFeed> feed;
     if (!failed_.load()) {
       const life_stages::Timed timed(Part::EncoderThread, Way::SetUp);
-      feed.emplace(encoder, std::chrono::microseconds(std::chrono::seconds(1)) / setup_.frames_per_second,
-                   [this] { encoder_spoke(); });
+      feed.emplace(encoder, timing().frame_duration(), [this] { encoder_spoke(); });
       feed_ = &*feed;
       // In quality mode the encoder spends what a picture asks: kept under the ceiling by
       // our own hand (rate_guard.h). The other modes keep to their bitrate themselves.
@@ -771,8 +771,7 @@ class VideoPipeline::Worker {
 
   // The first frame whose time is at or after `at` sample frames into the stream.
   [[nodiscard]] std::uint64_t first_frame_at(std::uint64_t at) const noexcept {
-    const std::uint64_t rate = std::max<std::uint32_t>(active_.sample_rate, 1);
-    return ((at * setup_.frames_per_second) + rate - 1) / rate;
+    return timing().first_frame_at(at, active_.sample_rate);
   }
 
   // Applies the track changes whose time has come: one in a stream before the one being
@@ -800,8 +799,7 @@ class VideoPipeline::Worker {
 
   // Where in its track the frame being made is.
   [[nodiscard]] double track_seconds() const noexcept {
-    return origin_seconds_ + (static_cast<double>(frames_made_ - origin_frame_) /
-                              static_cast<double>(setup_.frames_per_second));
+    return origin_seconds_ + timing().seconds_of(frames_made_ - origin_frame_);
   }
 
   // The hosted visualizer's track position (a seekbar shows it): told each new second
@@ -883,9 +881,14 @@ class VideoPipeline::Worker {
     sound_frames_ += piece.samples.size() / active_.channels;
   }
 
+  // The picture's timing: every frame-to-time sum goes through it (frame_timing.h).
+  [[nodiscard]] video::FrameTiming timing() const noexcept {
+    return video::FrameTiming(setup_.frames_per_second);
+  }
+
   // The frame number the sound's head has reached in the stream being written.
   [[nodiscard]] std::uint64_t frames_due() const noexcept {
-    return active_.sample_rate == 0 ? 0 : (sound_frames_ * setup_.frames_per_second) / active_.sample_rate;
+    return timing().frames_over_by(sound_frames_, active_.sample_rate);
   }
 
   // The frame number frames may be made up to right now.
@@ -924,7 +927,7 @@ class VideoPipeline::Worker {
     constexpr std::uint64_t kKeptSeconds = 10;  // (the host keeps 12)
     constexpr std::uint64_t kTurnsPerSecond = 8;
     const std::uint64_t due = frames_due();
-    const std::uint64_t kept = kKeptSeconds * setup_.frames_per_second;
+    const std::uint64_t kept = timing().frames_in(kKeptSeconds);
     while (active_.frames != nullptr && frames_made_ + kept < due) {
       hold();
     }
@@ -964,12 +967,11 @@ class VideoPipeline::Worker {
   // about to draw.
   void step_host() {
     constexpr std::chrono::milliseconds kPatience{100};
-    constexpr std::chrono::milliseconds kSecond{1000};
     if (!setup_.stepped) {
       return;
     }
     const Clock::time_point asked = Clock::now();
-    const double time = frame_time(frames_made_);
+    const double time = timing().middle_of(frames_made_);
     std::uint64_t before = 0;
     if (ahead_frame_ == frames_made_) {
       before = ahead_before_;  // asked for while the frame before was encoded (ask_ahead)
@@ -978,8 +980,10 @@ class VideoPipeline::Worker {
       ++steps_.asked;
     }
     ahead_frame_ = kNoFrame;
-    steps_.answers =
-        host_.wait_picture(before, time, steps_.answers ? kPatience : kSecond / setup_.frames_per_second);
+    steps_.answers = host_.wait_picture(
+        before, time,
+        steps_.answers ? kPatience
+                       : std::chrono::duration_cast<std::chrono::milliseconds>(timing().frame_duration()));
     steps_.came += steps_.answers ? 1 : 0;
     steps_.waited_us += micros_since(asked);
     timings_.ask.record(micros_since(asked));
@@ -997,12 +1001,6 @@ class VideoPipeline::Worker {
     return feed_->give(nv12_, key, quantiser(key));
   }
 
-  // The middle of frame `number`'s time on screen, in the stream.
-  [[nodiscard]] double frame_time(std::uint64_t number) const noexcept {
-    constexpr double kMiddle = 0.5;
-    return (static_cast<double>(number) + kMiddle) / static_cast<double>(setup_.frames_per_second);
-  }
-
   // Frames on demand: the next frame's picture asked for now, so that the visualizer
   // draws it while this frame is given to the encoder - one after the other they took
   // the sum of both (at 2160p HEVC ~7 ms to draw and ~12 for the encoder to take the
@@ -1014,7 +1012,7 @@ class VideoPipeline::Worker {
     if (!setup_.stepped || frames_made_ >= until) {
       return;
     }
-    ahead_before_ = host_.step(frame_time(frames_made_));
+    ahead_before_ = host_.step(timing().middle_of(frames_made_));
     ahead_frame_ = frames_made_;
     ++steps_.asked;
     ++steps_.ahead;
@@ -1062,9 +1060,7 @@ class VideoPipeline::Worker {
       const bool refresh = frames_made_ - last_encoded_ >= kRefreshFrames;
       // A keyframe every few seconds of the stream's time, however many pictures were
       // held meanwhile (the encoder counts only the pictures it is given).
-      const std::uint64_t key_every =
-          static_cast<std::uint64_t>(std::max<std::uint32_t>(setup_.keyframe_seconds, 1)) *
-          setup_.frames_per_second;
+      const std::uint64_t key_every = timing().frames_in(std::max<std::uint32_t>(setup_.keyframe_seconds, 1));
       key_wanted_ =
           key_wanted_ || frames_made_ - last_key_ >= key_every || active_.frames->take_keyframe_request();
       if (!changed && !key_wanted_ && !refresh) {
@@ -1145,12 +1141,10 @@ class VideoPipeline::Worker {
   // visualizer that asked it the time.
   void record_sync(std::uint64_t number) {
     constexpr double kMicrosPerSecond = 1e6;
-    constexpr double kMiddle = 0.5;
     if (catching_up_ || !picture_.drawn_at || picture_.finished < stream_began_) {
       return;
     }
-    const double middle =
-        (static_cast<double>(number) + kMiddle) / static_cast<double>(setup_.frames_per_second);
+    const double middle = timing().middle_of(number);
     timings_.sync.record(
         video::SyncScale::biased(std::llround((*picture_.drawn_at - middle) * kMicrosPerSecond)));
   }
@@ -1369,7 +1363,7 @@ class VideoPipeline::Worker {
       // wait for more sound: the thread spun - a whole core, 0.0.81.)
       return frames_made_ < frames_ready() ? std::chrono::milliseconds(0) : kIdleTick;
     }
-    const double due = clock_.when(static_cast<double>(frames_made_ + 1) / setup_.frames_per_second);
+    const double due = clock_.when(timing().seconds_of(frames_made_ + 1));
     const double left = due - seconds(Clock::now());
     if (!(left < std::chrono::duration<double>(kIdleTick).count())) {  // also infinity: no sound yet
       return kIdleTick;
@@ -1600,7 +1594,6 @@ class VideoPipeline::Worker {
 
   // Once a second: the second's figures into the histories, the board and the trace.
   void publish_second() {
-    constexpr std::uint32_t kMillisecondsPerSecond = 1000;
     constexpr std::chrono::seconds kSitesFrom{10};
     second_started_ = Clock::now();
     tend_frame_ring();
@@ -1623,10 +1616,8 @@ class VideoPipeline::Worker {
     last_sent_ = sent;
     status_.sent = sent;
     const std::uint64_t due = frames_due();
-    second_.behind_ms = due > frames_made_
-                            ? static_cast<std::uint32_t>(((due - frames_made_) * kMillisecondsPerSecond) /
-                                                         setup_.frames_per_second)
-                            : 0;
+    second_.behind_ms =
+        due > frames_made_ ? static_cast<std::uint32_t>(timing().milliseconds_of(due - frames_made_)) : 0;
     second_.waited_ms = static_cast<std::uint32_t>(sent.waited_ms);
     second_.queued = static_cast<std::uint32_t>(status_.queued);
     second_.dropped = static_cast<std::uint32_t>(status_.dropped);
@@ -1869,7 +1860,7 @@ class VideoPipeline::Worker {
   std::shared_ptr<ByteRing> frame_ring_ = std::make_shared<ByteRing>(
       ByteRing::Limits{.first = kFirstRingBytes,
                        .most = kMostRingBytes,
-                       .places = static_cast<std::size_t>(setup_.frames_per_second) * (kQueuedSeconds + 2),
+                       .places = static_cast<std::size_t>(timing().frames_in(kQueuedSeconds + 2)),
                        .calm = kRingCalm});
   std::uint64_t ring_refused_told_ = 0;
   own_heap::Figures stream_heap_from_;  // as the stream began

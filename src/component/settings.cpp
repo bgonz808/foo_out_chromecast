@@ -9,6 +9,7 @@
 #include <limits>
 
 #include "core/cast_session.h"
+#include "video/video_settings.h"
 
 namespace foc::settings {
 namespace {
@@ -321,9 +322,9 @@ std::uint32_t effort_of(PictureSpeed speed) noexcept {
 }
 
 PictureFormat default_picture_format() {
-  constexpr std::uint32_t kHeight = 1080;
-  constexpr std::uint32_t kRate = 60;
-  constexpr std::uint32_t kKbps = 8000;
+  constexpr std::uint32_t kHeight = video_settings::kHeight;
+  constexpr std::uint32_t kRate = video_settings::kFramesPerSecond;
+  constexpr std::uint32_t kKbps = video_settings::kKbps;
   constexpr std::uint32_t kQuality = 80;
   constexpr std::uint32_t kKeyframeSeconds = 2;
   return PictureFormat{.width = width_for(kHeight),
