@@ -2,6 +2,22 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.83
+
+- The sound a visualizer reads for the cast picture is kept for as long as the picture
+  wants it, in room that grows only when needed and is let go after a calm: at most
+  0.4 MB at 44.1 kHz and 1.6 MB at 24-bit 192 kHz in the tests (was a fixed 4.2 MB and
+  18.4 MB), never more than 16 MB.
+- Frames are given up (not drawn, not encoded) only when the device would reach them
+  before they could be sent, or their sound could not be kept. 0.0.82 gave up every
+  frame 10 s behind the sound, though the device still had seconds to go before showing
+  it: under a deepening lead at 2160p HEVC Better, 186 frames thrown away where now 45.
+- The Chromecast page says what skips, seeks and stops have thrown away since foobar2000
+  started - sound and picture made and not played - against the time played. The same,
+  with each minute's lead, buffers and delivery delays, goes to
+  %TEMP%\foo_out_chromecast-streams.csv (at most 4 MB): what a deep lead costs and what
+  the network needs, measured over real listening.
+
 ## 0.0.82
 
 - Fixed (0.0.81): with frames on demand the picture's thread spun a whole processor core

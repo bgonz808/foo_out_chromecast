@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "core/delay_histogram.h"
+#include "core/diagnostics/stream_log.h"
+#include "core/diagnostics/waste.h"
 #include "core/rolling_series.h"
 #include "core/sync.h"
 
@@ -44,6 +46,8 @@ struct StatusSnapshot {
   StatusHistory queued_history;
   // Lead changes and stalls, oldest first, each with its clock time.
   std::vector<std::string> events;
+  // What drops threw away since foobar2000 started, and the time played (the board's).
+  waste::Totals waste;
 };
 
 class StatusBoard {
@@ -56,6 +60,10 @@ class StatusBoard {
   void add_event(std::string text) FOC_EXCLUDES(mutex_);
   // Playback ended; the history stays visible.
   void set_inactive() FOC_EXCLUDES(mutex_);
+  // A drop threw away this much made and not played (core/diagnostics/waste.h); a second
+  // was played.
+  void add_drop(double sound_seconds, double picture_seconds) FOC_EXCLUDES(mutex_);
+  void add_played_second() FOC_EXCLUDES(mutex_);
 
   [[nodiscard]] StatusSnapshot snapshot() const FOC_EXCLUDES(mutex_);
 
@@ -68,5 +76,9 @@ class StatusBoard {
   mutable Mutex mutex_;
   StatusSnapshot current_ FOC_GUARDED_BY(mutex_);
 };
+
+// The log of the cast's streams (core/diagnostics/stream_log.h) in %TEMP%: one for the
+// process.
+[[nodiscard]] StreamLog& stream_log();
 
 }  // namespace foc

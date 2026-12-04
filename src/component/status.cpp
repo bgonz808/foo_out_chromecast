@@ -3,8 +3,11 @@
 #include <SDK/foobar2000.h>
 
 #include <algorithm>
+#include <cstdint>
+#include <filesystem>
 #include <format>
 #include <limits>
+#include <string>
 #include <utility>
 
 namespace foc {
@@ -39,7 +42,9 @@ void StatusBoard::publish(const StatusSnapshot& report) {
   StatusHistory device_history = current_.device_history;
   StatusHistory queued_history = current_.queued_history;
   std::vector<std::string> events = std::move(current_.events);
+  const waste::Totals waste = current_.waste;
   current_ = report;
+  current_.waste = waste;
   current_.active = true;
   if (report.delay_observed) {
     timeline.push(saturate(report.last_delay_ms));
@@ -64,6 +69,28 @@ void StatusBoard::set_inactive() {
   const MutexLock lock(mutex_);
   current_.active = false;
   current_.state = "stopped";
+}
+
+void StatusBoard::add_drop(double sound_seconds, double picture_seconds) {
+  const MutexLock lock(mutex_);
+  ++current_.waste.drops;
+  current_.waste.sound_seconds += sound_seconds;
+  current_.waste.picture_seconds += picture_seconds;
+}
+
+void StatusBoard::add_played_second() {
+  const MutexLock lock(mutex_);
+  ++current_.waste.played_seconds;
+}
+
+StreamLog& stream_log() {
+  constexpr std::uintmax_t kMostBytes = std::uintmax_t{4} << 20U;  // ~200 hours of playing
+  static StreamLog log = [] {
+    std::wstring folder(MAX_PATH + 1, L'\0');
+    folder.resize(GetTempPathW(static_cast<DWORD>(folder.size()), folder.data()));
+    return StreamLog(std::filesystem::path(folder) / L"foo_out_chromecast-streams.csv", kMostBytes);
+  }();
+  return log;
 }
 
 StatusSnapshot StatusBoard::snapshot() const {

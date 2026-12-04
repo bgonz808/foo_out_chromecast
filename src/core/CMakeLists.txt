@@ -38,6 +38,10 @@ add_library(foc_core STATIC
   diagnostics/holdings.h
   diagnostics/resource_ledger.cpp
   diagnostics/resource_ledger.h
+  diagnostics/stream_log.cpp
+  diagnostics/stream_log.h
+  diagnostics/waste.cpp
+  diagnostics/waste.h
   sync.cpp
   sync.h
   thread_name.cpp

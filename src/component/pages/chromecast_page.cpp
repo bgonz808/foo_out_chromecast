@@ -55,6 +55,15 @@ int draw(HDC dc, const RECT& client) {
                status.device_history);
   canvas.level("Waiting in the plugin", status.queued_ms, std::max(status.buffer_ms, status.queued_ms),
                status.queued_history);
+  constexpr std::uint64_t kSecondsPerMinute = 60;
+  constexpr std::uint64_t kSecondsPerHour = 3600;
+  const waste::Totals& waste = status.waste;
+  canvas.text(std::format("Thrown away: {:.0f} s sound, {:.0f} s picture in {} drops ({}:{:02}:{:02} played)",
+                          waste.sound_seconds, waste.picture_seconds, waste.drops,
+                          waste.played_seconds / kSecondsPerHour,
+                          (waste.played_seconds / kSecondsPerMinute) % kSecondsPerMinute,
+                          waste.played_seconds % kSecondsPerMinute),
+              true);
   canvas.heading("Recent events");
   if (status.events.empty()) {
     canvas.text("none", true);

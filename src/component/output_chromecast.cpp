@@ -14,6 +14,7 @@
 #include <SDK/output.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -27,6 +28,8 @@
 
 #include "core/cast_session.h"
 #include "core/delay_histogram.h"
+#include "core/diagnostics/stream_log.h"
+#include "core/diagnostics/waste.h"
 #include "core/log.h"
 #include "core/pcm_stream.h"
 #include "core/stream_server.h"
@@ -525,7 +528,9 @@ class OutputChromecast : public output_impl {
     const std::uint32_t queued_ms = to_ms(written - std::min(written, read));
     const std::uint32_t device_ms = to_ms(read - std::min(read, played));
     trace::buffer_level(queued_ms, device_ms);
-    publish_status("playing", queued_ms, device_ms, adapt_lead(*current));
+    const std::optional<std::uint32_t> delay = adapt_lead(*current);
+    publish_status("playing", queued_ms, device_ms, delay);
+    note_second(delay, queued_ms, device_ms);
   }
 
   // On teardown: what delivery to this device looked like. Must not throw.
@@ -1025,8 +1030,15 @@ class OutputChromecast : public output_impl {
     try {
       const double ahead =
           static_cast<double>(get_latency_samples_v2().soft) / static_cast<double>(format_.sample_rate);
-      VideoBoard::instance().add_event(std::format("Dropped with the stream: {:.1f} s of sound{} made and not yet played",
-                                                   ahead, picture_sent_ ? " and picture" : ""));
+      const double picture = picture_unplayed();
+      VideoBoard::instance().add_event(
+          picture_sent_
+              ? std::format("Dropped with the stream: {:.1f} s of sound and {:.1f} s of picture made and not "
+                            "yet played",
+                            ahead, picture)
+              : std::format("Dropped with the stream: {:.1f} s of sound made and not yet played", ahead));
+      StatusBoard::instance().add_drop(ahead, picture);
+      stream_log().drop(ahead, picture, lead_ms_, last_device_ms_);
     } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a note only; the streams are dropped all the same
     }
   }
@@ -1048,6 +1060,41 @@ class OutputChromecast : public output_impl {
     }
     segments_.clear();
     session_->unload();
+  }
+
+  // The picture made for the streams being dropped and not played (waste.h): of the
+  // playing one from the device's position on, of those waiting behind it all.
+  [[nodiscard]] double picture_unplayed() const {
+    const MediaSnapshot media = session_->media();
+    const Segment* current = find_segment(media.load_id);
+    bool reached = current == nullptr;  // none playing yet: all are waiting
+    double seconds = 0.0;
+    for (const Segment& segment : segments_) {
+      reached = reached || &segment == current;
+      const std::shared_ptr<video::VideoFrames>& video = segment.stream->video();
+      if (!reached || video == nullptr) {
+        continue;  // (before the playing one: played out)
+      }
+      const std::uint64_t played =
+          &segment == current ? segment.stream->frames_written() - unplayed_frames(segment, media) : 0;
+      seconds += waste::picture_unplayed_seconds(video->next_number(), played, format_.sample_rate,
+                                                 video->frames_per_second());
+    }
+    return seconds;
+  }
+
+  // Once a second while playing: counted, and each minute's delivery delays logged
+  // (stream_log.h: what lead the network needs, over real listening).
+  void note_second(std::optional<std::uint32_t> delay, std::uint32_t queued_ms, std::uint32_t device_ms) {
+    constexpr std::uint32_t kMostDelay = 1U << 30U;
+    last_device_ms_ = device_ms;
+    StatusBoard::instance().add_played_second();
+    minute_delays_.at(minute_seconds_++) =
+        delay ? static_cast<std::int32_t>(std::min(*delay, kMostDelay)) : std::int32_t{-1};
+    if (minute_seconds_ == minute_delays_.size()) {
+      stream_log().minute(lead_ms_, device_ms, queued_ms, minute_delays_);
+      minute_seconds_ = 0;
+    }
   }
 
   const double buffer_seconds_;
@@ -1079,6 +1126,11 @@ class OutputChromecast : public output_impl {
   std::shared_ptr<DeviceVolume> volume_;
   std::shared_ptr<LinkProfile> link_;
   std::uint32_t lead_ms_ = 0;  // the lead the current stream runs with
+  std::uint32_t last_device_ms_ = 0;  // the device's buffer at the last second played
+  static constexpr std::size_t kSecondsPerMinute = 60;
+  std::array<std::int32_t, kSecondsPerMinute>
+      minute_delays_{};  // each second's worst delivery delay (-1: none)
+  std::size_t minute_seconds_ = 0;
   std::uint32_t lead_target_ms_ = 0;  // and the one it is to have (see ramped_lead)
   bool ramping_ = false;              // the stream began shallow and is deepening
   std::optional<std::chrono::steady_clock::time_point> steady_since_;  // playing, measured once a second
