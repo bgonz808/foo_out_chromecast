@@ -8,7 +8,7 @@ rem
 rem   umdh-enable.cmd [full path of the sandbox's foobar2000.exe]
 setlocal
 set "EXE=%~1"
-if "%EXE%"=="" set "EXE=%LOCALAPPDATA%\foo_out_chromecast-dev\fb2k-helper\foobar2000.exe"
+if "%EXE%"=="" set "EXE=%LOCALAPPDATA%\foo_out_chromecast-dev\fb2k-umdh\foobar2000.exe"
 set "KEY=HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\foobar2000.exe"
 if not exist "%EXE%" (
   echo No foobar2000 at %EXE%

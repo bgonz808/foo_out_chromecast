@@ -3,6 +3,10 @@
 # result line. Installed by dev-setup.ps1 into an administrators-only folder; this copy in the
 # repository is its source.
 #
+# Profiles: cpu (processor samples, switches, ready threads, with stacks), faults (page faults
+# and commits/decommits, with stacks: memory first touched, and commit churn), gpu (the
+# graphics kernel's queue and our events), heap (one process's heap, with stacks).
+#
 # The request (a user-writable file) is data, never code: profile = cpu | faults | gpu | heap,
 # seconds = a number, pid = a number (heap only, and only a process of the sandbox's own path).
 # Anything else is refused. Limits, all held here:
@@ -65,7 +69,7 @@ try {
     if ($request['pid'] -notmatch '^\d{1,7}$') { Write-Result 'refused: heap needs pid = the sandbox foobar2000'; exit 2 }
     $processId = [int]$request['pid']
     $target = Get-Process -Id $processId -ErrorAction SilentlyContinue
-    if (-not $target -or $target.Path -ne $settings['sandbox']) { Write-Result "refused: process $processId is not the sandbox foobar2000 ($($settings['sandbox']))"; exit 2 }
+    if (-not $target -or ($target.Path -ne $settings['sandbox'] -and $target.Path -ne $settings['sandbox_umdh'])) { Write-Result "refused: process $processId is not a sandbox foobar2000 ($($settings['sandbox']), $($settings['sandbox_umdh']))"; exit 2 }
   }
 
   # ---- what is kept, and the headroom
@@ -87,7 +91,7 @@ try {
   $sessions = @()
   switch ($profileName) {
     'cpu' { $sessions += , @('kernel', $kernelFile, $capMb, @('-on', 'PROC_THREAD+LOADER+PROFILE+CSWITCH+DISPATCHER', '-stackwalk', 'Profile+CSwitch+ReadyThread', '-SetProfInt', '10000')) }
-    'faults' { $sessions += , @('kernel', $kernelFile, $capMb, @('-on', 'PROC_THREAD+LOADER+ALL_FAULTS', '-stackwalk', 'PagefaultDemandZero+PagefaultTransition+PagefaultHard')) }
+    'faults' { $sessions += , @('kernel', $kernelFile, $capMb, @('-on', 'PROC_THREAD+LOADER+ALL_FAULTS+VIRT_ALLOC', '-stackwalk', 'PagefaultDemandZero+PagefaultTransition+PagefaultHard+VirtualAlloc+VirtualFree')) }
     'gpu' {
       $sessions += , @('kernel', $kernelFile, 256, @('-on', 'PROC_THREAD+LOADER+CSWITCH+DISPATCHER'))
       $sessions += , @('focuser', (Join-Path $out "$stamp-user.etl"), ($capMb - 256), @('-start', 'focuser', '-on', '8dc9c1ef-3e87-4413-abb3-718295454a3a+Microsoft-Windows-DxgKrnl:0x1:4'))

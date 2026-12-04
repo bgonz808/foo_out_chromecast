@@ -33,6 +33,7 @@
 #include "component/video/video_settings.h"
 #include "controls.h"
 #include "core/diagnostics/holdings.h"
+#include "core/diagnostics/moved_bytes.h"
 #include "core/diagnostics/own_heap.h"
 #include "core/diagnostics/own_threads.h"
 #include "core/diagnostics/resource_ledger.h"
@@ -62,6 +63,10 @@ struct Sample {
   double heap_mb = 0.0;            // what our code holds on the heap (own_heap.h)
   double heap_blocks = 0.0;
   double allocations = 0.0;        // our code's allocations in that second
+  double requested_mb = 0.0;       // and the room they asked for (own_heap.h: requested)
+  double moved_mb = 0.0;           // what our code's copies wrote in that second (moved_bytes.h)
+  double page_faults = 0.0;        // the whole process's page faults in that second (all kinds)
+  std::array<double, moved::kStages> moved_by_stage{};  // the same, stage by stage (MB)
 };
 
 std::uint64_t ticks(const FILETIME& time) noexcept {
@@ -250,17 +255,25 @@ class ResourcesContent : public PageContent {
     const std::uint64_t spent = processor_ticks();
     const own_threads::Figures threads = own_threads::figures();
     const own_heap::Figures heap = own_heap::figures();
-    if (!samples_.empty()) {
-      const double took = std::chrono::duration<double>(now - samples_.back().at).count();
-      if (took > 0.0) {
-        const auto percent = [took](std::uint64_t from, std::uint64_t to) {
-          return to >= from ? (static_cast<double>(to - from) / kTicksPerSecond / took) * kPercent : 0.0;
-        };
-        next.processor_percent = percent(last_ticks_, spent);
-        next.ours_percent = std::min(percent(last_ours_, threads.ticks), next.processor_percent);
-        next.allocations = static_cast<double>(heap.allocations - last_allocations_) / took;
+    const double took =
+        samples_.empty() ? 0.0 : std::chrono::duration<double>(now - samples_.back().at).count();
+    if (took > 0.0) {  // (none before the first sample)
+      const auto percent = [took](std::uint64_t from, std::uint64_t to) {
+        return to >= from ? (static_cast<double>(to - from) / kTicksPerSecond / took) * kPercent : 0.0;
+      };
+      next.processor_percent = percent(last_ticks_, spent);
+      next.ours_percent = std::min(percent(last_ours_, threads.ticks), next.processor_percent);
+      next.allocations = static_cast<double>(heap.allocations - last_allocations_) / took;
+      next.requested_mb = static_cast<double>(heap.requested - last_requested_) / kMegabyte / took;
+      const std::array<std::uint64_t, moved::kStages> moved_now = moved::totals();
+      for (std::size_t stage = 0; stage < moved::kStages; ++stage) {
+        next.moved_by_stage.at(stage) =
+            static_cast<double>(moved_now.at(stage) - last_moved_.at(stage)) / kMegabyte / took;
+        next.moved_mb += next.moved_by_stage.at(stage);
       }
     }
+    last_requested_ = heap.requested;
+    last_moved_ = moved::totals();
     last_ticks_ = spent;
     last_ours_ = threads.ticks;
     last_allocations_ = heap.allocations;
@@ -270,6 +283,10 @@ class ResourcesContent : public PageContent {
     if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory),
                              sizeof(memory)) != 0) {
       next.private_mb = static_cast<double>(memory.PrivateUsage) / kMegabyte;
+      if (took > 0.0 && memory.PageFaultCount >= last_faults_) {
+        next.page_faults = static_cast<double>(memory.PageFaultCount - last_faults_) / took;
+      }
+      last_faults_ = memory.PageFaultCount;
     }
     DWORD handles = 0;
     GetProcessHandleCount(GetCurrentProcess(), &handles);
@@ -548,8 +565,14 @@ class ResourcesContent : public PageContent {
            left);
     figure(canvas, std::format("Ours, heap {:.1f} MB", latest.heap_mb), &Sample::heap_mb, nullptr, false, now,
            left);
-    figure(canvas, std::format("Our allocations {:.0f}/s", latest.allocations), &Sample::allocations, nullptr, true,
-           now, left);
+    figure(
+        canvas,
+        std::format("Our allocations {:.0f}/s, {:.1f} MB/s asked", latest.allocations, latest.requested_mb),
+        &Sample::allocations, nullptr, true, now, left);
+    figure(canvas, std::format("Our copies {:.1f} MB/s written", latest.moved_mb), &Sample::moved_mb, nullptr,
+           true, now, left);
+    figure(canvas, std::format("Page faults {:.0f}/s", latest.page_faults), &Sample::page_faults, nullptr,
+           true, now, left);
     figure(canvas, std::format("Handles {:.0f}", latest.handles), &Sample::handles, nullptr, false, now, left);
     canvas.text(std::format("Processor: % of one processor (Task Manager and Process Explorer: of all {}); solid: "
                             "our threads.",
@@ -559,6 +582,22 @@ class ResourcesContent : public PageContent {
                             "blocks), not what drivers set aside for us.",
                             latest.heap_blocks),
                 true);
+    constexpr double kShownMb = 0.05;
+    std::string stages;
+    for (std::size_t stage = 0; stage < moved::kStages; ++stage) {
+      if (latest.moved_by_stage.at(stage) >= kShownMb) {
+        stages += std::format("{}{} {:.1f}", stages.empty() ? "" : ", ",
+                              moved::name(static_cast<moved::Stage>(stage)), latest.moved_by_stage.at(stage));
+      }
+    }
+    canvas.text("Our copies by stage, MB/s written: " + (stages.empty() ? std::string("none") : stages) + ".",
+                true);
+    canvas.text(
+        "Each its own kind, never added together: allocations' MB is room asked for (often a free block "
+        "used again: nothing touched); copies are bytes our code writes; page faults are the whole "
+        "process's, of every kind (a first touch: 4 KB zeroed by Windows). What the memory bus carries is "
+        "not measured.",
+        true);
   }
 
   static void legend(Canvas& canvas, int left) {
@@ -610,6 +649,9 @@ class ResourcesContent : public PageContent {
   std::uint64_t last_ticks_ = 0;
   std::uint64_t last_ours_ = 0;
   std::uint64_t last_allocations_ = 0;
+  std::uint64_t last_requested_ = 0;
+  DWORD last_faults_ = 0;
+  std::array<std::uint64_t, moved::kStages> last_moved_{};
   DWORD processors_ = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
   int state_left_ = 0;
   int age_left_ = 0;

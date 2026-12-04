@@ -3,6 +3,7 @@
 #Requires -RunAsAdministrator
 $ErrorActionPreference = 'Continue'
 Unregister-ScheduledTask -TaskName 'foo_out_chromecast trace' -Confirm:$false -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName 'foobar2000 sandbox (foo_out_chromecast tests)' -ErrorAction SilentlyContinue
 & cmd.exe /c "`"$PSScriptRoot\umdh-disable.cmd`""
 $base = 'C:\ProgramData\foo_out_chromecast-dev'
 if (Test-Path -LiteralPath $base) {
@@ -12,4 +13,4 @@ if (Test-Path -LiteralPath $base) {
     Remove-Item -LiteralPath $base -Recurse -Force
   }
 }
-"Removed: the task, heap stacks for the sandbox, $base."
+"Removed: the task, the sandbox's firewall rule, heap stacks for the sandbox, $base."

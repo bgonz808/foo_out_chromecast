@@ -592,6 +592,7 @@ def cast(arguments):
 
 # ---- soak: skips in a row
 
+UMDH = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Windows Kits" / "10" / "Debuggers" / "x64" / "umdh.exe"
 MUSIC = {".flac", ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".wv", ".ape", ".aac", ".aiff", ".dsf"}
 HELD = ["private_mb", "working_mb", "handles", "threads", "gdi", "user", "card_mb", "card_shared_mb"]
 
@@ -648,16 +649,27 @@ def soak(arguments):
             out.write(f"# {datetime.datetime.now():%Y-%m-%d %H:%M:%S} {label} device {arguments.device} "
                       f"{arguments.picture or 'sound alone'}; {arguments.skips} skips every {arguments.every} s; "
                       f"{len(chosen)} tracks from {music}; power: {power()}\n")
-            out.write("skip\tseconds\t" + "\t".join(HELD) + "\tours_heap_mb\tours_blocks\tdrops\n")
+            out.write("skip\tseconds\t" + "\t".join(HELD) +
+                      "\tours_heap_mb\tours_blocks\tdrops\tfaults_s\tcpu_pct\tours_allocs_s\n")
+            last = {"at": time.time(), "counters": None}
 
             def record(skip, began):
                 held = sandbox.held().split()
+                counters = ps("procfacts.ps1", "-Like", sandbox.like, "-Counters").split()
+                now = time.time()
+                faults, cpu = "", ""
+                if len(counters) == 3 and last["counters"] and counters[0] == last["counters"][0]:
+                    took = max(now - last["at"], 1e-3)
+                    faults = f"{(int(counters[1]) - int(last['counters'][1])) / took:.0f}"
+                    cpu = f"{(float(counters[2]) - float(last['counters'][2])) / took * 100:.0f}"
+                last["at"], last["counters"] = now, counters if len(counters) == 3 else None
                 text = EVENTS.read_text(errors="replace") if EVENTS.is_file() else ""
                 heaps = re.findall(r"our heap ([\d.]+) MB in (\d+) blocks", text)
+                allocs = re.findall(r"our allocations (\d+) a second over the stream", text)
                 drops = len(re.findall(r"Dropped with the stream", text))
                 heap, blocks = heaps[-1] if heaps else ("", "")
-                row = [str(skip), f"{time.time() - began:.0f}", *(held if len(held) == len(HELD) else ["?"] * len(HELD)),
-                       heap, blocks, str(drops)]
+                row = [str(skip), f"{now - began:.0f}", *(held if len(held) == len(HELD) else ["?"] * len(HELD)),
+                       heap, blocks, str(drops), faults, cpu, allocs[-1] if allocs else ""]
                 out.write("\t".join(row) + "\n")
                 out.flush()
                 rows.append(row)
@@ -669,11 +681,21 @@ def soak(arguments):
             began = time.time()
             record(0, began)
             sandbox.tell(f'"{playlist}"')
+            snaps = sorted({int(item) for item in (arguments.umdh or "").split(",") if item.strip()})
+            taken = []
             for skip in range(1, arguments.skips + 1):
                 time.sleep(max(0.0, began + (skip * arguments.every) - time.time()))
-                sandbox.tell('"/command:Next"')
+                if not arguments.no_next:
+                    sandbox.tell('"/command:Next"')
                 time.sleep(arguments.settle)
                 record(skip, began)
+                if skip in snaps:
+                    taken.append(umdh_snapshot(sandbox, out_path.parent / f"umdh-skip{skip}.txt", arguments.dll))
+                    out.write(f"# umdh after skip {skip}: {taken[-1]}\n")
+            if len(taken) >= 2 and all(taken):
+                diff = out_path.parent / f"umdh-skip{snaps[0]}-to-{snaps[-1]}.txt"
+                umdh_compare(taken[0], taken[-1], diff, arguments.dll)
+                out.write(f"# umdh difference: {diff}\n")
             sandbox.tell("/stop")
             stopped = time.time()
             for after in (5, 30, 60):
@@ -700,6 +722,30 @@ def soak(arguments):
                 os.environ[name] = value
         EVENTS = saved_events
     return 0
+
+
+def umdh_environment(dll):
+    """UMDH's symbols: our PDB beside the DLL only (Windows' own would be downloaded: disk)."""
+    environment = dict(os.environ)
+    environment["_NT_SYMBOL_PATH"] = str(Path(dll).resolve().parent)
+    return environment
+
+
+def umdh_snapshot(sandbox, path, dll):
+    """The sandbox's heap allocations by call stack (it must collect them: dev-setup.cmd). The path, or None."""
+    facts = ps("procfacts.ps1", "-Like", sandbox.like, "-Counters").split()
+    if len(facts) != 3:
+        return None
+    done = subprocess.run([str(UMDH), f"-p:{facts[0]}", f"-f:{path}"], capture_output=True, text=True,
+                          env=umdh_environment(dll), check=False)
+    return path if done.returncode == 0 and path.is_file() else None
+
+
+def umdh_compare(before, after, path, dll):
+    """What grew between two snapshots, by call stack, largest first (UMDH's own comparison)."""
+    with open(path, "w", encoding="utf-8") as out:
+        subprocess.run([str(UMDH), "-d", str(before), str(after)], stdout=out, stderr=subprocess.STDOUT, text=True,
+                       env=umdh_environment(dll), check=False)
 
 
 def text_lines(path):
@@ -1171,6 +1217,8 @@ def main():
     one.add_argument("--settle", type=int, default=10, help="seconds after a skip before what is held is read")
     one.add_argument("--seed", type=int, default=7)
     one.add_argument("--park", action="store_true", help="our component away for the run (with --device none)")
+    one.add_argument("--no-next", action="store_true", help="sample as often, but never skip (growth by time)")
+    one.add_argument("--umdh", help="heap snapshots after these skips (2,10) and their difference (dev-setup.cmd)")
     one.add_argument("--picture")
     one.add_argument("--kbps", type=int, default=8000)
     one.add_argument("--visualizer", default="spectrogram")

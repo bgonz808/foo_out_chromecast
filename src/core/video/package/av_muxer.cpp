@@ -1,5 +1,6 @@
 #include "av_muxer.h"
 
+#include "core/diagnostics/moved_bytes.h"
 #include "core/timing/start_timeline.h"
 #include "core/video/stream/frame_timing.h"
 
@@ -179,6 +180,7 @@ void AvMuxer::place(const EncodedFrame& frame, std::uint64_t origin_frame) {
 }
 
 void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std::byte>& out, bool last) {
+  const std::size_t out_before = out.size();
   const FrameTiming timing(video_->frames_per_second());
   // The video frames that belong before the end of this fragment's sound: frame n
   // sits at n / rate seconds of the audio as a whole.
@@ -262,6 +264,7 @@ void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std
   fragment_starts_ = audio_frames_;
   blocks_.clear();
   sound_.clear();
+  moved::add(moved::Stage::Fragment, out.size() - out_before);
 }
 
 }  // namespace foc::video

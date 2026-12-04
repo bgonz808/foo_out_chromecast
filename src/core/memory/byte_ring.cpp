@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/diagnostics/moved_bytes.h"
 #include "core/sync.h"
 
 namespace foc {
@@ -216,6 +217,7 @@ RingBytes ByteRing::copy(std::span<const std::byte> bytes, Clock::time_point now
   if (bytes.empty()) {
     return {};
   }
+  moved::add(moved::Stage::FrameRing, bytes.size());
   std::shared_ptr<ring_detail::Block> block;
   std::shared_ptr<ring_detail::Block> replaced;  // let go after the lock (they may go with it)
   std::shared_ptr<ring_detail::Block> outgrown;

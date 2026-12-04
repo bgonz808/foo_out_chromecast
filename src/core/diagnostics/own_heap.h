@@ -26,6 +26,7 @@ struct Figures {
   std::int64_t bytes = 0;         // held now (as the heap rounds a block up)
   std::int64_t blocks = 0;        // held now
   std::uint64_t allocations = 0;  // ever asked for, since the DLL was loaded
+  std::uint64_t requested = 0;    // their bytes, in all (room asked for: not memory touched or moved)
 };
 
 // As it is at this moment. Any thread.

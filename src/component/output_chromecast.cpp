@@ -1028,17 +1028,13 @@ class OutputChromecast : public output_impl {
       return;
     }
     try {
-      const double ahead =
-          static_cast<double>(get_latency_samples_v2().soft) / static_cast<double>(format_.sample_rate);
-      const double picture = picture_unplayed();
-      VideoBoard::instance().add_event(
-          picture_sent_
-              ? std::format("Dropped with the stream: {:.1f} s of sound and {:.1f} s of picture made and not "
-                            "yet played",
-                            ahead, picture)
-              : std::format("Dropped with the stream: {:.1f} s of sound made and not yet played", ahead));
-      StatusBoard::instance().add_drop(ahead, picture);
-      stream_log().drop(ahead, picture, lead_ms_, last_device_ms_);
+      const Dropped dropped = measure_dropped();
+      VideoBoard::instance().add_event(std::format(
+          "Dropped with the stream: {:.1f} s of sound{} made and not yet played;{}", dropped.sound,
+          picture_sent_ ? std::format(" and {:.1f} s of picture", dropped.picture) : std::string(),
+          dropped.detail));
+      StatusBoard::instance().add_drop(dropped.sound, dropped.picture);
+      stream_log().drop(dropped.sound, dropped.picture, lead_ms_, last_device_ms_);
     } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a note only; the streams are dropped all the same
     }
   }
@@ -1062,25 +1058,55 @@ class OutputChromecast : public output_impl {
     session_->unload();
   }
 
-  // The picture made for the streams being dropped and not played (waste.h): of the
-  // playing one from the device's position on, of those waiting behind it all.
-  [[nodiscard]] double picture_unplayed() const {
+  // What dropping the streams throws away (waste.h), from its own inputs: of the stream
+  // playing, the sound and picture made past the device's position; of those behind it,
+  // all; those before it are played out. Where the device's position cannot be placed
+  // on one of ours (no status for that load yet), only what is certain counts - what
+  // had not been sent - and the drop says so (0.0.83 counted every stream whole then:
+  // 45-154 s thrown away a drop with a 3 s lead, measured 2026-12-04). `detail` gives
+  // each stream's figures, so that any drop's sum can be checked.
+  struct Dropped {
+    double sound = 0.0;
+    double picture = 0.0;
+    std::string detail;
+  };
+  [[nodiscard]] Dropped measure_dropped() const {
     const MediaSnapshot media = session_->media();
     const Segment* current = find_segment(media.load_id);
-    bool reached = current == nullptr;  // none playing yet: all are waiting
-    double seconds = 0.0;
+    const bool placed = current != nullptr && media.acknowledged;
+    const auto rate = static_cast<double>(format_.sample_rate);
+    Dropped out;
+    bool reached = !placed;  // (not placed: every stream, from what it sent)
     for (const Segment& segment : segments_) {
       reached = reached || &segment == current;
-      const std::shared_ptr<video::VideoFrames>& video = segment.stream->video();
-      if (!reached || video == nullptr) {
-        continue;  // (before the playing one: played out)
+      if (!reached) {
+        continue;  // before the one playing: played out
       }
-      const std::uint64_t played =
-          &segment == current ? segment.stream->frames_written() - unplayed_frames(segment, media) : 0;
-      seconds += waste::picture_unplayed_seconds(video->next_number(), played, format_.sample_rate,
-                                                 video->frames_per_second());
+      const std::uint64_t written = segment.stream->frames_written();
+      const std::uint64_t sent = std::min(segment.stream->frames_read(), written);
+      std::uint64_t from = 0;  // the first frame of its sound not played
+      if (!placed) {
+        from = sent;
+      } else if (&segment == current) {
+        from = written - unplayed_frames(segment, media);
+      }
+      out.sound += static_cast<double>(written - std::min(written, from)) / rate;
+      const std::shared_ptr<video::VideoFrames>& video = segment.stream->video();
+      if (video != nullptr) {
+        out.picture += waste::picture_unplayed_seconds(video->next_number(), from, format_.sample_rate,
+                                                       video->frames_per_second());
+      }
+      out.detail += std::format(" {}{:.1f} s written, {:.1f} s sent, from {:.1f} s{};",
+                                &segment == current ? "playing: " : "", static_cast<double>(written) / rate,
+                                static_cast<double>(sent) / rate, static_cast<double>(from) / rate,
+                                video != nullptr ? std::format(", picture made to {:.1f} s",
+                                                               static_cast<double>(video->next_number()) /
+                                                                   video->frames_per_second())
+                                                 : std::string());
     }
-    return seconds;
+    out.detail += placed ? std::format(" the device at {:.1f} s", media.position_seconds)
+                         : std::string(" the device's position not placed: only what was not sent counted");
+    return out;
   }
 
   // Once a second while playing: counted, and each minute's delivery delays logged

@@ -1,14 +1,19 @@
 # Once, as administrator: what the soak tools need that only an administrator can give.
-#   1. heap stack collection (UMDH) for the sandbox foobar2000 only, matched by its full path
-#      (umdh-enable.cmd); a foobar2000 anywhere else is not touched
+#   1. heap stack collection (UMDH) for a copy of the sandbox kept for it alone (fb2k-umdh),
+#      matched by its full path (umdh-enable.cmd): collecting stacks slows a process (the
+#      Intel encoder started in 10-22 s instead of 2.4, 2026-12-04), so the everyday sandbox
+#      (fb2k-helper) never does; a foobar2000 anywhere else is not touched
 #   2. C:\ProgramData\foo_out_chromecast-dev: only administrators and SYSTEM may write; the
 #      trace script and its settings in trace\; traces and results in trace\out\, which this
 #      user alone may read and delete
 #   3. the scheduled task "foo_out_chromecast trace": trace\trace-task.ps1 as SYSTEM, on
 #      demand only, runnable by this user without a prompt, stopped after 5 minutes
+#   4. the firewall: both copies' stream servers allowed on private networks only (so they
+#      never ask), and no rule left for a sandbox somewhere it no longer is
 # Nothing is installed over a link or junction. dev-undo.ps1 takes all of it away.
 #Requires -RunAsAdministrator
-param([string]$Sandbox = (Join-Path $env:LOCALAPPDATA 'foo_out_chromecast-dev\fb2k-helper\foobar2000.exe'))
+param([string]$Sandbox = (Join-Path $env:LOCALAPPDATA 'foo_out_chromecast-dev\fb2k-helper\foobar2000.exe'),
+      [string]$UmdhCopy = (Join-Path $env:LOCALAPPDATA 'foo_out_chromecast-dev\fb2k-umdh\foobar2000.exe'))
 $ErrorActionPreference = 'Stop'
 $base = 'C:\ProgramData\foo_out_chromecast-dev'
 $root = Join-Path $base 'trace'
@@ -16,6 +21,7 @@ $out = Join-Path $root 'out'
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 if (-not (Test-Path -LiteralPath $Sandbox)) { throw "No sandbox foobar2000 at $Sandbox" }
+if (-not (Test-Path -LiteralPath $UmdhCopy)) { throw "No copy for heap stacks at $UmdhCopy (a copy of the sandbox's folder)" }
 foreach ($folder in @($base, $root, $out)) {
   if (Test-Path -LiteralPath $folder) {
     if ((Get-Item -LiteralPath $folder -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -26,8 +32,8 @@ foreach ($folder in @($base, $root, $out)) {
   }
 }
 
-# 1. heap stacks for the sandbox only
-& cmd.exe /c "`"$PSScriptRoot\umdh-enable.cmd`" `"$Sandbox`""
+# 1. heap stacks for the copy kept for it only
+& cmd.exe /c "`"$PSScriptRoot\umdh-enable.cmd`" `"$UmdhCopy`""
 if ($LASTEXITCODE -ne 0) { throw 'umdh-enable.cmd failed' }
 
 # 2. the folders' rights: administrators and SYSTEM write; users read and run; out\ this user only
@@ -37,7 +43,8 @@ if ($LASTEXITCODE -ne 0) { throw "icacls failed on $base" }
 if ($LASTEXITCODE -ne 0) { throw "icacls failed on $out" }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'trace-task.ps1') -Destination (Join-Path $root 'trace-task.ps1') -Force
 $request = Join-Path $env:LOCALAPPDATA 'foo_out_chromecast-dev\trace-request.txt'
-Set-Content -LiteralPath (Join-Path $root 'settings.txt') -Value @("request=$request", "sandbox=$Sandbox", "out=$out")
+Set-Content -LiteralPath (Join-Path $root 'settings.txt') -Value @("request=$request", "sandbox=$Sandbox",
+                                                                    "sandbox_umdh=$UmdhCopy", "out=$out")
 
 # 3. the task
 $xml = @"
@@ -74,8 +81,18 @@ $xml = @"
 "@
 Register-ScheduledTask -TaskName 'foo_out_chromecast trace' -Xml $xml -Force | Out-Null
 
+# 4. the firewall (only rules for a program named ...\fb2k-helper\ or ...\fb2k-umdh\foobar2000.exe are touched)
+$rule = 'foobar2000 sandbox (foo_out_chromecast tests)'
+Get-NetFirewallApplicationFilter |
+  Where-Object { $_.Program -like '*\fb2k-helper\foobar2000.exe' -or $_.Program -like '*\fb2k-umdh\foobar2000.exe' } |
+  Get-NetFirewallRule | Remove-NetFirewallRule
+foreach ($program in @($Sandbox, $UmdhCopy)) {
+  New-NetFirewallRule -DisplayName $rule -Direction Inbound -Program $program -Action Allow -Profile Private | Out-Null
+}
+
 "Installed:"
-"  heap stacks (UMDH) for $Sandbox only (from its next start)"
+"  heap stacks (UMDH) for $UmdhCopy only (from its next start); $Sandbox runs without"
 "  $root (administrators write; users read), $out (this user reads and deletes)"
 "  task 'foo_out_chromecast trace' (SYSTEM, on demand, 5 minutes at most)"
+"  firewall: '$rule' (private networks only); older sandbox rules removed"
 "Undo: dev-undo.cmd as administrator."

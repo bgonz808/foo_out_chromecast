@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "diagnostics/holdings.h"
+#include "diagnostics/moved_bytes.h"
 #include "log.h"
 #include "thread_name.h"
 #include "timing/start_timeline.h"
@@ -420,6 +421,7 @@ thread_local std::ofstream* t_sent_copy = nullptr;
 
 template <typename KeepGoing>
 bool send_all(SOCKET socket, std::span<const std::byte> bytes, const KeepGoing& keep_going) {
+  moved::add(moved::Stage::Sent, bytes.size());
   if (t_sent_copy != nullptr && !bytes.empty()) {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): a stream writes chars
     t_sent_copy->write(reinterpret_cast<const char*>(bytes.data()),

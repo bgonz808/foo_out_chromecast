@@ -26,6 +26,7 @@
 
 #include "copy_graphics.h"
 #include "core/attributes.h"
+#include "core/diagnostics/moved_bytes.h"
 #include "core/diagnostics/resource_ledger.h"
 #include "core/sync.h"
 #include "core/thread_name.h"
@@ -1602,6 +1603,7 @@ class VisualiserHost::Session : public OnCopyThread,
       std::memcpy(&spare_.at(static_cast<std::size_t>(row) * width), source,
                   static_cast<std::size_t>(width) * sizeof(std::uint32_t));
     }
+    moved::add(moved::Stage::PictureCopy, count * sizeof(std::uint32_t));
     if (red_first) {
       for (std::uint32_t& pixel : spare_) {
         const std::uint32_t swapped = ((pixel & kRedBlue) >> kRedToBlue) | ((pixel << kRedToBlue) & kRedBlue);

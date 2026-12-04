@@ -84,6 +84,7 @@ struct Counters {
   std::atomic<std::int64_t> bytes{0};
   std::atomic<std::int64_t> blocks{0};
   std::atomic<std::uint64_t> allocations{0};
+  std::atomic<std::uint64_t> requested{0};
 };
 
 Counters& counters() noexcept {
@@ -96,6 +97,7 @@ void took(std::size_t bytes) noexcept {
   now.bytes.fetch_add(static_cast<std::int64_t>(bytes), std::memory_order_relaxed);
   now.blocks.fetch_add(1, std::memory_order_relaxed);
   now.allocations.fetch_add(1, std::memory_order_relaxed);
+  now.requested.fetch_add(bytes, std::memory_order_relaxed);
 #ifdef FOC_ALLOC_SITES
   note_site(bytes);
 #endif
@@ -174,7 +176,8 @@ Figures figures() noexcept {
   const Counters& now = counters();
   return Figures{.bytes = now.bytes.load(std::memory_order_relaxed),
                  .blocks = now.blocks.load(std::memory_order_relaxed),
-                 .allocations = now.allocations.load(std::memory_order_relaxed)};
+                 .allocations = now.allocations.load(std::memory_order_relaxed),
+                 .requested = now.requested.load(std::memory_order_relaxed)};
 }
 
 #ifdef FOC_ALLOC_SITES

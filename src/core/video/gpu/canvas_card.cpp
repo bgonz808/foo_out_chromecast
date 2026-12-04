@@ -7,6 +7,8 @@
 #include <span>
 #include <utility>
 
+#include "core/diagnostics/moved_bytes.h"
+
 namespace foc {
 namespace {
 
@@ -113,6 +115,8 @@ void CanvasCard::upload(const std::byte* bits, const RECT& area, LONG to_left) {
   const std::size_t pitch = static_cast<std::size_t>(width_) * kBytesPerPixel;
   ++figures_.uploads;
   figures_.bytes += static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * kBytesPerPixel;
+  moved::add(moved::Stage::CanvasUpload,
+             static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * kBytesPerPixel);
   const std::span<const std::byte> canvas(bits, pitch * static_cast<std::size_t>(height_));
   // The area's first pixel; its rows lie a canvas row apart.
   const std::size_t first =

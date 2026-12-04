@@ -12,6 +12,8 @@
 #include <utility>
 #include <vector>
 
+#include "core/diagnostics/moved_bytes.h"
+
 namespace foc::video {
 namespace {
 
@@ -206,6 +208,7 @@ bool AudioWindow::room_for(std::int64_t page) noexcept {
 
 void AudioWindow::append(std::span<const float> interleaved) noexcept {
   const std::size_t incoming = interleaved.size() / channels_;
+  moved::add(moved::Stage::SoundKept, incoming * channels_ * sizeof(float));
   std::size_t index = 0;
   while (index < incoming) {
     const std::int64_t position = first_frame_ + static_cast<std::int64_t>(frames_);
@@ -267,6 +270,7 @@ void AudioWindow::read(double time, std::size_t frames, bool mono, std::vector<f
   const auto first = static_cast<std::int64_t>(std::floor(time * sample_rate_));
   const std::uint32_t out_channels = mono ? 1 : channels_;
   out.assign(frames * out_channels, 0.0F);
+  moved::add(moved::Stage::SoundRead, frames * out_channels * sizeof(float));
   for (std::size_t index = 0; index < frames; ++index) {
     const std::int64_t frame = first + static_cast<std::int64_t>(index);
     if (mono) {
@@ -291,6 +295,7 @@ void AudioWindow::spectrum(double time, std::size_t size, bool mono, std::vector
   const std::int64_t first =
       static_cast<std::int64_t>(std::floor(time * sample_rate_)) - static_cast<std::int64_t>(count / 2);
   out.assign(bins * out_channels, 0.0F);
+  moved::add(moved::Stage::SoundRead, count * out_channels * sizeof(float));
   std::vector<float>& one = scratch.samples;
   std::vector<float>& magnitudes = scratch.magnitudes;
   one.resize(count);

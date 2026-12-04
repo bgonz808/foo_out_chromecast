@@ -25,6 +25,7 @@
 #include "copy_graphics.h"
 #include "core/attributes.h"
 #include "core/diagnostics/holdings.h"
+#include "core/diagnostics/moved_bytes.h"
 #include "core/diagnostics/own_heap.h"
 #include "core/diagnostics/resource_ledger.h"
 #include "core/log.h"
@@ -209,6 +210,7 @@ class VideoPipeline::Worker {
     samples.resize(at + interleaved.size());
     std::ranges::transform(interleaved, samples.begin() + static_cast<std::ptrdiff_t>(at),
                            [](audio_sample sample) { return static_cast<float>(sample); });
+    moved::add(moved::Stage::SoundIn, interleaved.size() * sizeof(float));
     written_ += interleaved.size() / std::max<std::size_t>(writing_.channels, 1);
     arrived_.notify_all();  // an idle thread sleeps until something arrives
   }
@@ -839,10 +841,12 @@ class VideoPipeline::Worker {
       }
       last_sent_ = video::SendFigures{};
       if (piece.stream == 0) {
+        // No stream - a skip, a seek, a stop: what the frames and the sound are kept in
+        // stays for the next stream, which after a skip comes within milliseconds (letting
+        // go here made every skip hand back the frame ring's block and grow it again). It
+        // goes only if none comes: the ring lets an empty block go after its calm, and
+        // everything goes when the pipeline rests (no stream for its wait).
         streamless_since_ = Clock::now();
-        // No stream: the memory kept for its frames and sound waits for nothing.
-        frame_ring_->let_go_all();
-        sound_buffers_.let_go_all();
       }
       const bool follows_song = active_.stream != 0 && piece.stream != 0;
       active_ = Piece{.stream = piece.stream,
@@ -1277,6 +1281,7 @@ class VideoPipeline::Worker {
     card_picture_ = nullptr;
     nv12_.resize(video::nv12_bytes(setup_.width, setup_.height));
     video::bgra_to_nv12(picture_.pixels, setup_.width, setup_.height, nv12_);
+    moved::add(moved::Stage::Convert, nv12_.size());
     timings_.convert.record(micros_since(converting));
     return true;
   }

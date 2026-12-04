@@ -33,6 +33,8 @@ add_library(foc_core STATIC
   charts/chart_geometry.cpp
   charts/chart_geometry.h
   diagnostics/holdings.cpp
+  diagnostics/moved_bytes.cpp
+  diagnostics/moved_bytes.h
   diagnostics/own_threads.cpp
   diagnostics/own_threads.h
   diagnostics/holdings.h
