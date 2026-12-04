@@ -54,7 +54,7 @@ FOC_TEST(flac_the_next_stream_asks_nothing_of_the_heap) {
   second.reserve(interleaved.size() * sizeof(std::int32_t));
   const std::uint64_t before = foc::own_heap::figures().allocations;
   encode(interleaved, second);  // the next stream (a skip): a new encoder
-  FOC_CHECK(foc::own_heap::figures().allocations - before == 0);
+  FOC_CHECK_HEAP(foc::own_heap::figures().allocations - before == 0);
   FOC_CHECK(second == first);
 }
 

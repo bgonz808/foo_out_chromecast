@@ -72,7 +72,7 @@ FOC_TEST(byte_ring_pieces_go_round_in_one_block) {
       in_flight.pop_front();
     }
   }
-  FOC_CHECK(allocations() == before);
+  FOC_CHECK_HEAP(allocations() == before);
   FOC_CHECK(ring.figures().blocks == 1 && ring.figures().own == 0);
 }
 
@@ -299,7 +299,7 @@ FOC_TEST(byte_ring_told_what_comes_makes_one_block) {
   }
   const ByteRing::Figures figures = ring.figures();
   FOC_CHECK(figures.own == 0 && figures.blocks == 1 && figures.grown == 0 && figures.shrunk == 0);
-  FOC_CHECK(allocations() == asked);  // after the first frame: nothing asked of the heap
+  FOC_CHECK_HEAP(allocations() == asked);  // after the first frame: nothing asked of the heap
   FOC_CHECK(figures.block >= figures.most_in_flight && figures.block <= std::size_t{40} << 20U);
 
   // The flow stops: nothing expected, nothing in flight - let go after a calm.

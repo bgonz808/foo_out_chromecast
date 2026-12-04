@@ -143,7 +143,7 @@ FOC_TEST(audio_window_reads_without_allocating_once_warm) {
     window.spectrum(time, 1024, false, out, scratch);  // smaller: fits in what is there
     window.read(time, 2048, frame % 3 == 0, out);
   }
-  FOC_CHECK(foc::own_heap::figures().allocations - before == 0);
+  FOC_CHECK_HEAP(foc::own_heap::figures().allocations - before == 0);
 }
 
 // Sound before what is wanted is let go - only that - and its pages hold the new.
@@ -178,7 +178,7 @@ FOC_TEST(audio_window_uses_its_pages_again) {
       window.append(chunk);
       end = window.end();
     }
-    FOC_CHECK(foc::own_heap::figures().allocations == allocations);
+    FOC_CHECK_HEAP(foc::own_heap::figures().allocations == allocations);
     const AudioWindow::Figures figures = window.figures();
     const double second = static_cast<double>(rate) * 2 * sizeof(float);
     FOC_CHECK(figures.lost == 0);

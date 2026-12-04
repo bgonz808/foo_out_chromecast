@@ -40,6 +40,14 @@ void check(bool condition, std::string_view expression, std::source_location whe
   std::cerr << "  FAILED " << where.file_name() << ':' << where.line() << ": " << expression << '\n';
 }
 
+bool heap_counts_exact() noexcept {
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
+  return false;  // (the standard library's iterator debugging allocates bookkeeping of its own)
+#else
+  return true;
+#endif
+}
+
 int run_all(std::string_view only) {
   std::size_t ran = 0;
   for (const Case& test : cases()) {

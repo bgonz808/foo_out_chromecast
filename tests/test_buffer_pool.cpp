@@ -212,7 +212,7 @@ FOC_TEST(buffer_pool_steady_flow_allocates_nothing) {
   run(600);  // warm
   const std::uint64_t before = allocations();
   run(600);
-  FOC_CHECK(allocations() - before == 0);
+  FOC_CHECK_HEAP(allocations() - before == 0);
   FOC_CHECK(pool.figures().kept_bytes < 2'000'000);  // ~30 small frames' and a keyframe's room
 }
 
