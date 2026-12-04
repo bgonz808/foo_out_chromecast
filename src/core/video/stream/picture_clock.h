@@ -52,4 +52,15 @@ class PictureClock {
   double speed_ = 1.0;
 };
 
+// Frames on demand: the frames that may be drawn now - those whose sound has come
+// whole. Frame n is drawn for the middle of its time, (n + 0.5) / rate, and the
+// visualizer reads up to `reach` seconds past the time it is told (a spectrum's
+// window centred there, an oscilloscope's stretch after it), so frame n needs the
+// sound up to (n + 0.5) / rate + reach. With `due` frames' worth of sound come, the
+// frames before the number returned have all of theirs. (Drawn at the newest sound
+// instead, the built-in Oscilloscope - reading 0.46 s past its time - showed up to
+// 0.24 s of its trace flat: silence for sound not yet come; measured 2026-12-03.)
+[[nodiscard]] std::uint64_t frames_with_their_sound(std::uint64_t due, double reach,
+                                                    std::uint32_t frames_per_second) noexcept;
+
 }  // namespace foc::video

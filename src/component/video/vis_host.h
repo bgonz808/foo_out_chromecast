@@ -58,6 +58,14 @@ struct ClockFigures {
   std::uint64_t sound_restarts = 0;   // times its sound began again elsewhere in the stream
   std::uint64_t feeds = 0;            // pieces of sound given to it
   std::uint32_t sessions = 0;         // our elements now living in that copy
+  // Its reads of the sound (and spectra) against what is held: a stretch reaching past
+  // the newest sound reads silence there - drawn before its sound had come; one reaching
+  // before the oldest kept, silence too - forgotten. And how far past the time it was
+  // told it reads, at most (what a frame needs to have come before it is drawn).
+  std::uint64_t reads_past_end = 0;
+  std::uint32_t most_past_end_us = 0;
+  std::uint64_t reads_before_start = 0;
+  std::uint32_t most_reach_us = 0;
 };
 
 class VisualiserHost {

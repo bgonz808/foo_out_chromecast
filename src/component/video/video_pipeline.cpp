@@ -67,6 +67,7 @@ constexpr std::chrono::milliseconds kIdleTick{1000};
 // encoder, layout and hosted visualizer are let go, and its thread ends.
 // Frames a stream's queue keeps when nobody is taking them.
 constexpr std::size_t kQueuedSeconds = 8;
+constexpr double kMicrosEachMilli = 1000.0;
 // Figures are published this often; the histograms start a new generation every
 // few minutes, so that they show what it has been like lately.
 constexpr std::chrono::seconds kPublishEvery{1};
@@ -486,7 +487,8 @@ class VideoPipeline::Worker {
     *seconds_file_
         << "second,frames,pictures,new,held,catchup,behind_ms,fed,longest_encode_us,speed,made,due,"
            "queued,written,left_out,vis_time,vis_reads,held_back,jumps,feeds,gpu,on_card,read_us,"
-           "convert_us,share_refused,acquire_us,paint_us,end_draw_us,vp_us,presents\n";
+           "convert_us,share_refused,acquire_us,paint_us,end_draw_us,vp_us,presents,past_end,past_end_ms,"
+           "before_start,reach_ms\n";
   }
 
   // The visualizer's host: told about the encoder's card (zero copy) and the layout,
@@ -682,6 +684,7 @@ class VideoPipeline::Worker {
       life_stages::stream_ended();
       tell_frame_buffers();
       tell_stream_heap();
+      tell_reads();
     }
     if (feed) {
       const life_stages::Timed timed(Part::EncoderThread, Way::LetGo);
@@ -826,6 +829,7 @@ class VideoPipeline::Worker {
         life_stages::stream_ended();
         tell_frame_buffers();
         tell_stream_heap();
+        tell_reads();
       }
       if (piece.stream != 0) {
         trace::picture_stream(piece.stream, true);
@@ -914,6 +918,8 @@ class VideoPipeline::Worker {
   // Frames on demand: every frame the sound has reached may be made - a few at a turn,
   // so that sound arriving meanwhile is taken. Frames whose sound the host no longer
   // keeps (far behind) are given up: held, the picture before stays.
+  // Each frame is drawn only once its sound has come as far as the visualizer reads
+  // past its time (video::frames_with_their_sound).
   [[nodiscard]] std::uint64_t stepped_until() {
     constexpr std::uint64_t kKeptSeconds = 10;  // (the host keeps 12)
     constexpr std::uint64_t kTurnsPerSecond = 8;
@@ -922,8 +928,21 @@ class VideoPipeline::Worker {
     while (active_.frames != nullptr && frames_made_ + kept < due) {
       hold();
     }
-    return std::min(due,
+    return std::min(video::frames_with_their_sound(due, reach_seconds(), setup_.frames_per_second),
                     frames_made_ + std::max<std::uint64_t>(setup_.frames_per_second / kTurnsPerSecond, 1));
+  }
+
+  // How far past the time it is told the visualizer reads, as measured while it draws
+  // (the host counts it: the built-in Oscilloscope 0.46-0.48 s, the Spectrum 0.14, the
+  // Spectrum Analyzer 0.05, the Spectrogram 0.02); before it has read any sound (a
+  // stream's first frame), a guess that covers those. At most 2 s (the sound's lead on
+  // the device is 5 s at the least).
+  [[nodiscard]] double reach_seconds() const {
+    constexpr double kGuess = 0.5;
+    constexpr double kMost = 2.0;
+    constexpr double kMicrosPerSecond = 1e6;
+    const std::uint32_t reach_us = host_.clock_figures().most_reach_us;
+    return reach_us == 0 ? kGuess : std::min(reach_us / kMicrosPerSecond, kMost);
   }
 
   // Following the clock, a slot whose time has passed is given up; on demand, none is.
@@ -1516,6 +1535,17 @@ class VideoPipeline::Worker {
                     ring.block / 1024, ring.own, ring.refused));
   }
 
+  // The visualizer's reads against the sound it had, over the stream: a frame must not
+  // be drawn before its sound has come, nor from sound already forgotten.
+  void tell_reads() {
+    const ClockFigures clock = host_.clock_figures();
+    VideoBoard::instance().add_event(std::format(
+        "Picture: the visualizer read past the sound it had {} times (by {:.1f} ms at most) and before it {} "
+        "times; it reads up to {:.1f} ms past the time it is told",
+        clock.reads_past_end, clock.most_past_end_us / kMicrosEachMilli, clock.reads_before_start,
+        clock.most_reach_us / kMicrosEachMilli));
+  }
+
   // What our code asked of the heap over the stream (any build): the whole way of a cast
   // - the output, the server, the picture - not only the picture test's part. With
   // record_sites (a FOC_ALLOC_SITES build) also by call stack, from 10 s in.
@@ -1632,7 +1662,9 @@ class VideoPipeline::Worker {
                      << status_.graphics.share_refused << ":0x" << std::hex << status_.graphics.share_result
                      << std::dec << ',' << compose_longest_.acquire_us << ',' << compose_longest_.paint_us
                      << ',' << compose_longest_.end_draw_us << ',' << vp_longest_us_ << ','
-                     << status_.graphics.presents << '\n';
+                     << status_.graphics.presents << ',' << clock.reads_past_end << ','
+                     << clock.most_past_end_us / kMicrosEachMilli << ',' << clock.reads_before_start << ','
+                     << clock.most_reach_us / kMicrosEachMilli << '\n';
       seconds_file_->flush();
       compose_longest_ = CastComposer::Timing{};
       vp_longest_us_ = 0;

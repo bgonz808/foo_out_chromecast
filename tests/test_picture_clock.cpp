@@ -50,6 +50,28 @@ Run run(PictureClock& clock, double from, double to, HeadAt head_at, std::uint64
 // time, without ever jumping.
 // When a frame will be due: at the clock's speed from its anchor; never while it stands
 // still (before the first sound).
+// Frames on demand wait for the sound their visualizer reads past their time: frame n
+// is drawn at (n + 0.5) / rate and reads up to `reach` beyond. Whatever the reach, the
+// last frame allowed has all its sound and the next one would not.
+FOC_TEST(frames_on_demand_wait_for_the_sound_they_read) {
+  using foc::video::frames_with_their_sound;
+  constexpr std::uint64_t kDue = 600;  // 10 s of sound come
+  const double head = static_cast<double>(kDue) / kRate;
+  for (const double reach : {0.0, 0.023, 0.046, 0.142, 0.4, 0.475, 1.9}) {
+    const std::uint64_t until = frames_with_their_sound(kDue, reach, kRate);
+    FOC_CHECK(until > 0 && until <= kDue);
+    const double last_reaches = ((static_cast<double>(until - 1) + 0.5) / kRate) + reach;
+    const double next_reaches = ((static_cast<double>(until) + 0.5) / kRate) + reach;
+    FOC_CHECK(last_reaches <= head + 1e-9);  // the last one drawn has all its sound
+    FOC_CHECK(next_reaches > head);          // the next would read past it
+  }
+  FOC_CHECK(frames_with_their_sound(kDue, 0.475, kRate) == 572);  // the Oscilloscope: 0.475 s is 28.5 frames
+  FOC_CHECK(frames_with_their_sound(kDue, 0.0, kRate) == kDue);   // reading nothing ahead: every frame
+  FOC_CHECK(frames_with_their_sound(10, 0.475, kRate) == 0);      // not yet enough sound for any
+  FOC_CHECK(frames_with_their_sound(0, 0.0, kRate) == 0);
+  FOC_CHECK(frames_with_their_sound(kDue, -1.0, kRate) == kDue);  // (a reach never counts below 0)
+}
+
 FOC_TEST(picture_clock_says_when_a_frame_is_due) {
   PictureClock clock(60);
   clock.begin(100.0, false);

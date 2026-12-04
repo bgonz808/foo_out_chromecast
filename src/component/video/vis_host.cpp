@@ -223,6 +223,7 @@ class Story {
       return rate;
     }
     channels = mono ? 1 : sound_->channels();
+    note_reach(time, time + (static_cast<double>(frames) / rate), rate);
     sound_->read(time, frames, mono, out);
     return rate;
   }
@@ -239,12 +240,35 @@ class Story {
       return rate;
     }
     channels = mono ? 1 : sound_->channels();
+    const double half =
+        (static_cast<double>(std::max<std::size_t>(size, 2)) / 2.0) / rate;  // (centred on `time`)
+    note_reach(time - half, time + half, rate);
     sound_->spectrum(time, size, mono, out, spectrum_scratch_);
     return rate;
   }
 
   void set_mono(bool mono) noexcept { mono_.store(mono); }
 
+ private:
+  // A read of [from, to) against the sound held and the time last told (see ClockFigures).
+  void note_reach(double from, double to, std::uint32_t rate) const FOC_REQUIRES(mutex_) {
+    const double tolerance = 2.0 / rate;  // (two samples: rounding)
+    const auto micros = [](double seconds) {
+      constexpr double kMicrosPerSecond = 1e6;
+      constexpr double kMostMicros = 4.0e9;
+      return static_cast<std::uint32_t>(std::clamp(seconds * kMicrosPerSecond, 0.0, kMostMicros));
+    };
+    if (to > sound_->end() + tolerance) {
+      ++clock_figures_.reads_past_end;
+      clock_figures_.most_past_end_us = std::max(clock_figures_.most_past_end_us, micros(to - sound_->end()));
+    }
+    if (from < sound_->start() - tolerance && sound_->start() > 0.0) {
+      ++clock_figures_.reads_before_start;
+    }
+    clock_figures_.most_reach_us = std::max(clock_figures_.most_reach_us, micros(to - last_told_));
+  }
+
+ public:
   void set_track(const metadb_handle_ptr& track) FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
     track_ = track;
@@ -298,7 +322,7 @@ class Story {
   double clock_ FOC_GUARDED_BY(mutex_) = 0.0;
   double speed_ FOC_GUARDED_BY(mutex_) = 1.0;
   double last_told_ FOC_GUARDED_BY(mutex_) = 0.0;
-  ClockFigures clock_figures_ FOC_GUARDED_BY(mutex_);
+  mutable ClockFigures clock_figures_ FOC_GUARDED_BY(mutex_);  // (reads count too)
   std::atomic<std::uint32_t> sessions_{0};
   bool clock_follows_sound_ FOC_GUARDED_BY(mutex_) = true;
   Clock::time_point clock_set_ FOC_GUARDED_BY(mutex_) = Clock::now();

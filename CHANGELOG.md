@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.81
+
+- Fixed: with frames on demand, a visualizer was drawn as soon as the sound for the
+  frame's own instant had come - but visualizers read past that instant (the built-in
+  Oscilloscope half a second, a spectrum half its window), and what had not come yet
+  was drawn as silence: the Oscilloscope's trace went flat for the last fifth of its
+  width, a varying amount each frame; spectra were weaker and early. Each frame now
+  waits for the sound its visualizer reads, as measured while it draws.
+- The events say, at each stream's end, how often the visualizer read past the sound it
+  had (or before it), and how far past its time it reads.
+
 ## 0.0.80
 
 - With frames on demand, the visualizer now draws the next frame's picture while the

@@ -124,4 +124,13 @@ PictureClock::Step PictureClock::step(double now, std::uint64_t head_frames, std
   return result;
 }
 
+std::uint64_t frames_with_their_sound(std::uint64_t due, double reach,
+                                      std::uint32_t frames_per_second) noexcept {
+  constexpr double kMiddle = 0.5;
+  constexpr double kRounding = 1e-9;  // (a frame whose reach ends exactly at the sound's end has it all)
+  // The newest frame n with (n + 0.5) / rate + reach <= due / rate.
+  const double newest = static_cast<double>(due) - kMiddle - (std::max(reach, 0.0) * frames_per_second);
+  return newest < 0.0 ? 0 : static_cast<std::uint64_t>(std::floor(newest + kRounding)) + 1;
+}
+
 }  // namespace foc::video
