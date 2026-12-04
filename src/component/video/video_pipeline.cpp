@@ -196,18 +196,20 @@ class VideoPipeline::Worker {
     if (writing_.stream == 0) {
       return;
     }
-    if (incoming_.empty() || incoming_.back().stream != writing_.stream) {
+    // Into pieces of half a second of the stream's sound each, from the pool. A piece is
+    // never grown: a chunk it has no room for starts the next. (Grown, a piece was made
+    // anew again and again while the pipeline's thread was busy - after a skip 2.5 MB at a
+    // time, 50 times a minute, measured 2026-12-04 - and given back too large to keep.)
+    const std::size_t room =
+        std::max(interleaved.size(), (std::size_t{writing_.sample_rate} * writing_.channels) / 2);
+    if (incoming_.empty() || incoming_.back().stream != writing_.stream ||
+        incoming_.back().samples.capacity() - incoming_.back().samples.size() < interleaved.size()) {
       incoming_.push_back(writing_);
+      incoming_.back().samples = sound_buffers_.take(room);
     }
-    // Into a buffer the pipeline gave back, if one has room; a piece grows by half again
-    // when it must (sound arriving while the pipeline's thread is busy), never by each
-    // chunk's size: one reallocation in many chunks, not one in every.
     std::vector<float>& samples = incoming_.back().samples;
-    if (samples.capacity() == 0) {
-      samples = sound_buffers_.take(interleaved.size());
-    }
     const std::size_t at = samples.size();
-    samples.resize(at + interleaved.size());
+    samples.resize(at + interleaved.size());  // (within its room: nothing made)
     std::ranges::transform(interleaved, samples.begin() + static_cast<std::ptrdiff_t>(at),
                            [](audio_sample sample) { return static_cast<float>(sample); });
     moved::add(moved::Stage::SoundIn, interleaved.size() * sizeof(float));
@@ -1916,10 +1918,15 @@ class VideoPipeline::Worker {
   // (Below: the pools, kept apart from the members above for the x86 layout.)
   // The pieces' sound buffers, kept between them: one or two in use, the rest of a burst
   // (the thread held up) let go when they are not taken again.
-  static constexpr std::size_t kMostKeptSound = std::size_t{1} << 17U;  // floats: 0.74 s of 44.1 kHz stereo
-  BufferPool<float> sound_buffers_{{.spares = 4,
+  // Sound pieces (sound()): half a second of the stream's sound each - 172 KB at 44.1 kHz
+  // stereo, 750 KB at 192 kHz - eight kept for a skip's rush of sound; one left unused
+  // through 256 others taken goes.
+  static constexpr std::size_t kMostKeptSound =
+      std::size_t{192000};  // floats: half a second of 192 kHz stereo
+  static constexpr std::size_t kKeptSoundPieces = 8;
+  BufferPool<float> sound_buffers_{{.spares = kKeptSoundPieces,
                                     .largest = kMostKeptSound,
-                                    .most_bytes = 4 * kMostKeptSound * sizeof(float),
+                                    .most_bytes = kKeptSoundPieces * kMostKeptSound * sizeof(float),
                                     .idle_takes = 256}};
   // The encoded frames, one after another from the encoder to the fragment they are
   // copied into (see ByteRing): what is in flight is about a fragment - a second - of

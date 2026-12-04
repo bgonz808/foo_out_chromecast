@@ -37,6 +37,14 @@ class StreamServer {
   // Binds and starts listening. `port` 0 picks an ephemeral port. Check ok().
   explicit StreamServer(std::uint16_t port);
 
+  // The buffer a connection's fragments are built in (the largest by far: a keyframe's
+  // second at 2160p is ~5 MB) is the server's, lent to each connection in turn: a skip's
+  // new connection takes the one the last left, instead of growing its own again
+  // (measured 2026-12-04: 76 MB a minute committed for it while skipping). One is kept -
+  // the larger of two given back; a second connection at once makes its own.
+  [[nodiscard]] std::vector<std::byte> take_spare() noexcept FOC_EXCLUDES(spare_mutex_);
+  void keep_spare(std::vector<std::byte> buffer) noexcept FOC_EXCLUDES(spare_mutex_);
+
   // For tests: every stream connection with a picture also writes exactly what it
   // sends to %TEMP%\foo_out_chromecast-sent-<n>.mp4 (n counts connections).
   static void copy_sent_streams(bool on) noexcept;
@@ -116,6 +124,8 @@ class StreamServer {
   std::map<std::string, ResourceSlot, std::less<>> resources_ FOC_GUARDED_BY(mutex_);
   CondVar resource_changed_;
   std::vector<Connection> connections_ FOC_GUARDED_BY(mutex_);
+  Mutex spare_mutex_;
+  std::vector<std::byte> spare_ FOC_GUARDED_BY(spare_mutex_);
 
   std::thread accept_thread_;
 };

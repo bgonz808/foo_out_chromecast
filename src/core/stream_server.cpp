@@ -665,6 +665,17 @@ class StreamEncoder {
     return encoded_;
   }
 
+  // The buffer fragments are built in: lent by the server (StreamServer::take_spare),
+  // given back when the connection ends - its room kept for the next.
+  void lend(std::vector<std::byte> buffer) noexcept {
+    encoded_ = std::move(buffer);
+    encoded_.clear();
+  }
+  [[nodiscard]] std::vector<std::byte> give_back() noexcept {
+    encoded_.clear();
+    return std::move(encoded_);
+  }
+
   // The final, shorter block.
   [[nodiscard]] std::span<const std::byte> finish() FOC_LIFETIMEBOUND {
     encoded_.clear();
@@ -680,6 +691,33 @@ class StreamEncoder {
   std::optional<FlacEncoder> flac_;
   std::optional<video::AvMuxer> muxer_;
   std::vector<std::byte> encoded_;
+};
+
+// The server's fragment buffer (StreamServer::take_spare) lent to a connection's encoder
+// for as long as the connection lasts: given once the encoder is made, and back - its room
+// with it - however the connection ends.
+class LentBuffer {
+ public:
+  LentBuffer(StreamServer& server FOC_LIFETIMEBOUND,
+             std::optional<StreamEncoder>& encoder FOC_LIFETIMEBOUND) noexcept
+      : server_(&server), encoder_(&encoder) {
+    if (encoder.has_value()) {
+      encoder->lend(server.take_spare());
+    }
+  }
+  LentBuffer(const LentBuffer&) = delete;
+  LentBuffer& operator=(const LentBuffer&) = delete;
+  LentBuffer(LentBuffer&&) = delete;
+  LentBuffer& operator=(LentBuffer&&) = delete;
+  ~LentBuffer() {
+    if (encoder_->has_value()) {
+      server_->keep_spare((*encoder_)->give_back());
+    }
+  }
+
+ private:
+  StreamServer* server_;
+  std::optional<StreamEncoder>* encoder_;
 };
 
 // Chooses what the stream needs done to its PCM before it is sent (nothing for WAV)
@@ -789,6 +827,21 @@ void StreamServer::copy_sent_streams(bool on) noexcept {
   g_copy_sent.store(on);
 }
 
+std::vector<std::byte> StreamServer::take_spare() noexcept {
+  const MutexLock lock(spare_mutex_);
+  return std::move(spare_);
+}
+
+void StreamServer::keep_spare(std::vector<std::byte> buffer) noexcept {
+  {
+    const MutexLock lock(spare_mutex_);
+    if (buffer.capacity() > spare_.capacity()) {
+      std::swap(buffer, spare_);
+    }
+  }
+  // (the smaller, freed here - after the lock)
+}
+
 void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
   if (stream.video() != nullptr) {
     // With a picture this thread makes the whole stream - every frame into its fragment,
@@ -809,6 +862,7 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
   std::optional<StreamEncoder> encoder;
   start_timeline::reached(start_timeline::Stage::Request);
   const std::vector<std::byte> header = begin_stream(stream, encoder);
+  const LentBuffer lent(*this, encoder);
   if (header.empty() || !send_all(client, header, keep_going)) {
     return;  // (an empty header: the stream's picture never started)
   }
