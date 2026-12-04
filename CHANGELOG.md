@@ -2,6 +2,13 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.82
+
+- Fixed (0.0.81): with frames on demand the picture's thread spun a whole processor core
+  while it waited for the sound its next frame reads - it was told "at once" for frames
+  that may not be made yet. It sleeps until sound comes again (0.0.80's processor work:
+  0.70-0.72 against 0.71 G cycles a second; 0.0.81 used 2.97).
+
 ## 0.0.81
 
 - Fixed: with frames on demand, a visualizer was drawn as soon as the sound for the

@@ -928,8 +928,14 @@ class VideoPipeline::Worker {
     while (active_.frames != nullptr && frames_made_ + kept < due) {
       hold();
     }
-    return std::min(video::frames_with_their_sound(due, reach_seconds(), setup_.frames_per_second),
+    return std::min(frames_ready(),
                     frames_made_ + std::max<std::uint64_t>(setup_.frames_per_second / kTurnsPerSecond, 1));
+  }
+
+  // Frames on demand: those that may be made now - their sound come as far as the
+  // visualizer reads past their time (video::frames_with_their_sound).
+  [[nodiscard]] std::uint64_t frames_ready() const {
+    return video::frames_with_their_sound(frames_due(), reach_seconds(), setup_.frames_per_second);
   }
 
   // How far past the time it is told the visualizer reads, as measured while it draws
@@ -1357,8 +1363,11 @@ class VideoPipeline::Worker {
       return kIdleTick;
     }
     if (setup_.stepped) {
-      // On at once while frames are due; else until sound arrives (it wakes the thread).
-      return frames_made_ < frames_due() ? std::chrono::milliseconds(0) : kIdleTick;
+      // On at once while frames may be made - their sound come, as far as the visualizer
+      // reads (stepped_until) - else until sound arrives (it wakes the thread). (Against
+      // the sound's head alone it said "at once" for the last reach-worth of frames, which
+      // wait for more sound: the thread spun - a whole core, 0.0.81.)
+      return frames_made_ < frames_ready() ? std::chrono::milliseconds(0) : kIdleTick;
     }
     const double due = clock_.when(static_cast<double>(frames_made_ + 1) / setup_.frames_per_second);
     const double left = due - seconds(Clock::now());
