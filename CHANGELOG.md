@@ -2,6 +2,25 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.84
+
+- A skip, a seek or a track change keeps going instead of rebuilding: the picture's frame
+  ring and sound buffers are kept between streams (let go only when the picture rests),
+  its sound arrives in pieces of one steady size instead of buffers grown again and again,
+  and the stream server lends one fragment buffer to each connection in turn instead of
+  making a new one. Measured while skipping every 10-15 s at 2160p: page faults -12 %, our
+  allocations on warmed streams about 300 a second against 1,500, and the largest
+  per-skip memory churn of ours gone.
+- A track's cover is read once and shared by the device's artwork and the picture's
+  layout (it was read twice), and decoded by one worker for the picture's life; an album's
+  next track keeps its cover on screen without a flash.
+- What a skip, seek or stop throws away is measured from each stream's own figures and
+  never inflated when the device's position cannot be placed (0.0.83 could report 45-154 s
+  of sound for one skip).
+- The Resources page shows what our code asks of the heap a second (MB asked, not memory
+  used), the bytes our copies write a second stage by stage, and the process's page
+  faults - each its own kind, never added together.
+
 ## 0.0.83
 
 - The sound a visualizer reads for the cast picture is kept for as long as the picture
