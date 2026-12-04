@@ -31,6 +31,7 @@
 #include "core/pcm_stream.h"
 #include "core/sync.h"
 #include "core/thread_name.h"
+#include "core/timing/start_rules.h"
 #include "core/video/gpu/canvas_card.h"
 #include "core/video/package/av_muxer.h"
 #include "core/video/stream/video_frames.h"
@@ -54,7 +55,8 @@ constexpr const char* kTestIdleSecondsKey = "foo_out_chromecast.video.picture_te
 // A test aid: no sound from this second of the test, for this many seconds (as a pause).
 constexpr const char* kTestPauseAtKey = "foo_out_chromecast.video.picture_test_pause_at";
 constexpr const char* kTestPauseSecondsKey = "foo_out_chromecast.video.picture_test_pause_seconds";
-// A test aid: sound given as at a cast's cold start (see Burst).
+// A test aid: sound given as at a cast's cold start (see Burst): 1, the start; 2, and the
+// lead built after it.
 constexpr const char* kBurstKey = "foo_out_chromecast.video.picture_test_burst";
 // A test aid: frames made on demand (VideoPipeline::Setup::stepped).
 constexpr const char* kSteppedKey = "foo_out_chromecast.video.picture_test_stepped";
@@ -93,30 +95,46 @@ void write_out(std::ofstream& file, std::span<const std::byte> bytes) {
 
 // Gives the pipeline its sound the way the output does at a cast's cold start: the
 // first seconds are collected (the output fills its buffer), then 2 s go at once, 3 s
-// more over the next second (the lead being built), then real time. Off: as it comes.
+// more over the next second (the lead being built), then real time (mode 1). Mode 2
+// goes on as the output does after the start: a device plays from a second after it,
+// and the sound is kept ahead of it by start_rules::ramped_lead_ms to kRampTarget -
+// sent at twice real time while that deepens, the picture made as fast. (The sound
+// comes from foobar2000 at real time, so to be that far ahead the device starts that
+// much later: kRampTarget is collected first.) Mode 0: as it comes.
 class Burst {
  public:
-  explicit Burst(bool on) : on_(on) {}
+  explicit Burst(int mode) : mode_(mode) {}
 
   // Sound that has just arrived in, what the pipeline gets now out (possibly none).
   // How much of what was given is held back before it is packaged: a second, as the
   // server sends behind what has been written; with the burst nothing (the server
   // sends what the output gives it at once).
   [[nodiscard]] std::size_t keep(const PcmFormat& format) const noexcept {
-    return on_ ? 0
+    return mode_ != 0
+               ? 0
                : static_cast<std::size_t>(kSendBehindSeconds * format.sample_rate) * format.bytes_per_frame();
+  }
+
+  // Where a device would be playing the stream at `now`: from a second after the first
+  // seconds go (it starts once it holds some), at real time. Before that, at 0; without
+  // the burst, no device.
+  [[nodiscard]] double device_seconds(Clock::time_point now) const noexcept {
+    if (mode_ == 0 || !started_) {
+      return 0.0;
+    }
+    return std::max(std::chrono::duration<double>(now - first_).count() - collect() - kDeviceStarts, 0.0);
   }
 
   [[nodiscard]] std::span<const audio_sample> pass(std::span<const audio_sample> arrived FOC_LIFETIMEBOUND,
                                                    unsigned channels, unsigned rate,
                                                    Clock::time_point now) FOC_LIFETIMEBOUND {
-    if (!on_) {
+    if (mode_ == 0) {
       return arrived;
     }
-    constexpr double kCollect = 5.0;
     constexpr double kAtOnce = 2.0;
     constexpr double kQuickly = 3.0;
     constexpr double kQuicklyOver = 1.0;
+    constexpr double kMillisecondsPerSecond = 1000.0;
     if (!started_) {
       started_ = true;
       first_ = now;
@@ -130,10 +148,18 @@ class Burst {
     held_.insert(held_.end(), arrived.begin(), arrived.end());
     const double since = std::chrono::duration<double>(now - first_).count();
     double seconds = 0.0;
-    if (since >= kCollect) {
-      const double after = since - kCollect;
-      seconds = after < kQuicklyOver ? kAtOnce + (kQuickly * after / kQuicklyOver)
-                                     : kAtOnce + kQuickly + (after - kQuicklyOver);
+    if (since >= collect()) {
+      const double after = since - collect();
+      if (after < kQuicklyOver) {
+        seconds = kAtOnce + (kQuickly * after / kQuicklyOver);
+      } else if (mode_ == 1) {
+        seconds = kAtOnce + kQuickly + (after - kQuicklyOver);
+      } else {
+        const double played = after - kDeviceStarts;  // (kQuicklyOver: the device starts as the rush ends)
+        const auto steady =
+            std::chrono::milliseconds(static_cast<std::int64_t>(played * kMillisecondsPerSecond));
+        seconds = played + (start_rules::ramped_lead_ms(kRampTarget, steady) / kMillisecondsPerSecond);
+      }
     }
     const auto due = static_cast<std::size_t>(seconds * rate) * channels;
     const std::size_t take = due > given_ ? std::min(due - given_, held_.size() - front_) : 0;
@@ -145,7 +171,17 @@ class Burst {
   }
 
  private:
-  bool on_;
+  static constexpr double kDeviceStarts = 1.0;
+  static constexpr std::uint32_t kRampTarget = 20000;  // ms: the lead a cast deepens to by default
+
+  // What is collected before anything goes.
+  [[nodiscard]] double collect() const noexcept {
+    constexpr double kCollect = 5.0;
+    constexpr double kMillisecondsPerSecond = 1000.0;
+    return mode_ == 2 ? (kRampTarget / kMillisecondsPerSecond) + kDeviceStarts : kCollect;
+  }
+
+  int mode_;
   bool started_ = false;
   Clock::time_point first_;
   std::vector<audio_sample> held_;
@@ -379,7 +415,7 @@ bool in_pause(Clock::time_point started, std::chrono::seconds at, std::chrono::s
   return length.count() > 0 && into >= at && into < at + length;
 }
 
-void run_test(GUID visualiser, metadb_handle_ptr playing, bool burst_on,
+void run_test(GUID visualiser, metadb_handle_ptr playing, int burst_on,
               settings::PictureFormat format_wanted) {
   name_this_thread(L"foo_out_chromecast: picture test");
   VideoBoard& board = VideoBoard::instance();
@@ -444,7 +480,7 @@ void run_test(GUID visualiser, metadb_handle_ptr playing, bool burst_on,
           .sample_rate = chunk.get_srate(),
           .channels = static_cast<std::uint16_t>(std::min<unsigned>(chunk.get_channels(), kMostChannels)),
           .bits_per_sample = kBitsPerSample};
-      pipeline = make_pipeline(visualiser, format_wanted, burst_on);
+      pipeline = make_pipeline(visualiser, format_wanted, burst_on != 0);
       frames = pipeline->begin_stream(format.sample_rate, format.channels);
       pipeline->set_track(playing);  // as the output does: what the visualizer may show
       muxer = std::make_unique<video::AvMuxer>(format, *frames, 0);
@@ -460,6 +496,9 @@ void run_test(GUID visualiser, metadb_handle_ptr playing, bool burst_on,
         burst.pass(std::span<const audio_sample>(chunk.get_data(), chunk.get_used_size()), format.channels,
                    format.sample_rate, Clock::now());
     follow_track(*pipeline, playing);
+    // The device's position, as the output tells it (the picture gives up what it would
+    // reach first).
+    frames->note_played(static_cast<std::uint64_t>(burst.device_seconds(Clock::now()) * format.sample_rate));
     pipeline->sound(samples);
     converted.clear();
     convert_float_to_pcm(samples, kBitsPerSample, converted);
@@ -507,7 +546,7 @@ class PictureTestCommand : public mainmenu_commands {
     }
     metadb_handle_ptr playing;
     (void)playback_control::get()->get_now_playing(playing);
-    const bool burst = fb2k::configStore::get()->getConfigInt(kBurstKey, 0) != 0;
+    const int burst = static_cast<int>(fb2k::configStore::get()->getConfigInt(kBurstKey, 0));
     std::thread(run_test, visualiser, playing, burst, settings::picture_format()).detach();
   }
 };

@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "core/video/gpu/shared_pictures.h"
+#include "core/video/host/audio_window.h"
 
 namespace foc {
 
@@ -66,6 +67,12 @@ struct ClockFigures {
   std::uint32_t most_past_end_us = 0;
   std::uint64_t reads_before_start = 0;
   std::uint32_t most_reach_us = 0;
+  // Its reads of the sound, and how far before the time it was told they start, at most
+  // (what is kept behind the picture for it).
+  std::uint64_t sound_reads = 0;
+  std::uint32_t most_reach_back_us = 0;
+  // The sound kept for it: room had, and sound written over while still wanted.
+  video::AudioWindow::Figures window;
 };
 
 class VisualiserHost {

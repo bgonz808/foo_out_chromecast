@@ -110,6 +110,15 @@ class VideoFrames {
   [[nodiscard]] std::uint64_t pushed() const FOC_EXCLUDES(mutex_);
   [[nodiscard]] std::uint64_t dropped() const FOC_EXCLUDES(mutex_);
 
+  // ---- the device
+  // How far the device has played this stream, in frames of its sound (0 until it plays):
+  // the output notes it as it learns it, and the encoding side gives up the frames the
+  // device would reach before they could be sent.
+  void note_played(std::uint64_t sound_frames) noexcept {
+    played_.store(sound_frames, std::memory_order_relaxed);
+  }
+  [[nodiscard]] std::uint64_t played() const noexcept { return played_.load(std::memory_order_relaxed); }
+
  private:
   const std::uint32_t width_;
   const std::uint32_t height_;
@@ -123,6 +132,7 @@ class VideoFrames {
   VideoParameters parameters_ FOC_GUARDED_BY(mutex_);
   VideoParameters found_ FOC_GUARDED_BY(mutex_);  // a keyframe's, read in (its memory kept)
   std::atomic<bool> key_wanted_{false};
+  std::atomic<std::uint64_t> played_{0};
   std::uint64_t next_number_ FOC_GUARDED_BY(mutex_) = 0;  // one past the newest frame pushed
   std::uint64_t decided_ FOC_GUARDED_BY(mutex_) = 0;      // everything below it pushed or held
   std::uint64_t pushed_ FOC_GUARDED_BY(mutex_) = 0;

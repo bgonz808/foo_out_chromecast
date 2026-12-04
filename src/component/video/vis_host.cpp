@@ -84,12 +84,21 @@ constexpr const wchar_t* kHostWindowClass = L"foo_out_chromecast.vis_host";
 // The longest a copy's thread sleeps while something is due (a guard; it is woken
 // when anything arrives).
 constexpr long long kLongestSleepMs = 1000;
-// The sound the visualizer can read, behind the newest that has arrived. At a cast's
-// cold start the output delivers 5 s ahead at once (and deepens its lead after network
-// stalls), while the picture's clock is still at the start: with less kept, the
-// visualizer read silence there and drew the same empty picture for seconds (measured:
-// one new picture a second for the first 6 s). The clock never trails more than 6 s.
-constexpr double kSoundKeptSeconds = 12.0;
+// The sound the visualizer can read: what its picture still wants - from the time it
+// was last told, less how far back of that it reads - in room that grows only while
+// that is more than there is, and goes after a calm (core/video/host/audio_window.h).
+// At a cast's cold start the output delivers 5 s ahead at once, while the picture's
+// clock is still at the start: all of it is kept (with less, the visualizer read
+// silence there and drew the same empty picture for seconds: measured). At most 16 MB
+// (8 on 32-bit): 10 s of the most the output takes, 24-bit 192 kHz stereo (1.54 MB a
+// second as float), 45 s of CD sound; the picture gives up the frames whose sound was
+// written over there (the pipeline: frames_given_up).
+constexpr video::AudioWindow::Limits kSoundRoom{.most_bytes = sizeof(void*) == 4 ? std::size_t{8} << 20U
+                                                                                 : std::size_t{16} << 20U};
+// How far before the time it is told a visualizer reads, until it has read any; and
+// what is kept behind that besides.
+constexpr double kGuessBackSeconds = 1.0;
+constexpr double kBackMarginSeconds = 0.25;
 // The copy's clock runs this far behind the end of the sound it has been given, so
 // that what it asks for around "now" has arrived.
 constexpr double kClockLagSeconds = 0.05;
@@ -105,14 +114,17 @@ class Story {
     constexpr double kGapSeconds = 0.005;
     const MutexLock lock(mutex_);
     if (sound_ == nullptr || sound_->sample_rate() != rate || sound_->channels() != channels) {
-      sound_ = std::make_unique<video::AudioWindow>(rate, channels, kSoundKeptSeconds);
+      sound_ = std::make_unique<video::AudioWindow>(rate, channels, kSoundRoom);
       sound_->restart(time);
     } else if (std::abs(time - sound_->end()) > kGapSeconds) {
       sound_->restart(time);  // a jump in the stream: what was held is from elsewhere
       last_told_ = time;      // and the clock may start again from there
       ++clock_figures_.sound_restarts;
     }
+    const Clock::time_point now = Clock::now();
+    sound_->keep_from(wanted_from(now));
     sound_->append(interleaved);
+    sound_->tend(now);
     ++clock_figures_.feeds;
     if (clock_follows_sound_) {
       clock_ = sound_->end() - kClockLagSeconds;
@@ -145,6 +157,9 @@ class Story {
     const MutexLock lock(mutex_);
     ClockFigures figures = clock_figures_;
     figures.sessions = sessions_.load();
+    if (sound_ != nullptr) {
+      figures.window = sound_->figures();
+    }
     return figures;
   }
   // Our elements living in the copy this story is told to: more than one share it.
@@ -251,6 +266,20 @@ class Story {
   void set_mono(bool mono) noexcept { mono_.store(mono); }
 
  private:
+  // From when on its sound may still be read: the visualizer's time - the last it was
+  // told, or where the clock stands if that is earlier; while the clock follows the
+  // sound, where it stands (a copy that never asks the time keeps nothing back) - less
+  // how far before its time it reads.
+  [[nodiscard]] double wanted_from(Clock::time_point now) const FOC_REQUIRES(mutex_) {
+    constexpr double kMicrosPerSecond = 1e6;
+    const double standing = clock_ + (std::chrono::duration<double>(now - clock_set_).count() * speed_);
+    const double time = clock_follows_sound_ ? standing : std::min(last_told_, standing);
+    const double back = clock_figures_.sound_reads == 0
+                            ? kGuessBackSeconds
+                            : static_cast<double>(clock_figures_.most_reach_back_us) / kMicrosPerSecond;
+    return time - back - kBackMarginSeconds;
+  }
+
   // A read of [from, to) against the sound held and the time last told (see ClockFigures).
   void note_reach(double from, double to, std::uint32_t rate) const FOC_REQUIRES(mutex_) {
     const double tolerance = 2.0 / rate;  // (two samples: rounding)
@@ -267,6 +296,9 @@ class Story {
       ++clock_figures_.reads_before_start;
     }
     clock_figures_.most_reach_us = std::max(clock_figures_.most_reach_us, micros(to - last_told_));
+    clock_figures_.most_reach_back_us =
+        std::max(clock_figures_.most_reach_back_us, micros(last_told_ - from));
+    ++clock_figures_.sound_reads;
   }
 
  public:

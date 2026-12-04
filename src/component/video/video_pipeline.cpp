@@ -489,7 +489,8 @@ class VideoPipeline::Worker {
         << "second,frames,pictures,new,held,catchup,behind_ms,fed,longest_encode_us,speed,made,due,"
            "queued,written,left_out,vis_time,vis_reads,held_back,jumps,feeds,gpu,on_card,read_us,"
            "convert_us,share_refused,acquire_us,paint_us,end_draw_us,vp_us,presents,past_end,past_end_ms,"
-           "before_start,reach_ms\n";
+           "before_start,reach_ms,reach_back_ms,given_up_late,given_up_gone,made_late,sound_pages,sound_lost,"
+           "played\n";
   }
 
   // The visualizer's host: told about the encoder's card (zero copy) and the layout,
@@ -919,20 +920,60 @@ class VideoPipeline::Worker {
   }
 
   // Frames on demand: every frame the sound has reached may be made - a few at a turn,
-  // so that sound arriving meanwhile is taken. Frames whose sound the host no longer
-  // keeps (far behind) are given up: held, the picture before stays.
+  // so that sound arriving meanwhile is taken. Frames that would come too late are given
+  // up (frames_given_up): held, the picture before stays - nothing drawn or encoded.
   // Each frame is drawn only once its sound has come as far as the visualizer reads
   // past its time (video::frames_with_their_sound).
   [[nodiscard]] std::uint64_t stepped_until() {
-    constexpr std::uint64_t kKeptSeconds = 10;  // (the host keeps 12)
     constexpr std::uint64_t kTurnsPerSecond = 8;
-    const std::uint64_t due = frames_due();
-    const std::uint64_t kept = timing().frames_in(kKeptSeconds);
-    while (active_.frames != nullptr && frames_made_ + kept < due) {
+    const GivenUp given_up = frames_given_up();
+    while (active_.frames != nullptr && frames_made_ < given_up.until) {
       hold();
+      ++(given_up.late ? stream_given_up_.late : stream_given_up_.gone);
+      ++(given_up.late ? second_given_up_.late : second_given_up_.gone);
     }
     return std::min(frames_ready(),
                     frames_made_ + std::max<std::uint64_t>(setup_.frames_per_second / kTurnsPerSecond, 1));
+  }
+
+  // The frames to give up rather than make: those the device would reach before they
+  // could be sent - its position (the output notes it on the stream's queue) and
+  // kSendSeconds for a frame to be made, put in a fragment (about a second of sound)
+  // and fetched - and those that would read sound the host has written over (its room
+  // at the most: core/video/host/audio_window.h). Nothing else: frames the device has
+  // not reached are still shown however far behind the sound they are (a fragment sent
+  // without them carries them in the next), and its buffer holds seconds.
+  struct GivenUp {
+    std::uint64_t until = 0;  // frames before it
+    bool late = false;        // for the device's position (else for the sound)
+  };
+  [[nodiscard]] GivenUp frames_given_up() const {
+    constexpr std::uint64_t kSendSeconds = 2;
+    constexpr double kMicrosPerSecond = 1e6;
+    GivenUp out;
+    if (active_.frames == nullptr) {
+      return out;
+    }
+    if (const std::uint64_t played = active_.frames->played();
+        played > 0 && setup_.late_rule == Setup::LateRule::Device) {
+      out.until = timing().frames_over_by(played + (kSendSeconds * active_.sample_rate), active_.sample_rate);
+      out.late = true;
+    } else if (setup_.late_rule == Setup::LateRule::BehindSound) {
+      constexpr std::uint64_t kKeptSeconds = 10;  // (0.0.82: the host kept 12)
+      const std::uint64_t kept = timing().frames_in(kKeptSeconds);
+      out.until = frames_due() > kept ? frames_due() - kept : 0;
+      out.late = true;
+    }
+    const ClockFigures clock = host_.clock_figures();
+    if (clock.window.lost > 0) {
+      const double back = static_cast<double>(clock.most_reach_back_us) / kMicrosPerSecond;
+      const std::uint64_t gone = timing().frames_over_by(clock.window.lost_until + back) + 1;
+      if (gone > out.until) {
+        out.until = gone;
+        out.late = false;
+      }
+    }
+    return out;
   }
 
   // Frames on demand: those that may be made now - their sound come as far as the
@@ -1507,6 +1548,11 @@ class VideoPipeline::Worker {
   // The encoder's output, for the figures: what kind of frame it is (read from the
   // frame itself), its size, and what it cost.
   void record(const video::EncodedFrame& frame, std::uint32_t encode_micros) {
+    if (const std::uint64_t played = active_.frames != nullptr ? active_.frames->played() : 0;
+        played > 0 && frame.number < timing().first_frame_at(played, active_.sample_rate)) {
+      ++stream_given_up_.made_late;
+      ++second_given_up_.made_late;
+    }
     video::FrameRecord record;
     record.kind = video::classify_frame(codec_.load(), frame.bytes.view());
     // Frames leave the encoder in the order pictures went in (B-frames 0 is asked for;
@@ -1541,12 +1587,22 @@ class VideoPipeline::Worker {
   // The visualizer's reads against the sound it had, over the stream: a frame must not
   // be drawn before its sound has come, nor from sound already forgotten.
   void tell_reads() {
+    constexpr double kBytesPerMegabyte = 1024.0 * 1024.0;
     const ClockFigures clock = host_.clock_figures();
     VideoBoard::instance().add_event(std::format(
         "Picture: the visualizer read past the sound it had {} times (by {:.1f} ms at most) and before it {} "
-        "times; it reads up to {:.1f} ms past the time it is told",
+        "times; it reads up to {:.1f} ms past the time it is told and {:.1f} ms before it",
         clock.reads_past_end, clock.most_past_end_us / kMicrosEachMilli, clock.reads_before_start,
-        clock.most_reach_us / kMicrosEachMilli));
+        clock.most_reach_us / kMicrosEachMilli, clock.most_reach_back_us / kMicrosEachMilli));
+    const video::AudioWindow::Figures& window = clock.window;
+    VideoBoard::instance().add_event(std::format(
+        "Picture: its sound kept in {:.1f} MB at most ({} pages of {} KB had, {} let go after a calm; {} "
+        "frames written over while wanted); frames given up: {} too late for the device, {} for sound "
+        "written over; {} made after the device had passed them",
+        static_cast<double>(window.most_pages * window.page_bytes) / kBytesPerMegabyte, window.grown,
+        window.page_bytes / 1024, window.let_go, window.lost, stream_given_up_.late, stream_given_up_.gone,
+        stream_given_up_.made_late));
+    stream_given_up_ = {};
   }
 
   // What our code asked of the heap over the stream (any build): the whole way of a cast
@@ -1664,7 +1720,11 @@ class VideoPipeline::Worker {
                      << ',' << compose_longest_.end_draw_us << ',' << vp_longest_us_ << ','
                      << status_.graphics.presents << ',' << clock.reads_past_end << ','
                      << clock.most_past_end_us / kMicrosEachMilli << ',' << clock.reads_before_start << ','
-                     << clock.most_reach_us / kMicrosEachMilli << '\n';
+                     << clock.most_reach_us / kMicrosEachMilli << ','
+                     << clock.most_reach_back_us / kMicrosEachMilli << ',' << second_given_up_.late << ','
+                     << second_given_up_.gone << ',' << second_given_up_.made_late << ','
+                     << clock.window.pages << ',' << clock.window.lost << ','
+                     << (active_.frames != nullptr ? active_.frames->played() : 0) << '\n';
       seconds_file_->flush();
       compose_longest_ = CastComposer::Timing{};
       vp_longest_us_ = 0;
@@ -1702,6 +1762,7 @@ class VideoPipeline::Worker {
       report();
     }
     second_ = trace::PictureSecond{};
+    second_given_up_ = {};
   }
 
   void blank() {
@@ -1834,6 +1895,14 @@ class VideoPipeline::Worker {
   };
   Timings timings_;
   trace::PictureSecond second_;
+  // Frames given up (frames_given_up), over the stream and this second.
+  struct GivenUpCounts {
+    std::uint64_t late = 0;
+    std::uint64_t gone = 0;
+    std::uint64_t made_late = 0;  // made (drawn and encoded) after the device had passed them: wasted
+  };
+  GivenUpCounts stream_given_up_;
+  GivenUpCounts second_given_up_;
   Clock::time_point second_started_ = Clock::now();
   Clock::time_point began_ = Clock::now();  // when the pipeline was made
   video::SendFigures last_sent_;            // the active stream's figures at the last publish
@@ -1885,6 +1954,8 @@ VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings:
       .write_seconds =
           fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.seconds_file", 0) != 0,
       .record_sites = fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.alloc_sites", 0) != 0,
+      .late_rule = static_cast<Setup::LateRule>(std::clamp<std::int64_t>(
+          fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.late_rule", 0), 0, 2)),
       .stepped = settings::picture_on_demand(),
       .zero_copy = format.zero_copy,
       .layout = format.layout,

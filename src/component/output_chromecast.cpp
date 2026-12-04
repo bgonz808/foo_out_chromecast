@@ -388,7 +388,11 @@ class OutputChromecast : public output_impl {
     for (const Segment& segment : segments_) {
       if (&segment == current) {
         reached_current = true;
-        queued += unplayed_frames(segment, media);
+        const std::uint64_t unplayed = unplayed_frames(segment, media);
+        queued += unplayed;
+        if (const std::shared_ptr<video::VideoFrames>& video = segment.stream->video(); video != nullptr) {
+          video->note_played(segment.stream->frames_written() - unplayed);  // (its picture's deadline)
+        }
       } else if (reached_current) {
         queued += segment.stream->frames_written();  // waiting behind the playing stream
       }

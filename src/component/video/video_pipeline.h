@@ -46,6 +46,11 @@ class VideoPipeline {
     // each stream to its end, to %TEMP%\foo_out_chromecast-alloc-sites.txt - a cast's
     // whole way (output, server, picture), which the picture test does not run.
     bool record_sites = false;
+    // Which frames are given up (held: not drawn, not encoded) as too late: those the
+    // device would reach before they could be sent. The others only to measure against
+    // (a test aid, unlisted): none; or, as up to 0.0.82, those 10 s behind the sound.
+    enum class LateRule : std::uint8_t { Device, None, BehindSound };
+    LateRule late_rule = LateRule::Device;
     // Frames on demand: instead of following a clock that runs beside the sound, every
     // frame up to the sound that has arrived is made at once - the visualizer's clocks
     // stepped to the frame's time, one picture drawn there asked for and taken (see

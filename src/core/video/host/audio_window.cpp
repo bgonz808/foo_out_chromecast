@@ -5,6 +5,8 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <new>
 #include <numbers>
 #include <span>
 #include <utility>
@@ -60,10 +62,10 @@ void transform(std::span<std::complex<double>> values) noexcept {
   }
 }
 
-// Where a frame of the stream sits in a ring of `capacity` frames.
-std::size_t slot_of(std::int64_t frame, std::size_t capacity) noexcept {
-  const auto size = static_cast<std::int64_t>(capacity);
-  return static_cast<std::size_t>(((frame % size) + size) % size);
+// `value` / `by`, rounded towards minus infinity (`by` > 0).
+std::int64_t floor_divide(std::int64_t value, std::int64_t by) noexcept {
+  const std::int64_t quotient = value / by;
+  return (value % by != 0 && value < 0) ? quotient - 1 : quotient;
 }
 
 }  // namespace
@@ -86,11 +88,18 @@ void magnitude_spectrum(std::span<const float> samples, std::span<float> bins, S
   }
 }
 
-AudioWindow::AudioWindow(std::uint32_t sample_rate, std::uint32_t channels, double seconds)
+AudioWindow::AudioWindow(std::uint32_t sample_rate, std::uint32_t channels, Limits limits)
     : sample_rate_(std::max<std::uint32_t>(sample_rate, 1)),
       channels_(std::max<std::uint32_t>(channels, 1)),
-      capacity_(std::max<std::size_t>(static_cast<std::size_t>(std::max(seconds, 0.0) * sample_rate_), 1)),
-      samples_(capacity_ * channels_) {}
+      limits_(limits),
+      page_frames_(std::max<std::size_t>(limits.page_bytes / (sizeof(float) * channels_), 1)) {
+  const std::size_t page_bytes = page_frames_ * channels_ * sizeof(float);
+  const std::size_t limit = std::max<std::size_t>(limits.most_bytes / page_bytes, 2);
+  slots_.resize(limit);  // (empty: their room is had as it is wanted)
+  spare_.resize(limit);  // (so that moving room in and out allocates nothing)
+  figures_.page_bytes = page_bytes;
+  figures_.limit_pages = limit;
+}
 
 double AudioWindow::start() const noexcept {
   return static_cast<double>(first_frame_) / sample_rate_;
@@ -101,33 +110,157 @@ double AudioWindow::end() const noexcept {
 }
 
 void AudioWindow::restart(double time) noexcept {
+  while (frames_ > 0) {
+    release_oldest();
+  }
   first_frame_ = std::llround(time * sample_rate_);
-  frames_ = 0;
+  wanted_from_ = kAllWanted;
+}
+
+void AudioWindow::keep_from(double time) noexcept {
+  wanted_from_ = static_cast<std::int64_t>(std::floor(time * sample_rate_));
+}
+
+std::int64_t AudioWindow::page_of(std::int64_t frame) const noexcept {
+  return floor_divide(frame, static_cast<std::int64_t>(page_frames_));
+}
+
+std::size_t AudioWindow::slot_of(std::int64_t page) const noexcept {
+  const auto size = static_cast<std::int64_t>(slots_.size());
+  return static_cast<std::size_t>(((page % size) + size) % size);
+}
+
+std::size_t AudioWindow::held_pages() const noexcept {
+  if (frames_ == 0) {
+    return 0;
+  }
+  const std::int64_t last = first_frame_ + static_cast<std::int64_t>(frames_) - 1;
+  return static_cast<std::size_t>(page_of(last) - page_of(first_frame_) + 1);
+}
+
+std::size_t AudioWindow::wanted_pages() const noexcept {
+  const std::int64_t end = first_frame_ + static_cast<std::int64_t>(frames_);
+  const std::int64_t from = std::max(first_frame_, wanted_from_);
+  if (frames_ == 0 || from >= end) {
+    return 0;
+  }
+  return static_cast<std::size_t>(page_of(end - 1) - page_of(from) + 1);
+}
+
+void AudioWindow::release_oldest() noexcept {
+  const std::int64_t page = page_of(first_frame_);
+  const std::int64_t page_end = (page + 1) * static_cast<std::int64_t>(page_frames_);
+  const std::int64_t end = first_frame_ + static_cast<std::int64_t>(frames_);
+  const std::int64_t until = std::min(page_end, end);
+  spare_[spare_count_++] = std::exchange(slots_[slot_of(page)], {});
+  frames_ -= static_cast<std::size_t>(until - first_frame_);
+  first_frame_ = until;
+}
+
+bool AudioWindow::room_for(std::int64_t page) noexcept {
+  // Sound no longer wanted, oldest first: its room is used again.
+  while (frames_ > 0 && page_of(first_frame_) < page &&
+         (page_of(first_frame_) + 1) * static_cast<std::int64_t>(page_frames_) <= wanted_from_) {
+    release_oldest();
+  }
+  // At the most there may be, the oldest goes though it is wanted.
+  const auto limit = static_cast<std::int64_t>(slots_.size());
+  while (frames_ > 0 && page - page_of(first_frame_) + 1 > limit) {
+    const std::int64_t page_end = (page_of(first_frame_) + 1) * static_cast<std::int64_t>(page_frames_);
+    const std::int64_t until = std::min(page_end, first_frame_ + static_cast<std::int64_t>(frames_));
+    const std::int64_t wanted = until - std::max(first_frame_, wanted_from_);
+    if (wanted > 0) {
+      figures_.lost += static_cast<std::uint64_t>(wanted);
+      figures_.lost_until = static_cast<double>(until) / sample_rate_;
+    }
+    release_oldest();
+  }
+  if (spare_count_ == 0 && had_ < slots_.size()) {
+    try {
+      spare_[spare_count_] = std::vector<float>(page_frames_ * channels_);
+      ++spare_count_;
+      ++had_;
+      ++figures_.grown;
+      figures_.most_pages = std::max(figures_.most_pages, had_);
+    } catch (const std::bad_alloc&) {
+      ++figures_.refused;
+    }
+  }
+  if (spare_count_ == 0 && frames_ > 0 && page_of(first_frame_) < page) {
+    // No room to be had: the oldest goes, wanted or not.
+    const std::int64_t until = std::min((page_of(first_frame_) + 1) * static_cast<std::int64_t>(page_frames_),
+                                        first_frame_ + static_cast<std::int64_t>(frames_));
+    const std::int64_t wanted = until - std::max(first_frame_, wanted_from_);
+    if (wanted > 0) {
+      figures_.lost += static_cast<std::uint64_t>(wanted);
+      figures_.lost_until = static_cast<double>(until) / sample_rate_;
+    }
+    release_oldest();
+  }
+  if (spare_count_ == 0) {
+    return false;
+  }
+  slots_[slot_of(page)] = std::move(spare_[--spare_count_]);
+  return true;
 }
 
 void AudioWindow::append(std::span<const float> interleaved) noexcept {
   const std::size_t incoming = interleaved.size() / channels_;
-  for (std::size_t index = 0; index < incoming; ++index) {
-    // Where this frame goes in the ring: by its position in the stream.
+  std::size_t index = 0;
+  while (index < incoming) {
     const std::int64_t position = first_frame_ + static_cast<std::int64_t>(frames_);
-    const std::size_t slot = slot_of(position, capacity_);
-    for (std::uint32_t channel = 0; channel < channels_; ++channel) {
-      samples_[(slot * channels_) + channel] = interleaved[(index * channels_) + channel];
+    const std::int64_t page = page_of(position);
+    const auto offset = static_cast<std::size_t>(position - (page * static_cast<std::int64_t>(page_frames_)));
+    const std::size_t run = std::min(incoming - index, page_frames_ - offset);
+    if ((frames_ == 0 || offset == 0) && !room_for(page)) {
+      // No room at all: this stretch passes unheld (it reads as silence).
+      first_frame_ = position + static_cast<std::int64_t>(run);
+      frames_ = 0;
+      index += run;
+      continue;
     }
-    if (frames_ < capacity_) {
-      ++frames_;
-    } else {
-      ++first_frame_;  // full: the oldest frame has just been written over
-    }
+    std::vector<float>& room = slots_[slot_of(page)];
+    std::copy_n(interleaved.begin() + static_cast<std::ptrdiff_t>(index * channels_), run * channels_,
+                room.begin() + static_cast<std::ptrdiff_t>(offset * channels_));
+    frames_ += run;
+    index += run;
   }
+  most_wanted_ = std::max(most_wanted_, wanted_pages());
+}
+
+void AudioWindow::tend(Clock::time_point now) noexcept {
+  most_wanted_ = std::max(most_wanted_, wanted_pages());
+  if (now - looked_ < limits_.calm) {
+    return;
+  }
+  // Half again the most wanted through the calm, and the page the head comes to next.
+  const std::size_t keep = std::max<std::size_t>(most_wanted_ + (most_wanted_ / 2) + 1, 2);
+  while (had_ > keep && frames_ > 0 && held_pages() > 1 &&
+         (page_of(first_frame_) + 1) * static_cast<std::int64_t>(page_frames_) <= wanted_from_) {
+    release_oldest();
+  }
+  while (had_ > keep && spare_count_ > 0) {
+    spare_[--spare_count_] = std::vector<float>();
+    --had_;
+    ++figures_.let_go;
+  }
+  most_wanted_ = wanted_pages();
+  looked_ = now;
+}
+
+AudioWindow::Figures AudioWindow::figures() const noexcept {
+  Figures out = figures_;
+  out.pages = had_;
+  return out;
 }
 
 float AudioWindow::sample(std::int64_t frame, std::uint32_t channel) const noexcept {
   if (frame < first_frame_ || frame >= first_frame_ + static_cast<std::int64_t>(frames_)) {
     return 0.0F;
   }
-  const std::size_t slot = slot_of(frame, capacity_);
-  return samples_[(slot * channels_) + channel];
+  const std::int64_t page = page_of(frame);
+  const auto offset = static_cast<std::size_t>(frame - (page * static_cast<std::int64_t>(page_frames_)));
+  return slots_[slot_of(page)][(offset * channels_) + channel];
 }
 
 void AudioWindow::read(double time, std::size_t frames, bool mono, std::vector<float>& out) const {
