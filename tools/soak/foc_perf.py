@@ -26,6 +26,15 @@ any process.
             volume is not touched). --then: a foobar2000 command at so many seconds
             into the cast ("Ahead by 30 seconds@20", "Next@30"). --quick: the cast and
             its events only, nothing sampled.
+    soak    <dll> <out.txt> --device ID --music FOLDER [--skips N] [--every S] [--picture ...]
+            [--kbps N] [--visualizer NAME] [--attenuate DB] [--set NAME=VALUE ...] [--plan]
+            The leak test of skipping: one real cast of tracks drawn from a folder of
+            music (read only: a playlist of their paths), "Next" every S seconds N times,
+            and after each what the sandbox holds - private and working memory, handles,
+            threads, GDI and USER objects, the card's memory, our own heap at the stream's
+            end - with what each drop threw away. Then the growth per skip (least squares,
+            after the first three). The sandbox writes its own TEMP (soak-temp beside the
+            output), so a player's own files there are not mixed with the run's.
     starts  <dll> <out.txt> --device ID [--count N] [--picture ...] [--start-ms M]
             [--kbps N] [--keyframe-s N] [--most-stalls 0] [--most-playing-ms 3000]
             The regression test of a cast's start: N short casts in a row; for each
@@ -84,6 +93,7 @@ import argparse
 import datetime
 import hashlib
 import os
+import random
 import re
 import shutil
 import sqlite3
@@ -580,6 +590,125 @@ def cast(arguments):
     return 0
 
 
+# ---- soak: skips in a row
+
+MUSIC = {".flac", ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".wv", ".ape", ".aac", ".aiff", ".dsf"}
+HELD = ["private_mb", "working_mb", "handles", "threads", "gdi", "user", "card_mb", "card_shared_mb"]
+
+
+def soak(arguments):
+    """Skips in a row on a real cast: what each leaves behind. 2 if it could not run."""
+    global EVENTS  # the run's own TEMP (see below)
+    sandbox = Sandbox("foc-soak")
+    sandbox.set_extra(getattr(arguments, "set", None))
+    needs = [need for need in sandbox.missing() if not need.startswith("FOC_TRACK")]
+    if not Path(arguments.dll).is_file():
+        needs.append(f"the component: {arguments.dll}")
+    to_device = arguments.device != "none"  # "none": the sandbox's own output, silent (foobar2000 alone)
+    if to_device and not re.fullmatch(r"[0-9a-fA-F]{32}", arguments.device):
+        needs.append("the device's id, 32 hex digits (cast_probe discover), or none")
+    music = Path(arguments.music)
+    tracks = sorted(path for path in music.rglob("*") if path.suffix.lower() in MUSIC) if music.is_dir() else []
+    if len(tracks) < 2:
+        needs.append(f"a folder with music: {music}")
+    picture = picture_of(arguments.picture)
+    total = (arguments.skips + 1) * arguments.every + 60 + 60
+    if arguments.plan:
+        return print_plan("A soak of skips would run:", total, needs, [
+            f"to the device {arguments.device}: {arguments.picture or 'sound alone'}, the stream "
+            f"{arguments.attenuate} dB down, {arguments.visualizer}",
+            f"{arguments.skips} skips every {arguments.every} s through {len(tracks)} tracks found in {music}",
+            "after each: what the sandbox holds and our heap; then 5, 30 and 60 s after the stop"])
+    if needs:
+        print("\n".join("MISSING " + need for need in needs))
+        return 2
+    out_path = Path(arguments.out)
+    temp = out_path.parent / "soak-temp"
+    temp.mkdir(parents=True, exist_ok=True)
+    playlist = temp / "soak.m3u8"
+    chosen = random.Random(arguments.seed).sample(tracks, min(len(tracks), arguments.skips + 5))
+    playlist.write_text("#EXTM3U\n" + "".join(f"{path}\n" for path in chosen), encoding="utf-8")
+    saved = {name: os.environ.get(name) for name in ("TEMP", "TMP")}
+    saved_events = EVENTS
+    os.environ["TEMP"] = os.environ["TMP"] = str(temp)  # (the sandbox inherits it: desk.ps1)
+    EVENTS = temp / "foo_out_chromecast-events.txt"
+    label = "soak:" + hashlib.sha256(Path(arguments.dll).read_bytes()).hexdigest()[:12]
+    sandbox.install(arguments.dll)
+    if arguments.park:
+        sandbox.install(None)  # (foobar2000 alone: our component away for the run)
+    try:
+        if to_device:
+            sandbox.configure_cast(arguments.device, VISUALIZERS.get(arguments.visualizer, arguments.visualizer),
+                                   picture, arguments.kbps, arguments.attenuate)
+        else:
+            sandbox.configure(VISUALIZERS.get(arguments.visualizer, arguments.visualizer), 10)
+        EVENTS.unlink(missing_ok=True)
+        rows = []
+        with open(out_path, "a", encoding="utf-8", newline="\n") as out:
+            out.write(f"# {datetime.datetime.now():%Y-%m-%d %H:%M:%S} {label} device {arguments.device} "
+                      f"{arguments.picture or 'sound alone'}; {arguments.skips} skips every {arguments.every} s; "
+                      f"{len(chosen)} tracks from {music}; power: {power()}\n")
+            out.write("skip\tseconds\t" + "\t".join(HELD) + "\tours_heap_mb\tours_blocks\tdrops\n")
+
+            def record(skip, began):
+                held = sandbox.held().split()
+                text = EVENTS.read_text(errors="replace") if EVENTS.is_file() else ""
+                heaps = re.findall(r"our heap ([\d.]+) MB in (\d+) blocks", text)
+                drops = len(re.findall(r"Dropped with the stream", text))
+                heap, blocks = heaps[-1] if heaps else ("", "")
+                row = [str(skip), f"{time.time() - began:.0f}", *(held if len(held) == len(HELD) else ["?"] * len(HELD)),
+                       heap, blocks, str(drops)]
+                out.write("\t".join(row) + "\n")
+                out.flush()
+                rows.append(row)
+
+            sandbox.hold(total + 60)
+            time.sleep(2)
+            sandbox.tell("/hide")
+            time.sleep(10)
+            began = time.time()
+            record(0, began)
+            sandbox.tell(f'"{playlist}"')
+            for skip in range(1, arguments.skips + 1):
+                time.sleep(max(0.0, began + (skip * arguments.every) - time.time()))
+                sandbox.tell('"/command:Next"')
+                time.sleep(arguments.settle)
+                record(skip, began)
+            sandbox.tell("/stop")
+            stopped = time.time()
+            for after in (5, 30, 60):
+                time.sleep(max(0.0, stopped + after - time.time()))
+                held = sandbox.held()
+                out.write(f"# {after} s after the stop: {held}\n")
+            steady = [row for row in rows[1:] if row[2] != "?"][3:]
+            out.write("# growth per skip after the first three (least squares):")
+            for index, name in enumerate([*HELD, "ours_heap_mb", "ours_blocks"]):
+                values = [float(row[2 + index]) for row in steady if row[2 + index] not in ("", "?")]
+                out.write(f"  {name} {leak_summary.slope(values):+.3f}")
+            out.write("\n")
+            for line in text_lines(EVENTS):
+                if "Dropped with the stream" in line or "our heap" in line or "its sound kept" in line:
+                    out.write(f"    {line}\n")
+    finally:
+        sandbox.stop()
+        sandbox.restore()
+        sandbox.back_to_ordinary_output()
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        EVENTS = saved_events
+    return 0
+
+
+def text_lines(path):
+    try:
+        return path.read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+
+
 # ---- starts, seeks
 
 def cast_arguments(arguments, out, **more):
@@ -1032,6 +1161,22 @@ def main():
     one.add_argument("--quick", action="store_true")
     one.add_argument("--start-ms", type=int)
     one.add_argument("--set", action="append", metavar="NAME=VALUE")
+    one = commands.add_parser("soak")
+    one.add_argument("dll")
+    one.add_argument("out")
+    one.add_argument("--device", required=True)
+    one.add_argument("--music", required=True)
+    one.add_argument("--skips", type=int, default=40)
+    one.add_argument("--every", type=int, default=25)
+    one.add_argument("--settle", type=int, default=10, help="seconds after a skip before what is held is read")
+    one.add_argument("--seed", type=int, default=7)
+    one.add_argument("--park", action="store_true", help="our component away for the run (with --device none)")
+    one.add_argument("--picture")
+    one.add_argument("--kbps", type=int, default=8000)
+    one.add_argument("--visualizer", default="spectrogram")
+    one.add_argument("--attenuate", type=int, default=60)
+    one.add_argument("--set", action="append", metavar="NAME=VALUE")
+    one.add_argument("--plan", action="store_true")
     for name in ("starts", "seeks", "restart"):
         one = commands.add_parser(name)
         one.add_argument("dll")
@@ -1090,6 +1235,8 @@ def main():
         return matrix(arguments)
     if arguments.command == "cast":
         return cast(arguments)
+    if arguments.command == "soak":
+        return soak(arguments)
     if arguments.command == "starts":
         return starts(arguments)
     if arguments.command == "seeks":
