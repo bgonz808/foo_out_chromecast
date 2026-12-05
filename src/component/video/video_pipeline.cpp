@@ -630,7 +630,8 @@ class VideoPipeline::Worker {
   void take_route_inventory(const video::VideoEncoder& encoder) {
     const Clock::time_point taking = Clock::now();
     const video::route::Taken taken =
-        video::route::take_inventory(codec_.load(), setup_.width, setup_.height, setup_.layout);
+        video::route::take_inventory(codec_.load(), setup_.width, setup_.height, setup_.frames_per_second,
+                                     setup_.layout);
     inventory_ = taken.inventory;
     if (!hardware_allowed_) {
       for (video::route::Card& card : inventory_.cards) {
@@ -751,9 +752,9 @@ class VideoPipeline::Worker {
     }
     const route::Plan planned = route::plan(inventory_, costs);
     if (planned.best) {
-      VideoBoard::instance().add_event(std::format("Route planned: {} ({}, {} weighed){}",
-                                                   route::text(*planned.best, inventory_), planned.best_cost,
-                                                   planned.weighed, *planned.best == taken ? ", the one taken" : ""));
+      VideoBoard::instance().add_event(std::format(
+          "Route planned: {} ({}, {} weighed){}{}", route::text(*planned.best, inventory_), planned.best_cost,
+          planned.weighed, planned.best_keeps_up ? "" : ", may not keep up", *planned.best == taken ? ", the one taken" : ""));
     } else {
       VideoBoard::instance().add_event("Route planned: none built keeps the layout");
     }

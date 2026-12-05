@@ -12,6 +12,7 @@ namespace {
 
 using foc::video::route::Card;
 using foc::video::route::cost_of;
+using foc::video::route::keeps_up;
 using foc::video::route::Drawing;
 using foc::video::route::Inventory;
 using foc::video::route::kNowhere;
@@ -131,14 +132,47 @@ FOC_TEST(route_plan_leaves_a_sleeping_card_asleep) {
   FOC_CHECK(plan(inventory, seed_costs()).best == all_on(1));
 }
 
-// The cost follows the picture's size.
+// The cost follows the picture's size as measured: on a card mostly the same at every size,
+// on the processor faster than the pixels.
 FOC_TEST(route_plan_costs_follow_the_picture_size) {
   Inventory inventory = one_card(true);
-  const std::uint32_t full_hd = cost_of(all_on(0), inventory, seed_costs());
+  const Route software{.draw = 0, .compose = 0, .convert = 0, .encode = kProcessor};
+  const std::uint32_t card_full_hd = cost_of(all_on(0), inventory, seed_costs());
+  const std::uint32_t software_full_hd = cost_of(software, inventory, seed_costs());
   inventory.width = 3840;
   inventory.height = 2160;
-  const std::uint32_t ultra_hd = cost_of(all_on(0), inventory, seed_costs());
-  FOC_CHECK(ultra_hd == full_hd * 4);
+  FOC_CHECK(cost_of(all_on(0), inventory, seed_costs()) < card_full_hd * 2);
+  FOC_CHECK(cost_of(software, inventory, seed_costs()) > software_full_hd * 4);
+}
+
+// A picture crossing to or from a card with memory of its own costs more than one sharing
+// the processor's; from one card to another, the drivers' waits besides.
+FOC_TEST(route_plan_weighs_crossings_by_the_card) {
+  Inventory inventory = laptop(Drawing::OwnCard, 1);
+  inventory.cards.at(1).shared_memory = false;  // the NVIDIA card: its own memory
+  const Route read_back_shared{.draw = 0, .compose = kNowhere, .convert = kProcessor, .encode = kProcessor};
+  const Route read_back_own{.draw = 1, .compose = kNowhere, .convert = kProcessor, .encode = kProcessor};
+  inventory.layout = false;
+  FOC_CHECK(cost_of(read_back_own, inventory, seed_costs()) > cost_of(read_back_shared, inventory, seed_costs()));
+  inventory.layout = true;
+  const Route across{.draw = 1, .compose = 0, .convert = 0, .encode = 0};
+  FOC_CHECK(cost_of(across, inventory, seed_costs()) >= cost_of(all_on(1), inventory, seed_costs()) +
+                                                            seed_costs().across_cards);
+}
+
+// A route that would take more than its share of the processors does not keep up: the
+// software encoder at 2160p60 on a four-processor PC. The planner takes one that does.
+FOC_TEST(route_plan_prefers_a_route_that_keeps_up) {
+  Inventory inventory = one_card(true);
+  inventory.width = 3840;
+  inventory.height = 2160;
+  inventory.processors = 4;
+  const Route software{.draw = 0, .compose = 0, .convert = 0, .encode = kProcessor};
+  FOC_CHECK(!keeps_up(software, inventory, seed_costs()));
+  FOC_CHECK(keeps_up(all_on(0), inventory, seed_costs()));
+  const Plan planned = plan(inventory, seed_costs());
+  FOC_CHECK(planned.best == all_on(0));
+  FOC_CHECK(planned.best_keeps_up);
 }
 
 // Planning asks nothing of the heap (it runs again at a visualizer's first picture).

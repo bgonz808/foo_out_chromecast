@@ -20,7 +20,8 @@ struct Taken {
   Inventory inventory;
   bool encoders_listed = false;  // listed now (false: as remembered)
 };
-[[nodiscard]] Taken take_inventory(Codec codec, std::uint32_t width, std::uint32_t height, bool layout);
+[[nodiscard]] Taken take_inventory(Codec codec, std::uint32_t width, std::uint32_t height,
+                                   std::uint32_t frames_per_second, bool layout);
 
 // Which of the inventory's cards has this id (video::card_id); kProcessor if none does.
 [[nodiscard]] std::uint8_t card_index(const Inventory& inventory, std::uint64_t card) noexcept;

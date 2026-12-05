@@ -26,6 +26,8 @@ inline constexpr std::uint8_t kNowhere = 0xFE;
 // The size the costs are given at.
 inline constexpr std::uint32_t kFullHdWidth = 1920;
 inline constexpr std::uint32_t kFullHdHeight = 1080;
+inline constexpr std::uint32_t kUsualFramesPerSecond = 60;
+inline constexpr std::uint32_t kUsualProcessors = 8;
 
 // How the visualizer makes its pictures, as far as where they are made goes.
 enum class Drawing : std::uint8_t {
@@ -36,10 +38,11 @@ enum class Drawing : std::uint8_t {
 };
 
 struct Card {
-  std::uint64_t id = 0;      // video::card_id of its LUID
-  std::uint32_t vendor = 0;  // its PCI vendor: 0x8086 Intel, 0x10DE NVIDIA, 0x1002 AMD
-  bool encodes = false;      // it has a hardware encoder for the codec
-  bool asleep = false;       // a laptop's second card, powered down: waking it costs
+  std::uint64_t id = 0;       // video::card_id of its LUID
+  std::uint32_t vendor = 0;   // its PCI vendor: 0x8086 Intel, 0x10DE NVIDIA, 0x1002 AMD
+  bool encodes = false;       // it has a hardware encoder for the codec
+  bool asleep = false;        // a laptop's second card, powered down: waking it costs
+  bool shared_memory = true;  // the processor's memory (integrated) - or its own (discrete)
 };
 
 // What there is to route over.
@@ -52,6 +55,8 @@ struct Inventory {
   bool layout = true;                  // cover, title and progress around the visualizer
   std::uint32_t width = kFullHdWidth;
   std::uint32_t height = kFullHdHeight;
+  std::uint32_t frames_per_second = kUsualFramesPerSecond;
+  std::uint32_t processors = kUsualProcessors;  // logical processors, for whether a route keeps up
 };
 
 // Where each stage runs: an index into Inventory::cards, or kProcessor. Encoding on a
@@ -64,20 +69,41 @@ struct Route {
   friend bool operator==(const Route&, const Route&) = default;
 };
 
-// What a route costs, per picture: thousands of the processor's cycles at 1080p (scaled by
-// the picture's pixels) - the processor is what foobar2000's own work competes for. Where
-// each figure comes from is said where they are set (route_plan.cpp).
+// A stage's cost on a card: a part the same at every size, and a part per megapixel - on a
+// card most of a stage's work for us is the handing over, whatever the size (measured).
+struct Line {
+  std::uint32_t fixed = 0;
+  std::uint32_t per_megapixel = 0;
+};
+// A stage's cost on the processor at 720p, 1080p, 1440p and 2160p (16:9); between and past
+// them, along the line through the nearest two - it grows faster than the pixels (caches).
+struct BySize {
+  std::array<std::uint32_t, 4> at{};
+};
+// What a route costs, per picture: thousands of the processor's cycles - every thread's,
+// ours, Media Foundation's and the graphics driver's: the processor is what foobar2000's own
+// work competes for. Where each figure comes from is said where they are set (route_plan.cpp).
 struct Costs {
-  std::uint32_t compose_on_card = 0;
-  std::uint32_t compose_on_processor = 0;
-  std::uint32_t convert_on_card = 0;
-  std::uint32_t convert_on_processor = 0;
-  std::uint32_t encode_on_card = 0;       // a hardware encoder handed a texture
-  std::uint32_t encode_on_processor = 0;  // the software encoder, its own threads included
-  std::uint32_t down_per_mb = 0;          // a card to memory, per megabyte
-  std::uint32_t up_per_mb = 0;            // memory to a card, per megabyte
-  std::uint32_t copy_per_mb = 0;          // a picture drawn in memory handed over there (copied), per megabyte
-  std::uint32_t wake = 0;                 // using a card that is asleep
+  // The visualizer's own drawing and its picture being taken: the same on every route (it
+  // does not change which is cheaper), but part of what a route asks of the processors.
+  Line draw;
+  Line compose_on_card;
+  Line convert_on_card;
+  Line encode_on_card;  // a hardware encoder handed a texture
+  BySize compose_on_processor;
+  BySize convert_on_processor;
+  BySize encode_on_processor;  // the software encoder, its own threads included
+  // A picture crossing, per megabyte: down from a card to memory, up from memory to a card -
+  // a card sharing the processor's memory, or one with its own (across the bus: dearer).
+  std::uint32_t down_shared_per_mb = 0;
+  std::uint32_t down_own_per_mb = 0;
+  std::uint32_t up_shared_per_mb = 0;
+  std::uint32_t up_own_per_mb = 0;
+  std::uint32_t copy_per_mb = 0;     // a picture drawn in memory handed over there (copied)
+  std::uint32_t canvas_up_per_mb = 0;  // a picture drawn in memory to a card: what it painted, uploaded
+  std::uint32_t across_cards = 0;    // a picture from one card to another: the drivers' waits
+  std::uint32_t wake = 0;            // using a card that is asleep
+  std::uint32_t budget_percent = 0;  // of the processors' time a route may take and keep up
 };
 // The costs measured so far (and the guesses still standing in for some).
 [[nodiscard]] const Costs& seed_costs() noexcept;
@@ -89,6 +115,9 @@ struct Costs {
 [[nodiscard]] bool possible(const Route& route, const Inventory& inventory) noexcept;
 // Whether our code takes `route` (as of this writing - kept with the code it describes).
 [[nodiscard]] bool built(const Route& route, const Inventory& inventory) noexcept;
+// Whether `route` keeps up: its pictures a second within the share of the processors the
+// costs allow (Costs::budget_percent).
+[[nodiscard]] bool keeps_up(const Route& route, const Inventory& inventory, const Costs& costs) noexcept;
 
 // The route the pipeline takes without the planner (its rules before 2026-12-04): the
 // first card with an encoder, else the software encoder; with that, the layout only when
@@ -96,8 +125,11 @@ struct Costs {
 [[nodiscard]] std::optional<Route> today(const Inventory& inventory) noexcept;
 
 struct Plan {
-  std::optional<Route> best;  // the cheapest route our code takes (none: no built route keeps the layout)
+  // The cheapest route our code takes that keeps up - or, none keeping up, the cheapest
+  // (none at all: no built route keeps the layout).
+  std::optional<Route> best;
   std::uint32_t best_cost = 0;
+  bool best_keeps_up = true;
   std::optional<Route> unbuilt;  // the cheapest of all, when it is cheaper and not built
   std::uint32_t unbuilt_cost = 0;
   std::uint16_t weighed = 0;  // possible routes weighed

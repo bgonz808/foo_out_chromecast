@@ -13,8 +13,13 @@
 namespace foc::video::route {
 namespace {
 
-constexpr std::uint64_t kFullHdPixels = std::uint64_t{kFullHdWidth} * kFullHdHeight;
 constexpr std::uint64_t kBytesPerMegabyte = 1'000'000;
+constexpr double kPixelsPerMegapixel = 1'000'000.0;
+// The sizes BySize is given at, in megapixels: 720p, 1080p, 1440p, 2160p (16:9).
+constexpr std::array<double, 4> kSizeMegapixels{0.9216, 2.0736, 3.6864, 8.2944};
+// A processor's cycles a second, for the budget (thousands): a typical 3 GHz.
+constexpr std::uint64_t kThousandCyclesPerProcessor = 3'000'000;
+constexpr std::uint64_t kPercent = 100;
 constexpr std::uint64_t kBgraBytesPerPixel = 4;
 constexpr std::uint64_t kNv12BytesPerTwoPixels = 3;  // a byte of brightness a pixel, half that again of colour
 
@@ -30,25 +35,48 @@ constexpr std::uint32_t kAmd = 0x1002;
   return place == kProcessor || place < std::min(inventory.card_count, kMostCards);
 }
 
-// A stage's cost, given at 1080p, for the picture's size.
-[[nodiscard]] std::uint64_t scaled(std::uint32_t at_full_hd, const Inventory& inventory) noexcept {
-  return (std::uint64_t{at_full_hd} * inventory.width * inventory.height) / kFullHdPixels;
+[[nodiscard]] double megapixels(const Inventory& inventory) noexcept {
+  return (static_cast<double>(inventory.width) * inventory.height) / kPixelsPerMegapixel;
 }
 
-// `bytes` from one place to another: down from a card, up to a card, or both.
+// A stage on a card, at the picture's size.
+[[nodiscard]] std::uint64_t at_size(const Line& line, const Inventory& inventory) noexcept {
+  return line.fixed + static_cast<std::uint64_t>(line.per_megapixel * megapixels(inventory));
+}
+
+// A stage on the processor, at the picture's size: along the line through the two given
+// sizes nearest it.
+[[nodiscard]] std::uint64_t at_size(const BySize& sizes, const Inventory& inventory) noexcept {
+  const double size = megapixels(inventory);
+  std::size_t from = 0;
+  while (from + 2 < kSizeMegapixels.size() && size > kSizeMegapixels.at(from + 1)) {
+    ++from;
+  }
+  const double low = sizes.at.at(from);
+  const double high = sizes.at.at(from + 1);
+  const double share = (size - kSizeMegapixels.at(from)) / (kSizeMegapixels.at(from + 1) - kSizeMegapixels.at(from));
+  return static_cast<std::uint64_t>(std::max(0.0, low + ((high - low) * share)));
+}
+
+// `bytes` from one place to another: down from a card, up to a card - by the card's
+// memory - and from one card to another the drivers' waits besides.
 [[nodiscard]] std::uint64_t crossing(std::uint8_t from, std::uint8_t to, std::uint64_t bytes,
-                                     const Costs& costs) noexcept {
+                                     const Inventory& inventory, const Costs& costs) noexcept {
   if (from == to) {
     return 0;
   }
   std::uint64_t per_megabyte = 0;
+  std::uint64_t fixed = 0;
   if (on_card(from)) {
-    per_megabyte += costs.down_per_mb;
+    per_megabyte += inventory.cards.at(from).shared_memory ? costs.down_shared_per_mb : costs.down_own_per_mb;
   }
   if (on_card(to)) {
-    per_megabyte += costs.up_per_mb;
+    per_megabyte += inventory.cards.at(to).shared_memory ? costs.up_shared_per_mb : costs.up_own_per_mb;
   }
-  return (per_megabyte * bytes) / kBytesPerMegabyte;
+  if (on_card(from) && on_card(to)) {
+    fixed = costs.across_cards;
+  }
+  return fixed + ((per_megabyte * bytes) / kBytesPerMegabyte);
 }
 
 // Where the visualizer can draw.
@@ -94,34 +122,48 @@ constexpr std::uint32_t kAmd = 0x1002;
 
 }  // namespace
 
-// Measured 2026-12-04 (sandbox, the Spectrogram - drawing with GDI there: its canvas
-// uploaded to the card, or handed over in memory - H.264 1080p60, Intel Iris Xe; each
-// thread's cycles from fb2k-trace's census), per picture:
-// - compose and convert on the card: the picture thread with the hardware encoder, 32 M
-//   cycles a second - 530 thousand a picture for both (split 350 / 180: a guess);
-// - convert on the processor: the picture thread with the software encoder, 185 M a second
-//   less those 32 - 2,550 thousand (its timing: 0.8 ms a picture);
-// - encode on a card: the encoder feed thread handing textures over, 96 M a second - 1,600;
-// - encode on the processor: Microsoft's encoder's threads, 1,590 M a second, and the feed
-//   handing pictures over, 123 M - 28,550;
-// - copy: the visualizer copy handing its canvas over in memory (after a window read at the
-//   first picture) against uploading what it painted, 340 against 133 M a second - 3,450
-//   thousand for 8.3 MB: 415 a megabyte.
-// Guesses until measured (staged in docs/video-backlog.md: the forced-route harness):
-// down and up as the copy, 415 a megabyte (a painted canvas uploads only what changed: less);
-// composing on the processor (not built) 3,000; waking a card 2,000 (its cost is power, not
-// cycles: a stand-in).
+// Measured 2026-12-05 (foc_perf.py routes, docs/measurements/route-costs-2026-12-05-*.tsv:
+// the sandbox, no device, 60 pictures a second, every thread's cycles over 10 s; the laptop's
+// Intel Iris Xe - memory shared - and RTX 4060 - its own), thousands of cycles a picture:
+// - compose and convert on a card: the picture thread, 430 + 23 a megapixel (27-37 M cycles
+//   a second from 720p to 2160p), split 300 / 130 (a guess: they are one thread's work);
+// - encode on a card: the encoder feed, Media Foundation's and the driver's threads - Intel
+//   1,350 + 600 + 900, NVIDIA 730 + 1,780: 2,700 + 60 a megapixel;
+// - convert on the processor: the picture thread with the software encoder - 1,570, 2,980,
+//   5,250, 17,250 at 720p, 1080p, 1440p, 2160p;
+// - encode on the processor: Microsoft's encoder's threads and the feed - 13,490, 29,870,
+//   60,840, 217,050 (2160p60: about five processors, and it kept up on this one's 20);
+// - copy: a canvas handed over in memory against what it painted uploaded - 3,600 for 8.3 MB
+//   (1080p), 1,470 for the layout's 4.6 MB: 400 a megabyte;
+// - up: a canvas uploaded whole, 1,220 for 4.6 MB on Intel - 265 a megabyte; pictures in
+//   memory to NVIDIA's encoder, about 4,200 for 3.1 MB - 1,350;
+// - down: OpenGL read back against shared, Intel within the noise - 150 a megabyte (a
+//   stand-in); NVIDIA 3,660 for 4.6 MB - 800;
+// - across cards: projectM drawn on NVIDIA and encoded on Intel, 27,050 more than all on
+//   NVIDIA, of which the bytes 4,900 by the above: 20,000 the drivers' waits.
+// - draw: the visualizer copy's thread on a card's route - 1,630, 2,030, 2,730, 5,280 at
+//   720p to 2160p (the Spectrogram: others differ - at runtime, measured): 1,100 + 500 a
+//   megapixel;
+// - canvas up: what a canvas painted, uploaded - inside the drawing above: 30 a megabyte;
+// Guesses: composing on the processor (not built) as converting there; waking a card 2,000
+// (its cost is power, not cycles: a stand-in); a route keeps up within half the processors.
 const Costs& seed_costs() noexcept {
-  static constexpr Costs kSeeds{.compose_on_card = 350,
-                                .compose_on_processor = 3'000,
-                                .convert_on_card = 180,
-                                .convert_on_processor = 2'550,
-                                .encode_on_card = 1'600,
-                                .encode_on_processor = 28'550,
-                                .down_per_mb = 415,
-                                .up_per_mb = 415,
-                                .copy_per_mb = 415,
-                                .wake = 2'000};
+  static constexpr Costs kSeeds{.draw = Line{.fixed = 1'100, .per_megapixel = 500},
+                                .compose_on_card = Line{.fixed = 300, .per_megapixel = 15},
+                                .convert_on_card = Line{.fixed = 130, .per_megapixel = 8},
+                                .encode_on_card = Line{.fixed = 2'700, .per_megapixel = 60},
+                                .compose_on_processor = BySize{.at = {1'570, 2'980, 5'250, 17'250}},
+                                .convert_on_processor = BySize{.at = {1'570, 2'980, 5'250, 17'250}},
+                                .encode_on_processor = BySize{.at = {13'490, 29'870, 60'840, 217'050}},
+                                .down_shared_per_mb = 150,
+                                .down_own_per_mb = 800,
+                                .up_shared_per_mb = 265,
+                                .up_own_per_mb = 1'350,
+                                .copy_per_mb = 400,
+                                .canvas_up_per_mb = 30,
+                                .across_cards = 20'000,
+                                .wake = 2'000,
+                                .budget_percent = 50};
   return kSeeds;
 }
 
@@ -130,21 +172,26 @@ std::uint32_t cost_of(const Route& route, const Inventory& inventory, const Cost
   const std::uint64_t bgra = pixels * kBgraBytesPerPixel;
   const std::uint64_t nv12 = (pixels * kNv12BytesPerTwoPixels) / 2;
   const bool layout = route.compose != kNowhere;
-  std::uint64_t total = 0;
+  std::uint64_t total = at_size(costs.draw, inventory);
   if (layout) {
-    total += scaled(on_card(route.compose) ? costs.compose_on_card : costs.compose_on_processor, inventory);
+    total += on_card(route.compose) ? at_size(costs.compose_on_card, inventory)
+                                    : at_size(costs.compose_on_processor, inventory);
   }
-  total += scaled(on_card(route.convert) ? costs.convert_on_card : costs.convert_on_processor, inventory);
-  total += scaled(on_card(route.encode) ? costs.encode_on_card : costs.encode_on_processor, inventory);
+  total += on_card(route.convert) ? at_size(costs.convert_on_card, inventory)
+                                  : at_size(costs.convert_on_processor, inventory);
+  total += on_card(route.encode) ? at_size(costs.encode_on_card, inventory)
+                                 : at_size(costs.encode_on_processor, inventory);
   const std::uint8_t first = layout ? route.compose : route.convert;
-  total += crossing(route.draw, first, bgra, costs);
-  if (route.draw == kProcessor && first == kProcessor) {
-    total += (std::uint64_t{costs.copy_per_mb} * bgra) / kBytesPerMegabyte;
+  if (route.draw == kProcessor) {
+    // Drawn in memory: handed over there whole (copied), or what it painted uploaded.
+    total += (std::uint64_t{on_card(first) ? costs.canvas_up_per_mb : costs.copy_per_mb} * bgra) / kBytesPerMegabyte;
+  } else {
+    total += crossing(route.draw, first, bgra, inventory, costs);
   }
   if (layout) {
-    total += crossing(route.compose, route.convert, bgra, costs);
+    total += crossing(route.compose, route.convert, bgra, inventory, costs);
   }
-  total += crossing(route.convert, route.encode, nv12, costs);
+  total += crossing(route.convert, route.encode, nv12, inventory, costs);
   // A card asleep is woken once, whatever runs on it - but not by us when the visualizer
   // draws there with its own device (it woke it).
   std::uint32_t woken = 0;
@@ -165,6 +212,13 @@ std::uint32_t cost_of(const Route& route, const Inventory& inventory, const Cost
     total += ((woken >> card) & 1U) != 0U ? costs.wake : 0U;
   }
   return static_cast<std::uint32_t>(std::min<std::uint64_t>(total, std::numeric_limits<std::uint32_t>::max()));
+}
+
+bool keeps_up(const Route& route, const Inventory& inventory, const Costs& costs) noexcept {
+  const std::uint64_t asked = std::uint64_t{cost_of(route, inventory, costs)} * inventory.frames_per_second;
+  const std::uint64_t allowed =
+      (std::uint64_t{inventory.processors} * kThousandCyclesPerProcessor * costs.budget_percent) / kPercent;
+  return asked <= allowed;
 }
 
 bool possible(const Route& route, const Inventory& inventory) noexcept {
@@ -261,9 +315,16 @@ void weigh(const Route& route, const Inventory& inventory, const Costs& costs, P
   }
   ++result.weighed;
   const std::uint32_t cost = cost_of(route, inventory, costs);
-  if (built(route, inventory) && (!result.best || cost < result.best_cost)) {
-    result.best = route;
-    result.best_cost = cost;
+  // Built: the cheapest that keeps up, and only without one the cheapest of all.
+  if (built(route, inventory)) {
+    const bool up = keeps_up(route, inventory, costs);
+    const bool better = !result.best || (up && !result.best_keeps_up) ||
+                        (up == result.best_keeps_up && cost < result.best_cost);
+    if (better) {
+      result.best = route;
+      result.best_cost = cost;
+      result.best_keeps_up = up;
+    }
   }
   if (!cheapest.route || cost < cheapest.cost) {
     cheapest = Cheapest{.route = route, .cost = cost};
