@@ -104,9 +104,9 @@ constexpr std::uint32_t kAmd = 0x1002;
 // - encode on a card: the encoder feed thread handing textures over, 96 M a second - 1,600;
 // - encode on the processor: Microsoft's encoder's threads, 1,590 M a second, and the feed
 //   handing pictures over, 123 M - 28,550;
-// - copy: the visualizer copy's picture taken in memory (a window read, on that route)
-//   against what it painted uploaded, 340 against 133 M a second - 3,450 thousand for 8.3 MB:
-//   415 a megabyte.
+// - copy: the visualizer copy handing its canvas over in memory (after a window read at the
+//   first picture) against uploading what it painted, 340 against 133 M a second - 3,450
+//   thousand for 8.3 MB: 415 a megabyte.
 // Guesses until measured (staged in docs/video-backlog.md: the forced-route harness):
 // down and up as the copy, 415 a megabyte (a painted canvas uploads only what changed: less);
 // composing on the processor (not built) 3,000; waking a card 2,000 (its cost is power, not

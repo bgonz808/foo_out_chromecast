@@ -629,7 +629,9 @@ class VideoPipeline::Worker {
   // encoders, and where this encoder is. Said in the events.
   void take_route_inventory(const video::VideoEncoder& encoder) {
     const Clock::time_point taking = Clock::now();
-    inventory_ = video::route::take_inventory(codec_.load(), setup_.width, setup_.height, setup_.layout);
+    const video::route::Taken taken =
+        video::route::take_inventory(codec_.load(), setup_.width, setup_.height, setup_.layout);
+    inventory_ = taken.inventory;
     if (!hardware_allowed_) {
       for (video::route::Card& card : inventory_.cards) {
         card.encodes = false;  // (the test switch: as on a PC with no hardware encoder)
@@ -651,9 +653,10 @@ class VideoPipeline::Worker {
       cards += std::format("{}{:04X} ({})", cards.empty() ? "" : ", ", card.vendor,
                            card.encodes ? "encoder" : "no encoder");
     }
-    VideoBoard::instance().add_event(std::format("Route: cards {}; software encoder {}; listed in {} ms",
-                                                 cards.empty() ? "none" : cards,
-                                                 inventory_.software_encoder ? "yes" : "no", millis_since(taking)));
+    VideoBoard::instance().add_event(std::format(
+        "Route: cards {}; software encoder {}; listed in {} us (the encoders {})", cards.empty() ? "none" : cards,
+        inventory_.software_encoder ? "yes" : "no", micros_since(taking),
+        taken.encoders_listed ? "listed" : "as remembered"));
   }
 
   // At the first picture, where it is drawn is known: the route taken, against the rules
@@ -662,6 +665,7 @@ class VideoPipeline::Worker {
   void tell_route() {
     namespace route = video::route;
     const GraphicsFigures figures = graphics_figures();
+    told_way_ = figures.route;
     const std::uint8_t encode = encode_place_;
     const std::uint8_t own = figures.drawn_card != 0 ? route::card_index(inventory_, figures.drawn_card)
                                                      : route::kProcessor;
@@ -1971,6 +1975,9 @@ class VideoPipeline::Worker {
     second_.largest_clock_step_us = clock.largest_step_us;
     status_.clock = clock;
     status_.graphics = graphics_figures();
+    if (seen_picture_ && status_.graphics.route != told_way_) {
+      tell_route();  // the pictures come another way now: the route again
+    }
     status_.on_demand = setup_.stepped;
     // The visualizer's own settings, changed in the preview: the cast's copy follows.
     if (const std::uint64_t revision = video_settings::element_settings_revision().load();
@@ -2136,6 +2143,7 @@ class VideoPipeline::Worker {
   bool seen_picture_ = false;  // the visualizer's first picture has come
   std::uint8_t encode_place_ = video::route::kProcessor;  // where the encoder runs, in inventory_
   bool hardware_allowed_ = true;                          // (the test switch encoder_software: not)
+  PictureRoute told_way_ = PictureRoute::None;            // how pictures came when the route was last told
   // The visualizer's kept settings as this pipeline's host has them (see publish_second).
   std::uint64_t element_settings_seen_ = video_settings::element_settings_revision().load();
   std::optional<video::RingMaker> ring_maker_;  // while this pipeline reads on its encoder's card

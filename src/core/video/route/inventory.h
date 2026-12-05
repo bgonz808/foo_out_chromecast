@@ -12,8 +12,15 @@
 
 namespace foc::video::route {
 
-// Lists the cards and the encoders (not starting any: milliseconds).
-[[nodiscard]] Inventory take_inventory(Codec codec, std::uint32_t width, std::uint32_t height, bool layout);
+// Lists the cards (under a millisecond) and their encoders (not starting any). The
+// encoders are listed again only when the cards differ from the last time - a driver
+// installed, a card added, enabled or gone - and remembered otherwise: listing them took
+// 20-25 ms at every picture's start (2026-12-04).
+struct Taken {
+  Inventory inventory;
+  bool encoders_listed = false;  // listed now (false: as remembered)
+};
+[[nodiscard]] Taken take_inventory(Codec codec, std::uint32_t width, std::uint32_t height, bool layout);
 
 // Which of the inventory's cards has this id (video::card_id); kProcessor if none does.
 [[nodiscard]] std::uint8_t card_index(const Inventory& inventory, std::uint64_t card) noexcept;
