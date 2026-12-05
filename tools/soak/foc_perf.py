@@ -1343,6 +1343,14 @@ def routes(arguments):
     finally:
         sandbox.restore()
         TEST_STREAM.unlink(missing_ok=True)
+        # A cell's test switches go with the run (the last cell's "canvas in memory" once
+        # stayed on and changed the next check's route, 2026-12-05).
+        config = sqlite3.connect(sandbox.folder / "profile" / "config.sqlite")
+        with config:
+            for name in ("foo_out_chromecast.video.picture_test_canvas_in_memory",
+                         "foo_out_chromecast.video.picture_test_gl_readback"):
+                config.execute("delete from configInts where name = ?", (name,))
+        config.close()
     return 0
 
 

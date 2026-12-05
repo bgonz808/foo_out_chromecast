@@ -61,6 +61,7 @@ struct VideoStatus {
   video::StageDigest compose_draw;  // the layout: the drawing calls
   video::StageDigest compose_end;   // the layout: Direct2D carrying them out (EndDraw)
   video::StageDigest convert;       // to the encoder's NV12 (graphics card or processor)
+  video::StageDigest readback;      // the NV12 picture from the card for the software encoder (step 3)
   video::StageDigest encode;        // handing it to the encoder
   // Frames on demand: from asking the visualizer for a frame to its picture (or to giving
   // up on it); and whether frames are made that way at all.

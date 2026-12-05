@@ -231,23 +231,24 @@ bool possible(const Route& route, const Inventory& inventory) noexcept {
   return on_card(route.encode) ? inventory.cards.at(route.encode).encodes : inventory.software_encoder;
 }
 
-// As of 2026-12-04 (video_pipeline.cpp start_host, start_layout, convert_picture): the
-// layout and the card's conversion are made on the hardware encoder's device only, the two
-// together. Without the layout, a picture on that card (drawn there, or a painted canvas
-// uploaded there) is converted there, and any other in memory - on the processor, then
-// uploaded as NV12. The software encoder takes pictures converted on the processor.
+// As of 2026-12-05 (video_pipeline.cpp start_host, start_layout, convert_picture,
+// give_picture): the layout and the card's conversion are made on one device, the two
+// together - the hardware encoder's, or (the software encoder, step 3) one of ours on the
+// first card, the NV12 picture read back. Without the layout, a picture on that card (drawn
+// there, or a painted canvas uploaded there) is converted there, and any other in memory -
+// on the processor (then, for a card's encoder, uploaded as NV12).
 bool built(const Route& route, const Inventory& inventory) noexcept {
   if (!possible(route, inventory)) {
     return false;
   }
+  // The card the picture is made on: the hardware encoder's, or ours (the first) for the
+  // software encoder.
+  const std::uint8_t card = on_card(route.encode) ? route.encode : std::uint8_t{0};
   if (route.compose != kNowhere) {
-    return on_card(route.encode) && route.compose == route.encode && route.convert == route.encode;
+    return on_card(route.compose) && route.compose == card && route.convert == card;
   }
-  if (on_card(route.encode)) {
-    if (route.convert == route.encode) {
-      return route.draw == route.encode || route.draw == kProcessor;
-    }
-    return route.convert == kProcessor;
+  if (route.convert == card && on_card(card)) {
+    return route.draw == card || route.draw == kProcessor;
   }
   return route.convert == kProcessor;
 }
@@ -282,19 +283,26 @@ std::optional<Route> today(const Inventory& inventory) noexcept {
       }
       break;
   }
-  if (!encoder) {
-    route.compose = kNowhere;  // the layout is lost (found 2026-12-04)
+  // The card the picture is made on: the encoder's, or (the software encoder, since step 3)
+  // one of ours on the first card - none without a card (the layout is lost then).
+  route.encode = encoder ? *encoder : kProcessor;
+  std::uint8_t card = kProcessor;
+  if (encoder) {
+    card = *encoder;
+  } else if (inventory.card_count > 0) {
+    card = 0;
+  }
+  if (!on_card(card)) {
+    route.compose = kNowhere;
     route.convert = kProcessor;
-    route.encode = kProcessor;
     return route;
   }
-  route.encode = *encoder;
   if (inventory.layout) {
-    route.compose = *encoder;
-    route.convert = *encoder;
+    route.compose = card;
+    route.convert = card;
   } else {
     route.compose = kNowhere;
-    route.convert = route.draw == *encoder || route.draw == kProcessor ? *encoder : kProcessor;
+    route.convert = route.draw == card || route.draw == kProcessor ? card : kProcessor;
   }
   return route;
 }

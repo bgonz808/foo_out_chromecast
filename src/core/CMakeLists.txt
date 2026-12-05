@@ -89,6 +89,8 @@ add_library(foc_core STATIC
   video/encode/nv12.cpp
   video/encode/nv12.h
   video/gpu/canvas_card.cpp
+  video/gpu/card_work.cpp
+  video/gpu/card_work.h
   video/gpu/canvas_card.h
   video/gpu/gpu_nv12.cpp
   video/gpu/gpu_nv12.h

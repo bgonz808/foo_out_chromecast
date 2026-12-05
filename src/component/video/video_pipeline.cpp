@@ -48,6 +48,7 @@
 #include "core/video/encode/nv12.h"
 #include "core/video/encode/rate_guard.h"
 #include "core/video/encode/video_encoder.h"
+#include "core/video/gpu/card_work.h"
 #include "core/video/gpu/gpu_nv12.h"
 #include "core/video/route/inventory.h"
 #include "core/video/route/route_plan.h"
@@ -430,6 +431,8 @@ class VideoPipeline::Worker {
       on_card_.reset();
     }
     ring_maker_.reset();
+    readback_.reset();
+    work_device_.Reset();  // (after all made on it)
     card_picture_ = nullptr;
     // Nothing of the last picture outlives the thread (a resting pipeline is not started
     // again: its ring's handles and the pictures in memory would stay until it goes).
@@ -552,6 +555,7 @@ class VideoPipeline::Worker {
     status_.compose_draw = timings_.compose_draw.digest();
     status_.compose_end = timings_.compose_end.digest();
     status_.convert = timings_.convert.digest();
+    status_.readback = timings_.readback.digest();
     status_.encode = timings_.encode.digest();
     status_.ask = timings_.ask.digest();
     status_.encode_wrap = timings_.encode_wrap.digest();
@@ -596,6 +600,7 @@ class VideoPipeline::Worker {
     row("compose_draw", status_.compose_draw, 0);
     row("compose_end", status_.compose_end, 0);
     row("convert", status_.convert, 0);
+    row("readback", status_.readback, 0);
     row("encode", status_.encode, 0);
     row("encode_wrap", status_.encode_wrap, 0);
     row("encode_wait", status_.encode_wait, 0);
@@ -678,17 +683,17 @@ class VideoPipeline::Worker {
       case PictureRoute::Direct3dShared:
         way = "Direct3D, shared";
         inventory_.drawing = route::Drawing::OwnCard;
-        taken.draw = encode;
+        taken.draw = card_place_;
         break;
       case PictureRoute::OpenGlDirect:
         way = "OpenGL, drawn shared";
         inventory_.drawing = route::Drawing::OwnCard;
-        taken.draw = encode;
+        taken.draw = card_place_;
         break;
       case PictureRoute::OpenGlShared:
         way = "OpenGL, shared";
         inventory_.drawing = route::Drawing::OwnCard;
-        taken.draw = encode;
+        taken.draw = card_place_;
         break;
       case PictureRoute::Direct3dReadback:
         way = "Direct3D, read back";
@@ -708,7 +713,7 @@ class VideoPipeline::Worker {
       case PictureRoute::Direct2dProxy:
         way = "Direct2D on our texture";
         inventory_.drawing = route::Drawing::Movable;
-        taken.draw = encode;
+        taken.draw = card_place_;
         break;
       case PictureRoute::Direct2dReadback:
         way = "Direct2D, read back";
@@ -735,8 +740,8 @@ class VideoPipeline::Worker {
         return;
     }
     inventory_.drawn_on = taken.draw;
-    taken.compose = composer_ != nullptr ? encode : route::kNowhere;
-    taken.convert = composer_ != nullptr || picture_.shared ? encode : route::kProcessor;
+    taken.compose = composer_ != nullptr ? card_place_ : route::kNowhere;
+    taken.convert = composer_ != nullptr || picture_.shared ? card_place_ : route::kProcessor;
     const route::Costs& costs = route::seed_costs();
     VideoBoard::instance().add_event(std::format("Route taken: {} ({}; pictures by {})", route::text(taken, inventory_),
                                                  route::cost_of(taken, inventory_, costs), way));
@@ -764,20 +769,38 @@ class VideoPipeline::Worker {
     }
   }
 
-  // The visualizer's host: told about the encoder's card (zero copy) and the layout,
-  // then started.
+  // The visualizer's host: told about the card the picture is made on (zero copy) and the
+  // layout, then started.
   void start_host(const video::VideoEncoder& encoder) {
-    // Zero copy: a visualizer drawing on the encoder's card hands its pictures over there,
-    // and they are converted there.
-    if (encoder.device() != nullptr && encoder.card()) {
+    ID3D11Device* device = encoder.device();
+    std::optional<std::uint64_t> card = encoder.card();
+    // The software encoder: the picture made on a card all the same - a device of our own
+    // on the first card (Windows' order: where Direct2D and painted visualizers' pictures
+    // go), the layout composed and the colours converted there, the NV12 picture read back
+    // once for the encoder (route planner, step 3: before, the layout was lost and every
+    // picture copied whole in memory and converted on the processor).
+    if (!encoder.hardware() && setup_.zero_copy && inventory_.card_count > 0) {
       const life_stages::Timed timed(Part::Converter, Way::SetUp);
-      on_card_ = std::make_unique<video::GpuNv12>(*encoder.device(), setup_.width, setup_.height);
-      // The visualizer's pictures come in textures made here, on the encoder's device
-      // (core/video/gpu/shared_pictures.h: opened the other way round, they are never freed).
-      ring_maker_.emplace(*encoder.device());
-      host_.share_on_card(encoder.card());
+      work_device_ = video::make_work_device(inventory_.cards.at(0).id);
+      if (work_device_ != nullptr) {
+        device = work_device_.Get();
+        card = inventory_.cards.at(0).id;
+        readback_.emplace(*device, setup_.width, setup_.height);
+        VideoBoard::instance().add_event("Picture: made on the card, read back for the software encoder");
+      }
     }
-    start_layout(encoder);
+    // Zero copy: a visualizer drawing on that card hands its pictures over there, and they
+    // are converted there.
+    if (device != nullptr && card) {
+      const life_stages::Timed timed(Part::Converter, Way::SetUp);
+      on_card_ = std::make_unique<video::GpuNv12>(*device, setup_.width, setup_.height);
+      card_place_ = video::route::card_index(inventory_, *card);
+      // The visualizer's pictures come in textures made here, on that device
+      // (core/video/gpu/shared_pictures.h: opened the other way round, they are never freed).
+      ring_maker_.emplace(*device);
+      host_.share_on_card(card);
+    }
+    start_layout(device);
     holdings::set(holdings::Part::Visualizer, holdings::State::SettingUp, status_.visualiser);
     const life_stages::Timed timed(Part::Host, Way::SetUp);
     host_started_ = Clock::now();
@@ -1308,10 +1331,18 @@ class VideoPipeline::Worker {
     timings_.ask.record(micros_since(asked));
   }
 
-  // The picture to the encoder: converted on the card, or in memory - black when there is
-  // none yet (the memory's picture is made only when wanted).
+  // The picture to the encoder: converted on the card - there, or read back for an encoder
+  // that takes pictures from memory - or in memory; black when there is none yet (the
+  // memory's picture is made only when wanted).
   [[nodiscard]] bool give_picture(bool key) {
-    if (card_picture_ != nullptr) {
+    if (card_picture_ != nullptr && readback_) {
+      const Clock::time_point reading = Clock::now();
+      if (readback_->read(*card_picture_, nv12_)) {
+        timings_.readback.record(micros_since(reading));
+        moved::add(moved::Stage::Convert, nv12_.size());
+        return feed_->give(nv12_, key, quantiser(key));
+      }
+    } else if (card_picture_ != nullptr) {
       return feed_->give(*card_picture_, key, quantiser(key));
     }
     if (nv12_.empty()) {
@@ -1571,16 +1602,16 @@ class VideoPipeline::Worker {
     }
   }
 
-  // The layout around the visualizer (Setup::layout): composed on the encoder's card, so
-  // only when pictures reach the encoder there. The visualizer is hosted at the size of
+  // The layout around the visualizer (Setup::layout): composed on the card the picture is
+  // made on, so only when there is one (`device`). The visualizer is hosted at the size of
   // its place in the layout; without the layout, at the picture's.
-  void start_layout(const video::VideoEncoder& encoder) {
+  void start_layout(ID3D11Device* device) {
     hosted_ = SIZE{.cx = static_cast<LONG>(setup_.width), .cy = static_cast<LONG>(setup_.height)};
-    if (!setup_.layout || on_card_ == nullptr) {
+    if (!setup_.layout || on_card_ == nullptr || device == nullptr) {
       return;
     }
     const life_stages::Timed timed(Part::Composer, Way::SetUp);
-    composer_ = std::make_unique<CastComposer>(*encoder.device(), setup_.width, setup_.height);
+    composer_ = std::make_unique<CastComposer>(*device, setup_.width, setup_.height);
     if (!composer_->ready()) {
       log(LogLevel::Warning, "picture: the visualizer alone ({})", composer_->problem());
       composer_.reset();
@@ -2101,6 +2132,10 @@ class VideoPipeline::Worker {
   // Zero copy: pictures left on the encoder's card are converted there; the newest such
   // picture, when it is the one to encode (else nv12_ is).
   std::unique_ptr<video::GpuNv12> on_card_;
+  // The software encoder's: the card the picture is made on, ours (start_host), and the
+  // read back of each picture from it.
+  Microsoft::WRL::ComPtr<ID3D11Device> work_device_;
+  std::optional<video::Nv12Readback> readback_;
   ID3D11Texture2D* card_picture_ = nullptr;
   video::EncoderFeed* feed_ = nullptr;  // the encoder's thread, while there is one (work())
   // The layout's composer (Setup::layout; beside the other pointers for the x86 layout).
@@ -2143,6 +2178,7 @@ class VideoPipeline::Worker {
   bool key_wanted_ = true;
   bool seen_picture_ = false;  // the visualizer's first picture has come
   std::uint8_t encode_place_ = video::route::kProcessor;  // where the encoder runs, in inventory_
+  std::uint8_t card_place_ = video::route::kProcessor;    // the card the picture is made on, if any
   bool hardware_allowed_ = true;                          // (the test switch encoder_software: not)
   PictureRoute told_way_ = PictureRoute::None;            // how pictures came when the route was last told
   // The visualizer's kept settings as this pipeline's host has them (see publish_second).
@@ -2183,6 +2219,7 @@ class VideoPipeline::Worker {
     video::StageTiming compose_draw;
     video::StageTiming compose_end;
     video::StageTiming convert;
+    video::StageTiming readback;
     video::StageTiming encode;
     video::StageTiming ask;
     video::StageTiming encode_wrap;

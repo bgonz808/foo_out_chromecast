@@ -84,18 +84,21 @@ FOC_TEST(route_plan_prefers_the_first_card_when_free_to_choose) {
   }
 }
 
-// A card with no encoder: today the layout is lost (the software encoder, the picture read
-// back whole and converted on the processor). No built route keeps the layout; the
-// cheapest not built composes and converts on the card and reads NV12 back - cheaper than
-// today's even with the layout.
-FOC_TEST(route_plan_finds_the_layout_lost_without_an_encoder) {
+// A card with no encoder (step 3, 2026-12-05): the picture is made on the card all the same
+// - the layout composed and the colours converted there - and read back as NV12 for the
+// software encoder. Before, the layout was lost and the picture converted on the processor;
+// the planner had named this route as the cheapest not built.
+FOC_TEST(route_plan_keeps_the_layout_with_the_software_encoder) {
   const Inventory inventory = one_card(false);
-  const std::optional<Route> now = today(inventory);
-  FOC_CHECK(now == (Route{.draw = 0, .compose = kNowhere, .convert = kProcessor, .encode = kProcessor}));
+  const Route made_on_the_card{.draw = 0, .compose = 0, .convert = 0, .encode = kProcessor};
+  FOC_CHECK(today(inventory) == made_on_the_card);
   const Plan planned = plan(inventory, seed_costs());
-  FOC_CHECK(!planned.best);
-  FOC_CHECK(planned.unbuilt == (Route{.draw = 0, .compose = 0, .convert = 0, .encode = kProcessor}));
-  FOC_CHECK(now && planned.unbuilt_cost < cost_of(*now, inventory, seed_costs()));
+  FOC_CHECK(planned.best == made_on_the_card);
+  FOC_CHECK(!planned.unbuilt);
+  const Route before{.draw = 0, .compose = kNowhere, .convert = kProcessor, .encode = kProcessor};
+  Inventory no_layout = inventory;
+  no_layout.layout = false;
+  FOC_CHECK(planned.best_cost < cost_of(before, no_layout, seed_costs()));
 }
 
 // No card at all: everything on the processor. Without the layout that is built (today's);
