@@ -2,6 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.90
+
+- Casting while the Chromecast preview draws the visualizer as the cast will no longer
+  breaks both pictures (an empty or flickering visualizer): the cast and the preview each
+  get their own copy of the visualizer, where before they shared one and threw each
+  other's sound away.
+- The preview's pictures, drawn as the cast will, are paced on the display's refreshes.
+
 ## 0.0.89
 
 - With no hardware encoder (the software one), the cast picture keeps its layout - cover,
