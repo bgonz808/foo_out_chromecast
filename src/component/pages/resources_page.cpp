@@ -307,10 +307,10 @@ class ResourcesContent : public PageContent {
     rows.clear();
     rows.push_back(Row{.kind = Kind::Signals, .index = 0, .shown = signals_text() + "\n" + resources::text()});
     for (std::size_t index = 0; index < holdings::kParts; ++index) {
-      const PartText text = part_text(record.rows.at(index), now);
+      const holdings::Row& part = record.rows.at(index);
       rows.push_back(Row{.kind = Kind::Part,
                          .index = index,
-                         .shown = text.state + "|" + text.age + "|" + text.gone + "|" + text.why});
+                         .shown = std::string(holdings::name(part.state)) + "|" + part.why});
     }
     // The lanes and the process's figures move with the clock: a new sample, or a change
     // inside the window, and they are another picture.
@@ -354,7 +354,7 @@ class ResourcesContent : public PageContent {
           columns(canvas);
           part_headings(canvas);
         }
-        part(canvas, record.rows.at(row.index), row.index, now);
+        part(canvas, record.rows.at(row.index), row.index);
         break;
       case Kind::Moving:
         lanes(canvas, record, now);
@@ -414,80 +414,34 @@ class ResourcesContent : public PageContent {
     canvas.advance((canvas.line() * lines) + (canvas.line() / 4));
   }
 
-  struct PartText {
-    std::string state;
-    std::string age;   // in that state for
-    std::string gone;  // kept: let go in
-    std::string why;
-  };
-  static PartText part_text(const holdings::Row& row, Clock::time_point now) {
-    std::string gone;
-    if (row.until) {
-      gone = *row.until > now ? ago(now, *row.until) : std::string("now");
-    }
-    const bool never = row.since == Clock::time_point{};
-    const bool none = row.state == holdings::State::None;
-    return PartText{.state = none ? std::string("-") : std::string(holdings::name(row.state)),
-                    .age = never ? std::string() : ago(row.since, now),
-                    .gone = std::move(gone),
-                    .why = row.why};
-  }
-
-  // The parts' columns, as wide as what they hold (the user, 2026-12-02: "cols are not
-  // sized reasonably here?") or their heading: the state as wide as its longest word, how
-  // long and the countdown as wide as "59 m", and the reason the rest.
+  // The table: each resource and why it is as it is. Its state, how long, and how soon it is
+  // let go are the lanes' to show (colour, length, inlays: the user, 2026-12-04 - "Maybe the
+  // State col can go, color and legend reflects it. For is visually represented").
   void columns(const Canvas& canvas) {
     const int gap = canvas.line() / 2;
-    const auto widest = [&canvas](std::initializer_list<std::wstring_view> words) {
-      int most = 0;
-      for (const std::wstring_view each : words) {
-        most = std::max(most, static_cast<int>(controls::text_size(canvas.dc(), each).cx));
-      }
-      return most;
-    };
     // The names' column as wide as the longest name, not the page's labels' column (the user,
     // 2026-12-04: "We can gain some space in lcol").
-    int names = widest({L"Resource"});
+    int names = static_cast<int>(controls::text_size(canvas.dc(), L"Resource").cx);
     for (std::size_t index = 0; index < holdings::kParts; ++index) {
       names = std::max(
           names,
           static_cast<int>(
               controls::text_size(canvas.dc(), wide(holdings::name(static_cast<holdings::Part>(index)))).cx));
     }
-    int state = widest({L"State"});
-    for (const holdings::State each : {holdings::State::SettingUp, holdings::State::InUse,
-                                       holdings::State::Kept, holdings::State::LettingGo}) {
-      state =
-          std::max(state, static_cast<int>(controls::text_size(canvas.dc(), wide(holdings::name(each))).cx));
-    }
-    // (The widest they can be, not the widest now: a row whose time changes must not move
-    // the others' columns - only that row is painted again.)
-    const int age = widest({L"For", L"59 s", L"59 m", L"23 h"});
-    const int gone = widest({L"Gone in", L"59 s", L"59 m", L"23 h", L"now"});
-    state_left_ = canvas.left() + names + gap;
-    age_left_ = state_left_ + state + gap;
-    gone_left_ = age_left_ + age + gap;
-    why_left_ = gone_left_ + gone + gap;
+    why_left_ = canvas.left() + names + gap;
   }
 
   // The columns' headings, once over the parts.
   void part_headings(Canvas& canvas) const {
-    cell(canvas, "Resource", canvas.left(), state_left_, true);
-    cell(canvas, "State", state_left_, age_left_, true);
-    cell(canvas, "For", age_left_, gone_left_, true);
-    cell(canvas, "Gone in", gone_left_, why_left_, true);
+    cell(canvas, "Resource", canvas.left(), why_left_, true);
     cell(canvas, "Why", why_left_, canvas.right(), true);
     canvas.advance(canvas.line());
   }
 
-  void part(Canvas& canvas, const holdings::Row& row, std::size_t index, Clock::time_point now) const {
-    const PartText text = part_text(row, now);
+  void part(Canvas& canvas, const holdings::Row& row, std::size_t index) const {
     const bool none = row.state == holdings::State::None;
-    cell(canvas, holdings::name(static_cast<holdings::Part>(index)), canvas.left(), state_left_, none);
-    cell(canvas, text.state, state_left_, age_left_, none);
-    cell(canvas, text.age, age_left_, gone_left_, true);
-    cell(canvas, text.gone, gone_left_, why_left_, false);  // (the countdown stands out)
-    cell(canvas, text.why, why_left_, canvas.right(), true);
+    cell(canvas, holdings::name(static_cast<holdings::Part>(index)), canvas.left(), why_left_, none);
+    cell(canvas, row.why, why_left_, canvas.right(), true);
     canvas.advance(canvas.line());
   }
 
@@ -514,7 +468,8 @@ class ResourcesContent : public PageContent {
     const Theme& theme = canvas.theme();
     const int height = (canvas.line() * 2) / 3;
     const int top = canvas.top() + ((canvas.line() - height) / 2);
-    controls::label(canvas, holdings::name(part), true);
+    const holdings::Row& row = book.rows.at(static_cast<std::size_t>(part));
+    controls::label(canvas, holdings::name(part), row.state != holdings::State::None);
     std::optional<holdings::State> first;
     for (const holdings::Change& change : book.changes) {
       if (change.part == part && change.from != change.to) {
@@ -531,7 +486,34 @@ class ResourcesContent : public PageContent {
       const int from = place(change.at, now, left, canvas.right());
       fill(canvas.dc(), RECT{from, top, canvas.right(), top + height}, shade(theme, change.to));
     }
+    // What the window cannot show: a state older than it, its age at the left; a kept
+    // resource, how soon it goes at the right ("+10 s", down to nothing).
+    if (row.state != holdings::State::None && row.since != Clock::time_point{} && now - row.since > kWindow) {
+      inlay(canvas, ago(row.since, now), left, canvas.right(), top, height, false);
+    }
+    if (row.until && *row.until > now) {
+      inlay(canvas, "+" + ago(now, *row.until), left, canvas.right(), top, height, true);
+    }
     canvas.advance(canvas.line());
+  }
+
+  // A few words inside a lane, small, on a patch of the track's colour: at its left end, or
+  // (`at_right`) at its right end.
+  static void inlay(Canvas& canvas, std::string_view words, int left, int right, int top, int height,
+                    bool at_right) {
+    constexpr int kAir = 3;
+    HFONT small_font = canvas.smaller_font();
+    HGDIOBJ page_font = SelectObject(canvas.dc(), small_font);
+    const std::wstring text = wide(words);
+    const int width = static_cast<int>(controls::text_size(canvas.dc(), text).cx) + (kAir * 2);
+    const int from = at_right ? right - width : left;
+    RECT place{from, top, from + width, top + height};
+    fill(canvas.dc(), place, canvas.theme().track);
+    SetTextColor(canvas.dc(), canvas.theme().text);
+    DrawTextW(canvas.dc(), text.c_str(), static_cast<int>(text.size()), &place,
+              DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+    SelectObject(canvas.dc(), page_font);
+    DeleteObject(small_font);
   }
 
   // One figure over the same axis: a column a sample. `whole` from its lowest in the
@@ -767,9 +749,6 @@ class ResourcesContent : public PageContent {
   DWORD last_faults_ = 0;
   std::array<std::uint64_t, moved::kStages> last_moved_{};
   DWORD processors_ = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
-  int state_left_ = 0;
-  int age_left_ = 0;
-  int gone_left_ = 0;
   int why_left_ = 0;
 };
 
