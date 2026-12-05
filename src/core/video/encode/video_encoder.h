@@ -139,6 +139,9 @@ class VideoEncoder {
 
   // The last encode()'s hand-over, step by step.
   [[nodiscard]] HandOver last_hand_over() const noexcept;
+  // Pictures given from memory that got a buffer of their own because the pool of them
+  // had none free (a steady encode: none).
+  [[nodiscard]] std::uint64_t unpooled() const noexcept;
 
   // Frames the encoder has finished since, without waiting and without a new picture;
   // appended to `out`.

@@ -272,6 +272,46 @@ FOC_TEST(h264_encoder_turns_pictures_into_frames) {
   }
 }
 
+// Pictures from memory go to the encoder in buffers from a pool, not in one made for each
+// (at 1080p60 that was 3.1 MB 60 times a second: 52,700 page faults a second, 2026-12-04).
+// A steady encode - the software encoder, and the hardware one given memory - never runs
+// the pool dry.
+FOC_TEST(h264_encoder_reuses_its_picture_buffers) {
+  constexpr std::uint32_t kWidth = 320;
+  constexpr std::uint32_t kHeight = 240;
+  constexpr std::uint32_t kPictures = 120;
+  for (const bool hardware : {false, true}) {
+    VideoEncoder encoder;
+    VideoEncoder::Setup setup;
+    setup.width = kWidth;
+    setup.height = kHeight;
+    setup.frames_per_second = 60;
+    setup.settings.kbps = 800;
+    setup.settings.keyframe_seconds = 10;
+    setup.settings.low_latency = true;
+    setup.allow_hardware = hardware;
+    if (!encoder.start(setup) || encoder.hardware() != hardware) {
+      std::cout << "    (no " << (hardware ? "hardware" : "software") << " H.264 encoder here)\n";
+      continue;
+    }
+    std::vector<std::uint32_t> picture(static_cast<std::size_t>(kWidth) * kHeight);
+    std::vector<std::byte> nv12(nv12_bytes(kWidth, kHeight));
+    std::vector<EncodedFrame> frames;
+    bool encoded = true;
+    for (std::uint32_t number = 0; number < kPictures; ++number) {
+      std::ranges::fill(picture, colour(number % 256, 90, 200));
+      bgra_to_nv12(picture, kWidth, kHeight, nv12);
+      encoded = encoded && encoder.encode(nv12, false, frames);
+    }
+    encoder.finish(frames);
+    std::cout << "    " << encoder.name() << ": " << encoder.unpooled() << " of " << kPictures
+              << " pictures in a buffer of their own\n";
+    FOC_CHECK(encoded);
+    FOC_CHECK(frames.size() == kPictures);
+    FOC_CHECK(encoder.unpooled() == 0);
+  }
+}
+
 // A still picture costs next to nothing: the frames after the first show nothing new.
 // (Measured, not just asserted: prints the bytes and the kinds of unit per frame.)
 FOC_TEST(h264_encoder_still_picture_is_cheap) {

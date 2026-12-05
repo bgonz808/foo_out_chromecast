@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -368,6 +369,7 @@ class VideoEncoder::Impl {
   }
 
   [[nodiscard]] HandOver last_hand_over() const noexcept { return hand_over_; }
+  [[nodiscard]] std::uint64_t unpooled() const noexcept { return unpooled_; }
 
   [[nodiscard]] bool set_frame_quantiser(std::uint32_t qp) {
     if (qp == frame_qp_) {
@@ -500,10 +502,11 @@ class VideoEncoder::Impl {
       activation_->ShutdownObject();
       activation_.Reset();
     }
-    // The encoder is gone: its device and textures with it.
+    // The encoder is gone: its device and textures with it, and the pool of pictures.
     for (ComPtr<ID3D11Texture2D>& texture : textures_) {
       texture.Reset();
     }
+    pool_.Reset();
     next_texture_ = 0;
     manager_.Reset();
     context_.Reset();
@@ -612,6 +615,9 @@ class VideoEncoder::Impl {
     if (const HRESULT taken = encoder_->SetInputType(0, input.Get(), 0); taken < 0) {
       refusal_ = std::format("did not take NV12 pictures as its input (0x{:08X})", static_cast<std::uint32_t>(taken));
       return false;
+    }
+    if (!gpu_) {
+      make_pool(*input.Get());
     }
     read_back();
     note_level();
@@ -850,21 +856,83 @@ class VideoEncoder::Impl {
     return text;
   }
 
-  // The picture as Media Foundation carries one, stamped with its time.
-  [[nodiscard]] ComPtr<IMFSample> sample_of(std::span<const std::byte> nv12) const {
-    ComPtr<IMFMediaBuffer> buffer;
+  // The pictures an encoder that takes them from memory is given: samples of its input
+  // format from Media Foundation's allocator, each back in the pool once the encoder has let
+  // it go - not a buffer made for every picture (at 1080p60 a fresh 3.1 MB, 60 times a
+  // second: 52,700 page faults a second, measured 2026-12-04). Enough for the pictures it
+  // holds at once and the one being filled.
+  void make_pool(IMFMediaType& input) {
+    constexpr DWORD kFirst = 2;
+    constexpr DWORD kMost = 8;
+    ComPtr<IMFVideoSampleAllocatorEx> pool;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
+    if (MFCreateVideoSampleAllocatorEx(IID_IMFVideoSampleAllocatorEx, reinterpret_cast<void**>(pool.GetAddressOf())) <
+            0 ||
+        pool->InitializeSampleAllocatorEx(kFirst, kMost, nullptr, &input) < 0) {
+      pool_.Reset();  // (the pictures get buffers of their own, as before)
+      return;
+    }
+    pool_ = std::move(pool);
+  }
+
+  // `nv12` (the rows one after another) into a pooled sample's buffer, row by row at its
+  // pitch. Null if the pool has none free (the encoder holds them all) or cannot be written.
+  [[nodiscard]] ComPtr<IMFSample> pooled(std::span<const std::byte> nv12) {
     ComPtr<IMFSample> sample;
-    BYTE* room = nullptr;
-    const auto bytes = static_cast<DWORD>(nv12.size());
-    if (MFCreateMemoryBuffer(bytes, &buffer) < 0 || buffer->Lock(&room, nullptr, nullptr) < 0 ||
-        room == nullptr) {
+    if (pool_ == nullptr || pool_->AllocateSample(&sample) < 0 || sample == nullptr) {
       return nullptr;
     }
-    std::memcpy(room, nv12.data(), nv12.size());
-    buffer->Unlock();
-    buffer->SetCurrentLength(bytes);
-    if (MFCreateSample(&sample) < 0 || sample->AddBuffer(buffer.Get()) < 0) {
+    ComPtr<IMFMediaBuffer> buffer;
+    ComPtr<IMF2DBuffer2> surface;
+    if (sample->GetBufferByIndex(0, &buffer) < 0 || buffer.As(&surface) < 0) {
       return nullptr;
+    }
+    BYTE* top_row = nullptr;
+    LONG pitch = 0;
+    BYTE* memory = nullptr;
+    DWORD length = 0;
+    if (surface->Lock2DSize(MF2DBuffer_LockFlags_Write, &top_row, &pitch, &memory, &length) < 0) {
+      return nullptr;
+    }
+    const std::size_t width = setup_.width;
+    const std::size_t rows = (std::size_t{setup_.height} * 3) / 2;  // the luma's rows, then the chroma's
+    const auto stride = static_cast<std::size_t>(std::max<LONG>(pitch, 0));  // (bottom-up: not used)
+    const auto before = static_cast<std::size_t>(std::max<std::ptrdiff_t>(std::distance(memory, top_row), 0));
+    const std::size_t room = length > before ? length - before : 0;
+    const bool fits = nv12.size() >= width * rows && stride >= width && stride * rows <= room;
+    if (fits) {
+      const std::span<BYTE> rows_out(top_row, stride * rows);
+      for (std::size_t row = 0; row < rows; ++row) {
+        std::memcpy(rows_out.subspan(row * stride, width).data(), nv12.subspan(row * width, width).data(), width);
+      }
+    }
+    surface->Unlock2D();
+    if (!fits) {
+      return nullptr;
+    }
+    (void)sample->DeleteItem(MFSampleExtension_VideoEncodeQP);  // (set again for this picture if wanted)
+    return sample;
+  }
+
+  // The picture as Media Foundation carries one, stamped with its time: from the pool, or
+  // (none free, or no pool) in a buffer of its own, counted (unpooled()).
+  [[nodiscard]] ComPtr<IMFSample> sample_of(std::span<const std::byte> nv12) {
+    ComPtr<IMFSample> sample = pooled(nv12);
+    if (sample == nullptr) {
+      ++unpooled_;
+      ComPtr<IMFMediaBuffer> buffer;
+      BYTE* room = nullptr;
+      const auto bytes = static_cast<DWORD>(nv12.size());
+      if (MFCreateMemoryBuffer(bytes, &buffer) < 0 || buffer->Lock(&room, nullptr, nullptr) < 0 ||
+          room == nullptr) {
+        return nullptr;
+      }
+      std::memcpy(room, nv12.data(), nv12.size());
+      buffer->Unlock();
+      buffer->SetCurrentLength(bytes);
+      if (MFCreateSample(&sample) < 0 || sample->AddBuffer(buffer.Get()) < 0) {
+        return nullptr;
+      }
     }
     const LONGLONG rate = setup_.frames_per_second;
     sample->SetSampleTime((static_cast<LONGLONG>(fed_) * kTicksPerSecond) / rate);
@@ -1016,6 +1084,8 @@ class VideoEncoder::Impl {
   unsigned wanted_ = 0;    // pictures the encoder has asked for and not yet been given
   bool hardware_ = false;
   bool gpu_ = false;
+  ComPtr<IMFVideoSampleAllocatorEx> pool_;  // pictures from memory: see make_pool
+  std::uint64_t unpooled_ = 0;              // pictures that got a buffer of their own (the pool empty)
   HRESULT last_failure_ = S_OK;     // why the encoder last stopped answering
   std::string gpu_note_;            // how setting up the graphics device went
   std::vector<SettingNote> notes_;  // the settings asked for and what became of them
@@ -1076,6 +1146,9 @@ void VideoEncoder::collect(std::vector<EncodedFrame>& out) {
 }
 HandOver VideoEncoder::last_hand_over() const noexcept {
   return impl_->last_hand_over();
+}
+std::uint64_t VideoEncoder::unpooled() const noexcept {
+  return impl_->unpooled();
 }
 void VideoEncoder::finish(std::vector<EncodedFrame>& out) {
   impl_->finish(out);

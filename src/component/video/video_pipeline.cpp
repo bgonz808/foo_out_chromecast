@@ -713,6 +713,9 @@ class VideoPipeline::Worker {
     // "VEN_10DE" NVIDIA, "VEN_8086" Intel, "VEN_1002" AMD.)
     encoding.prefer_vendor =
         fb2k::configStore::get()->getConfigString("foo_out_chromecast.video.encoder_vendor", "")->c_str();
+    // (Unlisted, for measuring: the software encoder only - as on a PC with no hardware one.)
+    encoding.allow_hardware =
+        fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.encoder_software", 0) == 0;
     encoding.codec = codec_.load();
     encoding.ring = frame_ring_;
     pfc::string8 visualiser;
