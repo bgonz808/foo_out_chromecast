@@ -19,6 +19,7 @@
 
 namespace foc {
 
+class DisplayPacer;
 class VisualiserHost;
 
 class PreviewPresenter {
@@ -49,11 +50,13 @@ class PreviewPresenter {
   void run();
   // The sound played since the last time, given to the copy (on this thread).
   void feed();
+  // A picture shown at the moment `period` after `last` (which it moves on), for the summary.
+  void note_shown(bool moving, std::chrono::nanoseconds period, std::chrono::steady_clock::time_point& last);
 
   HWND window_;
   VisualiserHost& copy_;
   visualisation_stream::ptr stream_;
-  std::chrono::nanoseconds period_;
+  int pictures_per_second_;
   Mutex mutex_;
   RECT area_ FOC_GUARDED_BY(mutex_){};
   bool moved_ FOC_GUARDED_BY(mutex_) = false;  // the area changed since the thread looked
@@ -61,12 +64,22 @@ class PreviewPresenter {
   std::atomic<double> position_{0.0};
   std::atomic<bool> quitting_{false};
   std::atomic<bool> broken_{false};
-  HANDLE wake_ = nullptr;
+  HANDLE quit_ = nullptr;  // set once: the thread ends
+  HANDLE tick_ = nullptr;  // a picture's moment (the pacer sets it)
+  // The pictures' moments, on the display's refreshes: steady, where waits in whole
+  // milliseconds made 33 ms into 31 and 47 by turns (the stutter the user saw, 2026-12-05).
+  std::unique_ptr<DisplayPacer> pacer_;
   std::unique_ptr<Graphics> graphics_;  // made and used on the thread only
   audio_chunk_impl chunk_;
   std::vector<float> samples_;
   double fed_until_ = -1.0;
   std::chrono::steady_clock::time_point last_moved_;
+  // For the summary when it stops: pictures shown while moving, how many came a picture's
+  // time or more late, and the longest gap between two.
+  std::uint64_t shown_ = 0;
+  std::uint64_t late_ = 0;
+  std::uint64_t missed_ = 0;  // moments that found no new picture from the copy
+  std::chrono::steady_clock::duration longest_{};
   std::thread thread_;
 };
 

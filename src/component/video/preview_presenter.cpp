@@ -9,15 +9,19 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <thread>
 #include <vector>
 
 #include "core/thread_name.h"
+#include "pacing/display_pacer.h"
+#include "video_board.h"
 #include "vis_host.h"
 
 namespace foc {
@@ -26,9 +30,11 @@ using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
 
 namespace {
-// Not playing: a picture this often (the layout's clock still moves).
-constexpr std::chrono::milliseconds kStillEvery{500};
-// The copy draws the picture for the next showing, finished just before it.
+// Not playing: this many pictures a second.
+constexpr int kStillPicturesPerSecond = 2;
+// The copy draws the picture for the next moment, finished this long before it. (Half a
+// picture instead made no difference, 2026-12-05: the moments that find no new picture
+// are the copy's own, under load.)
 constexpr std::chrono::milliseconds kCopyReadyBefore{4};
 // Still this long: the copy idles (no pictures asked of it).
 constexpr std::chrono::seconds kCopyIdleAfter{3};
@@ -152,21 +158,30 @@ PreviewPresenter::PreviewPresenter(HWND window, VisualiserHost& copy, visualisat
     : window_(window),
       copy_(copy),
       stream_(std::move(stream)),
-      period_(std::chrono::nanoseconds(std::chrono::seconds(1)) / std::max(pictures_per_second, 1)),
-      wake_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
+      pictures_per_second_(std::max(pictures_per_second, 1)),
+      quit_(CreateEventW(nullptr, TRUE, FALSE, nullptr)),
+      tick_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
+  if (quit_ == nullptr || tick_ == nullptr) {
+    broken_.store(true);
+    return;
+  }
+  pacer_ = std::make_unique<DisplayPacer>(tick_, kStillPicturesPerSecond);
   thread_ = std::thread([this] { run(); });
 }
 
 PreviewPresenter::~PreviewPresenter() {
   quitting_.store(true);
-  if (wake_ != nullptr) {
-    SetEvent(wake_);
+  if (quit_ != nullptr) {
+    SetEvent(quit_);
   }
   if (thread_.joinable()) {
     thread_.join();
   }
-  if (wake_ != nullptr) {
-    CloseHandle(wake_);
+  pacer_.reset();  // (it sets tick_)
+  for (HANDLE handle : {tick_, quit_}) {
+    if (handle != nullptr) {
+      CloseHandle(handle);
+    }
   }
 }
 
@@ -196,7 +211,10 @@ void PreviewPresenter::run() {
   }
   HostedFrame picture;
   std::uint64_t shown = 0;
-  Clock::time_point next = Clock::now();
+  const std::array<HANDLE, 2> waits{quit_, tick_};
+  constexpr DWORD kTick = WAIT_OBJECT_0 + 1;
+  const auto period = std::chrono::nanoseconds(std::chrono::seconds(1)) / pictures_per_second_;
+  Clock::time_point last_shown;
   while (!quitting_.load()) {
     const bool moving = moving_.load();
     const Clock::time_point now = Clock::now();
@@ -204,14 +222,13 @@ void PreviewPresenter::run() {
       last_moved_ = now;
     }
     copy_.set_idle(!moving && now - last_moved_ >= kCopyIdleAfter);
-    const auto period = moving ? period_ : std::chrono::nanoseconds(kStillEvery);
-    next = next + period < now ? now + period : next + period;
-    copy_.set_due(next - kCopyReadyBefore);
-    const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(next - Clock::now()).count();
-    WaitForSingleObject(wake_, static_cast<DWORD>(std::max<std::int64_t>(wait, 0)));
-    if (quitting_.load()) {
+    pacer_->set_rate(moving ? pictures_per_second_ : kStillPicturesPerSecond);
+    if (WaitForMultipleObjects(static_cast<DWORD>(waits.size()), waits.data(), FALSE, INFINITE) != kTick ||
+        quitting_.load()) {
       break;
     }
+    // The copy draws the picture for the moment after this one, finished just before it.
+    copy_.set_due(pacer_->following() - kCopyReadyBefore);
     feed();
     bool place_now = false;
     RECT area{};
@@ -230,11 +247,32 @@ void PreviewPresenter::run() {
         broken_.store(true);
         break;
       }
-    } else if (place_now) {
-      graphics_->commit();
+      note_shown(moving, period, last_shown);
+    } else {
+      missed_ += moving ? 1 : 0;
+      if (place_now) {
+        graphics_->commit();
+      }
     }
   }
   graphics_.reset();  // (on this thread, where it was made)
+  if (shown_ > 0) {
+    VideoBoard::instance().add_event(std::format(
+        "Preview: {} pictures shown while playing; {} a picture's time or more late; longest gap {} ms; "
+        "{} moments without a new picture from the copy",
+        shown_, late_, std::chrono::duration_cast<std::chrono::milliseconds>(longest_).count(), missed_));
+  }
+}
+
+void PreviewPresenter::note_shown(bool moving, std::chrono::nanoseconds period, Clock::time_point& last) {
+  const Clock::time_point now = Clock::now();
+  if (moving && last != Clock::time_point{}) {
+    const Clock::duration gap = now - last;
+    ++shown_;
+    late_ += gap >= period * 2 ? 1 : 0;
+    longest_ = std::max(longest_, gap);
+  }
+  last = moving ? now : Clock::time_point{};
 }
 
 void PreviewPresenter::feed() {

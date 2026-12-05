@@ -23,6 +23,8 @@ class DisplayPacer {
   // Posts `message` to `window` for each picture, `pictures_per_second` at most (a
   // whole number of refreshes apart).
   DisplayPacer(HWND window FOC_LIFETIMEBOUND, UINT message, int pictures_per_second);
+  // Sets `event` for each picture instead (a thread of its own waits for it).
+  DisplayPacer(HANDLE event FOC_LIFETIMEBOUND, int pictures_per_second);
   ~DisplayPacer();
   DisplayPacer(const DisplayPacer&) = delete;
   DisplayPacer& operator=(const DisplayPacer&) = delete;
@@ -38,15 +40,17 @@ class DisplayPacer {
   }
 
  private:
+  void begin();  // (the constructors') its events and timer made, its thread started
   void run();
 
-  HWND window_;
-  UINT message_;
+  HWND window_ = nullptr;
+  UINT message_ = 0;
+  HANDLE event_ = nullptr;  // set instead of the message, if not null
   std::atomic<int> rate_;
   std::atomic<Clock::rep> following_{0};
-  HANDLE stop_;     // set once: the thread ends
-  HANDLE changed_;  // the rate changed
-  HANDLE timer_;    // precise
+  HANDLE stop_ = nullptr;     // set once: the thread ends
+  HANDLE changed_ = nullptr;  // the rate changed
+  HANDLE timer_ = nullptr;    // precise
   std::thread thread_;
 };
 

@@ -58,13 +58,18 @@ bool set_timer(HANDLE timer, Clock::time_point when) {
 }  // namespace
 
 DisplayPacer::DisplayPacer(HWND window, UINT message, int pictures_per_second)
-    : window_(window),
-      message_(message),
-      rate_(pictures_per_second),
-      stop_(CreateEventW(nullptr, TRUE, FALSE, nullptr)),
-      changed_(CreateEventW(nullptr, FALSE, FALSE, nullptr)),
-      timer_(
-          CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)) {
+    : window_(window), message_(message), rate_(pictures_per_second) {
+  begin();
+}
+
+DisplayPacer::DisplayPacer(HANDLE event, int pictures_per_second) : event_(event), rate_(pictures_per_second) {
+  begin();
+}
+
+void DisplayPacer::begin() {
+  stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  changed_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  timer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
   if (stop_ != nullptr && changed_ != nullptr && timer_ != nullptr) {
     thread_ = std::thread([this] { run(); });
   }
@@ -136,7 +141,11 @@ void DisplayPacer::run() {
       continue;
     }
     following_.store((next + every).time_since_epoch().count());  // the picture after this one
-    PostMessageW(window_, message_, 0, 0);
+    if (event_ != nullptr) {
+      SetEvent(event_);
+    } else {
+      PostMessageW(window_, message_, 0, 0);
+    }
     next += every;
   }
 }
