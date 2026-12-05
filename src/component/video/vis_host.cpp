@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <exception>
 #include <functional>
 #include <map>
@@ -104,6 +105,7 @@ constexpr double kBackMarginSeconds = 0.25;
 // that what it asks for around "now" has arrived.
 constexpr double kClockLagSeconds = 0.05;
 constexpr std::uint32_t kDefaultRate = 44100;
+constexpr std::size_t kGuidText = 40;  // "{XXXXXXXX-...}" and its end
 
 // ---------------------------------------------------------------------------------
 // The story a copy is told: the sound, the time, what is playing. Shared by the host,
@@ -650,6 +652,8 @@ HMODULE module_of(const void* object) {
   return module;
 }
 
+std::string utf8(const std::wstring& text);  // (below)
+
 class HostApi : public foobar2000_api {
  public:
   HostApi(foobar2000_api* real FOC_LIFETIMEBOUND, DWORD thread, Story* story,
@@ -692,6 +696,18 @@ class HostApi : public foobar2000_api {
           entry.local.push_back(factory);
         }
       }
+    }
+    // Reached in foobar2000 itself (no stand-in of ours, none of the copy's own): said once a
+    // kind - a main-thread-only service called on the copy's thread makes foobar2000
+    // bug-check (MilkDrop 2's copy, closed on its thread, 2026-12-05).
+    if (entry.stand_in.is_empty() && entry.local.empty() && entry.real != nullptr) {
+      std::array<wchar_t, kGuidText> text{};
+      StringFromGUID2(guid, text.data(), static_cast<int>(text.size()));
+      std::array<wchar_t, MAX_PATH> path{};
+      GetModuleFileNameW(original_, path.data(), static_cast<DWORD>(path.size()));
+      VideoBoard::instance().add_event("Visualizer copy of " +
+                                       utf8(std::filesystem::path(path.data()).filename().wstring()) +
+                                       " reaches foobar2000's own " + utf8(text.data()));
     }
     // Of a kind the copy offers itself, foobar2000's list also holds the installed
     // original's: the copy would see the same service twice (and a component asking
@@ -1125,7 +1141,7 @@ class LoadedCopy {
     const Clock::time_point loading = Clock::now();
     load();
     VideoBoard::instance().add_event(
-        "Visualizer copy loaded in " +
+        "Visualizer copy of " + utf8(std::filesystem::path(original_).filename().wstring()) + " loaded in " +
         std::to_string(
             std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - loading).count()) +
         " ms" + (problem_.empty() ? std::string() : " (" + problem_ + ")"));

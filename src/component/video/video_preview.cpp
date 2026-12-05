@@ -848,8 +848,39 @@ void show_menu(HWND window, Preview& preview, POINT at) {
   InvalidateRect(window, nullptr, FALSE);
 }
 
+// (A test aid: posted to the preview, it chooses the next visualizer as its menu would -
+// the sandbox's scripts switch with it, no menu needed. Registered by name:
+// "foo_out_chromecast.preview.next_visualizer"; wParam 1: the previous one.)
+UINT next_visualizer_message() {
+  static const UINT message = RegisterWindowMessageW(L"foo_out_chromecast.preview.next_visualizer");
+  return message;
+}
+
+void choose_next_visualizer(Preview& preview, bool previous) {
+  const std::vector<ElementChoice> visualisers = list_visualisers();
+  // The built-in spectrum first (null), then each in the menu's order.
+  std::size_t now = 0;
+  for (std::size_t index = 0; index < visualisers.size(); ++index) {
+    if (visualisers.at(index).id == preview.chosen()) {
+      now = index + 1;
+    }
+  }
+  const std::size_t count = visualisers.size() + 1;
+  const std::size_t next = previous ? (now + count - 1) % count : (now + 1) % count;
+  const bool was_sent = video_settings::send_picture();
+  preview.choose(next == 0 ? pfc::guid_null : visualisers.at(next - 1).id);
+  restart_cast_stream(was_sent);
+}
+
 LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
   Preview* preview = preview_of(window);
+  if (message == next_visualizer_message() && message != 0) {
+    if (preview != nullptr) {
+      choose_next_visualizer(*preview, wparam == 1);
+      InvalidateRect(window, nullptr, FALSE);
+    }
+    return 0;
+  }
   switch (message) {
     case kPictureMessage:
       if (preview != nullptr) {
