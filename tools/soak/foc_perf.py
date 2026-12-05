@@ -74,6 +74,16 @@ any process.
             A gate's table against a baseline, or kept as the next one.
     summary <matrix.tsv>
             A line a cell of a leak matrix: what grows from cast to cast.
+    routes  <dll> <results.tsv> [--cells REGEX] [--seconds 30]
+            What each stage of the cast picture costs, by condition (the route planner,
+            docs/video-backlog.md): the picture test in the sandbox, no device, a cell for
+            each condition changed from a base (Spectrogram, H.264 1080p60, a card's
+            encoder, on the card, the layout): sizes, HEVC, the software encoder, pictures
+            in memory, no layout, the canvas in memory, OpenGL. In each, a 10 s look at
+            every thread's cycles in the test's middle - the process's, ours, Media
+            Foundation's, the graphics driver's - with the stage timings, whether the
+            picture kept up, the route the events say was taken, and the power. A "sound"
+            cell (playing, no picture) is the baseline. Cells done are not run again.
 
     --plan      what would run, how long, done by when, and whether all it needs is
                 there. Nothing is run.
@@ -90,6 +100,7 @@ library - so that what ours adds shows; a player with much configured is read in
 with "threads".
 """
 import argparse
+import csv
 import datetime
 import hashlib
 import os
@@ -1176,6 +1187,130 @@ def threads(arguments):
     return 0
 
 
+# ---- routes
+
+ROUTE_BASE = {"vis": "spectrogram", "height": 1080, "rate": 60, "hevc": 0, "software": 0, "zero_copy": 1,
+              "layout": 1, "canvas_in_memory": 0, "gl_readback": 0, "picture": True}
+ROUTE_CELLS = [
+    ("sound", {"picture": False}),
+    ("base", {}),
+    ("h264-720", {"height": 720}), ("h264-1440", {"height": 1440}), ("h264-2160", {"height": 2160}),
+    ("hevc-720", {"hevc": 1, "height": 720}), ("hevc-1080", {"hevc": 1}), ("hevc-1440", {"hevc": 1, "height": 1440}),
+    ("hevc-2160", {"hevc": 1, "height": 2160}),
+    ("software-720", {"software": 1, "height": 720}), ("software-1080", {"software": 1}),
+    ("software-1440", {"software": 1, "height": 1440}), ("software-2160", {"software": 1, "height": 2160}),
+    ("memory-1080", {"zero_copy": 0}), ("memory-2160", {"zero_copy": 0, "height": 2160}),
+    ("no-layout", {"layout": 0}),
+    ("canvas-memory", {"canvas_in_memory": 1}),
+    ("projectm", {"vis": "projectm"}), ("projectm-readback", {"vis": "projectm", "gl_readback": 1}),
+    ("projectm-software", {"vis": "projectm", "software": 1}),
+    ("base-again", {}),
+]
+ROUTE_COLUMNS = ["cell", "run", "power", "encoder", "route", "total_mcs", "ours_mcs", "vis_mcs", "picture_mcs", "feed_mcs",
+                 "packaging_mcs", "mf_mcs", "driver_mcs",
+                 "graphics_mcs", "other_mcs", "switches", "in_step", "most", "take_us", "compose_us", "convert_us",
+                 "encode_us", "give_us", "failed"]
+TIMINGS = Path(os.environ.get("TEMP", tempfile.gettempdir())) / "foo_out_chromecast-timings.csv"
+SECONDS = Path(os.environ.get("TEMP", tempfile.gettempdir())) / "foo_out_chromecast-seconds.csv"
+
+
+def route_cell(sandbox, name, changes, seconds, run):
+    """One cell: its conditions set, the picture test run, a look at the threads in its middle."""
+    cell = dict(ROUTE_BASE, **changes)
+    sandbox.extra = {}
+    sandbox.set_extra([f"video.encoder_software={cell['software']}", f"picture_layout={cell['layout']}"])
+    sandbox.configure(VISUALIZERS[cell["vis"]], seconds, stepped=1, zero_copy=cell["zero_copy"],
+                      canvas_in_memory=cell["canvas_in_memory"], gl_readback=cell["gl_readback"],
+                      picture=(cell["height"], cell["rate"], cell["hevc"] == 1))
+    for stale in (EVENTS, TIMINGS, SECONDS, TEST_STREAM):
+        stale.unlink(missing_ok=True)
+    row = {"cell": name, "run": run, "power": power()}
+    sandbox.hold(seconds + 60)
+    time.sleep(1)
+    sandbox.play()
+    time.sleep(6)
+    started = time.time()
+    if cell["picture"]:
+        sandbox.cast()
+    time.sleep(12)
+    pid = subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+                          f"(Get-Process foobar2000 -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{sandbox.like}' }}"
+                          " | Select-Object -First 1).Id"], capture_output=True, text=True, check=False).stdout.strip()
+    threads_seen = by_component.read(ps("threads.ps1", "-ProcessId", pid, "-Seconds", 10, "-Top", 2000).splitlines()) \
+        if pid else []
+    owners = by_component.sums(threads_seen)
+    # Ours by thread: the visualizer's copy (it draws, and its picture is taken), the picture
+    # thread (composing, converting), the encoder feed, the test's packaging.
+    for column, words in (("vis_mcs", "visualizer copy"), ("picture_mcs", ": picture"), ("feed_mcs", "encoder feed"),
+                          ("packaging_mcs", "packaging")):
+        row[column] = sum(thread["cycles"] for thread in threads_seen
+                          if thread["name"].startswith("foo_out_chromecast") and thread["name"].endswith(words))
+    row["total_mcs"] = sum(owner["cycles"] for owner in owners.values())
+    row["ours_mcs"] = sum(owner["cycles"] for key, owner in owners.items() if key == "foo_out_chromecast")
+    copy = sum(owner["cycles"] for key, owner in owners.items() if key.startswith("foo_out_chromecast ("))
+    row["mf_mcs"] = owners.get("(Media Foundation)", {}).get("cycles", 0.0)
+    row["driver_mcs"] = owners.get("(graphics driver)", {}).get("cycles", 0.0)
+    row["graphics_mcs"] = owners.get("(Direct3D / graphics)", {}).get("cycles", 0.0)
+    row["other_mcs"] = row["total_mcs"] - row["ours_mcs"] - copy - row["mf_mcs"] - row["driver_mcs"] - \
+        row["graphics_mcs"]
+    row["switches"] = sum(owner["switches"] for owner in owners.values())
+    time.sleep(max(0.0, started + seconds + 4 - time.time()))
+    sandbox.stop()
+    sandbox.clear_extra()
+    if cell["picture"]:
+        try:
+            medians = {line["timing"]: line["median"] for line in csv.DictReader(TIMINGS.open(encoding="utf-8"))}
+            for column, timing in (("take_us", "take"), ("compose_us", "compose_take"), ("convert_us", "convert"),
+                                   ("encode_us", "encode"), ("give_us", "encode_give")):
+                row[column] = medians.get(timing, "")
+            new = [int(line["new"]) for line in csv.DictReader(SECONDS.open(encoding="utf-8"))]
+            row["most"] = max(new or [0])
+            row["in_step"] = sorted(new[-5:])[len(new[-5:]) // 2] if new else 0
+        except (OSError, KeyError, ValueError) as error:
+            row["failed"] = f"no figures: {error}"[:60]
+        events = EVENTS.read_text(encoding="utf-8", errors="replace") if EVENTS.is_file() else ""
+        started_line = re.findall(r"Picture started: [^,]+, ([^\n]+)", events)
+        row["encoder"] = started_line[-1].strip()[:40] if started_line else ""
+        taken = re.findall(r"Route taken: ([^\n]+)", events)
+        row["route"] = taken[-1].strip() if taken else ""
+        if "Picture failed" in events:
+            row["failed"] = "picture failed"
+    return row
+
+
+def routes(arguments):
+    results = Path(arguments.results)
+    done = set()
+    if results.is_file():
+        done = {line.split("\t")[0] for line in results.read_text(encoding="utf-8").splitlines()
+                if line and not line.startswith("#")}
+    cells = [(name, changes) for name, changes in ROUTE_CELLS if name not in done and re.search(arguments.cells, name)]
+    sandbox = Sandbox("foc-routes")
+    needs = sandbox.missing() + ([] if Path(arguments.dll).is_file() else [f"the component: {arguments.dll}"])
+    if needs:
+        print("\n".join("MISSING " + need for need in needs))
+        return 2
+    run = f"{datetime.datetime.now():%Y%m%d-%H%M%S}"
+    sandbox.install(arguments.dll)
+    try:
+        with open(results, "a", encoding="utf-8", newline="\n") as out:
+            if results.stat().st_size == 0:
+                out.write("# " + "\t".join(ROUTE_COLUMNS) + "\n")
+            out.write(f"# {run} dll {hashlib.sha256(Path(arguments.dll).read_bytes()).hexdigest()[:16]}\n")
+            for name, changes in cells:
+                row = route_cell(sandbox, name, changes, arguments.seconds, run)
+                out.write("\t".join(str(round(row[column], 1)) if isinstance(row.get(column), float)
+                                    else str(row.get(column, "")) for column in ROUTE_COLUMNS) + "\n")
+                out.flush()
+                print(f"{name}: {row.get('total_mcs', 0):.0f} M cycles/s (ours {row.get('ours_mcs', 0):.0f}: visualizer "
+                      f"{row.get('vis_mcs', 0):.0f}, picture {row.get('picture_mcs', 0):.0f}, feed {row.get('feed_mcs', 0):.0f}; MF {row.get('mf_mcs', 0):.0f}, driver {row.get('driver_mcs', 0):.0f}), "
+                      f"in step {row.get('in_step', '-')}, {row.get('encoder', '')} {row.get('failed', '')}")
+    finally:
+        sandbox.restore()
+        TEST_STREAM.unlink(missing_ok=True)
+    return 0
+
+
 # ---- faults
 
 def faults(arguments):
@@ -1291,6 +1426,11 @@ def main():
     one.add_argument("--top", type=int, default=25)
     one.add_argument("--pdb", help="a folder with the component's PDB")
     one.add_argument("--every", type=int, default=0, help="also the busiest threads' faults every N seconds")
+    one = commands.add_parser("routes")
+    one.add_argument("dll")
+    one.add_argument("results")
+    one.add_argument("--cells", default=".")
+    one.add_argument("--seconds", type=int, default=30)
     one = commands.add_parser("verdict")
     one.add_argument("table")
     one.add_argument("--baseline")
@@ -1328,6 +1468,8 @@ def main():
         return threads(arguments)
     if arguments.command == "faults":
         return faults(arguments)
+    if arguments.command == "routes":
+        return routes(arguments)
     if arguments.command == "verdict":
         return perf_gate.verdict(arguments.table, baseline=arguments.baseline, write=arguments.write_baseline)
     leak_summary.summary(arguments.results)
