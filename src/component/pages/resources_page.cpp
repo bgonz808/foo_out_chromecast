@@ -489,31 +489,61 @@ class ResourcesContent : public PageContent {
     // What the window cannot show: a state older than it, its age at the left; a kept
     // resource, how soon it goes at the right ("+10 s", down to nothing).
     if (row.state != holdings::State::None && row.since != Clock::time_point{} && now - row.since > kWindow) {
-      inlay(canvas, ago(row.since, now), left, canvas.right(), top, height, false);
+      inlay(canvas, "-" + ago(row.since, now), left, canvas.right(), top, height, false,
+            shade(theme, row.state));
     }
     if (row.until && *row.until > now) {
-      inlay(canvas, "+" + ago(now, *row.until), left, canvas.right(), top, height, true);
+      inlay(canvas, "+" + ago(now, *row.until), left, canvas.right(), top, height, true,
+            shade(theme, row.state));
     }
     canvas.advance(canvas.line());
   }
 
-  // A few words inside a lane, small, on a patch of the track's colour: at its left end, or
-  // (`at_right`) at its right end.
+  // A few words inside a lane, small, in the colour that stands out from the lane's under
+  // them - dark on the bright "in use", light on the dark ones - with nothing behind them (a
+  // patch read as one of the legend's colours; a halo smeared at this size: the user,
+  // 2026-12-04): at its left end, or (`at_right`) its right.
   static void inlay(Canvas& canvas, std::string_view words, int left, int right, int top, int height,
-                    bool at_right) {
+                    bool at_right, COLORREF under) {
     constexpr int kAir = 3;
-    HFONT small_font = canvas.smaller_font();
-    HGDIOBJ page_font = SelectObject(canvas.dc(), small_font);
+    constexpr double kLight = 0.5;
+    const double luminance =
+        ((0.299 * GetRValue(under)) + (0.587 * GetGValue(under)) + (0.114 * GetBValue(under))) / 255.0;
+    HFONT font = inlay_font(canvas);
+    HGDIOBJ page_font = SelectObject(canvas.dc(), font);
+    SetTextColor(canvas.dc(), luminance > kLight ? canvas.theme().background : canvas.theme().text);
     const std::wstring text = wide(words);
-    const int width = static_cast<int>(controls::text_size(canvas.dc(), text).cx) + (kAir * 2);
-    const int from = at_right ? right - width : left;
-    RECT place{from, top, from + width, top + height};
-    fill(canvas.dc(), place, canvas.theme().track);
-    SetTextColor(canvas.dc(), canvas.theme().text);
+    RECT place{left + kAir, top, right - kAir, top + height};
     DrawTextW(canvas.dc(), text.c_str(), static_cast<int>(text.size()), &place,
-              DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+              DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | (at_right ? DT_RIGHT : DT_LEFT));
     SelectObject(canvas.dc(), page_font);
-    DeleteObject(small_font);
+    DeleteObject(font);
+  }
+
+  // The inlays' font: two points under the page's.
+  static HFONT inlay_font(const Canvas& canvas) {
+    constexpr int kPointsPerInch = 72;
+    constexpr int kPointsUnder = 2;
+    LOGFONTW font{};
+    GetObjectW(canvas.theme().font, sizeof(font), &font);
+    const int under =
+        std::max(MulDiv(kPointsUnder, GetDeviceCaps(canvas.dc(), LOGPIXELSY), kPointsPerInch), 1);
+    font.lfHeight += font.lfHeight < 0 ? under : -under;
+    return CreateFontIndirectW(&font);
+  }
+
+  // Words that stay readable over any colour under them: drawn a pixel each way in the
+  // page's background (a halo), then in the text's colour over that.
+  static void haloed(const Canvas& canvas, std::wstring_view text, RECT place, UINT format, COLORREF colour) {
+    constexpr std::array<POINT, 4> kAround{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}};
+    SetTextColor(canvas.dc(), canvas.theme().background);
+    for (const POINT step : kAround) {
+      RECT moved = place;
+      OffsetRect(&moved, step.x, step.y);
+      DrawTextW(canvas.dc(), text.data(), static_cast<int>(text.size()), &moved, format);
+    }
+    SetTextColor(canvas.dc(), colour);
+    DrawTextW(canvas.dc(), text.data(), static_cast<int>(text.size()), &place, format);
   }
 
   // One figure over the same axis: a column a sample. `whole` from its lowest in the
@@ -572,16 +602,13 @@ class ResourcesContent : public PageContent {
            ours != nullptr ? faint : theme.accent);
       fill(canvas.dc(), RECT{bar.left, top + height - solid, bar.right, top + height}, theme.accent);
     }
-    // The scale's two ends inside the strip, at its left - over its oldest samples, on a patch
-    // of the strip's own colour - not in a column of their own beside it.
-    const auto scale = [&canvas, &theme, left, small_row](double level, int at) {
+    // The scale's two ends inside the strip, at its left - over its oldest samples, haloed -
+    // not in a column of their own beside it.
+    const auto scale = [&canvas, left, small_row](double level, int at) {
       constexpr int kAir = 3;
-      const std::wstring words = wide(std::format("{:.0f}", level));
-      SIZE extent{};
-      GetTextExtentPoint32W(canvas.dc(), words.c_str(), static_cast<int>(words.size()), &extent);
-      fill(canvas.dc(), RECT{left, at, left + (kAir * 2) + static_cast<int>(extent.cx), at + small_row},
-           theme.track);
-      TextOutW(canvas.dc(), left + kAir, at, words.c_str(), static_cast<int>(words.size()));
+      haloed(canvas, wide(std::format("{:.0f}", level)),
+             RECT{left + kAir, at, canvas.right(), at + small_row}, DT_SINGLELINE | DT_NOPREFIX,
+             canvas.theme().dim);  // (left and top: the defaults)
     };
     SelectObject(canvas.dc(), small_font);
     SetTextColor(canvas.dc(), theme.dim);
