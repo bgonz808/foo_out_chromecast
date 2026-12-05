@@ -58,11 +58,11 @@ struct About {
 std::chrono::milliseconds set(Delay delay, std::chrono::milliseconds value) noexcept;
 
 // The next value up (`direction` > 0) or down from `value` on the page's steps -
-// 0, 0.5, 1, 2, 3, 5, 10, 15, 30 s, 1, 2, 5 minutes - within the delay's bounds.
+// 0, 0.5, 1, 2, 3, 5, 10, 15, 30 s, 1, 2, 5 m - within the delay's bounds.
 [[nodiscard]] std::chrono::milliseconds stepped(Delay delay, std::chrono::milliseconds value,
                                                 int direction) noexcept;
 
-// "0.5 s", "15 s", "2 min"; "none" for 0.
+// "0.5 s", "15 s", "2 m"; "none" for 0.
 [[nodiscard]] std::string text(std::chrono::milliseconds value);
 
 }  // namespace foc::delays

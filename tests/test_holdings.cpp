@@ -95,7 +95,7 @@ FOC_TEST(delays_stay_within_their_bounds_and_step_along_the_page_s_values) {
   FOC_CHECK(delays::text(milliseconds(0)) == "none");
   FOC_CHECK(delays::text(milliseconds(500)) == "0.5 s");
   FOC_CHECK(delays::text(seconds(15)) == "15 s");
-  FOC_CHECK(delays::text(minutes(2)) == "2 min");
+  FOC_CHECK(delays::text(minutes(2)) == "2 m");
   FOC_CHECK(delays::setting_name(Delay::PictureAfterOutput) == "foo_out_chromecast.delay.picture_after_output_ms");
   // The session's wait is one of the table: its own name in the configuration, none
   // allowed (closed with the output, as before 0.0.69), and never longer than the

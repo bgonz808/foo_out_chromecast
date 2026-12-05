@@ -19,37 +19,37 @@ using std::chrono::seconds;
 constexpr std::array<About, kDelays> kAbout{{
     {.key = "picture_rest",
      .name = "Picture, no stream",
-     .words = "output open, no stream: let go after this",
+     .words = "output open, no stream",
      .usual = seconds(15),
      .least = seconds(1),
      .most = minutes(5)},
     {.key = "picture_after_output",
      .name = "Picture after a stop",
-     .words = "kept for the next start; none: let go with the stop",
+     .words = "kept for the next start",
      .usual = seconds(0),
      .least = seconds(0),
      .most = minutes(5)},
     {.key = "visualizer_quiet",
      .name = "Visualizer idles",
-     .words = "no sound: the visualizer idles after this",
+     .words = "no sound: idles, not let go",
      .usual = seconds(3),
      .least = milliseconds(500),
      .most = minutes(1)},
     {.key = "session_after_output",
      .name = "Session after a stop",
-     .words = "device session kept for the next start; none: closed",
+     .words = "device session, next start",
      .usual = seconds(30),
      .least = seconds(0),
      .most = minutes(5)},
     {.key = "card_device",
      .name = "Card device",
-     .words = "after the last captured picture: let go after this",
+     .words = "after the last picture",
      .usual = seconds(30),
      .least = seconds(1),
      .most = minutes(5)},
     {.key = "covers",
      .name = "Covers",
-     .words = "a cover not asked for: let go after this",
+     .words = "a cover not asked for",
      .usual = seconds(30),
      .least = seconds(1),
      .most = minutes(5)},
@@ -108,7 +108,7 @@ std::string text(milliseconds value) {
     return "none";
   }
   if (ms >= kMsPerMinute && ms % kMsPerMinute == 0) {
-    return std::format("{} min", ms / kMsPerMinute);
+    return std::format("{} m", ms / kMsPerMinute);
   }
   if (ms % kMsPerSecond == 0) {
     return std::format("{} s", ms / kMsPerSecond);

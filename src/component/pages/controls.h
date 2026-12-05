@@ -96,14 +96,15 @@ inline RECT toggle(Canvas& canvas, std::string_view name, std::string_view text,
 }
 
 // A value with a step down (-) before it and a step up (+) after it. Returns the
-// places of the step down, the value, and the step up.
+// places of the step down, the value, and the step up. `value_width`: the value's box at
+// least this wide - one width for a column of steppers, so their buttons line up.
 inline std::array<RECT, 3> stepper(Canvas& canvas, std::string_view name, std::string_view value,
-                                   bool enabled) {
+                                   bool enabled, int value_width = 0) {
   label(canvas, name, enabled);
   const int button = row_height(canvas);
   const int left = canvas.left() + (canvas.line() * kLabelLines);
   const std::wstring text = wide(value);
-  const int width = static_cast<int>(text_size(canvas.dc(), text).cx) + canvas.line();
+  const int width = std::max(static_cast<int>(text_size(canvas.dc(), text).cx) + canvas.line(), value_width);
   const RECT down{left, canvas.top(), left + button, canvas.top() + button};
   const RECT shown{down.right + kGap, down.top, down.right + kGap + width, down.bottom};
   const RECT up{shown.right + kGap, down.top, shown.right + kGap + button, down.bottom};
