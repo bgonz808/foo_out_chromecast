@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.86
+
+- The Resources page (Preferences > Chromecast > Debug), tidied with the user: the lanes now
+  carry each resource's state (colour), how long (length; "-1 m" at the left when older than
+  the minute shown) and how soon a kept one is let go ("+10 s" at the right, counting down);
+  the table keeps each resource and why. Charts read name over value with their scale inside;
+  the waits one line each, their -/+ in columns; nothing cut off; wider strips and reasons.
+- Durations written short everywhere: s, m, h ("5 m").
+
 ## 0.0.85
 
 - After a stop, nothing of ours is held for ever: the graphics-card device that captured
