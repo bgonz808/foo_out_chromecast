@@ -12,6 +12,26 @@
 #include "video/video_settings.h"
 
 namespace foc::settings {
+
+// The sound's format: kept under the names its Advanced entries had (until 0.0.88), so what
+// was set there carries over. 24 bits unless 16 is chosen: 16-bit sound costs no more in a
+// 24-bit FLAC stream (its unused bits are left out), so one depth serves every file exactly.
+// Each is read alone where it is used (foobar2000 may ask for the forced rate often).
+namespace sound_keys {
+constexpr const char* kFlac = "foo_out_chromecast.flac";
+constexpr const char* kSixteenBits = "foo_out_chromecast.sixteen_bits";
+constexpr const char* kSampleRate = "foo_out_chromecast.sample_rate";
+constexpr const char* kAttenuation = "foo_out_chromecast.attenuation_db";
+}  // namespace sound_keys
+
+namespace {
+unsigned sample_rate_of(std::int64_t stored) noexcept {
+  return static_cast<unsigned>(std::clamp<std::int64_t>(stored, 0, kMostSampleRate));
+}
+std::uint32_t attenuation_of(std::int64_t stored) noexcept {
+  return static_cast<std::uint32_t>(std::clamp<std::int64_t>(stored, 0, kMostAttenuationDb));
+}
+}  // namespace
 namespace {
 
 constexpr GUID kBranchGuid = {0x7d612a34, 0xd629, 0x4fbc, {0x8d, 0xc1, 0x46, 0x22, 0xa9, 0x73, 0x71, 0x9a}};
@@ -162,7 +182,7 @@ std::uint32_t send_interval_ms() {
 }
 
 unsigned forced_sample_rate() {
-  return sound_format().sample_rate;
+  return sample_rate_of(fb2k::configStore::get()->getConfigInt(sound_keys::kSampleRate, 0));
 }
 
 std::string manual_devices() {
@@ -190,7 +210,7 @@ bool resume_on_restart() {
 }
 
 bool stream_flac() {
-  return sound_format().flac;
+  return fb2k::configStore::get()->getConfigBool(sound_keys::kFlac, default_sound_format().flac);
 }
 
 bool stream_per_track() {
@@ -217,7 +237,7 @@ std::string receiver_app_id() {
 }
 
 std::uint32_t stream_attenuation_db() {
-  return sound_format().attenuation_db;
+  return attenuation_of(fb2k::configStore::get()->getConfigInt(sound_keys::kAttenuation, 0));
 }
 
 std::uint32_t device_volume_limit() {
@@ -238,18 +258,8 @@ void save_delay(delays::Delay delay, std::chrono::milliseconds value) {
 }
 
 bool sixteen_bits() {
-  return sound_format().sixteen_bits;
+  return fb2k::configStore::get()->getConfigBool(sound_keys::kSixteenBits, default_sound_format().sixteen_bits);
 }
-
-// The sound's format: kept under the names its Advanced entries had (until 0.0.88), so what
-// was set there carries over. 24 bits unless 16 is chosen: 16-bit sound costs no more in a
-// 24-bit FLAC stream (its unused bits are left out), so one depth serves every file exactly.
-namespace sound_keys {
-constexpr const char* kFlac = "foo_out_chromecast.flac";
-constexpr const char* kSixteenBits = "foo_out_chromecast.sixteen_bits";
-constexpr const char* kSampleRate = "foo_out_chromecast.sample_rate";
-constexpr const char* kAttenuation = "foo_out_chromecast.attenuation_db";
-}  // namespace sound_keys
 
 SoundFormat default_sound_format() noexcept {
   return SoundFormat{};
@@ -260,11 +270,10 @@ SoundFormat sound_format() {
   const SoundFormat shipped = default_sound_format();
   const auto rate = store->getConfigInt(sound_keys::kSampleRate, shipped.sample_rate);
   const auto attenuation = store->getConfigInt(sound_keys::kAttenuation, shipped.attenuation_db);
-  return SoundFormat{
-      .flac = store->getConfigBool(sound_keys::kFlac, shipped.flac),
-      .sixteen_bits = store->getConfigBool(sound_keys::kSixteenBits, shipped.sixteen_bits),
-      .sample_rate = static_cast<unsigned>(std::clamp<std::int64_t>(rate, 0, kMostSampleRate)),
-      .attenuation_db = static_cast<std::uint32_t>(std::clamp<std::int64_t>(attenuation, 0, kMostAttenuationDb))};
+  return SoundFormat{.flac = store->getConfigBool(sound_keys::kFlac, shipped.flac),
+                     .sixteen_bits = store->getConfigBool(sound_keys::kSixteenBits, shipped.sixteen_bits),
+                     .sample_rate = sample_rate_of(rate),
+                     .attenuation_db = attenuation_of(attenuation)};
 }
 
 void save_sound_format(const SoundFormat& format) {
