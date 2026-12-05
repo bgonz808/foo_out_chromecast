@@ -87,7 +87,7 @@ Taken take_inventory(Codec codec, std::uint32_t width, std::uint32_t height, boo
   inventory.software_encoder = encoders.software;
   const auto listed = std::span(encoders.cards).first(encoders.count);
   for (Card& card : std::span(inventory.cards).first(inventory.card_count)) {
-    card.encodes = std::ranges::find(listed, card.id) != listed.end();
+    card.encodes = std::ranges::find(listed, card.id) != listed.end() && !encoder_refused(card.id, codec);
   }
   return taken;
 }

@@ -8,6 +8,18 @@ foc_first_party(cast_probe)
 foc_harden(cast_probe)
 foc_reproducible_pdb(cast_probe)
 
+# encoder_probe: which hardware encoders start in this process, built twice - as any
+# program is, and marked for the discrete card (the export NVIDIA's and AMD's drivers read).
+foreach(probe encoder_probe encoder_probe_discrete)
+  add_executable(${probe} encoder_probe.cpp)
+  target_link_libraries(${probe} PRIVATE foc_core mfplat mfuuid ole32)
+  target_compile_definitions(${probe} PRIVATE WIN32_LEAN_AND_MEAN)
+  foc_first_party(${probe})
+  foc_harden(${probe})
+  foc_reproducible_pdb(${probe})
+endforeach()
+target_compile_definitions(encoder_probe_discrete PRIVATE FOC_PREFER_DISCRETE)
+
 # foc_zip: deterministic zip writer used by cmake/BuildRelease.cmake to assemble the
 # release archives (general-purpose archivers embed file-system timestamps).
 add_executable(foc_zip foc_zip.cpp)

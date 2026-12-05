@@ -2,6 +2,7 @@
 
 #include "core/attributes.h"
 #include "core/net.h"
+#include "core/sync.h"
 #include "core/video/gpu/shared_pictures.h"
 #include "level_limits.h"
 #include "media_foundation.h"
@@ -145,6 +146,42 @@ EnumerateTwo enumerate_two() {
 // The H.264 encoders of one kind, in Windows' order of preference. Hardware ones are
 // found card by card, so that each says which card it runs on (MFT_ENUM_ADAPTER_LUID),
 // as Chromium does; without MFTEnum2 they do not say.
+// The hardware encoders that refused to be created (encoder_refused), by card and codec:
+// a few, oldest replaced. Never destroyed: an encoder may start while the DLL's statics go.
+struct Refusals {
+  static constexpr std::size_t kKept = 8;
+  struct Refusal {
+    std::uint64_t card = 0;
+    Codec codec = Codec::H264;
+  };
+  Mutex mutex;
+  std::array<Refusal, kKept> kept FOC_GUARDED_BY(mutex){};
+  std::size_t count FOC_GUARDED_BY(mutex) = 0;
+};
+Refusals& refusals() {
+  static Refusals& kept = *new Refusals;  // NOLINT(cppcoreguidelines-owning-memory)
+  return kept;
+}
+
+// The card an encoder found card by card says it runs on.
+std::optional<std::uint64_t> card_of_encoder(IMFActivate& encoder) {
+  LUID adapter_id{};
+  UINT32 size = 0;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): a blob of bytes
+  if (encoder.GetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<UINT8*>(&adapter_id), sizeof(adapter_id), &size) < 0 ||
+      size != sizeof(adapter_id)) {
+    return std::nullopt;
+  }
+  return card_id(adapter_id);
+}
+
+void remember_refusal(std::uint64_t card, Codec codec) {
+  Refusals& memory = refusals();
+  const MutexLock lock(memory.mutex);
+  memory.kept.at(memory.count % Refusals::kKept) = Refusals::Refusal{.card = card, .codec = codec};
+  ++memory.count;
+}
+
 Activations encoders_found(Codec codec, bool hardware) {
   const MFT_REGISTER_TYPE_INFO output{
       .guidMajorType = MFMediaType_Video,
@@ -528,6 +565,12 @@ class VideoEncoder::Impl {
     }
     candidates.insert(candidates.end(), others.begin(), others.end());
     for (const ComPtr<IMFActivate>& candidate : candidates) {
+      const std::optional<std::uint64_t> card = hardware ? card_of_encoder(*candidate.Get()) : std::nullopt;
+      if (card && encoder_refused(*card, setup_.codec)) {
+        passed_over_.push_back(std::format("{} refused before in this session: not tried again",
+                                           name_of(*candidate.Get())));
+        continue;
+      }
       // Its card's device first: a card that is asleep (the second one of a laptop) is
       // woken by it, and its encoder cannot be created before that.
       if (setup_.on_gpu && hardware) {
@@ -536,6 +579,9 @@ class VideoEncoder::Impl {
       void* created = nullptr;
       if (const HRESULT activated = candidate->ActivateObject(IID_IMFTransform, &created);
           activated < 0 || created == nullptr) {
+        if (card) {
+          remember_refusal(*card, setup_.codec);
+        }
         passed_over_.push_back(std::format("{} could not be created (0x{:08X})", name_of(*candidate.Get()),
                                            static_cast<std::uint32_t>(activated)));
         continue;
@@ -1152,6 +1198,15 @@ std::uint64_t VideoEncoder::unpooled() const noexcept {
 }
 void VideoEncoder::finish(std::vector<EncodedFrame>& out) {
   impl_->finish(out);
+}
+
+bool encoder_refused(std::uint64_t card, Codec codec) {
+  Refusals& memory = refusals();
+  const MutexLock lock(memory.mutex);
+  const auto kept = std::span(memory.kept).first(std::min(memory.count, Refusals::kKept));
+  return std::ranges::any_of(kept, [card, codec](const Refusals::Refusal& refusal) {
+    return refusal.card == card && refusal.codec == codec;
+  });
 }
 
 EncoderCards encoder_cards(Codec codec) {

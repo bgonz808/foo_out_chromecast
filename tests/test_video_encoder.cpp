@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <iostream>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/video/encode/encoder_catalog.h"
@@ -310,6 +312,41 @@ FOC_TEST(h264_encoder_reuses_its_picture_buffers) {
     FOC_CHECK(frames.size() == kPictures);
     FOC_CHECK(encoder.unpooled() == 0);
   }
+}
+
+// An encoder that refused to be created is not tried again in this process (on the user's
+// laptop NVIDIA's refuses in a process Windows runs on the Intel card: ~190 ms a try).
+// Elsewhere there is nothing to see: said, and passed.
+FOC_TEST(h264_encoder_refused_is_not_tried_again) {
+  const auto start_preferring = [](std::string_view vendor, std::vector<std::string>& passed) {
+    VideoEncoder encoder;
+    VideoEncoder::Setup setup;
+    setup.width = 320;
+    setup.height = 240;
+    setup.frames_per_second = 30;
+    setup.settings.kbps = 800;
+    setup.on_gpu = true;
+    setup.prefer_vendor = std::string(vendor);
+    (void)encoder.start(setup);
+    passed.assign(encoder.passed_over().begin(), encoder.passed_over().end());
+  };
+  const auto any = [](const std::vector<std::string>& lines, std::string_view words) {
+    return std::ranges::any_of(lines, [words](const std::string& line) { return line.find(words) != std::string::npos; });
+  };
+  for (const std::string_view vendor : {"VEN_10DE", "VEN_1002", "VEN_8086"}) {
+    std::vector<std::string> first;
+    start_preferring(vendor, first);
+    if (!any(first, "could not be created")) {
+      continue;
+    }
+    std::vector<std::string> second;
+    start_preferring(vendor, second);
+    std::cout << "    " << vendor << ": refused, then " << (second.empty() ? "-" : second.front()) << '\n';
+    FOC_CHECK(any(second, "not tried again"));
+    FOC_CHECK(!any(second, "could not be created"));
+    return;
+  }
+  std::cout << "    (no hardware encoder refuses here)\n";
 }
 
 // A still picture costs next to nothing: the frames after the first show nothing new.

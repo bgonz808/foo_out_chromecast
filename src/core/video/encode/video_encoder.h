@@ -165,4 +165,10 @@ struct EncoderCards {
 };
 [[nodiscard]] EncoderCards encoder_cards(Codec codec);
 
+// Whether the hardware encoder for `codec` on `card` refused to be created in this process:
+// then it is not tried again (each try cost ~190 ms - NVIDIA's on a laptop with two cards,
+// in a process Windows runs on the other card, 2026-12-04: tools/encoder_probe.cpp). A card
+// re-enabled or given a driver has another card_id; a new process tries again.
+[[nodiscard]] bool encoder_refused(std::uint64_t card, Codec codec);
+
 }  // namespace foc::video
