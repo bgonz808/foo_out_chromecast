@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.89
+
+- With no hardware encoder (the software one), the cast picture keeps its layout - cover,
+  title and progress - and costs less: it is made on the graphics card and read back once
+  (1080p: about a third less of our processor time).
+- The Chromecast preview, drawing as the cast will, shows its pictures by DirectComposition
+  from a thread of ours: foobar2000's own UI thread does about half the work it did.
+- The picture's route planner weighs routes by what they were measured to cost (the
+  graphics card's kind, the picture's size, whether a route keeps up); the events say its
+  choice.
+
 ## 0.0.88
 
 - The Codec page begins with Audio: format (FLAC or WAV), depth (24 or 16 bits), sample rate
