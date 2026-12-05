@@ -2,6 +2,22 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.85
+
+- After a stop, nothing of ours is held for ever: the graphics-card device that captured
+  pictures are drawn on, with what its driver keeps for it, and the last tracks' covers are
+  let go 30 s after their last use (two new waits on the Resources page, "Card device" and
+  "Covers", 1 s to 5 min). A minute after a stop the process holds what foobar2000 alone
+  holds, within 2 MB - it held 88 MB and 98 MB of GPU memory more (measured 2026-12-04).
+- Less memory churn while casting, measured on a 2160p cast skipping every 10 s (ours: 181
+  to ~85 MB committed, 91 to ~20-30 MB given back): the encoded frames' ring is made once at
+  the size the stream will need instead of grown eleven times a session; the sound waiting
+  for the picture is kept for a skip's worth instead of made again each skip; the FLAC
+  encoder's working memory passes from one stream to the next; the stream server keeps a
+  fragment buffer for each of a skip's two connections; a track's cover is never copied.
+- The Resources page shows two more parts, "Card device" and "Covers", as they are kept and
+  let go.
+
 ## 0.0.84
 
 - A skip, a seek or a track change keeps going instead of rebuilding: the picture's frame
