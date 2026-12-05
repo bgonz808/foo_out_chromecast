@@ -1218,7 +1218,7 @@ TIMINGS = Path(os.environ.get("TEMP", tempfile.gettempdir())) / "foo_out_chromec
 SECONDS = Path(os.environ.get("TEMP", tempfile.gettempdir())) / "foo_out_chromecast-seconds.csv"
 
 
-def route_cell(sandbox, name, changes, seconds, run):
+def route_cell(sandbox, name, changes, seconds, run, events_folder):
     """One cell: its conditions set, the picture test run, a look at the threads in its middle."""
     cell = dict(ROUTE_BASE, **changes)
     sandbox.extra = {}
@@ -1228,6 +1228,8 @@ def route_cell(sandbox, name, changes, seconds, run):
                       picture=(cell["height"], cell["rate"], cell["hevc"] == 1), vendor=cell["vendor"])
     for stale in (EVENTS, TIMINGS, SECONDS, TEST_STREAM):
         stale.unlink(missing_ok=True)
+    reports = sandbox.folder / "profile" / "crash reports"
+    reports_before = set(reports.glob("failure_*.txt")) if reports.is_dir() else set()
     row = {"cell": name, "run": run, "power": power()}
     sandbox.hold(seconds + 60)
     time.sleep(1)
@@ -1261,7 +1263,13 @@ def route_cell(sandbox, name, changes, seconds, run):
     time.sleep(max(0.0, started + seconds + 4 - time.time()))
     sandbox.stop()
     sandbox.clear_extra()
-    if cell["picture"]:
+    # A crash is never a glitch (one was taken for one, 2026-12-05): said, and the cell's
+    # events kept beside the results for each cell, crashed or not.
+    crashed = sorted(set(reports.glob("failure_*.txt")) - reports_before) if reports.is_dir() else []
+    if crashed:
+        row["failed"] = "CRASHED: " + ", ".join(report.name for report in crashed)
+    if EVENTS.is_file():
+        shutil.copyfile(EVENTS, events_folder / f"{name}.txt")
         try:
             medians = {line["timing"]: line["median"] for line in csv.DictReader(TIMINGS.open(encoding="utf-8"))}
             for column, timing in (("take_us", "take"), ("compose_us", "compose_take"), ("convert_us", "convert"),
@@ -1290,7 +1298,7 @@ def line_of(row):
 def glitched(row, name):
     """A picture cell that fell behind or whose threads of ours were not all seen."""
     if name.endswith("sound") or row.get("failed"):
-        return False
+        return False  # (a crash is reported, not run again)
     try:
         behind = int(row.get("in_step") or 0) < 58
     except ValueError:
@@ -1312,6 +1320,8 @@ def routes(arguments):
         print("\n".join("MISSING " + need for need in needs))
         return 2
     run = f"{datetime.datetime.now():%Y%m%d-%H%M%S}"
+    events_folder = results.with_name(results.stem + "-events")
+    events_folder.mkdir(exist_ok=True)
     sandbox.install(arguments.dll)
     try:
         with open(results, "a", encoding="utf-8", newline="\n") as out:
@@ -1319,12 +1329,12 @@ def routes(arguments):
                 out.write("# " + "\t".join(ROUTE_COLUMNS) + "\n")
             out.write(f"# {run} dll {hashlib.sha256(Path(arguments.dll).read_bytes()).hexdigest()[:16]}\n")
             for name, changes in cells:
-                row = route_cell(sandbox, name, changes, arguments.seconds, run)
+                row = route_cell(sandbox, name, changes, arguments.seconds, run, events_folder)
                 if glitched(row, name):
                     # Seen in two passes (2026-12-05): a cell behind (42 of 60) or with our
                     # threads unseen, the same cell normal in the other pass. Kept, run again.
                     out.write("# glitch\t" + line_of(row) + "\n")
-                    row = route_cell(sandbox, name, changes, arguments.seconds, run)
+                    row = route_cell(sandbox, name, changes, arguments.seconds, run, events_folder)
                 out.write(line_of(row) + "\n")
                 out.flush()
                 print(f"{name}: {row.get('total_mcs', 0):.0f} M cycles/s (ours {row.get('ours_mcs', 0):.0f}: visualizer "

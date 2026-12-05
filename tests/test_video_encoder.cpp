@@ -314,6 +314,45 @@ FOC_TEST(h264_encoder_reuses_its_picture_buffers) {
   }
 }
 
+// Started and stopped many times in a row - let go at once, or finished first - the
+// encoder never takes the process down: a shut-down encoder rests before its last release
+// (NVIDIA's left work queued that ran into freed memory; released in the wrong order,
+// Intel's library was unloaded under its encoder - both found by tools/encoder_probe churn,
+// 2026-12-05). Whatever encoder this PC has.
+FOC_TEST(h264_encoder_started_and_stopped_many_times) {
+  constexpr std::uint32_t kWidth = 640;
+  constexpr std::uint32_t kHeight = 360;
+  constexpr int kRounds = 12;
+  constexpr int kPictures = 4;
+  std::vector<std::byte> nv12(nv12_bytes(kWidth, kHeight), std::byte{0x80});
+  std::vector<EncodedFrame> frames;
+  int started = 0;
+  for (int round = 0; round < kRounds; ++round) {
+    VideoEncoder encoder;
+    VideoEncoder::Setup setup;
+    setup.width = kWidth;
+    setup.height = kHeight;
+    setup.frames_per_second = 60;
+    setup.settings.kbps = 2000;
+    setup.settings.low_latency = true;
+    setup.on_gpu = true;
+    if (!encoder.start(setup)) {
+      continue;
+    }
+    ++started;
+    frames.clear();
+    for (int picture = 0; picture < kPictures; ++picture) {
+      (void)encoder.encode(nv12, picture == 0, frames);
+    }
+    if (round % 3 == 0) {
+      encoder.finish(frames);
+    }
+  }
+  foc::video::let_resting_encoders_go();
+  std::cout << "    " << started << " of " << kRounds << " started and stopped\n";
+  FOC_CHECK(started == kRounds || started == 0);
+}
+
 // An encoder that refused to be created is not tried again in this process (on the user's
 // laptop NVIDIA's refuses in a process Windows runs on the Intel card: ~190 ms a try).
 // Elsewhere there is nothing to see: said, and passed.

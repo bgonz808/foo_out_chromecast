@@ -7,6 +7,7 @@
 #include "core/diagnostics/holdings.h"
 #include "core/log.h"
 #include "core/trace.h"
+#include "core/video/encode/video_encoder.h"
 #include "cover_art.h"
 #include "device_directory.h"
 #include "foc_version.h"
@@ -77,6 +78,7 @@ class Lifetime : public initquit {
     PictureKeeper::instance().let_go();  // while the visualizer it hosts can still be closed
     SessionKeeper::instance().let_go();
     let_go_covers();
+    video::let_resting_encoders_go();  // (after the pictures above have closed their encoders)
     holdings::set_listener(nullptr);
     DeviceDirectory::instance().stop();
     trace::stop();

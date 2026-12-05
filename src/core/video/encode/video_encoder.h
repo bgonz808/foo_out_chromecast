@@ -165,6 +165,15 @@ struct EncoderCards {
 };
 [[nodiscard]] EncoderCards encoder_cards(Codec codec);
 
+// How long a shut-down encoder is kept before its last release (NVIDIA's encoder leaves work
+// queued that does not hold it: see video_encoder.cpp, "An encoder's rest"), and the default.
+inline constexpr std::chrono::milliseconds kEncoderRest{1000};
+// (For tests and measuring.)
+void set_encoder_rest(std::chrono::milliseconds rest);
+// At the player's exit: those still resting rest out their time (at most kEncoderRest), then
+// are let go; none is kept after.
+void let_resting_encoders_go();
+
 // Whether the hardware encoder for `codec` on `card` refused to be created in this process:
 // then it is not tried again (each try cost ~190 ms - NVIDIA's on a laptop with two cards,
 // in a process Windows runs on the other card, 2026-12-04: tools/encoder_probe.cpp). A card

@@ -3,6 +3,7 @@
 #include "core/attributes.h"
 #include "core/net.h"
 #include "core/sync.h"
+#include "core/timing/let_go_timer.h"
 #include "core/video/gpu/shared_pictures.h"
 #include "level_limits.h"
 #include "media_foundation.h"
@@ -180,6 +181,116 @@ void remember_refusal(std::uint64_t card, Codec codec) {
   const MutexLock lock(memory.mutex);
   memory.kept.at(memory.count % Refusals::kKept) = Refusals::Refusal{.card = card, .codec = codec};
   ++memory.count;
+}
+
+// ---- An encoder's rest before its last release
+//
+// NVIDIA's encoder queues work on Media Foundation's threads that does not hold the encoder
+// itself: released while such work is queued, the work runs into freed memory - it crashed
+// foobar2000 after a cast's picture had ended (2026-12-05). tools/encoder_probe churn (start,
+// eight pictures, stop, 100 times): 7 of 7 runs crashed, with the encoder shut down first by
+// Media Foundation's rule still 3 of 3; with the shut-down encoders kept, 0 of 3. So a shut-down
+// encoder is kept - with its activation and the graphics device it used - for a short rest,
+// then let go on a pool thread: never at once, never for ever (at most kRestingMost at once:
+// a full rest lets the oldest go early).
+void let_rested_go(bool all);
+
+struct Resting {
+  static constexpr std::size_t kRestingMost = 16;
+  struct Kept {
+    ComPtr<IUnknown> encoder;
+    ComPtr<IUnknown> activation;
+    ComPtr<IUnknown> manager;
+    ComPtr<IUnknown> device;
+    std::chrono::steady_clock::time_point since;
+    // Media Foundation started for it (MFStartup counts): the encoder that let it go has
+    // shut its own start down, and with nothing else keeping it, Media Foundation would be
+    // gone before the encoder is let go (the tests' process died so, 2026-12-05).
+    bool started = false;
+    // In this order: the encoder before its activation - the activation's last release lets
+    // Media Foundation unload the encoder's library, and the encoder's own release would
+    // then call into code that is gone (Intel's: tools/encoder_probe churn, 2026-12-05) -
+    // then Media Foundation's start.
+    void let_go() noexcept {
+      encoder.Reset();
+      activation.Reset();
+      manager.Reset();
+      device.Reset();
+      if (started) {
+        MFShutdown();
+        started = false;
+      }
+    }
+  };
+  Mutex mutex;
+  std::array<Kept, kRestingMost> kept FOC_GUARDED_BY(mutex){};
+  std::size_t next FOC_GUARDED_BY(mutex) = 0;
+  std::chrono::milliseconds rest FOC_GUARDED_BY(mutex){kEncoderRest};
+  LetGoTimer timer{[] { let_rested_go(false); }};
+};
+
+Resting& resting() {
+  // Never destroyed: an encoder may be let go while the DLL's statics go.
+  static Resting& kept = *new Resting;  // NOLINT(cppcoreguidelines-owning-memory)
+  return kept;
+}
+
+// Those that have rested long enough (`all`: every one) are let go, outside the lock; the
+// timer is armed again for the rest still resting.
+void let_rested_go(bool all) {
+  Resting& place = resting();
+  std::array<Resting::Kept, Resting::kRestingMost> going{};
+  std::optional<std::chrono::milliseconds> soonest;
+  {
+    const MutexLock lock(place.mutex);
+    const auto now = std::chrono::steady_clock::now();
+    for (std::size_t index = 0; index < place.kept.size(); ++index) {
+      Resting::Kept& one = place.kept.at(index);
+      if (one.encoder == nullptr && one.activation == nullptr) {
+        continue;
+      }
+      const auto rested = std::chrono::duration_cast<std::chrono::milliseconds>(now - one.since);
+      if (all || rested >= place.rest) {
+        going.at(index) = std::move(one);
+        one = Resting::Kept{};
+      } else {
+        soonest = std::min(soonest.value_or(place.rest), place.rest - rested);
+      }
+    }
+    if (soonest) {
+      place.timer.arm(*soonest);
+    }
+  }
+  // (Here, no lock held; on a pool thread, in the multithreaded apartment the encoders were
+  // made in.)
+  const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  for (Resting::Kept& one : going) {
+    one.let_go();
+  }
+  if (com >= 0) {
+    CoUninitialize();
+  }
+}
+
+// A shut-down encoder handed to its rest.
+void rest(ComPtr<IUnknown> encoder, ComPtr<IUnknown> activation, ComPtr<IUnknown> manager,
+          ComPtr<IUnknown> device) {
+  Resting& place = resting();
+  Resting::Kept early{};
+  {
+    const MutexLock lock(place.mutex);
+    Resting::Kept& slot = place.kept.at(place.next % Resting::kRestingMost);
+    early = std::move(slot);  // (a full rest: the oldest goes early - below, no lock held)
+    slot = Resting::Kept{.encoder = std::move(encoder),
+                         .activation = std::move(activation),
+                         .manager = std::move(manager),
+                         .device = std::move(device),
+                         .since = std::chrono::steady_clock::now(),
+                         .started = MFStartup(MF_VERSION) >= 0};
+    ++place.next;
+    place.timer.arm(place.rest);
+  }
+  early.let_go();
 }
 
 Activations encoders_found(Codec codec, bool hardware) {
@@ -529,16 +640,25 @@ class VideoEncoder::Impl {
   }
 
   void close() {
-    events_.Reset();
-    api_.Reset();
     if (encoder_ != nullptr) {
       encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
-      encoder_.Reset();
+      // An encoder that works on its own threads is shut down while it is still held
+      // (Media Foundation's rule for one), not only by its last release.
+      if (ComPtr<IMFShutdown> shutdown; encoder_.As(&shutdown) >= 0) {
+        shutdown->Shutdown();
+      }
     }
+    events_.Reset();
+    api_.Reset();
     if (activation_ != nullptr) {
       activation_->ShutdownObject();
-      activation_.Reset();
     }
+    // Not released here: kept a short while first (see rest()).
+    if (encoder_ != nullptr || activation_ != nullptr) {
+      rest(std::move(encoder_), std::move(activation_), manager_, device_);
+    }
+    encoder_.Reset();
+    activation_.Reset();
     // The encoder is gone: its device and textures with it, and the pool of pictures.
     for (ComPtr<ID3D11Texture2D>& texture : textures_) {
       texture.Reset();
@@ -1198,6 +1318,33 @@ std::uint64_t VideoEncoder::unpooled() const noexcept {
 }
 void VideoEncoder::finish(std::vector<EncodedFrame>& out) {
   impl_->finish(out);
+}
+
+void set_encoder_rest(std::chrono::milliseconds rest) {
+  Resting& place = resting();
+  const MutexLock lock(place.mutex);
+  place.rest = rest;
+}
+
+void let_resting_encoders_go() {
+  Resting& place = resting();
+  place.timer.stop();
+  // Those still resting rest out their time first: let go at once, their queued work could
+  // still meet freed memory - at the player's exit too.
+  std::chrono::milliseconds longest{0};
+  {
+    const MutexLock lock(place.mutex);
+    const auto now = std::chrono::steady_clock::now();
+    for (const Resting::Kept& one : place.kept) {
+      if (one.encoder != nullptr || one.activation != nullptr) {
+        longest = std::max(longest, place.rest - std::chrono::duration_cast<std::chrono::milliseconds>(now - one.since));
+      }
+    }
+  }
+  if (longest.count() > 0) {
+    Sleep(static_cast<DWORD>(longest.count()));
+  }
+  let_rested_go(true);
 }
 
 bool encoder_refused(std::uint64_t card, Codec codec) {
