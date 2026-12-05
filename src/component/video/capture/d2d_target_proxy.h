@@ -18,6 +18,8 @@
 namespace foc {
 
 // The proxy, with one reference (the caller's).
+// Said when a proxy is first asked for another size (copy_graphics.cpp: an event).
+void note_proxy_resized(D2D1_SIZE_U from, D2D1_SIZE_U to);
 [[nodiscard]] ID2D1HwndRenderTarget* make_window_target_proxy(Microsoft::WRL::ComPtr<ID2D1RenderTarget> real,
                                                               HWND window, D2D1_SIZE_U size);
 

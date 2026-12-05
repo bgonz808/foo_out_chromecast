@@ -25,6 +25,13 @@ inline constexpr COLORREF kLayoutAccentFallback = RGB(0xE8, 0x6A, 0x3A);
 // start-up, and by the preview whenever it draws.
 void refresh_layout_accent();
 
+// The theme's font of a kind (ui_font_default, ui_font_lists, ...; another kind: the
+// default), as last read on the main thread - for an element that asks from any thread.
+// foobar2000 owns it. Null before the first read.
+[[nodiscard]] HFONT layout_font(const GUID& what);
+// Main thread only: reads the theme's fonts. Done at start-up and when they change.
+void refresh_layout_fonts();
+
 // A COLORREF (blue in the high byte) as Direct2D's 0xRRGGBB.
 [[nodiscard]] constexpr std::uint32_t as_rgb(COLORREF colour) noexcept {
   constexpr unsigned kRedShift = 16;
@@ -36,6 +43,9 @@ void refresh_layout_accent();
 
 class LayoutColours : public ui_element_instance_callback_receiver {
  public:
+  // The theme's fonts, as foobar2000's own hosts give them: with none (the SDK's answer),
+  // a visualizer draws no text - the built-in Spectrum's frequency and level labels.
+  t_ui_font query_font_ex(const GUID& what) override { return layout_font(what); }
   bool query_color(const GUID& what, t_ui_color& out) override {
     if (what == ui_color_background) {
       out = kLayoutPanel;

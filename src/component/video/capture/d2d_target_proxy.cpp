@@ -73,7 +73,9 @@ class WindowTargetProxy final : public ID2D1HwndRenderTarget {
       return E_INVALIDARG;
     }
     if (pixelSize->width != size_.width || pixelSize->height != size_.height) {
-      resized_.store(true);
+      if (!resized_.exchange(true)) {
+        note_proxy_resized(size_, *pixelSize);
+      }
     }
     return S_OK;
   }

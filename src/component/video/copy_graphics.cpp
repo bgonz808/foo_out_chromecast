@@ -49,8 +49,12 @@ using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
 
 // Entries copied from an object's table of functions: more than the largest of the
-// interfaces concerned has.
-constexpr std::size_t kTableEntries = 64;
+// interfaces concerned has. Direct2D's render target is one table from ID2D1RenderTarget to
+// ID2D1DeviceContext7 - 123 entries on Windows 11. 64 were copied until 2026-12-05: a
+// visualizer drawing text through ID2D1DeviceContext7 called past them (the built-in
+// Spectrum, once given a font: its frequency labels). Later Windows adds more, so room for
+// 512, copied as far as the original table's memory reaches (private_table).
+constexpr std::size_t kTableEntries = 512;
 constexpr std::size_t kTableSlots = kTableEntries + 1;  // and the original table's address
 constexpr std::size_t kRelease = 2;                     // IUnknown's
 // Positions in the tables (IDXGIFactory2, IDXGISwapChain1).
@@ -406,12 +410,24 @@ HWND window_of(const Registry& registry, const Sink& sink) FOC_REQUIRES(registry
 // below, so the rules against it are lifted here.
 // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-pro-bounds-pointer-arithmetic,cppcoreguidelines-owning-memory)
 
+// How many entries of a table of functions can be read: as far as its memory reaches, at
+// most kTableEntries (entries beyond the table's own end are copied but never called).
+std::size_t readable_entries(void* const* table) noexcept {
+  MEMORY_BASIC_INFORMATION memory{};
+  if (VirtualQuery(static_cast<const void*>(table), &memory, sizeof(memory)) == 0 || memory.State != MEM_COMMIT) {
+    return 0;
+  }
+  const auto* end = static_cast<const std::byte*>(memory.BaseAddress) + memory.RegionSize;
+  const auto left = static_cast<std::size_t>(end - reinterpret_cast<const std::byte*>(table)) / sizeof(void*);
+  return std::min(left, kTableEntries);
+}
+
 // Gives `object` its own copy of its table of functions; returns the original.
 void** private_table(Registry& registry, void* object) FOC_REQUIRES(registry.mutex) {
   auto** slot = static_cast<void***>(object);
   void** original = *slot;
-  auto table = std::make_unique<std::array<void*, kTableSlots>>();
-  std::copy_n(original, kTableEntries, table->begin());
+  auto table = std::make_unique<std::array<void*, kTableSlots>>();  // (zeros past what is copied)
+  std::copy_n(original, readable_entries(original), table->begin());
   table->back() = static_cast<void*>(original);  // (see original_table)
   *slot = table->data();
   registry.tables.push_back(std::move(table));
@@ -1615,6 +1631,16 @@ ID2D1HwndRenderTarget* proxy_target(ID2D1Factory& factory, const D2D1_RENDER_TAR
   VideoBoard::instance().add_event("Picture: a Direct2D visualizer draws on the encoder's graphics card");
   return make_window_target_proxy(std::move(real), window_properties.hwnd, size);
 }
+
+}  // namespace
+
+void note_proxy_resized(D2D1_SIZE_U from, D2D1_SIZE_U to) {
+  VideoBoard::instance().add_event(std::format("Direct2D target: asked to resize from {}x{} to {}x{}: told to make "
+                                               "its target again",
+                                               from.width, from.height, to.width, to.height));
+}
+
+namespace {
 
 HRESULT STDMETHODCALLTYPE create_hwnd_target(ID2D1Factory* factory,
                                              const D2D1_RENDER_TARGET_PROPERTIES* properties,

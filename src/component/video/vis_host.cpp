@@ -804,6 +804,60 @@ class HostApi : public foobar2000_api {
 
 using GetInterface = foobar2000_client* (*)(foobar2000_api*, HINSTANCE);
 
+// The settings the installed original keeps in memory - the older kind (cfg_var), which
+// foobar2000 hands a component at its start (set_config) and takes back to save them
+// (get_config). A copy was never given them: it drew with its defaults while the original
+// drew with the user's (the built-in Spectrum without its frequency labels, its bands
+// linear - the user, 2026-12-05: "it was the split brain config thing"). Read on
+// foobar2000's main thread, where they are changed (a read from elsewhere could meet a
+// string half written). Empty if the answer takes longer than `most`, or `stop()` says to
+// give up meanwhile (looked at every 20 ms: a main thread waiting for this copy to end is
+// never held longer than that), or the original has none.
+template <typename Stop>
+std::vector<std::byte> settings_of(HMODULE original, std::chrono::milliseconds most, Stop stop) {
+  // The entry every component exports (as load() finds the copy's: through a plain pointer).
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  void* const entry = reinterpret_cast<void*>(GetProcAddress(original, "foobar2000_get_interface"));
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  const auto get_interface = reinterpret_cast<GetInterface>(entry);
+  if (get_interface == nullptr) {
+    return {};
+  }
+  struct Asked {
+    Mutex mutex;
+    std::vector<std::byte> bytes FOC_GUARDED_BY(mutex);
+    bool answered FOC_GUARDED_BY(mutex) = false;
+  };
+  const auto asked = std::make_shared<Asked>();
+  fb2k::inMainThread([asked, get_interface, original] {
+    std::vector<std::byte> bytes;
+    try {
+      // (Its entry again: it sets what foobar2000 set it to, and hands back the same.)
+      foobar2000_client* const client = get_interface(g_foobar2000_api, original);
+      stream_writer_buffer_simple out;
+      client->get_config(&out, fb2k::noAbort);
+      const auto written = std::as_bytes(std::span(out.m_buffer.get_ptr(), out.m_buffer.get_size()));
+      bytes.assign(written.begin(), written.end());
+    } catch (const std::exception&) {
+      bytes.clear();
+    }
+    const MutexLock lock(asked->mutex);
+    asked->bytes = std::move(bytes);
+    asked->answered = true;
+  });
+  constexpr std::chrono::milliseconds kSlice{20};
+  for (auto waited = std::chrono::milliseconds{0}; waited < most && !stop(); waited += kSlice) {
+    {
+      const MutexLock lock(asked->mutex);
+      if (asked->answered) {
+        return std::move(asked->bytes);
+      }
+    }
+    Sleep(static_cast<DWORD>(kSlice.count()));
+  }
+  return {};
+}
+
 // Every service of one kind that the copy itself registered.
 template <typename Service, typename Visit>
 void for_each_of_the_copy(foobar2000_client* client, Visit visit) {
@@ -1039,6 +1093,19 @@ class LoadedCopy {
     try {
       foobar2000_client* client = get_interface(api_.get(), module);
       api_->set_client(client);
+      // The original's settings, as foobar2000 gives a component its own at its start.
+      constexpr std::chrono::milliseconds kSettingsWait{500};
+      const std::vector<std::byte> settings =
+          settings_of(GetModuleHandleW(original_.c_str()), kSettingsWait, [this] {
+            const MutexLock lock(mutex_);
+            return quitting_;
+          });
+      if (!settings.empty()) {
+        stream_reader_memblock_ref given(settings.data(), settings.size());
+        client->set_config(&given, fb2k::noAbort);
+      }
+      VideoBoard::instance().add_event(
+          std::format("Visualizer copy: given the original's settings ({} bytes)", settings.size()));
       // Where the component is installed, not the copy: what it keeps beside itself
       // (projectM's presets, for one) is found there.
       client->set_library_path(utf8(original_).c_str(), "foc-vis-copy");

@@ -1,12 +1,19 @@
 #include "layout_colours.h"
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <memory>
 
 namespace foc {
 namespace {
 
 std::atomic<COLORREF> g_accent{kLayoutAccentFallback};
+
+// The kinds of font foobar2000's theme has, and each as last read (the first: the default).
+const std::array<GUID, 6> kFontKinds{ui_font_default,   ui_font_tabs,      ui_font_lists,
+                                     ui_font_playlists, ui_font_statusbar, ui_font_console};
+std::array<std::atomic<HFONT>, kFontKinds.size()> g_fonts{};
 
 // The theme is read once at start-up, so that a cast started before the preview was
 // ever opened has the right colour too.
@@ -16,7 +23,7 @@ std::atomic<COLORREF> g_accent{kLayoutAccentFallback};
 // open (it used to be the preview's tick that looked).
 class AccentFollows : public ui_config_callback_impl {
  public:
-  void ui_fonts_changed() override {}
+  void ui_fonts_changed() override { refresh_layout_fonts(); }
   void ui_colors_changed() override { refresh_layout_accent(); }
 };
 
@@ -24,6 +31,7 @@ class ReadAccent : public initquit {
  public:
   void on_init() override {
     refresh_layout_accent();
+    refresh_layout_fonts();
     follows_ = std::make_unique<AccentFollows>();
   }
   void on_quit() override { follows_.reset(); }
@@ -38,6 +46,28 @@ initquit_factory_t<ReadAccent> g_read_accent;
 
 COLORREF layout_accent() {
   return g_accent.load(std::memory_order_relaxed);
+}
+
+HFONT layout_font(const GUID& what) {
+  for (std::size_t kind = 0; kind < kFontKinds.size(); ++kind) {
+    if (kFontKinds.at(kind) == what) {
+      if (HFONT font = g_fonts.at(kind).load(std::memory_order_relaxed); font != nullptr) {
+        return font;
+      }
+      break;
+    }
+  }
+  return g_fonts.front().load(std::memory_order_relaxed);
+}
+
+void refresh_layout_fonts() {
+  ui_config_manager::ptr manager;
+  if (!ui_config_manager::tryGet(manager)) {
+    return;
+  }
+  for (std::size_t kind = 0; kind < kFontKinds.size(); ++kind) {
+    g_fonts.at(kind).store(manager->query_font(kFontKinds.at(kind)), std::memory_order_relaxed);
+  }
 }
 
 void refresh_layout_accent() {
