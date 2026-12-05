@@ -17,8 +17,6 @@ namespace {
 constexpr GUID kBranchGuid = {0x7d612a34, 0xd629, 0x4fbc, {0x8d, 0xc1, 0x46, 0x22, 0xa9, 0x73, 0x71, 0x9a}};
 constexpr GUID kHttpPortGuid = {0x27588ab9, 0xc12a, 0x43fe, {0x80, 0x97, 0xbc, 0xe4, 0x85, 0xb6, 0xc6, 0x32}};
 constexpr GUID kLeadGuid = {0xb16a5635, 0xa85f, 0x4a2f, {0x90, 0x69, 0x6f, 0x03, 0x14, 0xea, 0xfd, 0xb0}};
-constexpr GUID kSampleRateGuid = {
-    0xfda69123, 0xe9bc, 0x4357, {0x85, 0xd7, 0xc6, 0xff, 0x26, 0x4d, 0xb4, 0x2a}};
 constexpr GUID kManualGuid = {0xa3571650, 0xe94e, 0x4283, {0x98, 0x6a, 0x44, 0x61, 0x97, 0xfc, 0x00, 0xa2}};
 constexpr GUID kTitleGuid = {0xf87eb3fd, 0x8437, 0x4ef4, {0xb3, 0xfb, 0xe7, 0xca, 0xa4, 0x57, 0x96, 0x19}};
 constexpr GUID kArtistGuid = {0x5560e47b, 0xa725, 0x448a, {0xa5, 0xe2, 0xe4, 0xfe, 0xa8, 0xe7, 0x22, 0xaa}};
@@ -28,9 +26,6 @@ constexpr GUID kAppIdGuid = {0x3c545941, 0x4c75, 0x416b, {0x91, 0x39, 0x5c, 0x4d
 constexpr GUID kAdaptiveLeadGuid = {
     0x04f2f695, 0x0351, 0x4bc7, {0xb8, 0xff, 0xee, 0x70, 0x81, 0x49, 0x8c, 0x94}};
 constexpr GUID kResumeGuid = {0x87eedb46, 0x35be, 0x40c7, {0x8b, 0x9a, 0x0b, 0xf0, 0x15, 0xa0, 0xb2, 0x16}};
-constexpr GUID kFlacGuid = {0x5868453f, 0x2033, 0x4a04, {0xa3, 0xbd, 0x8f, 0x55, 0x91, 0xca, 0x1f, 0xc0}};
-constexpr GUID kSixteenBitsGuid = {
-    0x5f586d49, 0x46e6, 0x46ef, {0xbf, 0x2d, 0xac, 0x16, 0xb7, 0x8d, 0x53, 0xeb}};
 constexpr GUID kPerTrackGuid = {0x23972972, 0x03cc, 0x42e6, {0xb5, 0x9b, 0xaf, 0x5f, 0x5d, 0x68, 0x2a, 0x78}};
 constexpr GUID kSendIntervalGuid = {
     0x62121c48, 0x1eb6, 0x45c8, {0x99, 0xfe, 0xb6, 0x99, 0xbc, 0x66, 0xa4, 0x3e}};
@@ -38,8 +33,6 @@ constexpr GUID kDeviceVolumeGuid = {
     0x8ae84cf9, 0xd60e, 0x44de, {0xad, 0x8a, 0x7d, 0x8f, 0x69, 0x43, 0x94, 0xc5}};
 constexpr GUID kVolumeLimitGuid = {
     0x3efb8c26, 0x24d7, 0x48dc, {0xaf, 0x3e, 0xf7, 0x83, 0x8e, 0xb7, 0xb7, 0x04}};
-constexpr GUID kAttenuationGuid = {
-    0x0b046379, 0x484b, 0x4c75, {0xa9, 0xb1, 0xa6, 0x34, 0xfb, 0xeb, 0x24, 0xee}};
 constexpr GUID kPositionCheckGuid = {
     0x743e9012, 0x420a, 0x4bed, {0xb1, 0xa9, 0x00, 0x97, 0x71, 0x61, 0xc1, 0xdb}};
 constexpr GUID kOnDemandGuid = {0x976bf30c, 0xa5c8, 0x4c32, {0xaf, 0xa2, 0x2d, 0xa3, 0x63, 0xf3, 0xcc, 0x12}};
@@ -52,9 +45,7 @@ constexpr std::uint64_t kMaxPort = std::numeric_limits<std::uint16_t>::max();
 // Deep by default: it is what carries playback through network drops and restarts.
 constexpr std::uint64_t kDefaultLeadMs = 20000;
 constexpr std::uint64_t kMaxLeadMs = 60000;
-constexpr std::uint64_t kMaxSampleRate = 192000;
 constexpr std::uint64_t kMaxVolumePercent = 100;
-constexpr std::uint64_t kMaxAttenuationDb = 60;
 // Measured on a device: a fifth of the wakeups of 50 ms, with no drawback found.
 constexpr std::uint64_t kDefaultSendIntervalMs = 250;
 constexpr std::uint64_t kMinSendIntervalMs = 10;
@@ -66,12 +57,10 @@ constexpr std::uint64_t kMaxPositionCheckSeconds = 300;
 constexpr double kPriorityManual = 0;
 constexpr double kPriorityHttpPort = 1;
 constexpr double kPriorityLead = 2;
-constexpr double kPrioritySampleRate = 3;
 constexpr double kPrioritySendInterval = 2.5;
 constexpr double kPriorityPositionCheck = 2.7;
 constexpr double kPriorityDeviceVolume = 4;
 constexpr double kPriorityVolumeLimit = 4.5;
-constexpr double kPriorityAttenuation = 4.7;
 constexpr double kPriorityStopApp = 5;
 constexpr double kPriorityOnDemand = 10.7;
 constexpr double kPriorityTitle = 6;
@@ -79,8 +68,6 @@ constexpr double kPriorityArtist = 7;
 constexpr double kPriorityAlbum = 8;
 constexpr double kPriorityCoverArt = 9;
 constexpr double kPriorityPerTrack = 10;
-constexpr double kPriorityFlac = 3.5;
-constexpr double kPrioritySixteenBits = 3.6;
 constexpr double kPriorityResume = 5.5;
 constexpr double kPriorityAdaptiveLead = 2.2;
 constexpr double kPriorityAppId = 11;
@@ -101,9 +88,6 @@ advconfig_integer_factory g_http_port("HTTP port (0 = automatic)", "foo_out_chro
 advconfig_integer_factory g_lead("Device buffer lead (ms, up to 60000; 0 = unlimited)",
                                  "foo_out_chromecast.lead_ms", kLeadGuid, kBranchGuid, kPriorityLead,
                                  kDefaultLeadMs, 0, kMaxLeadMs);
-advconfig_integer_factory g_sample_rate("Force sample rate (Hz, 0 = keep source)",
-                                        "foo_out_chromecast.sample_rate", kSampleRateGuid, kBranchGuid,
-                                        kPrioritySampleRate, 0, 0, kMaxSampleRate);
 advconfig_integer_factory g_send_interval("Send interval (ms, 10-1000)",
                                           "foo_out_chromecast.send_interval_ms", kSendIntervalGuid,
                                           kBranchGuid, kPrioritySendInterval, kDefaultSendIntervalMs,
@@ -117,9 +101,6 @@ advconfig_integer_factory g_volume_limit("Device volume limit (step, 0-100)",
                                          "foo_out_chromecast.device_volume_limit", kVolumeLimitGuid,
                                          kBranchGuid, kPriorityVolumeLimit, kMaxVolumePercent, 0,
                                          kMaxVolumePercent);
-advconfig_integer_factory g_attenuation("Stream attenuation (dB, 0-60)", "foo_out_chromecast.attenuation_db",
-                                        kAttenuationGuid, kBranchGuid, kPriorityAttenuation, 0, 0,
-                                        kMaxAttenuationDb);
 advconfig_integer_factory g_position_check("Position check interval (s, 1-300)",
                                            "foo_out_chromecast.position_check_s", kPositionCheckGuid,
                                            kBranchGuid, kPriorityPositionCheck, kDefaultPositionCheckSeconds,
@@ -145,14 +126,6 @@ advconfig_checkbox_factory g_adaptive_lead("Deepen the device buffer when the ne
 advconfig_checkbox_factory g_resume("Keep the device playing when foobar2000 closes, and resume on restart",
                                     "foo_out_chromecast.resume_on_restart", kResumeGuid, kBranchGuid,
                                     kPriorityResume, true);
-// On unless switched off (0.0.62).
-advconfig_checkbox_factory g_flac("Send FLAC instead of WAV (lossless, about a third fewer bytes)",
-                                  "foo_out_chromecast.flac", kFlacGuid, kBranchGuid, kPriorityFlac, true);
-// 24 bits unless switched on: 16-bit sound costs no more in a 24-bit FLAC stream (its
-// unused bits are left out), so one depth serves every file exactly.
-advconfig_checkbox_factory g_sixteen_bits("Send 16 bits (for a device that cannot play 24)",
-                                          "foo_out_chromecast.sixteen_bits", kSixteenBitsGuid, kBranchGuid,
-                                          kPrioritySixteenBits, false);
 advconfig_checkbox_factory g_per_track("Update screen on track change (~0.5s silence between tracks)",
                                        "foo_out_chromecast.per_track", kPerTrackGuid, kBranchGuid,
                                        kPriorityPerTrack, false);
@@ -189,7 +162,7 @@ std::uint32_t send_interval_ms() {
 }
 
 unsigned forced_sample_rate() {
-  return static_cast<unsigned>(std::min<std::uint64_t>(g_sample_rate.get(), kMaxSampleRate));
+  return sound_format().sample_rate;
 }
 
 std::string manual_devices() {
@@ -217,7 +190,7 @@ bool resume_on_restart() {
 }
 
 bool stream_flac() {
-  return g_flac.get();
+  return sound_format().flac;
 }
 
 bool stream_per_track() {
@@ -244,7 +217,7 @@ std::string receiver_app_id() {
 }
 
 std::uint32_t stream_attenuation_db() {
-  return static_cast<std::uint32_t>(std::min<std::uint64_t>(g_attenuation.get(), kMaxAttenuationDb));
+  return sound_format().attenuation_db;
 }
 
 std::uint32_t device_volume_limit() {
@@ -265,7 +238,41 @@ void save_delay(delays::Delay delay, std::chrono::milliseconds value) {
 }
 
 bool sixteen_bits() {
-  return g_sixteen_bits.get();
+  return sound_format().sixteen_bits;
+}
+
+// The sound's format: kept under the names its Advanced entries had (until 0.0.88), so what
+// was set there carries over. 24 bits unless 16 is chosen: 16-bit sound costs no more in a
+// 24-bit FLAC stream (its unused bits are left out), so one depth serves every file exactly.
+namespace sound_keys {
+constexpr const char* kFlac = "foo_out_chromecast.flac";
+constexpr const char* kSixteenBits = "foo_out_chromecast.sixteen_bits";
+constexpr const char* kSampleRate = "foo_out_chromecast.sample_rate";
+constexpr const char* kAttenuation = "foo_out_chromecast.attenuation_db";
+}  // namespace sound_keys
+
+SoundFormat default_sound_format() noexcept {
+  return SoundFormat{};
+}
+
+SoundFormat sound_format() {
+  const fb2k::configStore::ptr store = fb2k::configStore::get();
+  const SoundFormat shipped = default_sound_format();
+  const auto rate = store->getConfigInt(sound_keys::kSampleRate, shipped.sample_rate);
+  const auto attenuation = store->getConfigInt(sound_keys::kAttenuation, shipped.attenuation_db);
+  return SoundFormat{
+      .flac = store->getConfigBool(sound_keys::kFlac, shipped.flac),
+      .sixteen_bits = store->getConfigBool(sound_keys::kSixteenBits, shipped.sixteen_bits),
+      .sample_rate = static_cast<unsigned>(std::clamp<std::int64_t>(rate, 0, kMostSampleRate)),
+      .attenuation_db = static_cast<std::uint32_t>(std::clamp<std::int64_t>(attenuation, 0, kMostAttenuationDb))};
+}
+
+void save_sound_format(const SoundFormat& format) {
+  const fb2k::configStore::ptr store = fb2k::configStore::get();
+  store->setConfigBool(sound_keys::kFlac, format.flac);
+  store->setConfigBool(sound_keys::kSixteenBits, format.sixteen_bits);
+  store->setConfigInt(sound_keys::kSampleRate, format.sample_rate);
+  store->setConfigInt(sound_keys::kAttenuation, format.attenuation_db);
 }
 
 bool picture_on_demand() {

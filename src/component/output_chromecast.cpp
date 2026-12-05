@@ -171,6 +171,7 @@ class OutputChromecast : public output_impl {
       throw exception_output_device_not_found();
     }
     device_name_ = info->name;
+    no_screen_ = !shows_pictures(*info);
     device_key_ = pfc::print_guid(device).c_str();
     server_ = acquire_stream_server();
     position_check_seconds_ = settings::position_check_seconds();
@@ -920,6 +921,8 @@ class OutputChromecast : public output_impl {
     std::string_view why_not;
     if (!video_settings::send_picture()) {
       why_not = "not sent: switched off";
+    } else if (no_screen_) {
+      why_not = "not sent: this device has no screen (it says so: sound alone)";
     } else if (visualiser == pfc::guid_null) {
       why_not = "not sent: no visualizer chosen (the built-in spectrum is the preview's own)";
     } else if (format_.channels > kMostChannels) {
@@ -1141,6 +1144,7 @@ class OutputChromecast : public output_impl {
   // true: a new stream per track, so the device's screen follows the track.
   // false: one continuous stream, gapless, with the screen fixed at its first track.
   bool per_track_ = false;
+  bool no_screen_ = false;  // the device says it has no screen (DeviceInfo::capabilities)
   bool settings_logged_ = false;
   // foobar2000's volume as last set, in dB.
   double volume_decibels_ = 0.0;

@@ -126,7 +126,9 @@ int discover(int seconds) {
   registry.stop();
   for (const foc::DeviceInfo& device : devices) {
     std::cout << "  " << device.name << "  [" << device.model << "]  " << device.host << ':' << device.port
-              << "  id=" << device.id.to_hex() << '\n';
+              << "  id=" << device.id.to_hex() << "  ca="
+              << (device.capabilities ? std::to_string(*device.capabilities) : std::string("-"))
+              << (foc::shows_pictures(device) ? "  (screen)" : "  (no screen)") << '\n';
   }
   std::cout << devices.size() << " device(s) found\n";
   return devices.empty() ? 1 : 0;

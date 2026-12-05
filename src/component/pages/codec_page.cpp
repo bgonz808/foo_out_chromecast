@@ -20,6 +20,8 @@
 #include "component/settings.h"
 #include "component/video/video_board.h"
 #include "component/video/video_settings.h"
+#include "core/video/codec.h"
+#include "core/video/encode/video_encoder.h"
 #include "controls.h"
 #include "live_page.h"
 #include "page_ids.h"
@@ -53,9 +55,28 @@ std::size_t index_of(const std::array<Value, Count>& list, Value value) {
   return static_cast<std::size_t>(std::ranges::find(list, value) - list.begin());
 }
 
+// Whether this PC has a hardware HEVC encoder that starts (Windows has no software one):
+// looked at once a process.
+bool hevc_encoder_here() {
+  static const bool here = [] {
+    const video::EncoderCards cards = video::encoder_cards(video::Codec::Hevc);
+    return std::ranges::any_of(std::span(cards.cards).first(cards.count), [](std::uint64_t card) {
+      return !video::encoder_refused(card, video::Codec::Hevc);
+    });
+  }();
+  return here;
+}
+
 class CodecContent final : public PageContent {
  public:
-  CodecContent() : kept_(settings::picture_format()), edited_(kept_) {}
+  CodecContent()
+      : kept_(settings::picture_format()),
+        edited_(kept_),
+        sound_kept_(settings::sound_format()),
+        sound_edited_(sound_kept_),
+        send_kept_(video_settings::send_picture()),
+        send_edited_(send_kept_),
+        hevc_here_(hevc_encoder_here()) {}
 
   int draw(HDC dc, const RECT& area) override {
     const Theme theme = current_theme();
@@ -63,9 +84,12 @@ class CodecContent final : public PageContent {
     HGDIOBJ old_font = SelectObject(dc, theme.font);
     Canvas canvas(dc, area, theme);
     hits_.clear();
-    picture(canvas);
+    rows_on_ = true;
+    audio(canvas);
+    picture(canvas);  // (its Video row Off: the picture's rows out of use from there)
     bits(canvas);
     encoder(canvas);
+    rows_on_ = true;
     canvas.text("Apply restarts a playing cast where it is: a moment of silence.", true);
     taken(canvas);
     SelectObject(dc, old_font);
@@ -82,16 +106,6 @@ class CodecContent final : public PageContent {
     return false;
   }
 
-  bool wheel(POINT where, int notches) override {
-    for (const Hit& hit : hits_) {
-      if (PtInRect(&hit.row, where) != FALSE && hit.on_wheel && notches != 0) {
-        hit.on_wheel(notches);
-        return true;
-      }
-    }
-    return false;
-  }
-
   bool over_control(POINT where) override {
     return std::ranges::any_of(hits_,
                                [&where](const Hit& hit) { return PtInRect(&hit.place, where) != FALSE; });
@@ -100,82 +114,137 @@ class CodecContent final : public PageContent {
   t_uint32 state() override {
     t_uint32 flags = static_cast<t_uint32>(preferences_state::dark_mode_supported) |
                      static_cast<t_uint32>(preferences_state::resettable);
-    if (!(edited_ == kept_)) {
+    if (!(edited_ == kept_) || !(sound_edited_ == sound_kept_) || send_edited_ != send_kept_) {
       flags |= static_cast<t_uint32>(preferences_state::changed);
     }
     return flags;
   }
 
   void apply() override {
-    const bool changed = !(kept_ == edited_);
+    const bool picture_changed = !(kept_ == edited_);
+    const bool sound_changed = !(sound_kept_ == sound_edited_);
+    const bool send_changed = send_kept_ != send_edited_;
     settings::save_picture_format(edited_);
+    settings::save_sound_format(sound_edited_);
+    if (send_changed) {
+      video_settings::set_send_picture(send_edited_);  // (the preview's menu shows the same)
+    }
     kept_ = edited_;
-    // A running stream cannot take these over (the encoder is set up once): it is
-    // started again where it is, at once, instead of at the user's next seek.
-    if (changed && video_settings::send_picture()) {
+    sound_kept_ = sound_edited_;
+    send_kept_ = send_edited_;
+    // A running stream cannot take these over (the encoder is set up once, the sound's
+    // format with the stream): it is started again where it is, at once, instead of at the
+    // user's next seek.
+    if (sound_changed || send_changed || (picture_changed && send_edited_)) {
       restart_stream_in_place();
     }
   }
 
-  void restore_defaults() override { edited_ = settings::default_picture_format(); }
+  void restore_defaults() override {
+    edited_ = settings::default_picture_format();
+    sound_edited_ = settings::default_sound_format();
+  }
 
  private:
-  // A place that answers: a click there, and the wheel anywhere on its row.
+  // A place that answers a click. (The mouse wheel only ever scrolls the page: a row that
+  // took it changed codec, quality and the rest by accident while scrolling - the user,
+  // 2026-12-05.)
   struct Hit {
     RECT place{};
-    RECT row{};
     std::function<void()> on_click;
-    std::function<void(int)> on_wheel;
   };
 
-  // A row of choices: a click picks one; the wheel moves along them.
+  // A row of choices: a click picks one.
   void choice(Canvas& canvas, std::string_view name, std::span<const std::string_view> options,
               std::size_t chosen, const std::function<void(std::size_t)>& pick, bool enabled = true) {
-    const std::vector<RECT> places = controls::choices(canvas, name, options, chosen, enabled);
-    if (!enabled || places.empty()) {
+    const bool in_use = enabled && rows_on_;
+    const std::vector<RECT> places = controls::choices(canvas, name, options, chosen, in_use);
+    if (!in_use || places.empty()) {
       return;
     }
-    const RECT row{canvas.left(), places.front().top, places.back().right, places.front().bottom};
     for (std::size_t index = 0; index < places.size(); ++index) {
-      hits_.push_back(Hit{
-          .place = places[index],
-          .row = row,
-          .on_click = [pick, index] { pick(index); },
-          .on_wheel =
-              [pick, chosen, count = places.size()](int notches) {
-                const auto from = static_cast<int>(std::min(chosen, count - 1));
-                pick(static_cast<std::size_t>(std::clamp(from - notches, 0, static_cast<int>(count) - 1)));
-              }});
+      hits_.push_back(Hit{.place = places[index], .on_click = [pick, index] { pick(index); }});
     }
   }
 
   void toggle(Canvas& canvas, std::string_view name, std::string_view text, bool& value) {
-    const RECT place = controls::toggle(canvas, name, text, value);
-    hits_.push_back(
-        Hit{.place = place, .row = place, .on_click = [&value] { value = !value; }, .on_wheel = {}});
+    const RECT place = controls::toggle(canvas, name, text, value, rows_on_);
+    if (rows_on_) {
+      hits_.push_back(Hit{.place = place, .on_click = [&value] { value = !value; }});
+    }
   }
 
-  // A value with steps: a click on - or +, or the wheel over the row.
+  // A value with steps: a click on - or +.
   void stepper(Canvas& canvas, std::string_view name, std::string_view value, bool enabled,
                const std::function<void(int)>& step) {
-    const std::array<RECT, 3> places = controls::stepper(canvas, name, value, enabled);
-    if (!enabled) {
+    const std::array<RECT, 3> places = controls::stepper(canvas, name, value, enabled && rows_on_);
+    if (!enabled || !rows_on_) {
       return;
     }
-    const RECT row{canvas.left(), places[0].top, places[2].right, places[0].bottom};
-    hits_.push_back(Hit{.place = places[0], .row = row, .on_click = [step] { step(-1); }, .on_wheel = step});
-    hits_.push_back(Hit{.place = places[2], .row = row, .on_click = [step] { step(1); }, .on_wheel = step});
+    hits_.push_back(Hit{.place = places[0], .on_click = [step] { step(-1); }});
+    hits_.push_back(Hit{.place = places[2], .on_click = [step] { step(1); }});
+  }
+
+  // The sound: its format, depth, rate and level - for every cast, with a picture or not.
+  void audio(Canvas& canvas) {
+    constexpr std::array<std::string_view, 2> kFormats{"FLAC", "WAV"};
+    constexpr std::array<std::string_view, 2> kDepths{"24 bits", "16 bits"};
+    constexpr std::array<std::string_view, settings::kSampleRateChoices.size()> kRates{
+        "Track", "44.1", "48", "88.2", "96"};
+    canvas.heading("Audio");
+    choice(canvas, "Format", kFormats, sound_edited_.flac ? 0 : 1,
+           [this](std::size_t index) { sound_edited_.flac = index == 0; });
+    controls::note(canvas, sound_edited_.flac ? "Lossless, a third fewer bytes than WAV"
+                                              : "Lossless; with a picture, FLAC all the same");
+    choice(canvas, "Depth", kDepths, sound_edited_.sixteen_bits ? 1 : 0,
+           [this](std::size_t index) { sound_edited_.sixteen_bits = index == 1; });
+    if (sound_edited_.sixteen_bits) {
+      controls::note(canvas, "For a device that cannot play 24");
+    }
+    const std::size_t rate = index_of(settings::kSampleRateChoices, sound_edited_.sample_rate);
+    choice(canvas, "Rate (kHz)", kRates, rate,
+           [this](std::size_t index) { sound_edited_.sample_rate = settings::kSampleRateChoices.at(index); });
+    if (rate == kRates.size()) {
+      controls::note(canvas, std::format("Now {} Hz (set in Advanced before)", sound_edited_.sample_rate));
+    }
+    stepper(canvas, "Attenuation", std::format("{} dB", sound_edited_.attenuation_db), true, [this](int direction) {
+      const auto moved = static_cast<std::int64_t>(sound_edited_.attenuation_db) + direction;
+      sound_edited_.attenuation_db =
+          static_cast<std::uint32_t>(std::clamp<std::int64_t>(moved, 0, settings::kMostAttenuationDb));
+    });
+    controls::note(canvas, "Headroom for a device that distorts");
   }
 
   void picture(Canvas& canvas) {
-    constexpr std::array<std::string_view, 2> kCodecs{"H.264", "HEVC"};
     constexpr std::array<std::string_view, 4> kSizes{"720p", "1080p", "1440p", "2160p"};
     constexpr std::array<std::string_view, 5> kRates{"24", "25", "30", "50", "60"};
     canvas.heading("Picture");
-    choice(canvas, "Codec", kCodecs, edited_.hevc ? 1 : 0,
-           [this](std::size_t index) { edited_.hevc = index == 1; });
-    controls::note(canvas, edited_.hevc ? "Chromecast Ultra, with Google TV, TVs with Cast built in"
-                                        : "Every Chromecast");
+    // Off, H.264, and HEVC where this PC can encode it (or it is the one chosen).
+    const bool offer_hevc = hevc_here_ || edited_.hevc;
+    const std::array<std::string_view, 3> all{"Off", "H.264", "HEVC"};
+    const std::span<const std::string_view> video(all.data(), offer_hevc ? 3U : 2U);
+    std::size_t chosen = 1;
+    if (!send_edited_) {
+      chosen = 0;
+    } else if (edited_.hevc) {
+      chosen = 2;
+    }
+    choice(canvas, "Video", video, chosen, [this](std::size_t index) {
+      send_edited_ = index != 0;
+      if (index != 0) {
+        edited_.hevc = index == 2;
+      }
+    });
+    if (!send_edited_) {
+      controls::note(canvas, "Sound alone, as to a speaker");
+    } else if (edited_.hevc) {
+      controls::note(canvas, hevc_here_ ? "Chromecast Ultra, with Google TV, TVs with Cast built in"
+                                        : "This PC has no HEVC encoder: choose H.264");
+    } else {
+      controls::note(canvas, "Every Chromecast");
+    }
+    controls::note(canvas, "A device without a screen gets sound alone");
+    rows_on_ = send_edited_;
     choice(canvas, "Size", kSizes, index_of(settings::kPictureHeights, edited_.height),
            [this](std::size_t index) {
              edited_.height = settings::kPictureHeights.at(index);
@@ -255,6 +324,12 @@ class CodecContent final : public PageContent {
   std::vector<Hit> hits_;
   PictureFormat kept_;
   PictureFormat edited_;
+  settings::SoundFormat sound_kept_;
+  settings::SoundFormat sound_edited_;
+  bool send_kept_ = false;  // the Video row: a picture is sent (video_settings::send_picture)
+  bool send_edited_ = false;
+  bool hevc_here_ = false;  // this PC can encode HEVC
+  bool rows_on_ = true;     // the rows being drawn are in use (the picture's: Video not Off)
 };
 
 class CodecPage : public preferences_page_v3 {

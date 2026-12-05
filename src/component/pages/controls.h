@@ -77,15 +77,16 @@ inline std::vector<RECT> choices(Canvas& canvas, std::string_view name,
 }
 
 // A switch: a box (filled when on) and its text after the label. Returns its place.
-inline RECT toggle(Canvas& canvas, std::string_view name, std::string_view text, bool on) {
-  label(canvas, name, true);
+// Out of use (`enabled` false): dim, the box unfilled.
+inline RECT toggle(Canvas& canvas, std::string_view name, std::string_view text, bool on, bool enabled = true) {
+  label(canvas, name, enabled);
   const int box = canvas.line() * 3 / 4;
   const int left = canvas.left() + (canvas.line() * kLabelLines);
   const int middle = canvas.top() + (row_height(canvas) / 2);
   const RECT square{left, middle - (box / 2), left + box, middle - (box / 2) + box};
-  fill(canvas.dc(), square, on ? canvas.theme().accent : canvas.theme().track);
+  fill(canvas.dc(), square, on && enabled ? canvas.theme().accent : canvas.theme().track);
   const std::wstring words = wide(text);
-  SetTextColor(canvas.dc(), canvas.theme().text);
+  SetTextColor(canvas.dc(), enabled ? canvas.theme().text : canvas.theme().dim);
   RECT place{left + box + (canvas.line() / 2), canvas.top(), canvas.right(),
              canvas.top() + row_height(canvas)};
   DrawTextW(canvas.dc(), words.c_str(), static_cast<int>(words.size()), &place,

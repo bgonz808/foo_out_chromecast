@@ -79,6 +79,22 @@ enum class PictureRate : std::uint8_t {
 // Speed against quality: the three levels encoders really have.
 enum class PictureSpeed : std::uint8_t { Faster, Balanced, Better };
 
+// The sound's format (the Codec page's Audio rows - in Advanced until 0.0.88, under the
+// same names, so what was set there is kept).
+struct SoundFormat {
+  bool flac = true;                  // FLAC (lossless, about a third fewer bytes), or WAV
+  bool sixteen_bits = false;         // 16 bits instead of 24 (a device that cannot play 24)
+  unsigned sample_rate = 0;          // every stream converted to this; 0: as the track
+  std::uint32_t attenuation_db = 0;  // the sound itself lowered by this (headroom)
+  friend bool operator==(const SoundFormat&, const SoundFormat&) = default;
+};
+inline constexpr std::array<unsigned, 5> kSampleRateChoices{0, 44100, 48000, 88200, 96000};
+inline constexpr unsigned kMostSampleRate = 192000;
+inline constexpr std::uint32_t kMostAttenuationDb = 60;
+[[nodiscard]] SoundFormat sound_format();
+[[nodiscard]] SoundFormat default_sound_format() noexcept;
+void save_sound_format(const SoundFormat& format);
+
 // The cast picture's format and the encoder's tunables (the Codec page).
 struct PictureFormat {
   std::uint32_t width = 0;

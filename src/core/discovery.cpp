@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <limits>
 #include <map>
 #include <utility>
 
@@ -90,6 +91,33 @@ std::string txt_value(const DNS_SERVICE_INSTANCE& instance, std::wstring_view ke
   return {};
 }
 
+}  // namespace
+
+std::optional<std::uint32_t> parse_capabilities(std::string_view text) noexcept {
+  constexpr std::size_t kMostDigits = 10;
+  constexpr std::uint64_t kBase = 10;
+  if (text.empty() || text.size() > kMostDigits) {
+    return std::nullopt;
+  }
+  std::uint64_t value = 0;
+  for (const char digit : text) {
+    if (digit < '0' || digit > '9') {
+      return std::nullopt;
+    }
+    value = (value * kBase) + static_cast<std::uint64_t>(digit - '0');
+  }
+  if (value > std::numeric_limits<std::uint32_t>::max()) {
+    return std::nullopt;
+  }
+  return static_cast<std::uint32_t>(value);
+}
+
+bool shows_pictures(const DeviceInfo& device) noexcept {
+  return !device.capabilities || (*device.capabilities & kCastVideoOut) != 0;
+}
+
+namespace {
+
 // "Living-Room-1234._googlecast._tcp.local" -> "Living-Room-1234"
 std::string instance_label(std::string_view instance) {
   return std::string(instance.substr(0, instance.find(kServiceSuffix)));
@@ -102,6 +130,7 @@ DeviceInfo describe(const DNS_SERVICE_INSTANCE& instance, std::string_view insta
     device.name = instance_label(instance_name);
   }
   device.model = txt_value(instance, L"md");
+  device.capabilities = parse_capabilities(txt_value(instance, L"ca"));
   device.port = instance.wPort != 0 ? instance.wPort : kDefaultCastPort;
   device.online = true;
 

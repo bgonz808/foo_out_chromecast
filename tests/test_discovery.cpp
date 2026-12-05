@@ -31,6 +31,25 @@ FOC_TEST(device_id_from_name_is_stable_and_distinct) {
   FOC_CHECK(DeviceId::from_name("") != DeviceId{});
 }
 
+// A device says what it can do in its TXT record's "ca": a speaker or a Chromecast Audio
+// has no screen (no bit 0) and is sent no picture; one that does not say is.
+FOC_TEST(capabilities_tell_a_screen_apart) {
+  using foc::DeviceInfo;
+  FOC_CHECK(foc::parse_capabilities("4101") == 4101U);
+  FOC_CHECK(foc::parse_capabilities("2052") == 2052U);
+  FOC_CHECK(!foc::parse_capabilities(""));
+  FOC_CHECK(!foc::parse_capabilities("12a"));
+  FOC_CHECK(!foc::parse_capabilities("-1"));
+  DeviceInfo screen;
+  screen.capabilities = 4101U;  // video out, sound out, ...
+  DeviceInfo speaker;
+  speaker.capabilities = 2052U;  // sound out, no video out
+  const DeviceInfo unknown;
+  FOC_CHECK(foc::shows_pictures(screen));
+  FOC_CHECK(!foc::shows_pictures(speaker));
+  FOC_CHECK(foc::shows_pictures(unknown));
+}
+
 FOC_TEST(manual_devices_parse) {
   const std::vector<DeviceInfo> devices = foc::parse_manual_devices(
       " Kitchen = 192.168.1.40 ; 192.168.1.41:32012;;[fe80::1]:8010; den.local ; ::1 ");

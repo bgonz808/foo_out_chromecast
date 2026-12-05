@@ -55,7 +55,18 @@ struct DeviceInfo {
   // When it was last seen on the network (seconds since 1970, UTC); 0: not known (kept
   // with the remembered devices: one not seen for long is of another network, or gone).
   std::int64_t last_seen = 0;
+  // What it can do, as it advertises it (its TXT record's "ca"; see kCastVideoOut). None
+  // for a device entered by hand or only remembered.
+  std::optional<std::uint32_t> capabilities;
 };
+
+// The capability bits a Cast device advertises: a screen (video out), and sound out.
+inline constexpr std::uint32_t kCastVideoOut = 1U << 0U;
+inline constexpr std::uint32_t kCastAudioOut = 1U << 2U;
+// The "ca" value (a decimal number); none if it is not one.
+[[nodiscard]] std::optional<std::uint32_t> parse_capabilities(std::string_view text) noexcept;
+// Whether a picture is worth sending: it has a screen, or what it has is not known.
+[[nodiscard]] bool shows_pictures(const DeviceInfo& device) noexcept;
 
 // Raw browser notifications.
 struct MdnsEvent {
