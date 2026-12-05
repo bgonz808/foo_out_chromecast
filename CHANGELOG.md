@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.88
+
+- The Codec page begins with Audio: format (FLAC or WAV), depth (24 or 16 bits), sample rate
+  and attenuation - moved from Advanced, with what was set there kept.
+- Its Picture section begins with Video: Off, H.264 or HEVC (HEVC where this PC can encode
+  it). Off sends sound alone; it is the same switch as the preview menu's.
+- A device without a screen (it says so on the network) is sent sound alone.
+- The mouse wheel only scrolls the Codec page; it no longer changes a setting under it.
+
 ## 0.0.87
 
 - Fixed: with NVIDIA's encoder, foobar2000 could crash shortly after a cast's picture ended
