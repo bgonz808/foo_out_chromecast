@@ -31,8 +31,11 @@
 #include "capture/gl_readback.h"
 #include "component/video/video_board.h"
 #include "core/attributes.h"
+#include "core/diagnostics/holdings.h"
 #include "core/diagnostics/resource_ledger.h"
 #include "core/sync.h"
+#include "core/timing/delays.h"
+#include "core/timing/let_go_timer.h"
 #include "core/video/gpu/canvas_card.h"
 #include "core/video/gpu/shared_pictures.h"
 #include "core/video/host/import_redirect.h"
@@ -297,6 +300,8 @@ class Canvas {
   int height_ = 0;
 };
 
+void let_go_idle_devices();
+
 class Registry {
  public:
   // Never destroyed: what it holds (devices' contexts, textures, shared handles) must
@@ -348,6 +353,9 @@ class Registry {
   std::map<HWND, std::unique_ptr<Canvas>> canvases FOC_GUARDED_BY(mutex);  // per painting window
   // A graphics device per card for Direct2D visualizers drawing there (proxies).
   std::map<std::uint64_t, ComPtr<ID3D11Device>> devices FOC_GUARDED_BY(mutex);
+  // When no picture is captured any more: the devices go after delays' CardDevice wait
+  // (they were kept for the process's life, and the driver's buffers with them).
+  LetGoTimer device_wait{[] { let_go_idle_devices(); }};
   HWND main_window FOC_GUARDED_BY(mutex) = nullptr;
 };
 
@@ -1498,6 +1506,7 @@ ComPtr<ID3D11Device> device_on_card(Registry& registry, std::uint64_t card) FOC_
       return found->second;
     }
   }
+  const auto making = std::chrono::steady_clock::now();
   ComPtr<IDXGIFactory1> factory;
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
   if (CreateDXGIFactory1(IID_IDXGIFactory1, reinterpret_cast<void**>(factory.GetAddressOf())) < 0) {
@@ -1521,8 +1530,15 @@ ComPtr<ID3D11Device> device_on_card(Registry& registry, std::uint64_t card) FOC_
     if (ComPtr<ID3D11Multithread> guarded; device.As(&guarded) >= 0) {
       guarded->SetMultithreadProtected(TRUE);
     }
-    const MutexLock lock(registry.mutex);
-    registry.devices.emplace(card, device);
+    {
+      const MutexLock lock(registry.mutex);
+      registry.devices.emplace(card, device);
+    }
+    // What it costs to make again (the wait to let it go follows from that and what it holds).
+    holdings::set(holdings::Part::CardDevice, holdings::State::InUse,
+                  std::format("made in {} ms", std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                   std::chrono::steady_clock::now() - making)
+                                                   .count()));
     return device;
   }
   return nullptr;
@@ -2639,11 +2655,31 @@ void set_picture_speed(double speed) noexcept {
   g_picture_speed.store(std::max(speed, 1.0), std::memory_order_relaxed);
 }
 
-void set_picture_sink(HWND window, std::uint32_t width, std::uint32_t height, PictureSink* sink,
-                      std::chrono::microseconds every) {
+namespace {
+
+// After the wait with no picture captured: the devices go (made again for the next picture).
+void let_go_idle_devices() {
   Registry& registry = Registry::instance();
-  const MutexLock taking(registry.taking);  // no picture is being handed over meanwhile
-  const MutexLock lock(registry.mutex);
+  std::map<std::uint64_t, ComPtr<ID3D11Device>> devices;
+  {
+    const MutexLock taking(registry.taking);
+    const MutexLock lock(registry.mutex);
+    if (!registry.sinks.empty() || !registry.canvases.empty()) {
+      return;  // a picture is captured again
+    }
+    devices.swap(registry.devices);
+  }
+  if (devices.empty()) {
+    return;
+  }
+  holdings::set(holdings::Part::CardDevice, holdings::State::LettingGo, "no picture captured for the wait");
+  devices.clear();  // (here, outside the locks; whatever else holds one keeps it until it is done)
+  holdings::set(holdings::Part::CardDevice, holdings::State::None);
+}
+
+// A window's sink set or (null) removed, under the registry's locks.
+void set_sink_locked(Registry& registry, HWND window, std::uint32_t width, std::uint32_t height,
+                     PictureSink* sink, std::chrono::microseconds every) FOC_REQUIRES(registry.mutex) {
   if (sink == nullptr) {
     registry.sinks.erase(window);
     std::erase_if(registry.canvases, [window](const auto& entry) {
@@ -2662,6 +2698,32 @@ void set_picture_sink(HWND window, std::uint32_t width, std::uint32_t height, Pi
                                                  .next_due = {},
                                                  .last_drawn = {}});
     registry.every = every;
+  }
+}
+
+}  // namespace
+
+void set_picture_sink(HWND window, std::uint32_t width, std::uint32_t height, PictureSink* sink,
+                      std::chrono::microseconds every) {
+  Registry& registry = Registry::instance();
+  bool devices_idle = false;  // no picture captured any more, a device kept
+  bool devices_used = false;  // a picture to capture, a device there
+  {
+    const MutexLock taking(registry.taking);  // no picture is being handed over meanwhile
+    const MutexLock lock(registry.mutex);
+    set_sink_locked(registry, window, width, height, sink, every);
+    devices_idle = registry.sinks.empty() && !registry.devices.empty();
+    devices_used = !registry.sinks.empty() && !registry.devices.empty();
+  }
+  // (Told and timed after the locks: the record writes to a file.)
+  if (devices_idle) {
+    const std::chrono::milliseconds wait = delays::get(delays::Delay::CardDevice);
+    holdings::set(holdings::Part::CardDevice, holdings::State::Kept, "no picture captured: kept for the next",
+                  std::chrono::steady_clock::now() + wait);
+    registry.device_wait.arm(wait);
+  } else if (devices_used) {
+    registry.device_wait.cancel();
+    holdings::set(holdings::Part::CardDevice, holdings::State::InUse, "pictures captured on it");
   }
 }
 
@@ -2752,6 +2814,7 @@ void ask_picture(HWND window) {
 
 void release_copy_graphics() {
   Registry& registry = Registry::instance();
+  registry.device_wait.stop();  // (no call while the process ends: the driver's threads go first)
   std::map<const void*, std::unique_ptr<Chain>> chains;
   std::map<HWND, std::unique_ptr<Canvas>> canvases;
   std::map<std::uint64_t, ComPtr<ID3D11Device>> devices;

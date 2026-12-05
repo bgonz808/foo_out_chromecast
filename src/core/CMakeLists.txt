@@ -54,6 +54,7 @@ add_library(foc_core STATIC
   trace.h
   timing/delays.cpp
   timing/delays.h
+  timing/let_go_timer.cpp
   timing/life_stages.cpp
   timing/life_stages.h
   timing/start_rules.h

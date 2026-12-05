@@ -18,8 +18,8 @@
 namespace foc::holdings {
 namespace {
 
-constexpr std::array<std::string_view, kParts> kPartNames{"Stream server", "Device session", "Picture thread",
-                                                          "Encoder", "Visualizer"};
+constexpr std::array<std::string_view, kParts> kPartNames{
+    "Stream server", "Device session", "Picture thread", "Encoder", "Visualizer", "Card device", "Covers"};
 constexpr std::array<std::string_view, 5> kStateNames{"none", "setting up", "in use", "kept", "letting go"};
 
 class Book {

@@ -107,7 +107,16 @@ FOC_TEST(delays_stay_within_their_bounds_and_step_along_the_page_s_values) {
   FOC_CHECK(delays::set(Delay::SessionAfterOutput, seconds(-3)) == milliseconds(0));
   FOC_CHECK(delays::set(Delay::SessionAfterOutput, minutes(60)) == minutes(5));
   delays::set(Delay::SessionAfterOutput, session);
-  FOC_CHECK(static_cast<std::size_t>(Delay::SessionAfterOutput) + 1 == delays::kDelays);
+  // Nothing held for ever: the card's device and the covers each have a wait, never none
+  // (let go at once would make them again for every picture, every track) and never past
+  // five minutes.
+  for (const Delay held : {Delay::CardDevice, Delay::Covers}) {
+    FOC_CHECK(delays::about(held).least > milliseconds(0));
+    FOC_CHECK(delays::about(held).most <= minutes(5));
+    FOC_CHECK(delays::get(held) >= delays::about(held).least &&
+              delays::get(held) <= delays::about(held).most);
+  }
+  FOC_CHECK(static_cast<std::size_t>(Delay::Covers) + 1 == delays::kDelays);
 }
 
 }  // namespace

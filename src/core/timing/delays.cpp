@@ -41,6 +41,18 @@ constexpr std::array<About, kDelays> kAbout{{
      .usual = seconds(30),
      .least = seconds(0),
      .most = minutes(5)},
+    {.key = "card_device",
+     .name = "Card device",
+     .words = "after the last captured picture: let go after this",
+     .usual = seconds(30),
+     .least = seconds(1),
+     .most = minutes(5)},
+    {.key = "covers",
+     .name = "Covers",
+     .words = "a cover not asked for: let go after this",
+     .usual = seconds(30),
+     .least = seconds(1),
+     .most = minutes(5)},
 }};
 
 constexpr std::array<milliseconds, 12> kSteps{milliseconds(0), milliseconds(500), seconds(1),  seconds(2),
@@ -49,7 +61,8 @@ constexpr std::array<milliseconds, 12> kSteps{milliseconds(0), milliseconds(500)
 
 std::array<std::atomic<std::int64_t>, kDelays>& values() noexcept {
   static std::array<std::atomic<std::int64_t>, kDelays> all{kAbout[0].usual.count(), kAbout[1].usual.count(),
-                                                            kAbout[2].usual.count(), kAbout[3].usual.count()};
+                                                            kAbout[2].usual.count(), kAbout[3].usual.count(),
+                                                            kAbout[4].usual.count(), kAbout[5].usual.count()};
   return all;
 }
 

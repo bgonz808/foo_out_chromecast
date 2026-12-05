@@ -221,9 +221,21 @@ class Sandbox:
     def cast(self):
         self.tell('"/command:Chromecast picture test"')
 
-    def stop(self):
+    def stop(self, most_s=20):
+        """Asks the sandbox to exit and watches it go: a hang at exit (a driver waiting for its
+        threads, say) shows here instead of being hidden by the kill. Says how it went."""
         self.tell("/exit")
-        time.sleep(4)
+        started = time.time()
+        query = (f"@(Get-Process foobar2000 -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{self.like}' }}).Count")
+        while time.time() - started < most_s:
+            alive = subprocess.run(["powershell.exe", "-NoProfile", "-Command", query], capture_output=True, text=True,
+                                   check=False).stdout.strip()
+            if alive == "0":
+                print(f"sandbox exited in {time.time() - started:.1f} s")
+                break
+            time.sleep(0.25)
+        else:
+            print(f"sandbox did not exit in {most_s} s: killed")
         subprocess.run(["powershell.exe", "-NoProfile", "-Command",
                         f"Get-Process foobar2000 -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{self.like}' }}"
                         " | Stop-Process -Force"], capture_output=True, check=False)
@@ -613,13 +625,14 @@ def soak(arguments):
     if len(tracks) < 2:
         needs.append(f"a folder with music: {music}")
     picture = picture_of(arguments.picture)
-    total = (arguments.skips + 1) * arguments.every + 60 + 60
+    afters = sorted({int(item) for item in arguments.after.split(",") if item.strip()}) or [5, 30, 60]
+    total = (arguments.skips + 1) * arguments.every + 60 + max(afters)
     if arguments.plan:
         return print_plan("A soak of skips would run:", total, needs, [
             f"to the device {arguments.device}: {arguments.picture or 'sound alone'}, the stream "
             f"{arguments.attenuate} dB down, {arguments.visualizer}",
             f"{arguments.skips} skips every {arguments.every} s through {len(tracks)} tracks found in {music}",
-            "after each: what the sandbox holds and our heap; then 5, 30 and 60 s after the stop"])
+            "after each: what the sandbox holds and our heap; then " + ", ".join(map(str, afters)) + " s after the stop"])
     if needs:
         print("\n".join("MISSING " + need for need in needs))
         return 2
@@ -678,11 +691,17 @@ def soak(arguments):
             time.sleep(2)
             sandbox.tell("/hide")
             time.sleep(10)
+            # Heap snapshots: after these skips; 0 - before the first track; "stop" - after the
+            # last look after the stop (what stays).
+            wanted = {item.strip() for item in (arguments.umdh or "").split(",") if item.strip()}
+            snaps = sorted(int(item) for item in wanted if item.isdigit())
+            taken = []
+            if 0 in snaps:
+                taken.append(umdh_snapshot(sandbox, out_path.parent / "umdh-before.txt", arguments.dll))
+                out.write(f"# umdh before the first track: {taken[-1]}\n")
             began = time.time()
             record(0, began)
             sandbox.tell(f'"{playlist}"')
-            snaps = sorted({int(item) for item in (arguments.umdh or "").split(",") if item.strip()})
-            taken = []
             for skip in range(1, arguments.skips + 1):
                 time.sleep(max(0.0, began + (skip * arguments.every) - time.time()))
                 if not arguments.no_next:
@@ -692,16 +711,24 @@ def soak(arguments):
                 if skip in snaps:
                     taken.append(umdh_snapshot(sandbox, out_path.parent / f"umdh-skip{skip}.txt", arguments.dll))
                     out.write(f"# umdh after skip {skip}: {taken[-1]}\n")
-            if len(taken) >= 2 and all(taken):
+            if "stop" not in wanted and len(taken) >= 2 and all(taken):
                 diff = out_path.parent / f"umdh-skip{snaps[0]}-to-{snaps[-1]}.txt"
                 umdh_compare(taken[0], taken[-1], diff, arguments.dll)
                 out.write(f"# umdh difference: {diff}\n")
             sandbox.tell("/stop")
             stopped = time.time()
-            for after in (5, 30, 60):
+            for after in afters:
                 time.sleep(max(0.0, stopped + after - time.time()))
                 held = sandbox.held()
                 out.write(f"# {after} s after the stop: {held}\n")
+                out.flush()
+            if "stop" in wanted:
+                taken.append(umdh_snapshot(sandbox, out_path.parent / "umdh-after-stop.txt", arguments.dll))
+                out.write(f"# umdh {afters[-1]} s after the stop: {taken[-1]}\n")
+                if len(taken) >= 2 and all(taken):
+                    diff = out_path.parent / "umdh-first-to-after-stop.txt"
+                    umdh_compare(taken[0], taken[-1], diff, arguments.dll)
+                    out.write(f"# umdh difference: {diff}\n")
             steady = [row for row in rows[1:] if row[2] != "?"][3:]
             out.write("# growth per skip after the first three (least squares):")
             for index, name in enumerate([*HELD, "ours_heap_mb", "ours_blocks"]):
@@ -725,9 +752,11 @@ def soak(arguments):
 
 
 def umdh_environment(dll):
-    """UMDH's symbols: our PDB beside the DLL only (Windows' own would be downloaded: disk)."""
+    """UMDH's symbols: our PDB beside the DLL, and Microsoft's from a local store of them if one is
+    named (FOC_MS_SYMBOLS: fetched for Microsoft's modules only - no server is asked from here)."""
     environment = dict(os.environ)
-    environment["_NT_SYMBOL_PATH"] = str(Path(dll).resolve().parent)
+    store = os.environ.get("FOC_MS_SYMBOLS")
+    environment["_NT_SYMBOL_PATH"] = str(Path(dll).resolve().parent) + (f";srv*{store}" if store else "")
     return environment
 
 
@@ -1218,7 +1247,9 @@ def main():
     one.add_argument("--seed", type=int, default=7)
     one.add_argument("--park", action="store_true", help="our component away for the run (with --device none)")
     one.add_argument("--no-next", action="store_true", help="sample as often, but never skip (growth by time)")
-    one.add_argument("--umdh", help="heap snapshots after these skips (2,10) and their difference (dev-setup.cmd)")
+    one.add_argument("--umdh", help="heap snapshots after these skips (2,10; 0: before the first track; "
+                                    "stop: after the last look after the stop) and their difference (dev-setup.cmd)")
+    one.add_argument("--after", default="5,30,60", help="looks after the stop, in seconds (5,30,60)")
     one.add_argument("--picture")
     one.add_argument("--kbps", type=int, default=8000)
     one.add_argument("--visualizer", default="spectrogram")

@@ -30,8 +30,15 @@ enum class Delay : std::uint8_t {
   // application running on the device - is kept this long for the next output, which
   // then has no launch to wait for. None: closed with the output.
   SessionAfterOutput,
+  // After the last picture captured from a visualizer: the device on the graphics card those
+  // pictures are drawn and kept on - with what its driver keeps for it (an upload buffer the
+  // picture's size, ~50 MB at 2160p, measured 2026-12-04) - is let go after this, and made
+  // again for the next picture (tens of ms). It was kept for the process's life.
+  CardDevice,
+  // A track's cover not asked for this long is let go (read again if asked: one read).
+  Covers,
 };
-inline constexpr std::size_t kDelays = 4;
+inline constexpr std::size_t kDelays = 6;
 
 struct About {
   std::string_view key;    // the setting: foo_out_chromecast.delay.<key>_ms

@@ -9,6 +9,7 @@ add_executable(foc_tests
   test_start_rules.cpp
   test_flac_wasted_bits.cpp
   test_flac_steady.cpp
+  test_let_go_timer.cpp
   test_life_stages.cpp
   test_chart_geometry.cpp
   test_copy_names.cpp

@@ -25,8 +25,10 @@ enum class Part : std::uint8_t {
   Picture,     // the picture's pipeline: its thread and what it owns
   Encoder,     // the video encoder (inside the pipeline)
   Visualizer,  // the hosted visualizer, its window, the layout and the shared textures
+  CardDevice,  // the graphics card's device captured pictures are drawn and kept on
+  Covers,      // the last tracks' covers, read once
 };
-inline constexpr std::size_t kParts = 5;
+inline constexpr std::size_t kParts = 7;
 
 enum class State : std::uint8_t {
   None,       // does not exist

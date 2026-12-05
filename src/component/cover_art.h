@@ -42,6 +42,8 @@ class CoverBytes {
 // I/O. Throws when `abort` is set.
 [[nodiscard]] std::shared_ptr<const CoverBytes> track_cover(const metadb_handle_ptr& track,
                                                             abort_callback& abort);
+// At quit: the covers kept are let go and their wait stopped (before the process ends).
+void let_go_covers();
 
 class CoverArtRequest {
  public:

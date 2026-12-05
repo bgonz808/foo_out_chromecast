@@ -7,6 +7,7 @@
 #include "core/diagnostics/holdings.h"
 #include "core/log.h"
 #include "core/trace.h"
+#include "cover_art.h"
 #include "device_directory.h"
 #include "foc_version.h"
 #include "session/session_keeper.h"
@@ -75,6 +76,7 @@ class Lifetime : public initquit {
   void on_quit() override {
     PictureKeeper::instance().let_go();  // while the visualizer it hosts can still be closed
     SessionKeeper::instance().let_go();
+    let_go_covers();
     holdings::set_listener(nullptr);
     DeviceDirectory::instance().stop();
     trace::stop();
