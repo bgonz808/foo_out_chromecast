@@ -1250,31 +1250,60 @@ class LoadedCopy {
   std::thread thread_;  // last: it uses everything above
 };
 
-// The copies loaded so far, by the component file they were made from. Never unloaded.
+// The copies loaded so far, by the component file they were made from, each had by one
+// host at a time. Two hosts at once (the cast and the preview drawing as the cast will)
+// get a copy each: one copy tells one story - its sound, its clock - and two hosts
+// feeding it from their own clocks threw each other's sound away at every feed (found
+// 2026-12-05: the cast's Spectrogram empty, reading up to 12.7 s from the time it was
+// told), besides sharing the visualizer's own globals. A copy given back is taken again
+// by the next host, so there are only ever as many as were in use at once. Never unloaded.
 class Copies {
  public:
   static Copies& instance() {
     static Copies copies;
     return copies;
   }
-  LoadedCopy* of(const std::wstring& component) FOC_LIFETIMEBOUND FOC_EXCLUDES(mutex_) {
+  // A copy of `component` no other host has: one given back, or one loaded now.
+  LoadedCopy* take(const std::wstring& component) FOC_LIFETIMEBOUND FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
     if (closed_) {
       return nullptr;
     }
-    std::unique_ptr<LoadedCopy>& copy = copies_[component];
-    if (copy == nullptr) {
-      copy = std::make_unique<LoadedCopy>(component);
+    std::vector<Kept>& kept = copies_[component];
+    for (Kept& one : kept) {
+      if (!one.taken) {
+        one.taken = true;
+        return one.copy.get();
+      }
     }
-    return copy.get();
+    kept.push_back(Kept{.copy = std::make_unique<LoadedCopy>(component), .taken = true});
+    if (kept.size() > 1) {
+      VideoBoard::instance().add_event(std::format(
+          "Visualizer: {} copies of {} (one for each host at once: the cast's, the preview's)", kept.size(),
+          utf8(std::filesystem::path(component).filename().wstring())));
+    }
+    return kept.back().copy.get();
+  }
+  // `copy`'s host is done with it (its session's close is posted to it already).
+  void give_back(const LoadedCopy* copy) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    for (auto& [name, kept] : copies_) {
+      for (Kept& one : kept) {
+        if (one.copy.get() == copy) {
+          one.taken = false;
+        }
+      }
+    }
   }
   void close() FOC_EXCLUDES(mutex_) {
     std::vector<LoadedCopy*> all;
     {
       const MutexLock lock(mutex_);
       closed_ = true;
-      for (const auto& [name, copy] : copies_) {
-        all.push_back(copy.get());
+      for (const auto& [name, kept] : copies_) {
+        for (const Kept& one : kept) {
+          all.push_back(one.copy.get());
+        }
       }
     }
     for (LoadedCopy* copy : all) {
@@ -1283,8 +1312,12 @@ class Copies {
   }
 
  private:
+  struct Kept {
+    std::unique_ptr<LoadedCopy> copy;
+    bool taken = false;  // a host has it
+  };
   Mutex mutex_;
-  std::map<std::wstring, std::unique_ptr<LoadedCopy>> copies_ FOC_GUARDED_BY(mutex_);
+  std::map<std::wstring, std::vector<Kept>> copies_ FOC_GUARDED_BY(mutex_);
   bool closed_ FOC_GUARDED_BY(mutex_) = false;
 };
 
@@ -1806,7 +1839,7 @@ void VisualiserHost::start(const GUID& which, int width, int height, int picture
     refused_ = *why;
     return;
   }
-  LoadedCopy* copy = component.empty() ? nullptr : Copies::instance().of(component);
+  LoadedCopy* copy = component.empty() ? nullptr : Copies::instance().take(component);
   if (copy == nullptr) {
     return;
   }
@@ -1839,6 +1872,7 @@ void VisualiserHost::stop() {
     session->close();
     session->copy()->remove(session);
   });
+  Copies::instance().give_back(session_->copy());  // (the next to take it is posted after the close)
   session_.reset();
   if (!std::exchange(idle_, false)) {
     FullSpeed::end();  // (an idle host gave full speed back already)
