@@ -54,6 +54,8 @@
 #include "core/attributes.h"
 #include "layout_colours.h"
 #include "pacing/display_pacer.h"
+#include "preview_presenter.h"
+#include "video_board.h"
 #include "video_settings.h"
 #include "vis_host.h"
 
@@ -70,6 +72,8 @@ constexpr UINT kPictureMessage = WM_APP + 1;
 // display's refreshes apart); while nothing moves, two (enough to notice playback).
 constexpr int kPicturesPerSecond = 30;
 constexpr int kStillPicturesPerSecond = 2;
+// The layout around a picture the presenter shows (its clock, its progress): this often.
+constexpr int kLayoutPicturesPerSecond = 4;
 // The text lines are re-read twice a second.
 constexpr std::chrono::milliseconds kTextEvery{500};
 // The copy's picture is wanted this long before the paint that shows it.
@@ -331,6 +335,22 @@ class Preview {
     // Moving pictures while something plays; otherwise only a look now and then, and
     // the copy idles (a picture every few seconds, no 1 ms timers) until it plays again.
     const bool moving_now = now_.playing && !now_.paused;
+    if (presenter_ != nullptr && !presenter_->working()) {
+      presenter_.reset();  // DirectComposition could not be had: drawn here, as before
+      VideoBoard::instance().add_event("Preview: the presenter could not show pictures; drawn as before");
+    }
+    if (presenter_ != nullptr) {
+      // The presenter feeds the copy and shows its pictures on its own thread: here only
+      // what plays is looked at, and the layout around them repainted, a few times a second.
+      pacer_->set_rate(moving_now ? kLayoutPicturesPerSecond : kStillPicturesPerSecond);
+      host_elements(window);
+      const bool changed = refresh();
+      presenter_->set_playing(moving_now, now_.position);
+      if (moving_now || changed || shared_->cover_changed || target_ == nullptr) {
+        InvalidateRect(window, nullptr, FALSE);
+      }
+      return;
+    }
     pacer_->set_rate(moving_now ? kPicturesPerSecond : kStillPicturesPerSecond);
     if (moving_now) {
       last_moved_ = std::chrono::steady_clock::now();
@@ -372,6 +392,9 @@ class Preview {
                     .bottom = std::lround(top + (area.bottom * scale))};
       };
       visualiser_.place(in_window(kVisualiserArea));
+      if (presenter_ != nullptr) {
+        presenter_->place(in_window(kVisualiserArea));
+      }
       bar_.place(in_window(kBarArea));
       if (frame_ != nullptr) {
         // A simulated resolution: the picture is drawn at that size first.
@@ -422,6 +445,9 @@ class Preview {
       offline_.start(chosen_, static_cast<int>((kVisualiserArea.right - kVisualiserArea.left) + kHalf),
                      static_cast<int>((kVisualiserArea.bottom - kVisualiserArea.top) + kHalf));
       offline_.set_track(track_);
+      // Its pictures fed and shown from a thread of ours (DirectComposition): none of that
+      // a picture on the UI thread.
+      presenter_ = std::make_unique<PreviewPresenter>(window, offline_, spectrum_, kPicturesPerSecond);
     } else if (chosen_ != pfc::guid_null && !visualiser_.start(window, chosen_)) {
       problem_ = L"The chosen visualizer could not be started: showing the built-in spectrum.";
     }
@@ -434,6 +460,7 @@ class Preview {
 
   // Takes the hosted elements down; they are started again at the next tick.
   void restart_hosted() {
+    presenter_.reset();  // (before the copy it feeds and reads is stopped)
     visualiser_.close();
     bar_.close();
     offline_.stop();
@@ -717,7 +744,11 @@ class Preview {
     painter_.paint(
         *canvas_, now_,
         [this](D2D1_RECT_F area) {
-          // A hosted visualiser covers its place; otherwise the spectrum stands in.
+          // A hosted visualiser covers its place (the presenter's visual, or the copy's
+          // picture drawn here); otherwise the spectrum stands in.
+          if (presenter_ != nullptr) {
+            return;
+          }
           if (offline_picture_ != nullptr) {
             canvas_->DrawBitmap(offline_picture_.Get(), area, 1.0F, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
           } else if (!visualiser_.open()) {
@@ -749,6 +780,9 @@ class Preview {
   // Drawing the visualiser as the cast will: by a private copy, fed by us.
   bool as_cast_ = false;
   VisualiserHost offline_;
+  // Feeds the copy and shows its pictures, while the preview draws as the cast will
+  // (declared after the copy: let go before it).
+  std::unique_ptr<PreviewPresenter> presenter_;
   HostedFrame offline_frame_;        // its latest picture
   std::uint64_t offline_shown_ = 0;  // the number of the picture now on the graphics card
   double fed_until_ = -1.0;          // the stream time up to which it has been given sound

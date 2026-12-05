@@ -64,6 +64,8 @@ add_library(foo_out_chromecast SHARED
   video/picture_keeper.h
   video/video_pipeline.cpp
   video/video_pipeline.h
+  video/preview_presenter.cpp
+  video/preview_presenter.h
   video/video_preview.cpp
   video/video_settings.h
   video/start_report.cpp
@@ -73,7 +75,7 @@ add_library(foo_out_chromecast SHARED
 
 target_include_directories(foo_out_chromecast PRIVATE "${FOC_GENERATED_DIR}")
 # d2d1, dwrite, windowscodecs: the preview is drawn with Direct2D, as the cast picture will be.
-target_link_libraries(foo_out_chromecast PRIVATE foc_core fb2k::client fb2k::sdk fb2k::pfc d2d1 dwrite windowscodecs dwmapi uxtheme d3d11 dxgi dxguid winmm)
+target_link_libraries(foo_out_chromecast PRIVATE foc_core fb2k::client fb2k::sdk fb2k::pfc d2d1 dwrite windowscodecs dwmapi uxtheme d3d11 dxgi dxguid dcomp winmm)
 if(FOC_COMPILER_IS_CLANG_CL)
   # foobar2000 services are reference-counted and destroyed through the SDK's own
   # most-derived wrapper (service_impl_t), never through a base pointer, so their

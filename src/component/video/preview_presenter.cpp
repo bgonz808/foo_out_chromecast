@@ -1,0 +1,264 @@
+#include "preview_presenter.h"
+
+#include <Windows.h>
+
+#include <d2d1helper.h>
+#include <d3d11.h>
+#include <dcomp.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <thread>
+#include <vector>
+
+#include "core/thread_name.h"
+#include "vis_host.h"
+
+namespace foc {
+
+using Microsoft::WRL::ComPtr;
+using Clock = std::chrono::steady_clock;
+
+namespace {
+// Not playing: a picture this often (the layout's clock still moves).
+constexpr std::chrono::milliseconds kStillEvery{500};
+// The copy draws the picture for the next showing, finished just before it.
+constexpr std::chrono::milliseconds kCopyReadyBefore{4};
+// Still this long: the copy idles (no pictures asked of it).
+constexpr std::chrono::seconds kCopyIdleAfter{3};
+constexpr UINT kBytesPerPixel = 4;
+constexpr UINT kBuffers = 2;
+// IDCompositionDevice (dcomp.h names no IID constant for it).
+constexpr GUID kCompositionDevice = {0xc37ea93a, 0xe7aa, 0x450d, {0xb1, 0x6f, 0x97, 0x46, 0xcb, 0x04, 0x07, 0xf3}};
+}  // namespace
+
+// DirectComposition over the preview's window: a visual on top of what the window draws,
+// its content a swap chain the size of the copy's pictures; the compositor scales it to
+// their place. On the presenter's thread only.
+class PreviewPresenter::Graphics {
+ public:
+  explicit Graphics(HWND window) {
+    if (D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                          D3D11_SDK_VERSION, device_.GetAddressOf(), nullptr, context_.GetAddressOf()) < 0) {
+      return;
+    }
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): untyped out pointers
+    if (device_.As(&dxgi) < 0 || dxgi->GetAdapter(&adapter) < 0 ||
+        adapter->GetParent(IID_IDXGIFactory2, reinterpret_cast<void**>(factory_.GetAddressOf())) < 0 ||
+        DCompositionCreateDevice(dxgi.Get(), kCompositionDevice, reinterpret_cast<void**>(composition_.GetAddressOf())) <
+            0 ||
+        composition_->CreateTargetForHwnd(window, TRUE, target_.GetAddressOf()) < 0 ||
+        composition_->CreateVisual(visual_.GetAddressOf()) < 0) {
+      return;
+    }
+    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+    visual_->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR);
+    ready_ = target_->SetRoot(visual_.Get()) >= 0 && composition_->Commit() >= 0;
+  }
+  ~Graphics() {
+    if (target_ != nullptr) {
+      target_->SetRoot(nullptr);
+      composition_->Commit();
+    }
+  }
+  Graphics(const Graphics&) = delete;
+  Graphics& operator=(const Graphics&) = delete;
+  Graphics(Graphics&&) = delete;
+  Graphics& operator=(Graphics&&) = delete;
+
+  [[nodiscard]] bool ready() const noexcept { return ready_; }
+
+  // A picture into the swap chain (made, or its buffers resized, for its size) and shown.
+  [[nodiscard]] bool show(const HostedFrame& picture) {
+    const auto width = static_cast<UINT>(picture.width);
+    const auto height = static_cast<UINT>(picture.height);
+    if (width == 0 || height == 0 || picture.pixels.size() < std::size_t{width} * height) {
+      return true;  // nothing to show yet
+    }
+    if (chain_ == nullptr) {
+      DXGI_SWAP_CHAIN_DESC1 description{};
+      description.Width = width;
+      description.Height = height;
+      description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+      description.SampleDesc.Count = 1;
+      description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+      description.BufferCount = kBuffers;
+      description.Scaling = DXGI_SCALING_STRETCH;
+      description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+      description.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+      if (factory_->CreateSwapChainForComposition(device_.Get(), &description, nullptr, chain_.GetAddressOf()) < 0 ||
+          visual_->SetContent(chain_.Get()) < 0) {
+        chain_.Reset();
+        return false;
+      }
+      width_ = width;
+      height_ = height;
+      place(area_);
+    } else if (width != width_ || height != height_) {
+      if (chain_->ResizeBuffers(kBuffers, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, 0) < 0) {
+        return false;
+      }
+      width_ = width;
+      height_ = height;
+      place(area_);
+    }
+    ComPtr<ID3D11Texture2D> buffer;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
+    if (chain_->GetBuffer(0, IID_ID3D11Texture2D, reinterpret_cast<void**>(buffer.GetAddressOf())) < 0) {
+      return false;
+    }
+    context_->UpdateSubresource(buffer.Get(), 0, nullptr, picture.pixels.data(), width * kBytesPerPixel, 0);
+    return chain_->Present(0, 0) >= 0 && composition_->Commit() >= 0;
+  }
+
+  // The visual over `area` (the window's pixels), the picture scaled to fill it.
+  void place(const RECT& area) {
+    area_ = area;
+    visual_->SetOffsetX(static_cast<float>(area.left));
+    visual_->SetOffsetY(static_cast<float>(area.top));
+    if (width_ != 0 && height_ != 0) {
+      visual_->SetTransform(D2D1::Matrix3x2F::Scale(
+          static_cast<float>(area.right - area.left) / static_cast<float>(width_),
+          static_cast<float>(area.bottom - area.top) / static_cast<float>(height_)));
+    }
+  }
+
+  void commit() { composition_->Commit(); }
+
+ private:
+  ComPtr<ID3D11Device> device_;
+  ComPtr<ID3D11DeviceContext> context_;
+  ComPtr<IDXGIFactory2> factory_;
+  ComPtr<IDCompositionDevice> composition_;
+  ComPtr<IDCompositionTarget> target_;
+  ComPtr<IDCompositionVisual> visual_;
+  ComPtr<IDXGISwapChain1> chain_;
+  UINT width_ = 0;
+  UINT height_ = 0;
+  RECT area_{};
+  bool ready_ = false;
+};
+
+PreviewPresenter::PreviewPresenter(HWND window, VisualiserHost& copy, visualisation_stream::ptr stream,
+                                   int pictures_per_second)
+    : window_(window),
+      copy_(copy),
+      stream_(std::move(stream)),
+      period_(std::chrono::nanoseconds(std::chrono::seconds(1)) / std::max(pictures_per_second, 1)),
+      wake_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
+  thread_ = std::thread([this] { run(); });
+}
+
+PreviewPresenter::~PreviewPresenter() {
+  quitting_.store(true);
+  if (wake_ != nullptr) {
+    SetEvent(wake_);
+  }
+  if (thread_.joinable()) {
+    thread_.join();
+  }
+  if (wake_ != nullptr) {
+    CloseHandle(wake_);
+  }
+}
+
+void PreviewPresenter::place(const RECT& area) {
+  const MutexLock lock(mutex_);
+  if (EqualRect(&area, &area_) == FALSE) {
+    area_ = area;
+    moved_ = true;
+  }
+}
+
+void PreviewPresenter::set_playing(bool moving, double position) noexcept {
+  moving_.store(moving);
+  position_.store(position);
+}
+
+void PreviewPresenter::run() {
+  name_this_thread(L"foo_out_chromecast: preview");
+  // Below the player's own threads, as the picture's are: the preview never takes a
+  // processor from the user interface.
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+  graphics_ = std::make_unique<Graphics>(window_);
+  if (!graphics_->ready()) {
+    graphics_.reset();
+    broken_.store(true);
+    return;
+  }
+  HostedFrame picture;
+  std::uint64_t shown = 0;
+  Clock::time_point next = Clock::now();
+  while (!quitting_.load()) {
+    const bool moving = moving_.load();
+    const Clock::time_point now = Clock::now();
+    if (moving) {
+      last_moved_ = now;
+    }
+    copy_.set_idle(!moving && now - last_moved_ >= kCopyIdleAfter);
+    const auto period = moving ? period_ : std::chrono::nanoseconds(kStillEvery);
+    next = next + period < now ? now + period : next + period;
+    copy_.set_due(next - kCopyReadyBefore);
+    const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(next - Clock::now()).count();
+    WaitForSingleObject(wake_, static_cast<DWORD>(std::max<std::int64_t>(wait, 0)));
+    if (quitting_.load()) {
+      break;
+    }
+    feed();
+    bool place_now = false;
+    RECT area{};
+    {
+      const MutexLock lock(mutex_);
+      place_now = moved_;
+      moved_ = false;
+      area = area_;
+    }
+    if (place_now) {
+      graphics_->place(area);
+    }
+    if (copy_.latest(shown, picture)) {
+      shown = picture.number;
+      if (!graphics_->show(picture)) {
+        broken_.store(true);
+        break;
+      }
+    } else if (place_now) {
+      graphics_->commit();
+    }
+  }
+  graphics_.reset();  // (on this thread, where it was made)
+}
+
+void PreviewPresenter::feed() {
+  constexpr double kLongestGap = 0.5;  // more than this unfed: start afresh
+  constexpr double kFirstStretch = 0.1;
+  double now = 0.0;
+  if (!stream_.is_valid() || !stream_->get_absolute_time(now)) {
+    return;
+  }
+  if (fed_until_ < 0.0 || now < fed_until_ || now - fed_until_ > kLongestGap) {
+    fed_until_ = now - kFirstStretch;
+  }
+  if (now <= fed_until_ || !stream_->get_chunk_absolute(chunk_, fed_until_, now - fed_until_) ||
+      chunk_.get_sample_count() == 0) {
+    return;
+  }
+  const std::size_t frames = chunk_.get_sample_count();
+  const std::size_t channels = chunk_.get_channel_count();
+  const std::span<const audio_sample> samples(chunk_.get_data(), frames * channels);
+  samples_.resize(samples.size());
+  std::ranges::transform(samples, samples_.begin(), [](audio_sample sample) { return static_cast<float>(sample); });
+  copy_.feed(samples_, chunk_.get_srate(), static_cast<std::uint32_t>(channels), fed_until_);
+  copy_.set_position(position_.load());
+  fed_until_ += static_cast<double>(frames) / chunk_.get_srate();
+}
+
+}  // namespace foc
