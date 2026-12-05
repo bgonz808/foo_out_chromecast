@@ -48,6 +48,7 @@ add_executable(foc_tests
   test_video_encoder.cpp
   test_import_redirect.cpp
   test_rolling_series.cpp
+  test_route_plan.cpp
   test_scroll_area.cpp
   test_video_stats.cpp
   testing.h

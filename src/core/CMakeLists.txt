@@ -94,6 +94,10 @@ add_library(foc_core STATIC
   video/gpu/gpu_nv12.h
   video/gpu/shared_pictures.cpp
   video/gpu/shared_pictures.h
+  video/route/inventory.cpp
+  video/route/inventory.h
+  video/route/route_plan.cpp
+  video/route/route_plan.h
   video/stats/stage_timing.h
   video/stats/video_stats.h
   video/stream/frames_in_flight.h

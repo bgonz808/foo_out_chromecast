@@ -12,6 +12,7 @@
 // All calls must come from one thread: the one that called start().
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -154,5 +155,14 @@ class VideoEncoder {
   class Impl;
   std::unique_ptr<Impl> impl_;
 };
+
+// The cards (card_id) with a hardware encoder for `codec`, in Windows' order, and whether
+// Windows' own software encoder takes it (H.264). Listed, not started: milliseconds.
+struct EncoderCards {
+  std::array<std::uint64_t, 4> cards{};
+  std::uint8_t count = 0;
+  bool software = false;
+};
+[[nodiscard]] EncoderCards encoder_cards(Codec codec);
 
 }  // namespace foc::video

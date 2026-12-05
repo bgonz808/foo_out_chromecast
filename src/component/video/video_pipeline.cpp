@@ -49,6 +49,8 @@
 #include "core/video/encode/rate_guard.h"
 #include "core/video/encode/video_encoder.h"
 #include "core/video/gpu/gpu_nv12.h"
+#include "core/video/route/inventory.h"
+#include "core/video/route/route_plan.h"
 #include "core/video/package/fmp4.h"
 #include "core/video/stream/frame_timing.h"
 #include "core/video/stream/frames_in_flight.h"
@@ -623,6 +625,140 @@ class VideoPipeline::Worker {
            "played\n";
   }
 
+  // What there is to route the picture over (core/video/route): the cards and their
+  // encoders, and where this encoder is. Said in the events.
+  void take_route_inventory(const video::VideoEncoder& encoder) {
+    const Clock::time_point taking = Clock::now();
+    inventory_ = video::route::take_inventory(codec_.load(), setup_.width, setup_.height, setup_.layout);
+    if (!hardware_allowed_) {
+      for (video::route::Card& card : inventory_.cards) {
+        card.encodes = false;  // (the test switch: as on a PC with no hardware encoder)
+      }
+    }
+    if (!encoder.hardware()) {
+      encode_place_ = video::route::kProcessor;
+    } else if (const std::optional<std::uint64_t> card = encoder.card(); card) {
+      encode_place_ = video::route::card_index(inventory_, *card);
+    } else {
+      // A hardware encoder given pictures in memory does not say its card: the first that
+      // has an encoder (the order it was chosen in).
+      const std::optional<video::route::Route> rules = video::route::today(inventory_);
+      encode_place_ = rules ? rules->encode : video::route::kProcessor;
+    }
+    std::string cards;
+    for (std::uint8_t index = 0; index < inventory_.card_count; ++index) {
+      const video::route::Card& card = inventory_.cards.at(index);
+      cards += std::format("{}{:04X} ({})", cards.empty() ? "" : ", ", card.vendor,
+                           card.encodes ? "encoder" : "no encoder");
+    }
+    VideoBoard::instance().add_event(std::format("Route: cards {}; software encoder {}; listed in {} ms",
+                                                 cards.empty() ? "none" : cards,
+                                                 inventory_.software_encoder ? "yes" : "no", millis_since(taking)));
+  }
+
+  // At the first picture, where it is drawn is known: the route taken, against the rules
+  // modelled for today's code (a difference is the model's mistake) and the planner's
+  // cheapest (route_plan.h). Said in the events; nothing is changed by it.
+  void tell_route() {
+    namespace route = video::route;
+    const GraphicsFigures figures = graphics_figures();
+    const std::uint8_t encode = encode_place_;
+    const std::uint8_t own = figures.drawn_card != 0 ? route::card_index(inventory_, figures.drawn_card)
+                                                     : route::kProcessor;
+    // The first card stands in where a device's card is not known.
+    const std::uint8_t first = inventory_.card_count > 0 ? std::uint8_t{0} : route::kProcessor;
+    route::Route taken{.encode = encode};
+    std::string_view way;
+    switch (figures.route) {
+      case PictureRoute::Direct3dShared:
+        way = "Direct3D, shared";
+        inventory_.drawing = route::Drawing::OwnCard;
+        taken.draw = encode;
+        break;
+      case PictureRoute::OpenGlDirect:
+        way = "OpenGL, drawn shared";
+        inventory_.drawing = route::Drawing::OwnCard;
+        taken.draw = encode;
+        break;
+      case PictureRoute::OpenGlShared:
+        way = "OpenGL, shared";
+        inventory_.drawing = route::Drawing::OwnCard;
+        taken.draw = encode;
+        break;
+      case PictureRoute::Direct3dReadback:
+        way = "Direct3D, read back";
+        inventory_.drawing = route::Drawing::OwnCard;
+        taken.draw = own != route::kProcessor ? own : first;
+        break;
+      case PictureRoute::OpenGlReadback:
+        way = "OpenGL, read back";
+        inventory_.drawing = route::Drawing::OwnCard;
+        taken.draw = first;
+        break;
+      case PictureRoute::OpenGlPixelBuffers:
+        way = "OpenGL, pixel buffers";
+        inventory_.drawing = route::Drawing::OwnCard;
+        taken.draw = first;
+        break;
+      case PictureRoute::Direct2dProxy:
+        way = "Direct2D on our texture";
+        inventory_.drawing = route::Drawing::Movable;
+        taken.draw = encode;
+        break;
+      case PictureRoute::Direct2dReadback:
+        way = "Direct2D, read back";
+        inventory_.drawing = route::Drawing::Movable;
+        taken.draw = first;
+        break;
+      case PictureRoute::GdiCard:
+        way = "GDI, painted parts uploaded";
+        inventory_.drawing = route::Drawing::Processor;
+        taken.draw = route::kProcessor;
+        break;
+      case PictureRoute::GdiMemory:
+        way = "GDI, in memory";
+        inventory_.drawing = route::Drawing::Processor;
+        taken.draw = route::kProcessor;
+        break;
+      case PictureRoute::WindowRead:
+        way = "window read";
+        inventory_.drawing = route::Drawing::Processor;
+        taken.draw = route::kProcessor;
+        break;
+      case PictureRoute::None:
+        VideoBoard::instance().add_event("Route: not known (no way of taking pictures seen)");
+        return;
+    }
+    inventory_.drawn_on = taken.draw;
+    taken.compose = composer_ != nullptr ? encode : route::kNowhere;
+    taken.convert = composer_ != nullptr || picture_.shared ? encode : route::kProcessor;
+    const route::Costs& costs = route::seed_costs();
+    VideoBoard::instance().add_event(std::format("Route taken: {} ({}; pictures by {})", route::text(taken, inventory_),
+                                                 route::cost_of(taken, inventory_, costs), way));
+    // The model's rules for today assume the layout; a route that lost it is weighed as it is.
+    route::Inventory as_taken = inventory_;
+    as_taken.layout = taken.compose != route::kNowhere;
+    if (const std::optional<route::Route> rules = route::today(as_taken); rules != taken) {
+      VideoBoard::instance().add_event(std::format("Route: today's rules, as modelled, say {} - the model is wrong",
+                                                   rules ? route::text(*rules, inventory_) : "none"));
+    }
+    if (taken.compose == route::kNowhere && setup_.layout) {
+      VideoBoard::instance().add_event("Route: the layout is lost on this route");
+    }
+    const route::Plan planned = route::plan(inventory_, costs);
+    if (planned.best) {
+      VideoBoard::instance().add_event(std::format("Route planned: {} ({}, {} weighed){}",
+                                                   route::text(*planned.best, inventory_), planned.best_cost,
+                                                   planned.weighed, *planned.best == taken ? ", the one taken" : ""));
+    } else {
+      VideoBoard::instance().add_event("Route planned: none built keeps the layout");
+    }
+    if (planned.unbuilt) {
+      VideoBoard::instance().add_event(std::format("Route not built yet: {} ({})",
+                                                   route::text(*planned.unbuilt, inventory_), planned.unbuilt_cost));
+    }
+  }
+
   // The visualizer's host: told about the encoder's card (zero copy) and the layout,
   // then started.
   void start_host(const video::VideoEncoder& encoder) {
@@ -660,6 +796,7 @@ class VideoPipeline::Worker {
           encoder.gpu_note());
     }
     status_.state = "running";
+    take_route_inventory(encoder);
     trace::picture_start(status_.visualiser, encoder.name(), encoder.hardware(), setup_.width, setup_.height,
                          setup_.frames_per_second, setup_.kbps);
     VideoBoard::instance().add_event("Picture started: " + status_.visualiser + ", " + encoder.name());
@@ -716,6 +853,7 @@ class VideoPipeline::Worker {
     // (Unlisted, for measuring: the software encoder only - as on a PC with no hardware one.)
     encoding.allow_hardware =
         fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.encoder_software", 0) == 0;
+    hardware_allowed_ = encoding.allow_hardware;
     encoding.codec = codec_.load();
     encoding.ring = frame_ring_;
     pfc::string8 visualiser;
@@ -1339,6 +1477,7 @@ class VideoPipeline::Worker {
         holdings::set(holdings::Part::Visualizer, holdings::State::InUse, "its first picture came");
       }
       life_stages::took(Part::FirstPicture, Way::SetUp, time_since(host_started_));
+      tell_route();
       VideoBoard::instance().add_event("Picture: first picture after " +
                                        std::to_string(millis_since(began_)) + " ms");
     }
@@ -1958,6 +2097,7 @@ class VideoPipeline::Worker {
   video::EncoderFeed* feed_ = nullptr;  // the encoder's thread, while there is one (work())
   // The layout's composer (Setup::layout; beside the other pointers for the x86 layout).
   std::unique_ptr<CastComposer> composer_;
+  video::route::Inventory inventory_;  // what the picture could be routed over (take_route_inventory)
   std::optional<video::RateGuard> guard_;  // quality mode: the stream kept under its ceiling (rate_guard.h)
   // The layout: what it shows, and the size the visualizer is hosted at.
   layout::NowPlaying now_;
@@ -1994,6 +2134,8 @@ class VideoPipeline::Worker {
   video::PictureClock clock_{setup_.frames_per_second};  // see picture_clock.h
   bool key_wanted_ = true;
   bool seen_picture_ = false;  // the visualizer's first picture has come
+  std::uint8_t encode_place_ = video::route::kProcessor;  // where the encoder runs, in inventory_
+  bool hardware_allowed_ = true;                          // (the test switch encoder_software: not)
   // The visualizer's kept settings as this pipeline's host has them (see publish_second).
   std::uint64_t element_settings_seen_ = video_settings::element_settings_revision().load();
   std::optional<video::RingMaker> ring_maker_;  // while this pipeline reads on its encoder's card

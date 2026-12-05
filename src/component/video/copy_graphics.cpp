@@ -586,6 +586,8 @@ bool share(Registry& registry, ID3D11Texture2D& back, const D3D11_TEXTURE2D_DESC
     back.GetDevice(&device);
     state.card = video::card_of(*device.Get());
     state.card_known = true;
+    const MutexLock lock(registry.mutex);
+    registry.figures.drawn_card = state.card.value_or(0);
   }
   if (state.card != wanted) {
     refused(registry, ShareRefused::OtherCard, S_OK);

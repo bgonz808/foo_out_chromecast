@@ -1154,4 +1154,25 @@ void VideoEncoder::finish(std::vector<EncodedFrame>& out) {
   impl_->finish(out);
 }
 
+EncoderCards encoder_cards(Codec codec) {
+  EncoderCards result;
+  for (const ComPtr<IMFActivate>& found : encoders_found(codec, true)) {
+    LUID adapter_id{};
+    UINT32 size = 0;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): a blob of bytes
+    if (found->GetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<UINT8*>(&adapter_id), sizeof(adapter_id), &size) <
+            0 ||
+        size != sizeof(adapter_id)) {
+      continue;
+    }
+    const std::uint64_t card = card_id(adapter_id);
+    const auto listed = std::span(result.cards).first(result.count);
+    if (result.count < result.cards.size() && std::ranges::find(listed, card) == listed.end()) {
+      result.cards.at(result.count++) = card;
+    }
+  }
+  result.software = codec == Codec::H264 && !encoders_found(codec, false).empty();
+  return result;
+}
+
 }  // namespace foc::video
