@@ -50,7 +50,21 @@ def megapixels(height):
 
 
 def summary(paths):
+    """A summary for each pass: cells named with a prefix ("dgpu-base") are a pass of their own,
+    against their own "sound" cell."""
     rows = rows_of(paths)
+    prefixes = sorted({row["cell"][:-len("sound")] for row in rows if row["cell"].endswith("sound")})
+    for prefix in prefixes or [""]:
+        mine = [dict(row, cell=row["cell"][len(prefix):]) for row in rows
+                if row["cell"].startswith(prefix) and (prefix or not any(row["cell"].startswith(other)
+                                                                         for other in prefixes if other))]
+        print(f"===== pass {prefix.rstrip('-') or '(none)'}")
+        summary_of(mine)
+        print()
+    return 0
+
+
+def summary_of(rows):
     sound = [number(row, "total_mcs") for row in rows if row["cell"] == "sound"]
     if not sound:
         print("no sound cell: no baseline")
@@ -82,8 +96,8 @@ def summary(paths):
               f"{cost(cell, 'driver_mcs', False):8.0f}  {route}")
 
     print("\nencoders against size (thousands of cycles a picture = fixed + per megapixel x MP):")
-    for name, cells in (("Intel H.264", ["h264-720", "base", "h264-1440", "h264-2160"]),
-                        ("Intel HEVC", ["hevc-720", "hevc-1080", "hevc-1440", "hevc-2160"]),
+    for name, cells in (("first card H.264", ["h264-720", "base", "h264-1440", "h264-2160"]),
+                        ("first card HEVC", ["hevc-720", "hevc-1080", "hevc-1440", "hevc-2160"]),
                         ("software H.264", ["software-720", "software-1080", "software-1440", "software-2160"])):
         points = [(megapixels(height_of(cell)), cost(cell)) for cell in cells if cell in by_cell]
         points = [point for point in points if point[1] == point[1]]
@@ -99,6 +113,9 @@ def summary(paths):
                                 ("base", "canvas-memory", "the canvas in memory, not its painted parts uploaded"),
                                 ("projectm", "projectm-readback", "OpenGL read back, not shared"),
                                 ("projectm", "projectm-software", "OpenGL with the software encoder"),
+                                ("base", "base-intel", "the encoder of the other vendor"),
+                                ("projectm", "projectm-intel", "OpenGL with the encoder of the other vendor"),
+                                ("h264-2160", "h264-2160-intel", "2160p with the encoder of the other vendor"),
                                 ("base", "base-again", "the same cell again (noise)")):
         if first in by_cell and second in by_cell:
             print(f"  {cost(second) - cost(first):+8.0f}  {what}")

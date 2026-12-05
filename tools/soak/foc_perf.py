@@ -74,7 +74,7 @@ any process.
             A gate's table against a baseline, or kept as the next one.
     summary <matrix.tsv>
             A line a cell of a leak matrix: what grows from cast to cast.
-    routes  <dll> <results.tsv> [--cells REGEX] [--seconds 30]
+    routes  <dll> <results.tsv> [--cells REGEX] [--seconds 30] [--prefix NAME-]
             What each stage of the cast picture costs, by condition (the route planner,
             docs/video-backlog.md): the picture test in the sandbox, no device, a cell for
             each condition changed from a base (Spectrogram, H.264 1080p60, a card's
@@ -1190,7 +1190,7 @@ def threads(arguments):
 # ---- routes
 
 ROUTE_BASE = {"vis": "spectrogram", "height": 1080, "rate": 60, "hevc": 0, "software": 0, "zero_copy": 1,
-              "layout": 1, "canvas_in_memory": 0, "gl_readback": 0, "picture": True}
+              "layout": 1, "canvas_in_memory": 0, "gl_readback": 0, "picture": True, "vendor": ""}
 ROUTE_CELLS = [
     ("sound", {"picture": False}),
     ("base", {}),
@@ -1204,6 +1204,10 @@ ROUTE_CELLS = [
     ("canvas-memory", {"canvas_in_memory": 1}),
     ("projectm", {"vis": "projectm"}), ("projectm-readback", {"vis": "projectm", "gl_readback": 1}),
     ("projectm-software", {"vis": "projectm", "software": 1}),
+    # The encoder of one vendor first: on a laptop whose sandbox runs on the discrete card
+    # (--prefix), Intel's is the other card's - the cross-card routes.
+    ("base-intel", {"vendor": "VEN_8086"}), ("projectm-intel", {"vis": "projectm", "vendor": "VEN_8086"}),
+    ("h264-2160-intel", {"height": 2160, "vendor": "VEN_8086"}),
     ("base-again", {}),
 ]
 ROUTE_COLUMNS = ["cell", "run", "power", "encoder", "route", "total_mcs", "ours_mcs", "vis_mcs", "picture_mcs", "feed_mcs",
@@ -1221,7 +1225,7 @@ def route_cell(sandbox, name, changes, seconds, run):
     sandbox.set_extra([f"video.encoder_software={cell['software']}", f"picture_layout={cell['layout']}"])
     sandbox.configure(VISUALIZERS[cell["vis"]], seconds, stepped=1, zero_copy=cell["zero_copy"],
                       canvas_in_memory=cell["canvas_in_memory"], gl_readback=cell["gl_readback"],
-                      picture=(cell["height"], cell["rate"], cell["hevc"] == 1))
+                      picture=(cell["height"], cell["rate"], cell["hevc"] == 1), vendor=cell["vendor"])
     for stale in (EVENTS, TIMINGS, SECONDS, TEST_STREAM):
         stale.unlink(missing_ok=True)
     row = {"cell": name, "run": run, "power": power()}
@@ -1278,13 +1282,30 @@ def route_cell(sandbox, name, changes, seconds, run):
     return row
 
 
+def line_of(row):
+    return "\t".join(str(round(row[column], 1)) if isinstance(row.get(column), float) else str(row.get(column, ""))
+                     for column in ROUTE_COLUMNS)
+
+
+def glitched(row, name):
+    """A picture cell that fell behind or whose threads of ours were not all seen."""
+    if name.endswith("sound") or row.get("failed"):
+        return False
+    try:
+        behind = int(row.get("in_step") or 0) < 58
+    except ValueError:
+        behind = True
+    return behind or not row.get("feed_mcs") or not row.get("picture_mcs")
+
+
 def routes(arguments):
     results = Path(arguments.results)
     done = set()
     if results.is_file():
         done = {line.split("\t")[0] for line in results.read_text(encoding="utf-8").splitlines()
                 if line and not line.startswith("#")}
-    cells = [(name, changes) for name, changes in ROUTE_CELLS if name not in done and re.search(arguments.cells, name)]
+    cells = [(arguments.prefix + name, changes) for name, changes in ROUTE_CELLS
+             if arguments.prefix + name not in done and re.search(arguments.cells, name)]
     sandbox = Sandbox("foc-routes")
     needs = sandbox.missing() + ([] if Path(arguments.dll).is_file() else [f"the component: {arguments.dll}"])
     if needs:
@@ -1299,8 +1320,12 @@ def routes(arguments):
             out.write(f"# {run} dll {hashlib.sha256(Path(arguments.dll).read_bytes()).hexdigest()[:16]}\n")
             for name, changes in cells:
                 row = route_cell(sandbox, name, changes, arguments.seconds, run)
-                out.write("\t".join(str(round(row[column], 1)) if isinstance(row.get(column), float)
-                                    else str(row.get(column, "")) for column in ROUTE_COLUMNS) + "\n")
+                if glitched(row, name):
+                    # Seen in two passes (2026-12-05): a cell behind (42 of 60) or with our
+                    # threads unseen, the same cell normal in the other pass. Kept, run again.
+                    out.write("# glitch\t" + line_of(row) + "\n")
+                    row = route_cell(sandbox, name, changes, arguments.seconds, run)
+                out.write(line_of(row) + "\n")
                 out.flush()
                 print(f"{name}: {row.get('total_mcs', 0):.0f} M cycles/s (ours {row.get('ours_mcs', 0):.0f}: visualizer "
                       f"{row.get('vis_mcs', 0):.0f}, picture {row.get('picture_mcs', 0):.0f}, feed {row.get('feed_mcs', 0):.0f}; MF {row.get('mf_mcs', 0):.0f}, driver {row.get('driver_mcs', 0):.0f}), "
@@ -1431,6 +1456,7 @@ def main():
     one.add_argument("results")
     one.add_argument("--cells", default=".")
     one.add_argument("--seconds", type=int, default=30)
+    one.add_argument("--prefix", default="", help="before each cell's name: a pass under another condition")
     one = commands.add_parser("verdict")
     one.add_argument("table")
     one.add_argument("--baseline")
