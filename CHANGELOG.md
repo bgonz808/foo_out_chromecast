@@ -2,6 +2,21 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.87
+
+- Fixed: with NVIDIA's encoder, foobar2000 could crash shortly after a cast's picture ended
+  (the encoder still had work queued when it was let go). Encoders now rest a second before
+  they are let go.
+- The built-in Spectrum shows its frequency and level labels and its grid in the cast, as in
+  the player: visualizers are given foobar2000's theme fonts. A Direct2D visualizer drawing
+  that way no longer crashes the cast.
+- A visualizer's copy starts with the original's settings of the older kind (projectM's).
+- With the software encoder (a PC with no hardware one), pictures reuse their buffers: page
+  faults 52,700 -> 3,800 a second at 1080p60.
+- An encoder that refuses to start (NVIDIA's, on a laptop where Windows runs foobar2000 on
+  the other card) is not tried again in the same session.
+- The events say the picture's route - the cards, where each stage runs - and what it costs.
+
 ## 0.0.86
 
 - The Resources page (Preferences > Chromecast > Debug), tidied with the user: the lanes now
