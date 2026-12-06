@@ -122,7 +122,7 @@ void draw_making(Canvas& canvas, const VideoStatus& status) {
                           graphics.top_questions, graphics.answers_changed, graphics.occlusion_hidden),
               true);
   // What moves on the device, and the frames held instead of encoded - by why.
-  canvas.heading("New pictures a second (what moves on the TV)");
+  canvas.heading("New frames/s (what moves on the TV)");
   canvas.timeline(status.new_pictures, status.frames_per_second);
   const std::uint32_t moving = latest(status.new_pictures);
   canvas.text(std::format("now {} of {}{}   longest still {} ms", moving, status.frames_per_second,
@@ -130,17 +130,17 @@ void draw_making(Canvas& canvas, const VideoStatus& status) {
                           latest(status.still_ms)),
               true);
   if (status.stride > 1) {
-    canvas.text(std::format("paced: 1 frame in {} gets a new picture - the encoder is not keeping up", status.stride));
+    canvas.text(std::format("paced: 1 frame in {} new (encoder not keeping up)", status.stride));
   }
   constexpr double kMillisPerSecond = 1000.0;
-  canvas.text(std::format("ahead of what the TV needs next: {}   encoder pace: {}",
+  canvas.text(std::format("ahead of the TV's need: {}   encoder: {}",
                           status.ahead_ms == trace::kNotPlaying
                               ? std::string("not playing yet")
                               : std::format("{:.1f} s", status.ahead_ms / kMillisPerSecond),
-                          status.encoder_pace == 0 ? std::string("not measured yet")
-                                                   : std::format("~{} pictures a second", status.encoder_pace)),
+                          status.encoder_pace == 0 ? std::string("keeping up")
+                                                   : std::format("~{}/s (frames wait)", status.encoder_pace)),
               true);
-  canvas.text(std::format("held: nothing new {}   paced {}   encoder busy {}   too late {}   too heavy {}   passed {}",
+  canvas.text(std::format("held: unchanged {}   paced {}   encoder busy {}   late {}   heavy {}   passed {}",
                           status.held.unchanged, status.held.paced, status.held.busy, status.held.late,
                           status.held.heavy, status.held.passed),
               true);

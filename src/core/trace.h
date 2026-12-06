@@ -151,7 +151,7 @@ struct PictureSecond {
   // How far ahead of what the device needs next the picture was made, at the end (ms;
   // negative: behind it - frames given up); kNotPlaying while the device does not play.
   std::int32_t ahead_ms = kNotPlaying;
-  // The pictures a second the encoder takes, as learned (0: not yet).
+  // The pictures a second the encoder takes while pictures wait for it (0: it keeps up).
   std::uint32_t encoder_pace = 0;
 };
 void picture_second(const PictureSecond& second) noexcept;

@@ -12,8 +12,10 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <span>
 #include <string>
@@ -58,6 +60,12 @@ class EncoderFeed {
   // the encoder busy with the one before: give() would wait now.
   [[nodiscard]] bool busy() const FOC_EXCLUDES(mutex_);
 
+  // What a picture takes the encoder while pictures wait for it (microseconds, smoothed):
+  // the time between two pictures taken, the second already waiting as the first was
+  // done. 0 while none has waited for 2 s: the encoder keeps up (what the pictures ask is
+  // all it is asked; what it could do more is not known). Any thread.
+  [[nodiscard]] std::uint32_t pace_us() const noexcept { return pace_us_.load(std::memory_order_relaxed); }
+
   // What has come out since the last call: the frames, in order (appended), and the
   // hand-over of each picture the encoder has taken since (appended).
   void take(std::vector<EncodedFrame>& frames, std::vector<HandOver>& hand_overs) FOC_EXCLUDES(mutex_);
@@ -74,9 +82,12 @@ class EncoderFeed {
   [[nodiscard]] bool hand(Picture& picture) FOC_EXCLUDES(mutex_);
   void run() FOC_EXCLUDES(mutex_);
   void put_out(std::vector<EncodedFrame>& frames, bool taken) FOC_EXCLUDES(mutex_);
+  void note_take(bool was_waiting) noexcept;  // (pace_us; this thread only)
 
   VideoEncoder& encoder_;  // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members): lent for its lifetime
   std::chrono::microseconds frame_time_;
+  std::chrono::steady_clock::time_point last_take_;    // (note_take; this thread only)
+  std::chrono::steady_clock::time_point last_waited_;  // a picture last waited for the encoder
   std::function<void()> on_output_;
   mutable Mutex mutex_;
   CondVar changed_;  // a picture was handed over, or taken by the thread; or it is to stop
@@ -85,6 +96,7 @@ class EncoderFeed {
   std::vector<std::byte> spare_ FOC_GUARDED_BY(mutex_);  // a buffer back from the encoder
   std::vector<EncodedFrame> frames_ FOC_GUARDED_BY(mutex_);
   std::vector<HandOver> hand_overs_ FOC_GUARDED_BY(mutex_);
+  std::atomic<std::uint32_t> pace_us_{0};
   bool failed_ FOC_GUARDED_BY(mutex_) = false;
   std::string problem_ FOC_GUARDED_BY(mutex_);
   bool stopping_ FOC_GUARDED_BY(mutex_) = false;

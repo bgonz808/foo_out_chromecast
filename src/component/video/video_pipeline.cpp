@@ -1358,12 +1358,16 @@ class VideoPipeline::Worker {
   // the picture gains on the device's need by itself, and nothing is held for a cushion
   // (a device that began with the picture just past its need - a skip played in its queue
   // - got a 0.23 s still from those holds where the picture was gaining 17 frames a second).
+  // (The slower of the picture's own way, as learn_pace has it, and the encoder's pace while
+  // pictures wait for it: the first alone reads fast under load - frames are held, not
+  // waited for, while the encoder is busy.)
   [[nodiscard]] bool gaining() const noexcept {
     constexpr std::uint64_t kTenths = 10;
     constexpr std::uint64_t kNeededTenths = 11;
     constexpr std::uint64_t kMicrosPerSecond = 1'000'000;
-    return picture_cost_us_ != 0 && kTenths * kMicrosPerSecond * stride_now_ >=
-                                        kNeededTenths * std::uint64_t{picture_cost_us_} * setup_.frames_per_second;
+    const std::uint64_t cost = std::max(picture_cost_us_, feed_ != nullptr ? feed_->pace_us() : 0U);
+    return picture_cost_us_ != 0 &&
+           kTenths * kMicrosPerSecond * stride_now_ >= kNeededTenths * cost * setup_.frames_per_second;
   }
 
   [[nodiscard]] std::int64_t frames_in_ms(std::uint64_t milliseconds) const noexcept {
@@ -1471,9 +1475,8 @@ class VideoPipeline::Worker {
     status_.stride = stride_;
     if (stride_ != before && (stride_ > before || stride_ == 1)) {
       VideoBoard::instance().add_event(
-          stride_ == 1 ? std::string("Picture: every frame gets a new picture again")
-                       : std::format("Picture: 1 frame in {} gets a new picture ({} a second) - what the encoder "
-                                     "keeps up with now",
+          stride_ == 1 ? std::string("Picture: every frame new again")
+                       : std::format("Picture: 1 frame in {} new ({}/s): what the encoder keeps up with",
                                      stride_, setup_.frames_per_second / stride_));
     }
   }
@@ -1487,8 +1490,18 @@ class VideoPipeline::Worker {
     second_.ahead_ms = ahead ? static_cast<std::int32_t>((*ahead * kMillisPerSecond) /
                                                          static_cast<std::int64_t>(setup_.frames_per_second))
                              : trace::kNotPlaying;
-    second_.encoder_pace =
-        picture_cost_us_ == 0 ? 0 : static_cast<std::uint32_t>(kMicrosPerSecond / picture_cost_us_);
+    // (The encoder's own pace while frames wait for it - shown only for a second it limited:
+    // frames held busy, or 1 in k; else 0, it keeps up. Unlimited it reads its queue's room,
+    // not its pace: 70-816 a second, measured 2026-12-06.)
+    const std::uint32_t encoder_us = feed_ != nullptr ? feed_->pace_us() : 0;
+    const bool limited = second_.kept_time > 0 || stride_now_ > 1;
+    if (!limited) {
+      second_.encoder_pace = 0;
+    } else if (encoder_us != 0) {
+      second_.encoder_pace = static_cast<std::uint32_t>(kMicrosPerSecond / encoder_us);
+    } else {
+      second_.encoder_pace = status_.encoder_pace;  // (1 in k keeps it up now: the pace it had)
+    }
     status_.ahead_ms = second_.ahead_ms;
     status_.encoder_pace = second_.encoder_pace;
   }
@@ -1535,11 +1548,11 @@ class VideoPipeline::Worker {
     if (start_most_ > 1 && !start_on()) {
       constexpr double kMicrosPerSecond = 1e6;
       VideoBoard::instance().add_event(std::format(
-          "Picture: the start - up to 1 frame in {} got a new picture ({} held) until the picture was made to "
-          "{:.2f} s, {:.2f} s after its first sound{}; the encoder ~{} pictures a second",
+          "Picture: start: up to 1 frame in {} new ({} held) until made to {:.2f} s, {:.2f} s after the first "
+          "sound{}; ~{}/s made",
           start_most_, start_paced_, timing().seconds_of(frames_made_),
           std::chrono::duration<double>(Clock::now() - first_sound_).count(),
-          frames_made_ < start_target() ? " (the device began first)" : "",
+          frames_made_ < start_target() ? " (device began first)" : "",
           picture_cost_us_ == 0 ? 0 : static_cast<std::uint32_t>(kMicrosPerSecond / picture_cost_us_)));
       start_most_ = 0;
     }
@@ -1571,8 +1584,8 @@ class VideoPipeline::Worker {
       speed = "Speed Faster, ";
     }
     status_.suggestion = std::format(
-        "The encoder kept up with {} of {} pictures a second for {} s: {}a smaller Size or fewer Frames a second "
-        "would carry more (a busy graphics card slows it too)",
+        "Encoder kept up with {} of {}/s for {} s: try {}a smaller Size or fewer Frames/s (a busy graphics card "
+        "slows it too)",
         rate, setup_.frames_per_second, seconds, speed);
     VideoBoard::instance().add_event("Picture: suggestion - " + status_.suggestion);
   }
@@ -1590,8 +1603,7 @@ class VideoPipeline::Worker {
     }
     const std::uint64_t rate = kept_time_.seconds == 0 ? 0 : kept_time_.encoded / kept_time_.seconds;
     VideoBoard::instance().add_event(
-        std::format("Picture: the encoder fell behind for {} s; {} frames held so the picture kept time ({} new "
-                    "pictures a second meanwhile)",
+        std::format("Picture: encoder behind for {} s; {} frames held to keep time ({} new/s meanwhile)",
                     kept_time_.seconds, kept_time_.held, rate));
     suggest(kept_time_.seconds, rate);
     kept_time_ = KeptTime{.stream = kept_time_.stream, .episodes = kept_time_.episodes + 1};

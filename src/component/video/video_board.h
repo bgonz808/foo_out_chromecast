@@ -113,7 +113,7 @@ struct VideoStatus {
   };
   Held held;
   std::uint32_t stride = 1;  // 1 frame in this many gets a new picture now (the encoder not keeping up)
-  std::uint32_t encoder_pace = 0;  // pictures a second the encoder takes, as learned (0: not yet)
+  std::uint32_t encoder_pace = 0;  // pictures a second the encoder takes while they wait (0: keeps up)
   // How far ahead of what the device needs next the picture is made (ms; negative: behind
   // it); trace::kNotPlaying while the device does not play.
   std::int32_t ahead_ms = trace::kNotPlaying;
