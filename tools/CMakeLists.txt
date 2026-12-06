@@ -20,6 +20,15 @@ foreach(probe encoder_probe encoder_probe_discrete)
 endforeach()
 target_compile_definitions(encoder_probe_discrete PRIVATE FOC_PREFER_DISCRETE)
 
+# gpu_load: a steady load on one card's shader engine, to measure the picture while the card
+# is busy with other work (a measuring tool, not part of a release).
+add_executable(gpu_load gpu_load.cpp)
+target_link_libraries(gpu_load PRIVATE d3d11 d3dcompiler dxgi dxguid)
+target_compile_definitions(gpu_load PRIVATE WIN32_LEAN_AND_MEAN)
+foc_first_party(gpu_load)
+foc_harden(gpu_load)
+foc_reproducible_pdb(gpu_load)
+
 # foc_zip: deterministic zip writer used by cmake/BuildRelease.cmake to assemble the
 # release archives (general-purpose archivers embed file-system timestamps).
 add_executable(foc_zip foc_zip.cpp)

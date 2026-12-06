@@ -6,19 +6,28 @@
 //
 //     encoder_probe [width height]
 //     encoder_probe churn ROUNDS [VEN_xxxx] [alternate|finish|abrupt]
+//     encoder_probe speed [VEN_xxxx] [hevc|h264] [width height] [pictures a phase] [key|fresh]
+// speed: whether an encoder heeds "quality vs speed" changed while it runs (no restart) -
+// the pictures a second it takes in each phase (Better, Faster, Balanced, Better, Faster).
 // churn: the vendor's encoder started, given a few pictures and let go - ROUNDS times, every
 // other round finished first (drained), the rest let go at once - for teardown races in a
 // vendor's encoder (NVIDIA's crashed foobar2000 after a picture ended, 2026-12-05). Exit 0
 // if every round came back; a crash ends the process (no crash dialog: see main).
 #include <Windows.h>
 
+#include <d3d11.h>
+#include <wrl/client.h>
+
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <iostream>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -118,7 +127,228 @@ int churn(std::uint32_t rounds, std::string_view vendor, std::string_view mode) 
   return 0;
 }
 
+// The speed (see the top): one encoder, pictures given as fast as it takes them, its
+// "quality vs speed" changed between phases without a restart. A picture that moves (a
+// textured band scrolled sideways, as a spectrogram does) so that every frame is work.
+
+// A band twice as wide as the picture, a little noise on a wave: each picture is a
+// window into it.
+std::vector<std::uint8_t> make_band(std::uint32_t width, std::uint32_t height) {
+  constexpr std::uint32_t kSeed = 12345;
+  constexpr std::uint32_t kMultiplier = 1103515245U;  // (a linear congruential generator)
+  constexpr std::uint32_t kIncrement = 12345U;
+  constexpr std::uint32_t kNoise = 15U;
+  constexpr std::uint32_t kFloor = 32;
+  constexpr std::uint32_t kAcross = 7;
+  constexpr std::uint32_t kDown = 3;
+  constexpr std::uint32_t kWave = 255U;
+  constexpr std::uint32_t kTopBits = 24U;
+  const std::size_t wide = std::size_t{width} * 2;
+  std::vector<std::uint8_t> band(wide * height);
+  std::uint32_t seed = kSeed;
+  for (std::size_t row = 0; row < height; ++row) {
+    for (std::size_t column = 0; column < wide; ++column) {
+      seed = (seed * kMultiplier) + kIncrement;
+      const auto wave = static_cast<std::uint32_t>(((column * kAcross) + (row * kDown)) & kWave);
+      band[(row * wide) + column] = static_cast<std::uint8_t>((wave / 2) + kFloor + ((seed >> kTopBits) & kNoise));
+    }
+  }
+  return band;
+}
+
+void say_retune(const VideoEncoder& encoder, std::uint32_t effort, bool taken) {
+  std::cout << "  -> effort " << effort << (taken ? " taken" : " REFUSED");
+  for (const foc::video::SettingNote& note : encoder.settings_taken()) {
+    std::cout << " [" << note.name << ' ' << note.wanted << (note.accepted ? " ok" : " no");
+    if (note.now) {
+      std::cout << ", now " << *note.now;
+    }
+    std::cout << ']';
+  }
+  std::cout << '\n';
+}
+
+struct Phase {
+  double pictures_a_second = 0.0;
+  std::uint64_t bytes_a_frame = 0;
+  bool failed = false;
+};
+
+constexpr std::uint32_t kStep = 13;  // pixels the picture moves a frame
+
+// The band's window at `offset`, as NV12 (grey colour).
+void window_of(const std::vector<std::uint8_t>& band, std::uint32_t width, std::uint32_t height, std::size_t offset,
+               std::vector<std::byte>& picture) {
+  const std::size_t wide = std::size_t{width} * 2;
+  for (std::size_t row = 0; row < height; ++row) {
+    std::memcpy(&picture[row * width], &band[(row * wide) + offset], width);
+  }
+}
+
+// A ring of pictures on the encoder's card, made once: a phase then measures the encoder
+// alone, not the upload of each picture from memory. None if the encoder takes memory.
+std::vector<Microsoft::WRL::ComPtr<ID3D11Texture2D>> make_textures(const VideoEncoder& encoder,
+                                                                   const std::vector<std::uint8_t>& band,
+                                                                   std::uint32_t width, std::uint32_t height) {
+  constexpr std::size_t kRing = 24;
+  std::vector<Microsoft::WRL::ComPtr<ID3D11Texture2D>> textures;
+  ID3D11Device* device = encoder.device();
+  if (!encoder.gpu() || device == nullptr) {
+    return textures;
+  }
+  Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+  device->GetImmediateContext(context.GetAddressOf());
+  std::vector<std::byte> picture(foc::video::nv12_bytes(width, height), std::byte{0x80});
+  D3D11_TEXTURE2D_DESC description{};
+  description.Width = width;
+  description.Height = height;
+  description.MipLevels = 1;
+  description.ArraySize = 1;
+  description.Format = DXGI_FORMAT_NV12;
+  description.SampleDesc.Count = 1;
+  description.Usage = D3D11_USAGE_DEFAULT;
+  for (std::size_t index = 0; index < kRing; ++index) {
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+    if (device->CreateTexture2D(&description, nullptr, texture.GetAddressOf()) < 0) {
+      return {};
+    }
+    window_of(band, width, height, (index * kStep) % width, picture);
+    context->UpdateSubresource(texture.Get(), 0, nullptr, picture.data(), width, 0);
+    textures.push_back(texture);
+  }
+  context->Flush();
+  return textures;
+}
+
+// `frames` pictures, each the band's window moved on (from the ring on the card, if there
+// is one); `given` counts across phases. `key_first`: a keyframe asked for at the start.
+Phase encode_phase(VideoEncoder& encoder, const std::vector<std::uint8_t>& band,
+                   const std::vector<Microsoft::WRL::ComPtr<ID3D11Texture2D>>& textures, std::uint32_t width,
+                   std::uint32_t height, std::uint32_t frames, bool key_first, std::uint64_t& given) {
+  constexpr double kMicrosPerSecond = 1e6;
+  std::vector<std::byte> picture(foc::video::nv12_bytes(width, height), std::byte{0x80});
+  std::vector<foc::video::EncodedFrame> out;
+  std::uint64_t bytes = 0;
+  std::uint64_t came = 0;
+  const auto began = std::chrono::steady_clock::now();
+  for (std::uint32_t number = 0; number < frames; ++number, ++given) {
+    const bool key = given == 0 || (key_first && number == 0);
+    out.clear();
+    bool encoded = false;
+    if (!textures.empty()) {
+      encoded = encoder.encode(*textures[given % textures.size()].Get(), key, out);
+    } else {
+      window_of(band, width, height, (given * kStep) % width, picture);
+      encoded = encoder.encode(picture, key, out);
+    }
+    if (!encoded) {
+      std::cout << "failed: " << encoder.problem() << '\n';
+      return Phase{.failed = true};
+    }
+    for (const foc::video::EncodedFrame& frame : out) {
+      bytes += frame.bytes.size();
+      ++came;
+    }
+  }
+  const auto micros =
+      std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count();
+  return Phase{.pictures_a_second = static_cast<double>(frames) * kMicrosPerSecond / static_cast<double>(micros),
+               .bytes_a_frame = came == 0 ? 0 : bytes / came};
+}
+
+VideoEncoder::Setup speed_setup(std::string_view vendor, Codec codec, std::uint32_t width, std::uint32_t height,
+                                std::uint32_t effort) {
+  constexpr std::uint32_t kQuality = 80;
+  constexpr std::uint32_t kUserKbps = 25000;
+  constexpr std::uint32_t kReferences = 4;
+  constexpr std::uint32_t kKeyframeSeconds = 8;
+  VideoEncoder::Setup setup;
+  setup.width = width;
+  setup.height = height;
+  setup.frames_per_second = kFramesPerSecond;
+  setup.codec = codec;
+  setup.on_gpu = true;
+  setup.prefer_vendor = std::string(vendor);
+  setup.settings.rate_control = foc::video::RateControl::Quality;
+  setup.settings.quality = kQuality;
+  setup.settings.kbps = kUserKbps;
+  setup.settings.effort = effort;
+  setup.settings.keyframe_seconds = kKeyframeSeconds;
+  setup.settings.references = kReferences;
+  setup.settings.low_latency = true;
+  return setup;
+}
+
+void say_speed_start(const VideoEncoder& encoder, const VideoEncoder::Setup& setup, std::uint32_t frames,
+                     bool on_card, std::string_view way) {
+  std::cout << encoder.name() << (encoder.gpu() ? " (textures)" : " (memory)") << ", " << setup.width << 'x'
+            << setup.height << ' ' << foc::video::codec_name(setup.codec) << ", " << frames << " pictures a phase; "
+            << (on_card ? "pictures from a ring on the card" : "pictures from memory")
+            << (way == "fresh" ? "; a new encoder each phase" : "") << (way == "key" ? "; a keyframe each phase" : "")
+            << '\n';
+}
+
+// `way`: "" (one encoder, its speed changed between phases), "key" (the same, a keyframe
+// at each phase's start) or "fresh" (a new encoder for each phase: the baseline).
+int speed(std::string_view vendor, Codec codec, std::uint32_t width, std::uint32_t height, std::uint32_t frames,
+          std::string_view way) {
+  constexpr std::uint32_t kKilobyte = 1024;
+  constexpr std::array<std::uint32_t, 5> kEfforts{100, 0, 50, 100, 0};
+  const bool fresh = way == "fresh";
+  const std::vector<std::uint8_t> band = make_band(width, height);
+  std::unique_ptr<VideoEncoder> encoder;
+  std::vector<Microsoft::WRL::ComPtr<ID3D11Texture2D>> textures;
+  VideoEncoder::Setup setup = speed_setup(vendor, codec, width, height, kEfforts.front());
+  std::uint64_t given = 0;
+  for (std::size_t phase = 0; phase < kEfforts.size(); ++phase) {
+    setup.settings.effort = kEfforts.at(phase);
+    if (encoder == nullptr || fresh) {
+      textures.clear();
+      encoder.reset();
+      encoder = std::make_unique<VideoEncoder>();
+      if (!encoder->start(setup)) {
+        std::cout << "no encoder: " << encoder->problem() << '\n';
+        return 1;
+      }
+      textures = make_textures(*encoder, band, width, height);
+      given = 0;
+      if (phase == 0) {
+        say_speed_start(*encoder, setup, frames, !textures.empty(), way);
+      }
+    } else {
+      say_retune(*encoder, setup.settings.effort, encoder->retune(setup.settings));
+    }
+    const Phase done = encode_phase(*encoder, band, textures, width, height, frames, way == "key", given);
+    if (done.failed) {
+      return 1;
+    }
+    std::cout << "effort " << kEfforts.at(phase) << ": " << static_cast<int>(done.pictures_a_second)
+              << " pictures a second, " << done.bytes_a_frame / kKilobyte << " KB a frame\n"
+              << std::flush;
+  }
+  return 0;
+}
+
+std::string argument_or(std::span<char* const> arguments, std::size_t at, std::string_view otherwise) {
+  return arguments.size() > at ? std::string(arguments.subspan(at).front()) : std::string(otherwise);
+}
+
+std::uint32_t number_or(std::span<char* const> arguments, std::size_t at, std::uint32_t otherwise) {
+  constexpr int kBase = 10;
+  return arguments.size() > at ? static_cast<std::uint32_t>(std::strtoul(arguments.subspan(at).front(), nullptr, kBase))
+                               : otherwise;
+}
+
 int run(std::span<char* const> arguments) {
+  if (arguments.size() >= 2 && std::string_view(arguments.subspan(1).front()) == "speed") {
+    constexpr std::uint32_t kUhdWidth = 3840;
+    constexpr std::uint32_t kUhdHeight = 2160;
+    constexpr std::uint32_t kPhase = 300;
+    return speed(argument_or(arguments, 2, "VEN_8086"),
+                 argument_or(arguments, 3, "hevc") == "h264" ? Codec::H264 : Codec::Hevc,
+                 number_or(arguments, 4, kUhdWidth), number_or(arguments, 5, kUhdHeight),
+                 number_or(arguments, 6, kPhase), argument_or(arguments, 7, ""));
+  }
   if (arguments.size() >= 3 && std::string_view(arguments.subspan(1).front()) == "churn") {
     constexpr int kBase = 10;
     const auto rounds = static_cast<std::uint32_t>(std::strtoul(arguments.subspan(2).front(), nullptr, kBase));
