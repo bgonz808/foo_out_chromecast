@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.92
+
+- The picture no longer stands still for a moment a second into a cast (0.7 s at 2160p,
+  1.5 s with 0.0.91): the device is told to play once the picture is far enough ahead of
+  it, and while a slow encoder gets there, 1 frame in 2 gets a new picture (30 a second)
+  for the first two seconds instead.
+- Keeping time on a busy PC now goes by what the device needs next, not by the sound: the
+  picture uses the device's buffer before it shows fewer new pictures.
+- The Video page shows how far ahead of what the TV needs next the picture is, and how many
+  pictures a second the encoder takes.
+
 ## 0.0.91
 
 - When this PC cannot encode the picture fast enough (a busy graphics card, a slow Speed),
