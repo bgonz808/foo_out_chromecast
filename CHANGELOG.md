@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.94
+
+- The Oscilloscope (Direct2D) casts at full rate: its pictures are taken where it presents
+  them, on the graphics card, instead of read from its window. It makes its swap chains
+  through its own Direct3D device, which was never watched. At 2160p60: 16 -> 63 new frames
+  a second, page faults 70,000 -> 30-110 a second, copies 277 -> 10 MB a second, a third
+  fewer processor cycles. The same for any visualizer that makes its device that way.
+- The Preferences pages keep their drawing surface while open instead of making one each
+  second (the Resources page's own page faults: ~170 a second -> none).
+- The picture test also reports what was copied, by stage.
+
 ## 0.0.93
 
 - Keyframes come one at a time: each keyframe interval made 4 in a row (2 at Faster), four
