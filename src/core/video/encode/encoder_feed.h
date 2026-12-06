@@ -54,6 +54,10 @@ class EncoderFeed {
   [[nodiscard]] bool give(std::span<const std::byte> nv12, bool key, std::uint32_t quantiser = 0)
       FOC_EXCLUDES(mutex_);
 
+  // Whether the picture handed over last is still waiting for the thread to take it -
+  // the encoder busy with the one before: give() would wait now.
+  [[nodiscard]] bool busy() const FOC_EXCLUDES(mutex_);
+
   // What has come out since the last call: the frames, in order (appended), and the
   // hand-over of each picture the encoder has taken since (appended).
   void take(std::vector<EncodedFrame>& frames, std::vector<HandOver>& hand_overs) FOC_EXCLUDES(mutex_);

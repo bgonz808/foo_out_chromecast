@@ -45,3 +45,23 @@ float2 colour(float4 position : SV_Position) : SV_Target {
   return float2((128.0 + 224.0 * (block.b - luma) / 1.8556) / 255.0,
                 (128.0 + 224.0 * (block.r - luma) / 1.5748) / 255.0);
 }
+
+// A shrunk copy of an area of the picture (the visualizer's place in the layout), for the
+// preview that shows the cast's own pictures: each pixel the average of 4 x 4 points
+// spread over the area it stands for. The picture as converted: the layout with `visual`
+// in its place, or the layout alone.
+cbuffer Shrink : register(b1) {
+  float2 from;   // the area's corner, in the picture's pixels
+  float2 scale;  // the picture's pixels one shrunk pixel stands for, each way
+};
+
+float4 shrunk(float4 position : SV_Position) : SV_Target {
+  float2 corner = from + floor(position.xy) * scale;
+  float3 sum = 0;
+  [unroll] for (int y = 0; y < 4; ++y) {
+    [unroll] for (int x = 0; x < 4; ++x) {
+      sum += texel(int2(corner + (float2(x, y) + 0.5) * scale * 0.25));
+    }
+  }
+  return float4(sum / 16.0, 1.0);
+}

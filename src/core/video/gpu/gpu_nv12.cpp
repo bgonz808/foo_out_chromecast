@@ -20,6 +20,7 @@
 #include "nv12_brightness.h"
 #include "nv12_colour.h"
 #include "nv12_cover.h"
+#include "nv12_shrunk.h"
 
 namespace foc::video {
 
@@ -360,6 +361,8 @@ ID3D11Texture2D* GpuNv12::blt(const Input& input) {
 // The 3D engine: one triangle over each plane. Nothing waits for it here: the encoder,
 // on the same device, takes the texture after it.
 ID3D11Texture2D* GpuNv12::draw(const Input& input, const Input* visual) {
+  drawn_ = &input;
+  drawn_visual_ = visual;
   const Output& output = outputs_.at(next_output_);
   next_output_ = (next_output_ + 1) % kOutputs;
   constexpr UINT kTriangle = 3;
@@ -397,6 +400,83 @@ ID3D11Texture2D* GpuNv12::draw(const Input& input, const Input* visual) {
   context_->OMSetRenderTargets(0, nullptr, nullptr);
   context_->PSSetShaderResources(0, static_cast<UINT>(kNone.size()), kNone.data());
   return output.texture.Get();
+}
+
+// shrink()'s shader, area and texture (made again for another size).
+bool GpuNv12::ready_shrink(UINT width, UINT height) {
+  if (shrunk_ == nullptr) {
+    const std::span<const BYTE> code(kShrunkShader);
+    const D3D11_BUFFER_DESC area{.ByteWidth = sizeof(Shrink),
+                                 .Usage = D3D11_USAGE_DEFAULT,
+                                 .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
+                                 .CPUAccessFlags = 0,
+                                 .MiscFlags = 0,
+                                 .StructureByteStride = 0};
+    if (device_->CreatePixelShader(code.data(), code.size(), nullptr, shrunk_.GetAddressOf()) < 0 ||
+        device_->CreateBuffer(&area, nullptr, shrink_buffer_.GetAddressOf()) < 0) {
+      shrunk_.Reset();
+      return fail("The shrinking shader could not be made.");
+    }
+  }
+  if (small_ != nullptr && width == small_width_ && height == small_height_) {
+    return true;
+  }
+  small_.Reset();
+  small_view_.Reset();
+  D3D11_TEXTURE2D_DESC description{};
+  description.Width = width;
+  description.Height = height;
+  description.MipLevels = 1;
+  description.ArraySize = 1;
+  description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  description.SampleDesc.Count = 1;
+  description.Usage = D3D11_USAGE_DEFAULT;
+  description.BindFlags = D3D11_BIND_RENDER_TARGET;
+  if (device_->CreateTexture2D(&description, nullptr, small_.GetAddressOf()) < 0 ||
+      device_->CreateRenderTargetView(small_.Get(), nullptr, small_view_.GetAddressOf()) < 0) {
+    small_.Reset();
+    small_view_.Reset();
+    return fail("The shrunk picture could not be made.");
+  }
+  small_width_ = width;
+  small_height_ = height;
+  return true;
+}
+
+ID3D11Texture2D* GpuNv12::shrink(const RECT& area, UINT width, UINT height) {
+  if (!shaded_ || drawn_ == nullptr || drawn_->resource == nullptr || width == 0 || height == 0 ||
+      area.right <= area.left || area.bottom <= area.top || !ready_shrink(width, height)) {
+    return nullptr;
+  }
+  constexpr UINT kTriangle = 3;
+  const Shrink wanted{.from_x = static_cast<float>(area.left),
+                      .from_y = static_cast<float>(area.top),
+                      .scale_x = static_cast<float>(area.right - area.left) / static_cast<float>(width),
+                      .scale_y = static_cast<float>(area.bottom - area.top) / static_cast<float>(height)};
+  context_->UpdateSubresource(shrink_buffer_.Get(), 0, nullptr, &wanted, 0, 0);
+  const D3D11_VIEWPORT whole{.TopLeftX = 0.0F,
+                             .TopLeftY = 0.0F,
+                             .Width = static_cast<float>(width),
+                             .Height = static_cast<float>(height),
+                             .MinDepth = 0.0F,
+                             .MaxDepth = 1.0F};
+  context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context_->IASetInputLayout(nullptr);
+  context_->VSSetShader(cover_.Get(), nullptr, 0);
+  context_->RSSetState(rasterizer_.Get());
+  const std::array<ID3D11ShaderResourceView*, 2> pictures{
+      drawn_->resource.Get(), drawn_visual_ != nullptr ? drawn_visual_->resource.Get() : nullptr};
+  context_->PSSetShaderResources(0, static_cast<UINT>(pictures.size()), pictures.data());
+  const std::array<ID3D11Buffer*, 2> buffers{place_buffer_.Get(), shrink_buffer_.Get()};
+  context_->PSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+  context_->OMSetRenderTargets(1, small_view_.GetAddressOf(), nullptr);
+  context_->RSSetViewports(1, &whole);
+  context_->PSSetShader(shrunk_.Get(), nullptr, 0);
+  context_->Draw(kTriangle, 0);
+  constexpr std::array<ID3D11ShaderResourceView*, 2> kNone{nullptr, nullptr};
+  context_->OMSetRenderTargets(0, nullptr, nullptr);
+  context_->PSSetShaderResources(0, static_cast<UINT>(kNone.size()), kNone.data());
+  return small_.Get();
 }
 
 // The video processor: it returns when the conversion is done.

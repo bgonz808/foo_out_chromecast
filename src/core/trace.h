@@ -131,6 +131,21 @@ struct PictureSecond {
   std::uint32_t sound_restarts = 0;    // in all
   std::uint32_t feeds = 0;             // in all
   std::uint32_t sessions = 0;          // our elements in that copy now
+  // Of the repeats, frames held to keep time: behind the sound with the encoder still
+  // busy with the picture before (frames on demand).
+  std::uint32_t kept_time = 0;
+  // The other repeats, by why: nothing new to show; too late for the device (given up);
+  // the stream too heavy (the rate guard holds every other picture); the clock passed them.
+  std::uint32_t held_unchanged = 0;
+  std::uint32_t held_late = 0;
+  std::uint32_t held_heavy = 0;
+  std::uint32_t held_passed = 0;
+  std::uint32_t held_paced = 0;  // the frames between, while 1 frame in `stride` gets a new picture
+  std::uint32_t stride = 1;
+  // Frames that changed what the device shows (the rest held or the same picture again),
+  // and the longest stretch of the stream without one, ending in this second (ms).
+  std::uint32_t new_pictures = 0;
+  std::uint32_t still_ms = 0;
 };
 void picture_second(const PictureSecond& second) noexcept;
 

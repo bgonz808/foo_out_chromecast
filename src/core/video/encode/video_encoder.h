@@ -86,6 +86,9 @@ class VideoEncoder {
     // Where each frame's bytes are put: one after another in a ring, let go as the
     // frames are sent or dropped (see ByteRing). None: memory of its own a frame.
     std::shared_ptr<ByteRing> ring;
+    // The encoder's graphics device's priority on its card among all work there (-7 to 7;
+    // 0: as Windows gives it). For measuring.
+    int gpu_priority = 0;
   };
 
   VideoEncoder();
@@ -128,6 +131,9 @@ class VideoEncoder {
   // there can be encoded without leaving it.
   [[nodiscard]] ID3D11Device* device() const noexcept;
   [[nodiscard]] std::optional<std::uint64_t> card() const noexcept;  // see card_id()
+  // What Windows answered when the device's priority was set (Setup::gpu_priority); none
+  // if it was not.
+  [[nodiscard]] std::optional<std::int32_t> gpu_priority_result() const noexcept;
 
   // Gives the encoder the next picture (NV12, nv12_bytes() long). `key` asks for this
   // one to be a keyframe. Frames that are ready are appended to `out`: possibly none,

@@ -9,6 +9,7 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -41,6 +42,38 @@ class Nv12Readback {
   Microsoft::WRL::ComPtr<ID3D11Texture2D> staging_;  // the processor can read it (made at the first read)
   std::uint32_t width_;
   std::uint32_t height_;
+};
+
+// Small B8G8R8A8 pictures read back from their card a picture late, never waiting for the
+// card: each read() queues a copy of the picture given and takes the copy queued by the
+// read() before - if the card has finished it (otherwise nothing, and nothing new queued).
+class LateReadback {
+ public:
+  explicit LateReadback(ID3D11Device& device);
+  ~LateReadback() = default;
+  LateReadback(const LateReadback&) = delete;
+  LateReadback& operator=(const LateReadback&) = delete;
+  LateReadback(LateReadback&&) = delete;
+  LateReadback& operator=(LateReadback&&) = delete;
+
+  // The picture queued last time into `out` (`width` x `height` pixels, blue first, top row
+  // first; its room kept), and `picture` queued. False if there was none ready.
+  [[nodiscard]] bool read(ID3D11Texture2D& picture, std::vector<std::uint32_t>& out, std::uint32_t& width,
+                          std::uint32_t& height);
+
+ private:
+  struct Slot {
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    bool queued = false;
+  };
+  [[nodiscard]] bool take(Slot& slot, std::vector<std::uint32_t>& out);
+
+  Microsoft::WRL::ComPtr<ID3D11Device> device_;
+  Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
+  std::array<Slot, 2> slots_;
+  std::size_t next_ = 0;  // the slot the next copy goes into
 };
 
 }  // namespace foc::video

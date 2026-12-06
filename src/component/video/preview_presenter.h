@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -21,14 +22,17 @@ namespace foc {
 
 class DisplayPacer;
 class VisualiserHost;
+struct HostedFrame;
 
 class PreviewPresenter {
  public:
   // On `window` (the preview's), showing `copy`'s pictures and feeding it from `stream`,
-  // `pictures_per_second` while something plays. `copy` must outlive this, and must not be
-  // stopped or started again while this lives (it is fed and read from this thread).
+  // `pictures_per_second` while something plays - or, while a cast of `visualizer` runs, the
+  // cast's own pictures (CastTap: one instance), the copy idle meanwhile. `copy` must
+  // outlive this, and must not be stopped or started again while this lives (it is fed and
+  // read from this thread).
   PreviewPresenter(HWND window FOC_LIFETIMEBOUND, VisualiserHost& copy FOC_LIFETIMEBOUND, visualisation_stream::ptr stream,
-                   int pictures_per_second);
+                   int pictures_per_second, const GUID& visualizer);
   // Stops the thread and takes the visual down.
   ~PreviewPresenter();
   PreviewPresenter(const PreviewPresenter&) = delete;
@@ -44,17 +48,25 @@ class PreviewPresenter {
   // False once DirectComposition could not be set up: the preview then draws the pictures
   // itself, as before.
   [[nodiscard]] bool working() const noexcept { return !broken_.load(); }
+  // While the cast's own pictures are shown: how far ahead of what the device plays they
+  // are, in seconds (negative: not known yet). None while the copy's are shown.
+  [[nodiscard]] std::optional<double> tapped_ahead() const noexcept;
 
  private:
   class Graphics;
   void run();
   // The sound played since the last time, given to the copy (on this thread).
   void feed();
+  void pace(bool moving);
+  [[nodiscard]] RECT take_area(bool& moved) FOC_EXCLUDES(mutex_);
+  void choose_source(const RECT& area);
+  [[nodiscard]] bool take_picture(std::uint64_t& shown, HostedFrame& picture);
   // A picture shown at the moment `period` after `last` (which it moves on), for the summary.
   void note_shown(bool moving, std::chrono::nanoseconds period, std::chrono::steady_clock::time_point& last);
 
   HWND window_;
   VisualiserHost& copy_;
+  GUID visualizer_;
   visualisation_stream::ptr stream_;
   int pictures_per_second_;
   Mutex mutex_;
@@ -64,6 +76,7 @@ class PreviewPresenter {
   std::atomic<double> position_{0.0};
   std::atomic<bool> quitting_{false};
   std::atomic<bool> broken_{false};
+  std::atomic<double> ahead_;  // tapped_ahead(); NaN while the copy's pictures are shown
   HANDLE quit_ = nullptr;  // set once: the thread ends
   HANDLE tick_ = nullptr;  // a picture's moment (the pacer sets it)
   // The pictures' moments, on the display's refreshes: steady, where waits in whole
@@ -73,6 +86,8 @@ class PreviewPresenter {
   audio_chunk_impl chunk_;
   std::vector<float> samples_;
   double fed_until_ = -1.0;
+  bool tapping_ = false;          // the cast's pictures are shown (this thread)
+  std::uint64_t tap_shown_ = 0;   // the number of the cast's picture shown last
   std::chrono::steady_clock::time_point last_moved_;
   // For the summary when it stops: pictures shown while moving, how many came a picture's
   // time or more late, and the longest gap between two.

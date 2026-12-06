@@ -76,6 +76,11 @@ void EncoderFeed::take(std::vector<EncodedFrame>& frames, std::vector<HandOver>&
   hand_overs_.clear();
 }
 
+bool EncoderFeed::busy() const {
+  const MutexLock lock(mutex_);
+  return has_waiting_;
+}
+
 bool EncoderFeed::failed() const {
   const MutexLock lock(mutex_);
   return failed_;

@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <limits>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -19,6 +21,7 @@
 #include <thread>
 #include <vector>
 
+#include "compose/cast_tap.h"
 #include "core/thread_name.h"
 #include "pacing/display_pacer.h"
 #include "video_board.h"
@@ -154,11 +157,13 @@ class PreviewPresenter::Graphics {
 };
 
 PreviewPresenter::PreviewPresenter(HWND window, VisualiserHost& copy, visualisation_stream::ptr stream,
-                                   int pictures_per_second)
+                                   int pictures_per_second, const GUID& visualizer)
     : window_(window),
       copy_(copy),
+      visualizer_(visualizer),
       stream_(std::move(stream)),
       pictures_per_second_(std::max(pictures_per_second, 1)),
+      ahead_(std::numeric_limits<double>::quiet_NaN()),
       quit_(CreateEventW(nullptr, TRUE, FALSE, nullptr)),
       tick_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
   if (quit_ == nullptr || tick_ == nullptr) {
@@ -178,6 +183,7 @@ PreviewPresenter::~PreviewPresenter() {
     thread_.join();
   }
   pacer_.reset();  // (it sets tick_)
+  CastTap::instance().unwant();
   for (HANDLE handle : {tick_, quit_}) {
     if (handle != nullptr) {
       CloseHandle(handle);
@@ -191,6 +197,11 @@ void PreviewPresenter::place(const RECT& area) {
     area_ = area;
     moved_ = true;
   }
+}
+
+std::optional<double> PreviewPresenter::tapped_ahead() const noexcept {
+  const double ahead = ahead_.load();
+  return std::isnan(ahead) ? std::nullopt : std::optional<double>(ahead);
 }
 
 void PreviewPresenter::set_playing(bool moving, double position) noexcept {
@@ -217,32 +228,18 @@ void PreviewPresenter::run() {
   Clock::time_point last_shown;
   while (!quitting_.load()) {
     const bool moving = moving_.load();
-    const Clock::time_point now = Clock::now();
-    if (moving) {
-      last_moved_ = now;
-    }
-    copy_.set_idle(!moving && now - last_moved_ >= kCopyIdleAfter);
-    pacer_->set_rate(moving ? pictures_per_second_ : kStillPicturesPerSecond);
+    pace(moving);
     if (WaitForMultipleObjects(static_cast<DWORD>(waits.size()), waits.data(), FALSE, INFINITE) != kTick ||
         quitting_.load()) {
       break;
     }
-    // The copy draws the picture for the moment after this one, finished just before it.
-    copy_.set_due(pacer_->following() - kCopyReadyBefore);
-    feed();
     bool place_now = false;
-    RECT area{};
-    {
-      const MutexLock lock(mutex_);
-      place_now = moved_;
-      moved_ = false;
-      area = area_;
-    }
+    const RECT area = take_area(place_now);
+    choose_source(area);
     if (place_now) {
       graphics_->place(area);
     }
-    if (copy_.latest(shown, picture)) {
-      shown = picture.number;
+    if (take_picture(shown, picture)) {
       if (!graphics_->show(picture)) {
         broken_.store(true);
         break;
@@ -262,6 +259,65 @@ void PreviewPresenter::run() {
         "{} moments without a new picture from the copy",
         shown_, late_, std::chrono::duration_cast<std::chrono::milliseconds>(longest_).count(), missed_));
   }
+}
+
+// Before each wait: the pictures' rate, and whether the copy idles - showing the cast's own
+// pictures, or still for a while (nothing asked of it).
+void PreviewPresenter::pace(bool moving) {
+  const Clock::time_point now = Clock::now();
+  if (moving) {
+    last_moved_ = now;
+  }
+  copy_.set_idle(tapping_ || (!moving && now - last_moved_ >= kCopyIdleAfter));
+  pacer_->set_rate(moving ? pictures_per_second_ : kStillPicturesPerSecond);
+}
+
+// Where the pictures go now; `moved`: it changed since the last look.
+RECT PreviewPresenter::take_area(bool& moved) {
+  const MutexLock lock(mutex_);
+  moved = moved_;
+  moved_ = false;
+  return area_;
+}
+
+// One instance: while a cast of this visualizer runs, its own pictures (CastTap), the copy
+// idle and unfed meanwhile; otherwise the copy's, fed here.
+void PreviewPresenter::choose_source(const RECT& area) {
+  if (area.right > area.left && area.bottom > area.top) {
+    CastTap::instance().want(CastTap::Wanted{.visualizer = visualizer_,
+                                             .width = static_cast<std::uint32_t>(area.right - area.left),
+                                             .height = static_cast<std::uint32_t>(area.bottom - area.top)});
+  }
+  if (const bool tapping = CastTap::instance().live(); tapping != tapping_) {
+    tapping_ = tapping;
+    VideoBoard::instance().add_event(tapping ? "Preview: the cast's own pictures (one instance; its copy idles)"
+                                             : "Preview: its own copy's pictures again (the cast's stopped)");
+  }
+  if (!tapping_) {
+    ahead_.store(std::numeric_limits<double>::quiet_NaN());
+    // The copy draws the picture for the moment after this one, finished just before it.
+    copy_.set_due(pacer_->following() - kCopyReadyBefore);
+    feed();
+  }
+}
+
+// The newest picture from where they come now, if there is a new one (`shown`: the copy's
+// last shown).
+bool PreviewPresenter::take_picture(std::uint64_t& shown, HostedFrame& picture) {
+  if (!tapping_) {
+    if (!copy_.latest(shown, picture)) {
+      return false;
+    }
+    shown = picture.number;
+    return true;
+  }
+  double ahead = 0.0;
+  if (!CastTap::instance().latest(tap_shown_, picture, ahead)) {
+    return false;
+  }
+  tap_shown_ = picture.number;
+  ahead_.store(ahead);
+  return true;
 }
 
 void PreviewPresenter::note_shown(bool moving, std::chrono::nanoseconds period, Clock::time_point& last) {

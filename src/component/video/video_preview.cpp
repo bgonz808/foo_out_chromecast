@@ -447,7 +447,7 @@ class Preview {
       offline_.set_track(track_);
       // Its pictures fed and shown from a thread of ours (DirectComposition): none of that
       // a picture on the UI thread.
-      presenter_ = std::make_unique<PreviewPresenter>(window, offline_, spectrum_, kPicturesPerSecond);
+      presenter_ = std::make_unique<PreviewPresenter>(window, offline_, spectrum_, kPicturesPerSecond, chosen_);
     } else if (chosen_ != pfc::guid_null && !visualiser_.start(window, chosen_)) {
       problem_ = L"The chosen visualizer could not be started: showing the built-in spectrum.";
     }
@@ -758,6 +758,22 @@ class Preview {
           }
         },
         !bar_.open());
+    label_tapped();
+  }
+
+  // Showing the cast's own pictures (one instance): said above them, with how far ahead of
+  // the TV they are - they are made as the sound is handed over, before the TV plays it.
+  void label_tapped() {
+    constexpr std::uint32_t kDim = 0x8A91A0;
+    constexpr D2D1_RECT_F kAbove{.left = 60.0F, .top = 14.0F, .right = 1860.0F, .bottom = 56.0F};
+    const std::optional<double> ahead = presenter_ != nullptr ? presenter_->tapped_ahead() : std::nullopt;
+    if (!ahead) {
+      return;
+    }
+    const std::wstring text = *ahead < 0.0 ? std::wstring(L"The TV's picture")
+                                           : std::format(L"The TV's picture, {:.0f} s ahead", *ahead);
+    painter_.label(*canvas_, layout::Painter::kNotePlace, layout::Painter::kSmallest, text, kAbove, kDim,
+                   DWRITE_TEXT_ALIGNMENT_TRAILING);
   }
 
   std::shared_ptr<Shared> shared_;

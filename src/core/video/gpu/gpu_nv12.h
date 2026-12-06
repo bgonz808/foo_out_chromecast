@@ -47,6 +47,15 @@ class GpuNv12 {
   // above needs). Sets the converter up for them.
   [[nodiscard]] bool shades(DXGI_FORMAT input);
 
+  // A shrunk copy - B8G8R8A8, `width` x `height` - of `area` of the picture converted last
+  // (the layout with the visualizer in its place, as converted), drawn on the card right
+  // after it; null where the 3D engine does not convert, or if it could not be made. The
+  // texture is this object's, drawn into again by the next call.
+  [[nodiscard]] ID3D11Texture2D* shrink(const RECT& area, UINT width, UINT height);
+
+  // The device it converts on.
+  [[nodiscard]] ID3D11Device& device() const noexcept { return *device_.Get(); }
+
   // Which way it converts: the 3D engine (true) or the video processor.
   [[nodiscard]] bool shaded() const noexcept { return shaded_; }
 
@@ -87,6 +96,14 @@ class GpuNv12 {
     bool operator==(const Place&) const = default;
   };
   void place(const Place& wanted);
+  // shrink()'s area: its corner, and the picture's pixels a shrunk pixel stands for.
+  struct Shrink {
+    float from_x = 0.0F;
+    float from_y = 0.0F;
+    float scale_x = 1.0F;
+    float scale_y = 1.0F;
+  };
+  [[nodiscard]] bool ready_shrink(UINT width, UINT height);
   // `input` into the next output, the way this device converts; null if it failed.
   [[nodiscard]] ID3D11Texture2D* blt(const Input& input);
   [[nodiscard]] ID3D11Texture2D* draw(const Input& input, const Input* visual);
@@ -112,6 +129,16 @@ class GpuNv12 {
   std::array<Input, kSharedSlots> visuals_;
   std::size_t next_visual_ = 0;
   std::array<Output, kOutputs> outputs_;
+  // shrink()'s: its shader and area, its texture and the size that was made for; and what the
+  // last conversion drew from (the layout's input, the visualizer's or none).
+  Microsoft::WRL::ComPtr<ID3D11PixelShader> shrunk_;
+  Microsoft::WRL::ComPtr<ID3D11Buffer> shrink_buffer_;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> small_;
+  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> small_view_;
+  const Input* drawn_ = nullptr;
+  const Input* drawn_visual_ = nullptr;
+  UINT small_width_ = 0;
+  UINT small_height_ = 0;
   std::string problem_;
   std::size_t next_output_ = 0;
   std::uint32_t width_;

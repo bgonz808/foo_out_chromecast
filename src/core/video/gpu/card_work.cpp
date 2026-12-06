@@ -90,4 +90,74 @@ bool Nv12Readback::read(ID3D11Texture2D& picture, std::vector<std::byte>& out) {
   return pitch >= width;
 }
 
+LateReadback::LateReadback(ID3D11Device& device) : device_(&device) {
+  device.GetImmediateContext(context_.GetAddressOf());
+}
+
+// The slot's copy into `out`, if the card has finished it; the slot is free again either
+// way unless the card is still at it.
+bool LateReadback::take(Slot& slot, std::vector<std::uint32_t>& out) {
+  D3D11_MAPPED_SUBRESOURCE mapped{};
+  const HRESULT result =
+      context_->Map(slot.staging.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+  if (result == DXGI_ERROR_WAS_STILL_DRAWING) {
+    return false;
+  }
+  slot.queued = false;
+  if (result < 0 || mapped.pData == nullptr) {
+    return false;
+  }
+  const std::size_t width = slot.width;
+  const std::size_t rows = slot.height;
+  const std::size_t pitch = mapped.RowPitch / sizeof(std::uint32_t);
+  out.resize(width * rows);
+  if (pitch >= width) {
+    const std::span<const std::uint32_t> in(static_cast<const std::uint32_t*>(mapped.pData), pitch * rows);
+    const std::span<std::uint32_t> to(out);
+    for (std::size_t row = 0; row < rows; ++row) {
+      std::memcpy(to.subspan(row * width, width).data(), in.subspan(row * pitch, width).data(),
+                  width * sizeof(std::uint32_t));
+    }
+  }
+  context_->Unmap(slot.staging.Get(), 0);
+  return pitch >= width;
+}
+
+bool LateReadback::read(ID3D11Texture2D& picture, std::vector<std::uint32_t>& out, std::uint32_t& width,
+                        std::uint32_t& height) {
+  Slot& before = slots_.at(1 - next_);
+  bool taken = false;
+  if (before.queued) {
+    if (!take(before, out)) {
+      if (before.queued) {
+        return false;  // the card is still at it: nothing new queued meanwhile
+      }
+    } else {
+      width = before.width;
+      height = before.height;
+      taken = true;
+    }
+  }
+  D3D11_TEXTURE2D_DESC description{};
+  picture.GetDesc(&description);
+  Slot& into = slots_.at(next_);
+  if (into.staging == nullptr || into.width != description.Width || into.height != description.Height) {
+    into = Slot{};
+    description.Usage = D3D11_USAGE_STAGING;
+    description.BindFlags = 0;
+    description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    description.MiscFlags = 0;
+    if (device_->CreateTexture2D(&description, nullptr, into.staging.GetAddressOf()) < 0) {
+      into = Slot{};
+      return taken;
+    }
+    into.width = description.Width;
+    into.height = description.Height;
+  }
+  context_->CopyResource(into.staging.Get(), &picture);
+  into.queued = true;
+  next_ = 1 - next_;
+  return taken;
+}
+
 }  // namespace foc::video

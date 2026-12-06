@@ -204,7 +204,11 @@ void picture_second(const PictureSecond& second) noexcept {
       TraceLoggingHexUInt32(second.last_failure, "LastFailure"),
       TraceLoggingUInt32(second.clock_reads, "ClockReads"), TraceLoggingUInt32(second.clock_ms, "ClockMs"),
       TraceLoggingUInt32(second.sound_restarts, "SoundRestarts"), TraceLoggingUInt32(second.feeds, "Feeds"),
-      TraceLoggingUInt32(second.sessions, "Sessions"));
+      TraceLoggingUInt32(second.sessions, "Sessions"), TraceLoggingUInt32(second.kept_time, "KeptTime"),
+      TraceLoggingUInt32(second.held_unchanged, "HeldUnchanged"), TraceLoggingUInt32(second.held_late, "HeldLate"),
+      TraceLoggingUInt32(second.held_heavy, "HeldHeavy"), TraceLoggingUInt32(second.held_passed, "HeldPassed"),
+      TraceLoggingUInt32(second.held_paced, "HeldPaced"), TraceLoggingUInt32(second.stride, "Stride"),
+      TraceLoggingUInt32(second.new_pictures, "NewPictures"), TraceLoggingUInt32(second.still_ms, "StillMs"));
 }
 
 }  // namespace foc::trace

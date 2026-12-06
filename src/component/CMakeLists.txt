@@ -20,6 +20,8 @@ add_library(foo_out_chromecast SHARED
   pages/charts.h
   video/compose/cast_composer.cpp
   video/compose/cast_composer.h
+  video/compose/cast_tap.cpp
+  video/compose/cast_tap.h
   video/compose/layout_painter.cpp
   video/compose/layout_painter.h
   video/compose/seek_watch.cpp

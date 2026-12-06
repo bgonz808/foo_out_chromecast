@@ -51,6 +51,8 @@ struct VideoStatus {
   PictureHistory repeats;    // frames that repeated the picture before
   PictureHistory behind_ms;  // how far behind the sound's head
   PictureHistory waited_ms;  // the sound's wait for the picture
+  PictureHistory new_pictures;  // frames that changed what the device shows
+  PictureHistory still_ms;      // the longest stretch without a new picture, ending in that second
 
   // Per frame (or picture), recent: microseconds. What is shown of each timing (its
   // digest: stage_timing.h); the timings themselves are the pipeline's.
@@ -99,6 +101,19 @@ struct VideoStatus {
   std::uint64_t frames_total = 0;
   std::uint64_t repeats_total = 0;
   std::uint64_t catch_up_total = 0;
+  // Frames held - the picture before stays, nothing drawn or encoded - by why, in all.
+  struct Held {
+    std::uint64_t unchanged = 0;  // nothing new to show
+    std::uint64_t busy = 0;       // behind the sound, the encoder busy: held to keep time
+    std::uint64_t late = 0;       // too late for the device: given up
+    std::uint64_t heavy = 0;      // the stream too heavy: every other picture held
+    std::uint64_t passed = 0;     // the picture's clock passed them (live)
+    std::uint64_t paced = 0;      // between the frames that get a new picture, 1 in `stride`
+  };
+  Held held;
+  std::uint32_t stride = 1;  // 1 frame in this many gets a new picture now (the encoder not keeping up)
+  // What would carry more pictures here, said when the encoder could not keep up for long.
+  std::string suggestion;
   ClockFigures clock;        // the visualiser's clock, as it saw it
   GraphicsFigures graphics;  // its pictures, taken where presented; its window's questions
 

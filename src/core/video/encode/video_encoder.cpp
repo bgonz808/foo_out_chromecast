@@ -444,6 +444,7 @@ class VideoEncoder::Impl {
   [[nodiscard]] bool hardware() const noexcept { return hardware_; }
   [[nodiscard]] bool gpu() const noexcept { return gpu_; }
   [[nodiscard]] const std::string& gpu_note() const noexcept FOC_LIFETIMEBOUND { return gpu_note_; }
+  [[nodiscard]] std::optional<std::int32_t> priority_result() const noexcept { return priority_result_; }
   [[nodiscard]] std::span<const SettingNote> settings_taken() const noexcept FOC_LIFETIMEBOUND {
     return notes_;
   }
@@ -947,6 +948,9 @@ class VideoEncoder::Impl {
     if (device_.As(&threads) >= 0) {
       threads->SetMultithreadProtected(TRUE);  // the encoder uses it from its own threads
     }
+    if (ComPtr<IDXGIDevice> dxgi; setup_.gpu_priority != 0 && device_.As(&dxgi) >= 0) {
+      priority_result_ = dxgi->SetGPUThreadPriority(setup_.gpu_priority);
+    }
     UINT token = 0;
     if (MFCreateDXGIDeviceManager(&token, manager_.GetAddressOf()) < 0 ||
         manager_->ResetDevice(device_.Get(), token) < 0) {
@@ -1254,6 +1258,7 @@ class VideoEncoder::Impl {
   std::uint64_t unpooled_ = 0;              // pictures that got a buffer of their own (the pool empty)
   HRESULT last_failure_ = S_OK;     // why the encoder last stopped answering
   std::string gpu_note_;            // how setting up the graphics device went
+  std::optional<HRESULT> priority_result_;  // Setup::gpu_priority, as Windows answered it
   std::vector<SettingNote> notes_;  // the settings asked for and what became of them
   std::vector<std::string> passed_over_;  // encoders tried before the one in use, and why not each
   std::string refusal_;                   // why configure() last failed
@@ -1294,6 +1299,9 @@ std::span<const SettingNote> VideoEncoder::settings_taken() const noexcept {
 }
 const std::string& VideoEncoder::gpu_note() const noexcept {
   return impl_->gpu_note();
+}
+std::optional<std::int32_t> VideoEncoder::gpu_priority_result() const noexcept {
+  return impl_->priority_result();
 }
 ID3D11Device* VideoEncoder::device() const noexcept {
   return impl_->device();

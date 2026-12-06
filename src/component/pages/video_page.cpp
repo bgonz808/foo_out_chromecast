@@ -121,6 +121,24 @@ void draw_making(Canvas& canvas, const VideoStatus& status) {
                           graphics.iconic_questions, graphics.visible_questions, graphics.cloak_questions,
                           graphics.top_questions, graphics.answers_changed, graphics.occlusion_hidden),
               true);
+  // What moves on the device, and the frames held instead of encoded - by why.
+  canvas.heading("New pictures a second (what moves on the TV)");
+  canvas.timeline(status.new_pictures, status.frames_per_second);
+  const std::uint32_t moving = latest(status.new_pictures);
+  canvas.text(std::format("now {} of {}{}   longest still {} ms", moving, status.frames_per_second,
+                          moving == 0 ? std::string() : std::format(" (1 in {})", (status.frames_per_second + moving - 1) / moving),
+                          latest(status.still_ms)),
+              true);
+  if (status.stride > 1) {
+    canvas.text(std::format("paced: 1 frame in {} gets a new picture - the encoder is not keeping up", status.stride));
+  }
+  canvas.text(std::format("held: nothing new {}   paced {}   encoder busy {}   too late {}   too heavy {}   passed {}",
+                          status.held.unchanged, status.held.paced, status.held.busy, status.held.late,
+                          status.held.heavy, status.held.passed),
+              true);
+  if (!status.suggestion.empty()) {
+    canvas.text(status.suggestion);
+  }
   canvas.heading("Behind the sound (ms)");
   canvas.timeline(status.behind_ms, kBehindFloorMs);
   canvas.text(std::format("now {}   catch-up frames {}", latest(status.behind_ms), status.catch_up_total),

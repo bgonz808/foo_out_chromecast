@@ -82,7 +82,8 @@ class Painter {
   static constexpr std::size_t kElapsedPlace = kNothingPlace + 1;
   static constexpr std::size_t kTotalPlace = kNothingPlace + 2;
   static constexpr std::size_t kProblemPlace = kNothingPlace + 3;
-  static constexpr std::size_t kPlaces = kNothingPlace + 4;
+  static constexpr std::size_t kNotePlace = kNothingPlace + 4;  // a note of the preview's
+  static constexpr std::size_t kPlaces = kNothingPlace + 5;
   // The text formats, largest first.
   static constexpr std::size_t kSmallest = 3;
 
