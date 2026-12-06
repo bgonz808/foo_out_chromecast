@@ -30,6 +30,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cwchar>
 #include <format>
 #include <iostream>
 #include <optional>
@@ -37,6 +38,8 @@
 #include <string_view>
 #include <vector>
 
+#include "core/video/codec.h"
+#include "core/video/encode/encoder_catalog.h"
 #include "core/video/encode/nv12.h"
 #include "core/video/encode/video_encoder.h"
 #include "core/video/gpu/gpu_nv12.h"
@@ -158,10 +161,11 @@ ComPtr<ID3D11Device> device_on(IDXGIAdapter3& adapter, UINT flags) {
   return device;
 }
 
-ComPtr<ID3D11Texture2D> picture_on(ID3D11Device& device) {
+ComPtr<ID3D11Texture2D> picture_on(ID3D11Device& device, std::uint32_t width = kWidth,
+                                   std::uint32_t height = kHeight) {
   D3D11_TEXTURE2D_DESC description{};
-  description.Width = kWidth;
-  description.Height = kHeight;
+  description.Width = width;
+  description.Height = height;
   description.MipLevels = 1;
   description.ArraySize = 1;
   description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -609,6 +613,242 @@ FOC_TEST(what_a_cast_leaves_on_the_card) {
   FOC_CHECK(rounds("drawn, shared, converted, encoded - the ring made by the reader (as the player does)",
                    *adapter.Get(), whole_round)
                 .card_mb <= kCardLimit);
+}
+
+// What the hardware encoder holds by its settings at a cast's size, and what the other
+// parts of the picture's way on the card hold beside it (the user, 2026-12-06: "What is the
+// ~640MB? 640mb of ours?!?" - a trace of their cast's start: ~640 MB committed in Intel's
+// driver). Private memory and memory on the card as Windows counts them, after each part
+// is made, after two seconds of pictures, and after it is let go. Runs on request:
+// FOC_ENCODER_HOLDS=WxH (3840x2160: the user's 2160p).
+struct HoldsCase {
+  foc::video::Codec codec = foc::video::Codec::Hevc;
+  std::uint32_t references = 0;  // 0: the encoder's choice
+  std::uint32_t effort = 0;      // 0 Faster, 50 Balanced, 100 Better (settings::effort_of)
+};
+
+constexpr std::string_view speed_name(std::uint32_t effort) noexcept {
+  constexpr std::uint32_t kBalanced = 50;
+  if (effort == 0) {
+    return "Faster";
+  }
+  return effort <= kBalanced ? "Balanced" : "Better";
+}
+
+// As the user's cast (config, 2026-12-06): quality 80, keyframe every 8 s, 60 a second.
+VideoEncoder::Setup holds_setup(std::uint32_t width, std::uint32_t height, const HoldsCase& which) {
+  constexpr std::uint32_t kRate = 60;
+  constexpr std::uint32_t kQuality = 80;
+  constexpr std::uint32_t kKbps = 25000;
+  constexpr std::uint32_t kKeyframeSeconds = 8;
+  VideoEncoder::Setup wanted;
+  wanted.width = width;
+  wanted.height = height;
+  wanted.frames_per_second = kRate;
+  wanted.settings.rate_control = foc::video::RateControl::Quality;
+  wanted.settings.quality = kQuality;
+  wanted.settings.kbps = kKbps;
+  wanted.settings.effort = which.effort;
+  wanted.settings.references = which.references;
+  wanted.settings.keyframe_seconds = kKeyframeSeconds;
+  wanted.settings.low_latency = true;
+  wanted.codec = which.codec;
+  wanted.on_gpu = true;
+  wanted.prefer_vendor = "VEN_8086";  // Intel's: a test never wakes the discrete card
+  return wanted;
+}
+
+// Pictures that change, drawn on the encoder's own device, converted and encoded as a
+// cast's are (the encoder is not finished: what it holds while it runs is measured).
+class Feed {
+ public:
+  Feed(ID3D11Device& device, std::uint32_t width, std::uint32_t height) : converter_(device, width, height) {
+    device.GetImmediateContext(context_.GetAddressOf());
+    D3D11_TEXTURE2D_DESC description{};
+    description.Width = width;
+    description.Height = height;
+    description.MipLevels = 1;
+    description.ArraySize = 1;
+    description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    description.SampleDesc.Count = 1;
+    description.Usage = D3D11_USAGE_DEFAULT;
+    description.BindFlags =
+        static_cast<UINT>(D3D11_BIND_RENDER_TARGET) | static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE);
+    if (device.CreateTexture2D(&description, nullptr, source_.GetAddressOf()) >= 0) {
+      (void)device.CreateRenderTargetView(source_.Get(), nullptr, view_.GetAddressOf());
+    }
+  }
+
+  // The frames made (0: the way failed somewhere).
+  std::size_t encode(VideoEncoder& encoder, int pictures) {
+    constexpr int kCycle = 60;
+    std::size_t frames = 0;
+    for (int number = 0; number < pictures && view_ != nullptr; ++number) {
+      const float shade = static_cast<float>(number % kCycle) / static_cast<float>(kCycle);
+      const std::array<float, 4> color{shade, 1.0F - shade, 0.5F, 1.0F};
+      context_->ClearRenderTargetView(view_.Get(), color.data());
+      ID3D11Texture2D* nv12 = converter_.convert(*source_.Get());
+      if (nv12 == nullptr || !encoder.encode(*nv12, number == 0, out_)) {
+        return 0;
+      }
+      frames += out_.size();
+      out_.clear();
+    }
+    return frames;
+  }
+
+ private:
+  ComPtr<ID3D11DeviceContext> context_;
+  ComPtr<ID3D11Texture2D> source_;
+  ComPtr<ID3D11RenderTargetView> view_;
+  GpuNv12 converter_;
+  std::vector<EncodedFrame> out_;
+};
+
+std::string held_change(const Held& from, const Held& to) {
+  return std::format("{:+6.0f} MB private {:+6.0f} MB card", to.private_mb - from.private_mb, to.card_mb - from.card_mb);
+}
+
+// The references the encoder says it uses ("?" if it will not say).
+std::string references_now(const VideoEncoder& encoder) {
+  for (const foc::video::SettingNote& note : encoder.settings_taken()) {
+    if (note.name == "reference frames") {
+      return note.now ? std::to_string(*note.now) : std::string("?");
+    }
+  }
+  return "-";
+}
+
+// The parts of the picture's way, made one after another as the player makes them, each
+// one's growth printed; then all let go.
+void parts_held(std::uint32_t width, std::uint32_t height, const HoldsCase& which, int pictures) {
+  const Held before = held_now();
+  VideoEncoder encoder;
+  if (!encoder.start(holds_setup(width, height, which)) || encoder.device() == nullptr) {
+    std::cout << "  (the encoder did not start: " << encoder.problem() << ")\n";
+    return;
+  }
+  const Held started = held_now();
+  std::cout << "  encoder started:               " << held_change(before, started) << '\n';
+  const std::optional<std::uint64_t> card = encoder.card();
+  const ComPtr<IDXGIAdapter3> adapter = card ? adapter_of(*card) : nullptr;
+  const ComPtr<ID3D11Device> drawing =
+      adapter != nullptr ? device_on(*adapter.Get(), D3D11_CREATE_DEVICE_BGRA_SUPPORT) : nullptr;
+  if (drawing == nullptr) {
+    return;
+  }
+  ComPtr<ID3D11DeviceContext> context;
+  drawing->GetImmediateContext(context.GetAddressOf());
+  const ComPtr<ID3D11Texture2D> source = picture_on(*drawing.Get(), width, height);
+  until_done(*drawing.Get(), *context.Get());
+  const Held drawn = held_now();
+  std::cout << "  a drawing device and its picture (a visualizer's own): " << held_change(started, drawn) << '\n';
+  std::optional<RingMaker> maker(std::in_place, *encoder.device());
+  std::optional<SharedPictureRing> ring(std::in_place);
+  if (!ring->ready(*drawing.Get(), width, height, DXGI_FORMAT_B8G8R8A8_UNORM)) {
+    return;
+  }
+  until_done(*drawing.Get(), *context.Get());
+  const Held ringed = held_now();
+  std::cout << "  the shared ring:               " << held_change(drawn, ringed) << '\n';
+  std::optional<GpuNv12> converter(std::in_place, *encoder.device(), width, height);
+  std::vector<EncodedFrame> out;
+  std::size_t frames = 0;
+  for (int number = 0; number < pictures && source != nullptr; ++number) {
+    const std::optional<SharedPicture> shared = ring->put(*source.Get());
+    ID3D11Texture2D* nv12 = shared ? converter->convert(*shared) : nullptr;
+    if (nv12 != nullptr && encoder.encode(*nv12, number == 0, out)) {
+      frames += out.size();
+      out.clear();
+    }
+  }
+  const Held busy = held_now();
+  std::cout << "  converter and " << pictures << " pictures (" << frames << " frames): "
+            << held_change(ringed, busy) << '\n';
+  std::cout << "  all of it:                     " << held_change(before, busy) << '\n';
+  encoder.finish(out);
+  converter.reset();
+  ring.reset();
+  maker.reset();
+}
+
+FOC_TEST(what_the_encoder_holds_by_setting) {
+  std::array<wchar_t, 32> text{};
+  if (GetEnvironmentVariableW(L"FOC_ENCODER_HOLDS", text.data(), static_cast<DWORD>(text.size())) == 0) {
+    std::cout << "  (run on request: FOC_ENCODER_HOLDS=WxH)\n";
+    return;
+  }
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  {
+    const std::wstring_view size(text.data());
+    const std::size_t by = size.find(L'x');
+    if (by != std::wstring_view::npos) {
+      width = static_cast<std::uint32_t>(std::wcstoul(std::wstring(size.substr(0, by)).c_str(), nullptr, 10));
+      height = static_cast<std::uint32_t>(std::wcstoul(std::wstring(size.substr(by + 1)).c_str(), nullptr, 10));
+    }
+  }
+  if (width == 0 || height == 0) {
+    std::cout << "  (FOC_ENCODER_HOLDS: WxH, e.g. 3840x2160)\n";
+    return;
+  }
+  std::cout << std::unitbuf;
+  constexpr int kTwoSeconds = 120;  // two seconds at 60
+  constexpr std::uint32_t kBetter = 100;
+  constexpr std::uint32_t kBalanced = 50;
+  const HoldsCase users{.codec = foc::video::Codec::Hevc, .references = 4, .effort = kBetter};
+  {
+    const Held cold = held_now();
+    VideoEncoder first;
+    if (!first.start(holds_setup(width, height, users)) || first.device() == nullptr) {
+      std::cout << "  (no hardware encoder on a graphics card here: skipped)\n";
+      return;
+    }
+    const Held warm = held_now();
+    std::cout << "  " << first.name() << ", " << width << 'x' << height << "\n  the very first start: "
+              << held_change(cold, warm) << " (libraries loaded)\n";
+  }
+  std::cout << "  the parts of the way, as the user's cast (HEVC, references 4, Better):\n";
+  parts_held(width, height, users, kTwoSeconds);
+  using foc::video::Codec;
+  const std::array cases{
+      HoldsCase{.codec = Codec::Hevc, .references = 4, .effort = kBetter},
+      HoldsCase{.codec = Codec::Hevc, .references = 4, .effort = kBalanced},
+      HoldsCase{.codec = Codec::Hevc, .references = 4, .effort = 0},
+      HoldsCase{.codec = Codec::Hevc, .references = 2, .effort = kBetter},
+      HoldsCase{.codec = Codec::Hevc, .references = 1, .effort = kBetter},
+      HoldsCase{.codec = Codec::Hevc, .references = 1, .effort = 0},
+      HoldsCase{.codec = Codec::Hevc, .references = 0, .effort = kBetter},
+      HoldsCase{.codec = Codec::H264, .references = 4, .effort = kBetter},
+      HoldsCase{.codec = Codec::H264, .references = 1, .effort = 0},
+  };
+  std::cout << "  each setting (the encoder alone: started / after " << kTwoSeconds
+            << " pictures, its feed let go / left after it was let go):\n";
+  constexpr int kPasses = 2;  // how far two runs of one setting differ: the noise
+  for (int pass = 1; pass <= kPasses; ++pass) {
+    for (const HoldsCase& which : cases) {
+      const Held before = held_now();
+      std::optional<VideoEncoder> encoder(std::in_place);
+      if (!encoder->start(holds_setup(width, height, which)) || encoder->device() == nullptr) {
+        std::cout << "  (did not start: " << encoder->problem() << ")\n";
+        continue;
+      }
+      const Held started = held_now();
+      std::optional<Feed> feed(std::in_place, *encoder->device(), width, height);
+      const std::size_t frames = feed->encode(*encoder, kTwoSeconds);
+      feed.reset();
+      const Held encoding = held_now();
+      std::vector<EncodedFrame> out;
+      encoder->finish(out);
+      const std::string references = references_now(*encoder);
+      encoder.reset();
+      const Held gone = held_now();
+      std::cout << std::format("  {} {} refs {} ({}) {:8}: {} / {} / {}  [{} frames]\n", pass,
+                               foc::video::codec_name(which.codec), which.references, references,
+                               speed_name(which.effort), held_change(before, started),
+                               held_change(before, encoding), held_change(before, gone), frames);
+    }
+  }
 }
 
 }  // namespace
