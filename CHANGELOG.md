@@ -2,6 +2,20 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.95
+
+- The Preferences pages ask nothing of the heap while they paint: their words are made in
+  room on the stack, their charts' working lists in an arena on the stack, and the figures
+  they show are kept from one painting to the next. With a page open during a 2160p60 cast
+  (the cast itself: ~18 allocations a second): the Video page 440 -> 18 a second, Render
+  180 -> 19, Resources 157 -> 19, Codec 133 -> 19.
+- Scrolling a page moves what is on the screen and paints only the strip it uncovers; rows
+  outside it are stepped over, their words not even made. Scrolling the Video page: 7,667
+  -> 18 allocations a second, and foobar2000's UI thread 426 -> 77 million cycles a second
+  (about 6 -> 0.9 ms a step); the Resources page 2,302 -> 19 allocations a second.
+- projectM's pause after each frame takes one of a few kept records instead of one from
+  the heap: a cast of it 39-62 -> 19 allocations a second (its frame rate decides).
+
 ## 0.0.94
 
 - The Oscilloscope (Direct2D) casts at full rate: its pictures are taken where it presents

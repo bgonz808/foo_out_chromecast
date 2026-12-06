@@ -2,6 +2,9 @@
 // scrolls when what it shows is taller than the space the preferences dialog gives it.
 // A page of settings also answers clicks and the mouse wheel, and keeps its edits until
 // Apply. The page only exists while it is open.
+//
+// A scroll moves what is on the screen already and paints only the strip it uncovers (the
+// page's drawing steps over the rest: charts.h); a painting asks the heap for nothing.
 #pragma once
 
 #include <SDK/foobar2000.h>
@@ -9,17 +12,9 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <vector>
+#include <span>
 
 namespace foc {
-
-// Paints a page's content into `dc`. `area` is the visible width and height, with its
-// top moved up by how far the page is scrolled: drawing starts at area.top as usual,
-// and what falls outside the window is simply not seen. Returns how tall the content
-// is, in pixels, from area.top.
-using DrawPage = int (*)(HDC dc, const RECT& area);
-// A count that changes whenever what a page would paint does.
-using PageVersion = std::uint64_t (*)();
 
 // What a page shows and, for a page of settings, how it answers.
 class PageContent {
@@ -31,9 +26,13 @@ class PageContent {
   PageContent(PageContent&&) = delete;
   PageContent& operator=(PageContent&&) = delete;
 
-  // As DrawPage.
+  // Paints the page's content into `dc`. `area` is the visible width and height, with its
+  // top moved up by how far the page is scrolled: drawing starts at area.top as usual, and
+  // what falls outside the window is simply not seen (nor drawn: what is not in the clip
+  // box is stepped over). Returns how tall the content is, in pixels, from area.top.
   virtual int draw(HDC dc, const RECT& area) = 0;
-  // As PageVersion, for a page that can tell when what it shows has changed: it is then
+  // A count that changes whenever what the page would paint does, for a page that can tell
+  // when what it shows has changed: it is then
   // painted on a change and not every second (a page left open on figures that stand
   // still - nothing playing - painted them anew sixty times a minute). None: it may
   // change at any time (a count of seconds on it, say), and is painted every second.
@@ -42,11 +41,12 @@ class PageContent {
   // would look otherwise if the page were drawn now. Only those are painted again; none
   // at all if nothing changed. Asked once a second (the page's tick: the moment to read
   // what it shows, too). Nothing: it cannot say (`version`, else every second, decides).
+  // The rows are the page's own (kept by it until the next call).
   struct Rows {
     int top = 0;
     int bottom = 0;
   };
-  [[nodiscard]] virtual std::optional<std::vector<Rows>> changed_rows() { return std::nullopt; }
+  [[nodiscard]] virtual std::optional<std::span<const Rows>> changed_rows() { return std::nullopt; }
   // A click at `where` (the window's coordinates). True if the page changed.
   virtual bool click(POINT /*where*/) { return false; }
   // The wheel turned over `where` (notches, positive away from the user). True if it
@@ -62,10 +62,8 @@ class PageContent {
 
 class LivePageInstance : public preferences_page_instance {
  public:
-  // A page that only shows; with `version`, painted again only when that changes.
-  LivePageInstance(HWND parent, DrawPage draw, PageVersion version = nullptr);
-  // A page of settings: the dialog is told through `callback` when an edit changes
-  // whether there is something to apply.
+  // The dialog is told through `callback` when an edit changes whether there is something
+  // to apply (a page that only shows has none).
   LivePageInstance(HWND parent, std::shared_ptr<PageContent> content,
                    preferences_page_callback::ptr callback);
   ~LivePageInstance();

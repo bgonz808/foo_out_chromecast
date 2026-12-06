@@ -100,20 +100,20 @@ milliseconds stepped(Delay delay, milliseconds value, int direction) noexcept {
   return std::clamp(next, its.least, its.most);
 }
 
-std::string text(milliseconds value) {
+Line text(milliseconds value) {
   constexpr std::int64_t kMsPerSecond = 1000;
   constexpr std::int64_t kMsPerMinute = 60'000;
   const std::int64_t ms = value.count();
   if (ms == 0) {
-    return "none";
+    return {"none"};
   }
   if (ms >= kMsPerMinute && ms % kMsPerMinute == 0) {
-    return std::format("{} m", ms / kMsPerMinute);
+    return Line("{} m", ms / kMsPerMinute);
   }
   if (ms % kMsPerSecond == 0) {
-    return std::format("{} s", ms / kMsPerSecond);
+    return Line("{} s", ms / kMsPerSecond);
   }
-  return std::format("{:.1f} s", static_cast<double>(ms) / static_cast<double>(kMsPerSecond));
+  return Line("{:.1f} s", static_cast<double>(ms) / static_cast<double>(kMsPerSecond));
 }
 
 }  // namespace foc::delays

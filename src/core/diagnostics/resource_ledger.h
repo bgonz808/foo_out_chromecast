@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <string>
 
+#include "core/text/fixed_text.h"
+
 namespace foc::resources {
 
 enum class Kind : std::uint8_t {
@@ -30,7 +32,7 @@ void gone(Kind kind) noexcept;
 // How many of each are held now.
 [[nodiscard]] std::array<std::int64_t, kKinds> held() noexcept;
 // The same in words, those that are not zero: "sessions 1, rings 1"; "nothing".
-[[nodiscard]] std::string text();
+[[nodiscard]] Line text();
 
 // A member that counts its owner (copies count as owners of their own).
 template <Kind K>

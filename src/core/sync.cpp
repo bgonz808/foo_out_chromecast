@@ -56,21 +56,19 @@ LockWaits lock_waits() noexcept {
   return now;
 }
 
-std::string lock_waits_text() {
+Line lock_waits_text() {
   constexpr double kMicrosPerMilli = 1000.0;
   const LockWaits waits = lock_waits();
-  std::string text = std::format("{} times, {:.1f} ms in all, longest {:.2f} ms", waits.times,
-                                 static_cast<double>(waits.total_us) / kMicrosPerMilli,
-                                 waits.longest_us / kMicrosPerMilli);
+  Line text("{} times, {:.1f} ms in all, longest {:.2f} ms", waits.times,
+            static_cast<double>(waits.total_us) / kMicrosPerMilli, waits.longest_us / kMicrosPerMilli);
   for (std::size_t bucket = 0; bucket < waits.by_length.size(); ++bucket) {
     if (waits.by_length.at(bucket) == 0) {
       continue;
     }
     const bool last = bucket == kLockWaitLimitsUs.size();
     const std::uint32_t limit = kLockWaitLimitsUs.at(last ? bucket - 1 : bucket);
-    const std::string length = limit < kMicrosPerMilli ? std::format("{} us", limit)
-                                                       : std::format("{:.0f} ms", limit / kMicrosPerMilli);
-    text += std::format("; {} {}: {}", last ? "over" : "to", length, waits.by_length.at(bucket));
+    const Line length = limit < kMicrosPerMilli ? Line("{} us", limit) : Line("{:.0f} ms", limit / kMicrosPerMilli);
+    text.append("; {} {}: {}", last ? "over" : "to", length, waits.by_length.at(bucket));
   }
   return text;
 }

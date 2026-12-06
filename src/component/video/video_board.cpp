@@ -92,4 +92,10 @@ VideoStatus VideoBoard::snapshot() const {
   return current_;
 }
 
+void VideoBoard::snapshot(VideoStatus& into) const {
+  looked();
+  const MutexLock lock(mutex_);
+  into = current_;
+}
+
 }  // namespace foc

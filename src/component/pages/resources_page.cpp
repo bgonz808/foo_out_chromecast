@@ -19,11 +19,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
-#include <format>
 #include <functional>
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -54,6 +54,9 @@ constexpr seconds kWindow{60};          // the lanes' and the rows' time axis
 constexpr std::size_t kSamples = 60;    // one a second
 constexpr std::size_t kChangesShown = 30;
 constexpr double kMegabyte = 1024.0 * 1024.0;
+// The page's notes run to a few lines (wrapped): room for them on the stack too.
+constexpr std::size_t kParagraphRoom = 1024;
+using Paragraph = FixedText<kParagraphRoom>;
 
 // What the process, and we in it, took in a second (read while the page is open).
 struct Sample {
@@ -93,17 +96,17 @@ std::uint64_t processor_ticks() noexcept {
 // seconds, once a minute after (the user, 2026-12-02: "orders of magnitude fewer [redraws]
 // when age matches the magnitude"). The exact milliseconds of a change are in its own
 // words ("after 237 ms").
-std::string ago(Clock::time_point then, Clock::time_point now) {
+Line ago(Clock::time_point then, Clock::time_point now) {
   constexpr std::int64_t kSecondsPerMinute = 60;
   constexpr std::int64_t kSecondsPerHour = 3600;
   const std::int64_t elapsed = std::max<std::int64_t>(std::chrono::duration_cast<seconds>(now - then).count(), 0);
   if (elapsed < kSecondsPerMinute) {
-    return std::format("{} s", elapsed);
+    return Line("{} s", elapsed);
   }
   if (elapsed < kSecondsPerHour) {
-    return std::format("{} m", elapsed / kSecondsPerMinute);
+    return Line("{} m", elapsed / kSecondsPerMinute);
   }
-  return std::format("{} h", elapsed / kSecondsPerHour);
+  return Line("{} h", elapsed / kSecondsPerHour);
 }
 
 COLORREF shade(const Theme& theme, holdings::State state) {
@@ -183,7 +186,7 @@ class ResourcesContent : public PageContent {
   }
 
   // Once a second: the process read, and the rows that would look otherwise now.
-  [[nodiscard]] std::optional<std::vector<Rows>> changed_rows() override {
+  [[nodiscard]] std::optional<std::span<const Rows>> changed_rows() override {
     const Clock::time_point now = Clock::now();
     sample(now);
     model(now, fresh_);
@@ -191,13 +194,13 @@ class ResourcesContent : public PageContent {
     if (fresh_.size() != rows_.size()) {
       return std::nullopt;  // rows came or went: all of it
     }
-    std::vector<Rows> changed;
+    changed_.clear();
     for (std::size_t at = 0; at < fresh_.size(); ++at) {
       if (fresh_[at].shown != rows_[at].shown) {
-        changed.push_back(Rows{.top = rows_[at].top, .bottom = rows_[at].bottom});
+        changed_.push_back(Rows{.top = rows_[at].top, .bottom = rows_[at].bottom});
       }
     }
-    return changed;
+    return std::span<const Rows>(changed_);
   }
 
   bool click(POINT where) override {
@@ -301,43 +304,54 @@ class ResourcesContent : public PageContent {
     }
   }
 
-  // What the page would show now, row by row, into `rows` (a list kept: its memory reused).
+  // What the page would show now, row by row, into `rows` - a list kept, and each row's
+  // words assigned over the last ones: their room reused, nothing asked of the heap once
+  // the rows have been as long before.
   void model(Clock::time_point now, std::vector<Row>& rows) {
     const holdings::Snapshot& record = book();
-    rows.clear();
-    rows.push_back(Row{.kind = Kind::Signals, .index = 0, .shown = signals_text() + "\n" + resources::text()});
+    std::size_t used = 0;
+    const auto put = [&rows, &used](Kind kind, std::size_t index, std::string_view shown) {
+      if (used == rows.size()) {
+        rows.emplace_back();
+      }
+      Row& row = rows[used++];
+      row.kind = kind;
+      row.index = index;
+      row.shown.assign(shown);
+    };
+    put(Kind::Signals, 0, Paragraph("{}\n{}", signals_text(), resources::text()));
     for (std::size_t index = 0; index < holdings::kParts; ++index) {
       const holdings::Row& part = record.rows.at(index);
-      rows.push_back(Row{.kind = Kind::Part,
-                         .index = index,
-                         .shown = std::string(holdings::name(part.state)) + "|" + part.why});
+      put(Kind::Part, index, say("{}|{}", holdings::name(part.state), part.why));
     }
     // The lanes and the process's figures move with the clock: a new sample, or a change
     // inside the window, and they are another picture.
-    std::string moving = samples_.empty() ? std::string() : std::to_string(samples_.back().at.time_since_epoch().count());
+    Paragraph moving;
+    if (!samples_.empty()) {
+      moving.append("{}", samples_.back().at.time_since_epoch().count());
+    }
     for (const holdings::Change& change : record.changes) {
       if (now - change.at < kWindow) {
-        moving += "|" + std::to_string(std::chrono::duration_cast<seconds>(now - change.at).count());
+        moving.append("|{}", std::chrono::duration_cast<seconds>(now - change.at).count());
       }
     }
     for (const holdings::Row& row : record.rows) {
-      moving += std::string(holdings::name(row.state));
+      moving.add(holdings::name(row.state));
     }
-    rows.push_back(Row{.kind = Kind::Moving, .index = 0, .shown = std::move(moving)});
-    std::string waits;
+    put(Kind::Moving, 0, moving);
+    Line waits;
     for (std::size_t index = 0; index < delays::kDelays; ++index) {
-      waits += std::to_string(delays::get(static_cast<delays::Delay>(index)).count()) + "|";
+      waits.append("{}|", delays::get(static_cast<delays::Delay>(index)).count());
     }
-    rows.push_back(Row{.kind = Kind::Waits, .index = 0, .shown = std::move(waits)});
-    rows.push_back(Row{.kind = Kind::Heading, .index = 0, .shown = record.changes.empty() ? "none" : "some"});
+    put(Kind::Waits, 0, waits);
+    put(Kind::Heading, 0, record.changes.empty() ? "none" : "some");
     const std::size_t shown = std::min(record.changes.size(), kChangesShown);
     for (std::size_t back = 0; back < shown; ++back) {
       const std::size_t at = record.changes.size() - 1 - back;
       const holdings::Change& change = record.changes.at(at);
-      rows.push_back(Row{.kind = Kind::Change,
-                         .index = at,
-                         .shown = std::format("{} ago  {}", ago(change.at, now), holdings::text(change))});
+      put(Kind::Change, at, say("{} ago  {}", ago(change.at, now), holdings::text(change)));
     }
+    rows.resize(used);  // (fewer rows than before: the rest let go)
   }
 
   // A row is drawn only if any of it is to be painted (`clip`, in the drawing's own
@@ -381,7 +395,7 @@ class ResourcesContent : public PageContent {
     }
   }
 
-  static std::string signals_text() {
+  static Line signals_text() {
     const bool ours = chromecast_output_selected();
     const playback_control::ptr playback = playback_control::get();
     std::string_view playing = "stopped";
@@ -394,23 +408,25 @@ class ResourcesContent : public PageContent {
     } else if (fb2k::configStore::get()->getConfigGUID(video_settings::kVisualiserKey) == pfc::guid_null) {
       picture = "no visualizer chosen";
     }
-    return std::format("Output: {}   Playback: {}   Picture: {}", ours ? "Chromecast" : "another", playing, picture);
+    return Line("Output: {}   Playback: {}   Picture: {}", ours ? "Chromecast" : "another", playing, picture);
   }
 
   static void signals(Canvas& canvas) {
     canvas.text(signals_text());
-    wrapped(canvas, std::format("Held now: {}", resources::text()), true);
+    wrapped(canvas, Paragraph("Held now: {}", resources::text()), true);
   }
 
   // Words that may need more than one line: wrapped at the page's width in a box of two
   // lines - always two, so the rows below never move when the words change (only the
   // rows whose words changed are painted again).
   static void wrapped(Canvas& canvas, std::string_view words, bool dim, int lines = 2) {
-    const std::wstring text = wide(words);
-    SetTextColor(canvas.dc(), dim ? canvas.theme().dim : canvas.theme().text);
-    RECT place{canvas.left(), canvas.top(), canvas.right(), canvas.top() + (canvas.line() * lines)};
-    DrawTextW(canvas.dc(), text.c_str(), static_cast<int>(text.size()), &place,
-              DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX);
+    if (canvas.shown(canvas.line() * lines)) {
+      const WideText<kParagraphRoom> text(words);
+      SetTextColor(canvas.dc(), dim ? canvas.theme().dim : canvas.theme().text);
+      RECT place{canvas.left(), canvas.top(), canvas.right(), canvas.top() + (canvas.line() * lines)};
+      DrawTextW(canvas.dc(), text.data(), text.size(), &place,
+                DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
     canvas.advance((canvas.line() * lines) + (canvas.line() / 4));
   }
 
@@ -426,7 +442,7 @@ class ResourcesContent : public PageContent {
       names = std::max(
           names,
           static_cast<int>(
-              controls::text_size(canvas.dc(), wide(holdings::name(static_cast<holdings::Part>(index)))).cx));
+              controls::text_size(canvas.dc(), WideLine(holdings::name(static_cast<holdings::Part>(index))).view()).cx));
     }
     why_left_ = canvas.left() + names + gap;
   }
@@ -446,11 +462,10 @@ class ResourcesContent : public PageContent {
   }
 
   static void cell(const Canvas& canvas, std::string_view words, int left, int right, bool dim) {
-    const std::wstring text = wide(words);
+    const WideLine text(words);
     SetTextColor(canvas.dc(), dim ? canvas.theme().dim : canvas.theme().text);
     RECT place{left, canvas.top(), right, canvas.top() + canvas.line()};
-    DrawTextW(canvas.dc(), text.c_str(), static_cast<int>(text.size()), &place,
-              DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    DrawTextW(canvas.dc(), text.data(), text.size(), &place, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
   }
 
   // Where `at` falls on the axis from `left` to `right`: kWindow ago at the left, now at
@@ -464,7 +479,7 @@ class ResourcesContent : public PageContent {
   // One part's states over the window: the strip in the state it was in before the
   // window's first change, then from each change on in the state it changed to.
   static void lane(Canvas& canvas, const holdings::Snapshot& book, holdings::Part part, Clock::time_point now,
-                   int left) {
+                   int left, HFONT inlay_font) {
     const Theme& theme = canvas.theme();
     const int height = (canvas.line() * 2) / 3;
     const int top = canvas.top() + ((canvas.line() - height) / 2);
@@ -489,12 +504,12 @@ class ResourcesContent : public PageContent {
     // What the window cannot show: a state older than it, its age at the left; a kept
     // resource, how soon it goes at the right ("+10 s", down to nothing).
     if (row.state != holdings::State::None && row.since != Clock::time_point{} && now - row.since > kWindow) {
-      inlay(canvas, "-" + ago(row.since, now), left, canvas.right(), top, height, false,
-            shade(theme, row.state));
+      inlay(canvas, say("-{}", ago(row.since, now)), left, canvas.right(), top, height, false, shade(theme, row.state),
+            inlay_font);
     }
     if (row.until && *row.until > now) {
-      inlay(canvas, "+" + ago(now, *row.until), left, canvas.right(), top, height, true,
-            shade(theme, row.state));
+      inlay(canvas, say("+{}", ago(now, *row.until)), left, canvas.right(), top, height, true, shade(theme, row.state),
+            inlay_font);
     }
     canvas.advance(canvas.line());
   }
@@ -504,32 +519,18 @@ class ResourcesContent : public PageContent {
   // patch read as one of the legend's colours; a halo smeared at this size: the user,
   // 2026-12-04): at its left end, or (`at_right`) its right.
   static void inlay(Canvas& canvas, std::string_view words, int left, int right, int top, int height,
-                    bool at_right, COLORREF under) {
+                    bool at_right, COLORREF under, HFONT font) {
     constexpr int kAir = 3;
     constexpr double kLight = 0.5;
     const double luminance =
         ((0.299 * GetRValue(under)) + (0.587 * GetGValue(under)) + (0.114 * GetBValue(under))) / 255.0;
-    HFONT font = inlay_font(canvas);
     HGDIOBJ page_font = SelectObject(canvas.dc(), font);
     SetTextColor(canvas.dc(), luminance > kLight ? canvas.theme().background : canvas.theme().text);
-    const std::wstring text = wide(words);
+    const WideLine text(words);
     RECT place{left + kAir, top, right - kAir, top + height};
-    DrawTextW(canvas.dc(), text.c_str(), static_cast<int>(text.size()), &place,
+    DrawTextW(canvas.dc(), text.data(), text.size(), &place,
               DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | (at_right ? DT_RIGHT : DT_LEFT));
     SelectObject(canvas.dc(), page_font);
-    DeleteObject(font);
-  }
-
-  // The inlays' font: two points under the page's.
-  static HFONT inlay_font(const Canvas& canvas) {
-    constexpr int kPointsPerInch = 72;
-    constexpr int kPointsUnder = 2;
-    LOGFONTW font{};
-    GetObjectW(canvas.theme().font, sizeof(font), &font);
-    const int under =
-        std::max(MulDiv(kPointsUnder, GetDeviceCaps(canvas.dc(), LOGPIXELSY), kPointsPerInch), 1);
-    font.lfHeight += font.lfHeight < 0 ? under : -under;
-    return CreateFontIndirectW(&font);
   }
 
   // Words that stay readable over any colour under them: drawn a pixel each way in the
@@ -553,12 +554,8 @@ class ResourcesContent : public PageContent {
   void figure(Canvas& canvas, std::string_view name, std::string_view value, double Sample::* whole,
               double Sample::* ours, bool from_nought, Clock::time_point now, int left) const {
     const Theme& theme = canvas.theme();
-    HFONT small_font = canvas.smaller_font();
-    HGDIOBJ page_font = SelectObject(canvas.dc(), small_font);
-    TEXTMETRICW metrics{};
-    GetTextMetricsW(canvas.dc(), &metrics);
-    SelectObject(canvas.dc(), page_font);
-    const int small_row = static_cast<int>(metrics.tmHeight);
+    HFONT small_font = canvas.small_font();
+    const int small_row = canvas.small_line();
     // (Two lines tall: the name over the value.)
     const int height = std::max({canvas.line() + (canvas.line() / 2), small_row * 2, canvas.line() * 2});
     const int top = canvas.top();
@@ -574,9 +571,8 @@ class ResourcesContent : public PageContent {
       const int numbers = canvas.line() / 2;  // (the label's air before the strip)
       SetTextColor(canvas.dc(), theme.text);
       const auto line_of = [&](std::string_view part, RECT place, UINT where) {
-        const std::wstring words = wide(part);
-        DrawTextW(canvas.dc(), words.c_str(), static_cast<int>(words.size()), &place,
-                  DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | where);
+        const WideLine words(part);
+        DrawTextW(canvas.dc(), words.data(), words.size(), &place, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | where);
       };
       line_of(name, RECT{canvas.left(), top, left - numbers, top + canvas.line()}, DT_TOP);
       line_of(value, RECT{canvas.left(), top + height - canvas.line(), left - numbers, top + height},
@@ -606,23 +602,22 @@ class ResourcesContent : public PageContent {
     // not in a column of their own beside it.
     const auto scale = [&canvas, left, small_row](double level, int at) {
       constexpr int kAir = 3;
-      haloed(canvas, wide(std::format("{:.0f}", level)),
+      haloed(canvas, WideLine(say("{:.0f}", level)).view(),
              RECT{left + kAir, at, canvas.right(), at + small_row}, DT_SINGLELINE | DT_NOPREFIX,
              canvas.theme().dim);  // (left and top: the defaults)
     };
-    SelectObject(canvas.dc(), small_font);
+    HGDIOBJ page_font = SelectObject(canvas.dc(), small_font);
     SetTextColor(canvas.dc(), theme.dim);
     scale(high, top);
     scale(low, top + height - small_row);
     SelectObject(canvas.dc(), page_font);
-    DeleteObject(small_font);
     canvas.advance(height + (canvas.line() / 2));
   }
 
   void lanes(Canvas& canvas, const holdings::Snapshot& record, Clock::time_point now) const {
     const int left = strips_left(canvas);
     canvas.advance(canvas.line() / 2);  // (as a heading's air)
-    cell(canvas, std::format("-{} s", kWindow.count()), left, canvas.right(), true);
+    cell(canvas, say("-{} s", kWindow.count()), left, canvas.right(), true);
     {
       const std::wstring words = L"now";
       SetTextColor(canvas.dc(), canvas.theme().dim);
@@ -631,46 +626,50 @@ class ResourcesContent : public PageContent {
                 DT_SINGLELINE | DT_NOPREFIX | DT_RIGHT);
     }
     canvas.advance(canvas.line());
+    // The inlays' font, two points under the page's: made once for all the lanes.
+    constexpr int kInlayPointsUnder = 2;
+    HFONT inlay_font = canvas.font_under(kInlayPointsUnder);
     for (std::size_t index = 0; index < holdings::kParts; ++index) {
-      lane(canvas, record, static_cast<holdings::Part>(index), now, left);
+      lane(canvas, record, static_cast<holdings::Part>(index), now, left, inlay_font);
     }
+    DeleteObject(inlay_font);
     legend(canvas, left);
     const Sample latest = samples_.empty() ? Sample{} : samples_.back();
-    figure(canvas, std::format("CPU {:.0f} %", latest.processor_percent),
-           std::format("Ours {:.0f} %", latest.ours_percent), &Sample::processor_percent,
+    figure(canvas, say("CPU {:.0f} %", latest.processor_percent), say("Ours {:.0f} %", latest.ours_percent),
+           &Sample::processor_percent,
            &Sample::ours_percent, true, now, left);
-    figure(canvas, "Memory", std::format("{:.0f} MB", latest.private_mb), &Sample::private_mb, nullptr, false,
+    figure(canvas, "Memory", say("{:.0f} MB", latest.private_mb), &Sample::private_mb, nullptr, false,
            now, left);
-    figure(canvas, "Our heap", std::format("{:.1f} MB", latest.heap_mb), &Sample::heap_mb, nullptr, false,
+    figure(canvas, "Our heap", say("{:.1f} MB", latest.heap_mb), &Sample::heap_mb, nullptr, false,
            now, left);
-    figure(canvas, "Allocations", std::format("{:.0f}/s", latest.allocations), &Sample::allocations, nullptr,
+    figure(canvas, "Allocations", say("{:.0f}/s", latest.allocations), &Sample::allocations, nullptr,
            true, now, left);
-    figure(canvas, "Copies", std::format("{:.1f} MB/s", latest.moved_mb), &Sample::moved_mb, nullptr, true,
+    figure(canvas, "Copies", say("{:.1f} MB/s", latest.moved_mb), &Sample::moved_mb, nullptr, true,
            now, left);
-    figure(canvas, "Page faults", std::format("{:.0f}/s", latest.page_faults), &Sample::page_faults, nullptr,
+    figure(canvas, "Page faults", say("{:.0f}/s", latest.page_faults), &Sample::page_faults, nullptr,
            true, now, left);
-    figure(canvas, "Handles", std::format("{:.0f}", latest.handles), &Sample::handles, nullptr, false, now,
+    figure(canvas, "Handles", say("{:.0f}", latest.handles), &Sample::handles, nullptr, false, now,
            left);
     wrapped(
         canvas,
-        std::format("CPU: % of one processor (Task Manager and Process Explorer: of all {}); solid: our "
+        Paragraph("CPU: % of one processor (Task Manager and Process Explorer: of all {}); solid: our "
                     "threads. Memory and handles: the whole process. Our heap: what our code holds ({:.0f} "
                     "blocks), not what drivers set aside for us.",
                     processors_, latest.heap_blocks),
         true, 3);
     constexpr double kShownMb = 0.05;
-    std::string stages;
+    Line stages;
     for (std::size_t stage = 0; stage < moved::kStages; ++stage) {
       if (latest.moved_by_stage.at(stage) >= kShownMb) {
-        stages += std::format("{}{} {:.1f}", stages.empty() ? "" : ", ",
-                              moved::name(static_cast<moved::Stage>(stage)), latest.moved_by_stage.at(stage));
+        stages.append("{}{} {:.1f}", stages.empty() ? "" : ", ", moved::name(static_cast<moved::Stage>(stage)),
+                      latest.moved_by_stage.at(stage));
       }
     }
     wrapped(
         canvas,
-        std::format("Allocations: ours, {:.1f} MB/s asked (room asked for - often a free block used again, "
-                    "nothing touched). Copies: bytes our code writes, by stage: {}.",
-                    latest.requested_mb, stages.empty() ? std::string("none") : stages),
+        Paragraph("Allocations: ours, {:.1f} MB/s asked (room asked for - often a free block used again, "
+                  "nothing touched). Copies: bytes our code writes, by stage: {}.",
+                  latest.requested_mb, stages.empty() ? std::string_view("none") : stages.view()),
         true, 3);
     wrapped(
         canvas,
@@ -689,7 +688,7 @@ class ResourcesContent : public PageContent {
       words = std::max(
           words,
           static_cast<int>(
-              controls::text_size(canvas.dc(), wide(holdings::name(static_cast<holdings::Part>(index)))).cx));
+              controls::text_size(canvas.dc(), WideLine(holdings::name(static_cast<holdings::Part>(index))).view()).cx));
     }
     for (const std::wstring_view each :
          {L"CPU 100 %", L"Ours 100 %", L"Memory", L"99999 MB", L"Our heap", L"999.9 MB", L"Allocations",
@@ -743,14 +742,12 @@ class ResourcesContent : public PageContent {
       const std::array<RECT, 3> places =
           controls::stepper(canvas, about.name, delays::text(value), true, value_width + canvas.line());
       const auto beside = [&canvas, top, button](std::string_view words, int left, int right) {
-        const std::wstring text = wide(words);
+        const WideLine text(words);
         SetTextColor(canvas.dc(), canvas.theme().dim);
         RECT place{left, top, right, top + button};
-        DrawTextW(canvas.dc(), text.c_str(), static_cast<int>(text.size()), &place,
-                  DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        DrawTextW(canvas.dc(), text.data(), text.size(), &place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
       };
-      beside(value == about.usual ? std::string(about.words)
-                                  : std::format("{} (usual {})", about.words, delays::text(about.usual)),
+      beside(value == about.usual ? Line(about.words) : Line("{} (usual {})", about.words, delays::text(about.usual)),
              words_left, canvas.right());
       const auto step = [delay](int direction) {
         settings::save_delay(delay, delays::stepped(delay, delays::get(delay), direction));
@@ -763,6 +760,7 @@ class ResourcesContent : public PageContent {
   }
 
   std::vector<Hit> hits_;
+  std::vector<Rows> changed_;  // (changed_rows: kept, its room reused)
   std::vector<Row> rows_;   // as painted
   std::vector<Row> fresh_;  // as the last tick built them; after a painting, as painted before it
   std::optional<Clock::time_point> fresh_at_;

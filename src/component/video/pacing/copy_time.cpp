@@ -170,13 +170,48 @@ struct Once {
   std::atomic<int> holders{2};  // the work handed to the pool, and the timer
 };
 
-// NOLINTBEGIN(cppcoreguidelines-owning-memory): shared by two callbacks Windows makes; the last frees it
+// The pauses' records are kept here, a few, and used again: one is needed for every
+// frame projectM draws, and made on the heap that was its every allocation - 19 a second
+// of the 39 a cast of it made (measured 2026-12-06). One is out for ~10 ms: more at once
+// than kept (never seen) come from the heap.
+struct OnceSlot {
+  Once once;
+  std::atomic<bool> taken{false};
+};
+constexpr std::size_t kOnceSlots = 8;
+std::array<OnceSlot, kOnceSlots> g_once_slots;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables): the pool itself
+
+// NOLINTBEGIN(cppcoreguidelines-owning-memory): shared by two callbacks Windows makes; the last gives it back
+Once* take_once(WAITORTIMERCALLBACK call, PVOID parameter) {
+  for (OnceSlot& slot : g_once_slots) {
+    bool free = false;
+    if (slot.taken.compare_exchange_strong(free, true, std::memory_order_acquire)) {
+      slot.once.call = call;
+      slot.once.parameter = parameter;
+      slot.once.done.store(false, std::memory_order_relaxed);
+      slot.once.holders.store(2, std::memory_order_relaxed);
+      return &slot.once;
+    }
+  }
+  return new Once{.call = call, .parameter = parameter};
+}
+
+void give_back(const Once* once) {
+  for (OnceSlot& slot : g_once_slots) {
+    if (&slot.once == once) {
+      slot.taken.store(false, std::memory_order_release);
+      return;
+    }
+  }
+  delete once;
+}
+
 void run_once(Once* once) {
   if (!once->done.exchange(true)) {
     once->call(once->parameter, TRUE);
   }
   if (once->holders.fetch_sub(1) == 1) {
-    delete once;
+    give_back(once);
   }
 }
 
@@ -199,9 +234,9 @@ BOOL WINAPI queue_timer(PHANDLE timer, HANDLE queue, WAITORTIMERCALLBACK call, P
   if (!pause) {
     return CreateTimerQueueTimer(timer, queue, call, parameter, due_ms, every_ms, flags);
   }
-  auto* once = new Once{.call = call, .parameter = parameter};
+  Once* once = take_once(call, parameter);
   if (CreateTimerQueueTimer(timer, queue, &once_timer, once, due_ms, 0, flags) == FALSE) {
-    delete once;
+    give_back(once);
     return FALSE;
   }
   if (QueueUserWorkItem(&once_work, once, WT_EXECUTEDEFAULT) == FALSE) {

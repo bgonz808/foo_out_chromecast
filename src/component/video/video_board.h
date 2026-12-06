@@ -140,6 +140,9 @@ class VideoBoard {
   // process started (empty: none).
   void set_event_file(std::wstring path) FOC_EXCLUDES(mutex_);
   [[nodiscard]] VideoStatus snapshot() const FOC_EXCLUDES(mutex_);
+  // The same into one kept by the caller (a page, painted once a second): its words and
+  // lists are assigned over, their room reused - a fresh copy was an allocation for each.
+  void snapshot(VideoStatus& into) const FOC_EXCLUDES(mutex_);
 
   // Whether somebody is looking: a page asked for a snapshot, or for the version, in
   // the last few seconds. The pipeline's report every second is worth making only then

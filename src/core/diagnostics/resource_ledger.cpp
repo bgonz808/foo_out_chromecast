@@ -38,15 +38,15 @@ std::array<std::int64_t, kKinds> held() noexcept {
   return now;
 }
 
-std::string text() {
-  std::string words;
+Line text() {
+  Line words;
   const std::array<std::int64_t, kKinds> now = held();
   for (std::size_t kind = 0; kind < kKinds; ++kind) {
     if (now.at(kind) != 0) {
-      words += std::format("{}{} {}", words.empty() ? "" : ", ", kNames.at(kind), now.at(kind));
+      words.append("{}{} {}", words.empty() ? "" : ", ", kNames.at(kind), now.at(kind));
     }
   }
-  return words.empty() ? std::string("nothing") : words;
+  return words.empty() ? Line("nothing") : words;
 }
 
 }  // namespace foc::resources

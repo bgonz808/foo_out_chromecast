@@ -35,9 +35,9 @@ FOC_TEST(holdings_tell_each_change_once_in_order) {
   const holdings::Row& row = now.rows.at(static_cast<std::size_t>(holdings::Part::Encoder));
   FOC_CHECK(row.state == holdings::State::Kept && row.why == "no stream" && row.until.has_value());
   FOC_CHECK(now.rows.at(static_cast<std::size_t>(holdings::Part::Session)).state == holdings::State::None);
-  FOC_CHECK(holdings::text(now.changes.at(1)).starts_with("Encoder: setting up -> in use after "));
-  FOC_CHECK(holdings::text(now.changes.at(1)).ends_with("(started)"));
-  FOC_CHECK(holdings::text(now.changes.at(2)).starts_with("Encoder: first frame out (in use for "));
+  FOC_CHECK(holdings::text(now.changes.at(1)).view().starts_with("Encoder: setting up -> in use after "));
+  FOC_CHECK(holdings::text(now.changes.at(1)).view().ends_with("(started)"));
+  FOC_CHECK(holdings::text(now.changes.at(2)).view().starts_with("Encoder: first frame out (in use for "));
   holdings::reset();
 }
 

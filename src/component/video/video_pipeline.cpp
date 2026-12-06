@@ -444,7 +444,7 @@ class VideoPipeline::Worker {
     if (ending_) {
       life_stages::took(Part::All, Way::LetGo, time_since(*ending_));
       VideoBoard::instance().add_event("Picture let go: " + stages_line(Way::LetGo));
-      VideoBoard::instance().add_event("Locks, waited for since the start: " + lock_waits_text());
+      VideoBoard::instance().add_event(std::format("Locks, waited for since the start: {}", lock_waits_text()));
     }
     holdings::set(holdings::Part::Visualizer, holdings::State::None);
     holdings::set(holdings::Part::Picture, holdings::State::None);
@@ -941,7 +941,7 @@ class VideoPipeline::Worker {
                                                      heap.bytes / 1024, heap.blocks));
     }
     // What is still held from before this cast (see core/diagnostics/resource_ledger.h): to be nothing.
-    VideoBoard::instance().add_event("Held at a cast's start: " + resources::text());
+    VideoBoard::instance().add_event(std::format("Held at a cast's start: {}", resources::text()));
     second_started_ = Clock::now();
     open_seconds_file();
     blank();

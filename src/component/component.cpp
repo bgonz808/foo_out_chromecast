@@ -63,7 +63,7 @@ class Lifetime : public initquit {
     // Every change of what exists (holdings.h) is an ETW event already; with the events'
     // file on (a test aid) it is a line there too.
     holdings::set_listener([](const holdings::Change& change) {
-      VideoBoard::instance().add_to_file("Resources: " + holdings::text(change));
+      VideoBoard::instance().add_to_file(say("Resources: {}", holdings::text(change)));
     });
     // Another output, another device, other output settings: what was kept for the next
     // start (the picture, the device's session) was kept for a start that will not come.

@@ -30,9 +30,9 @@ int settle(const Block& block, int left, int right) {
 }
 
 // The starts of `shown` (indices into `labels`, in the ticks' order), if they fit.
-std::optional<std::vector<int>> spread(std::span<const Label> labels, std::span<const std::size_t> shown, int left,
-                                       int right, int gap) {
-  std::vector<Block> blocks;
+std::optional<std::pmr::vector<int>> spread(std::span<const Label> labels, std::span<const std::size_t> shown,
+                                            int left, int right, int gap, std::pmr::memory_resource* memory) {
+  std::pmr::vector<Block> blocks(memory);
   blocks.reserve(shown.size());
   for (const std::size_t index : shown) {
     const Label& label = labels[index];
@@ -59,7 +59,7 @@ std::optional<std::vector<int>> spread(std::span<const Label> labels, std::span<
     }
     blocks.push_back(block);
   }
-  std::vector<int> starts;
+  std::pmr::vector<int> starts(memory);
   starts.reserve(shown.size());
   std::size_t next = 0;
   for (const Block& block : blocks) {
@@ -115,33 +115,36 @@ int axis_position(std::uint32_t value, int slot, std::span<const std::uint32_t> 
   return (static_cast<int>(bucket) * slot) + static_cast<int>((within * static_cast<std::uint64_t>(slot)) / span);
 }
 
-std::string compact_count(std::uint64_t count) {
+CountText compact_count(std::uint64_t count) {
   constexpr std::uint64_t kThousand = 1000;
   constexpr std::uint64_t kMillion = kThousand * kThousand;
   constexpr std::uint64_t kAsItIs = 10 * kThousand;
   constexpr std::uint64_t kTenth = 10;
   if (count < kAsItIs) {
-    return std::to_string(count);
+    return CountText("{}", count);
   }
   if (count < kMillion) {
-    return std::format("{}k", count / kThousand);
+    return CountText("{}k", count / kThousand);
   }
   if (count < kTenth * kMillion) {
-    return std::format("{}.{}M", count / kMillion, (count % kMillion) / (kMillion / kTenth));
+    return CountText("{}.{}M", count / kMillion, (count % kMillion) / (kMillion / kTenth));
   }
-  return std::format("{}M", count / kMillion);
+  return CountText("{}M", count / kMillion);
 }
 
-std::vector<std::optional<int>> place_labels(std::span<const Label> labels, int left, int right, int gap) {
-  std::vector<std::optional<int>> placed(labels.size());
-  // In the ticks' order (labels on one tick: in the order given).
-  std::vector<std::size_t> shown(labels.size());
+std::pmr::vector<std::optional<int>> place_labels(std::span<const Label> labels, int left, int right, int gap,
+                                                  std::pmr::memory_resource* memory) {
+  std::pmr::vector<std::optional<int>> placed(labels.size(), memory);
+  // In the ticks' order (labels on one tick: in the order given - the index decides, so no
+  // stable sort and its scratch from the heap is needed).
+  std::pmr::vector<std::size_t> shown(labels.size(), memory);
   std::iota(shown.begin(), shown.end(), std::size_t{0});
-  std::ranges::stable_sort(shown, [labels](std::size_t one, std::size_t other) {
-    return labels[one].tick < labels[other].tick;
+  std::ranges::sort(shown, [labels](std::size_t one, std::size_t other) {
+    return labels[one].tick != labels[other].tick ? labels[one].tick < labels[other].tick : one < other;
   });
   while (!shown.empty()) {
-    if (const std::optional<std::vector<int>> starts = spread(labels, shown, left, right, std::max(gap, 0)); starts) {
+    if (const std::optional<std::pmr::vector<int>> starts = spread(labels, shown, left, right, std::max(gap, 0), memory);
+        starts) {
       for (std::size_t place = 0; place < shown.size(); ++place) {
         placed[shown[place]] = (*starts)[place];
       }
@@ -152,8 +155,9 @@ std::vector<std::optional<int>> place_labels(std::span<const Label> labels, int 
   return placed;
 }
 
-std::vector<int> split_bar(int height, std::span<const std::uint64_t> counts) {
-  std::vector<int> parts(counts.size(), 0);
+std::pmr::vector<int> split_bar(int height, std::span<const std::uint64_t> counts,
+                                std::pmr::memory_resource* memory) {
+  std::pmr::vector<int> parts(counts.size(), 0, memory);
   long double all = 0.0L;
   for (const std::uint64_t count : counts) {
     all += static_cast<long double>(count);
@@ -196,8 +200,8 @@ std::vector<int> split_bar(int height, std::span<const std::uint64_t> counts) {
   return parts;
 }
 
-std::vector<bool> keep_clear(std::span<const Box> boxes) {
-  std::vector<bool> kept(boxes.size(), false);
+std::pmr::vector<bool> keep_clear(std::span<const Box> boxes, std::pmr::memory_resource* memory) {
+  std::pmr::vector<bool> kept(boxes.size(), false, memory);
   for (std::size_t index = 0; index < boxes.size(); ++index) {
     const Box& box = boxes[index];
     bool clear = box.right > box.left && box.bottom > box.top;

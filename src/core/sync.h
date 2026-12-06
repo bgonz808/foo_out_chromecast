@@ -11,6 +11,8 @@
 #include <mutex>
 #include <string>
 
+#include "core/text/fixed_text.h"
+
 // NOLINTBEGIN(cppcoreguidelines-macro-usage): attributes cannot be spelled any other way.
 #ifdef __clang__
 #define FOC_TSA(x) __attribute__((x))
@@ -48,7 +50,7 @@ struct LockWaits {
 };
 [[nodiscard]] LockWaits lock_waits() noexcept;
 // The same in words: "12 times, 1.3 ms in all, longest 0.41 ms; to 50 us: 9, to 200 us: 2, ...".
-[[nodiscard]] std::string lock_waits_text();
+[[nodiscard]] Line lock_waits_text();
 
 namespace detail {
 void lock_waited(std::chrono::steady_clock::duration time) noexcept;

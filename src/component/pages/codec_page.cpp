@@ -7,8 +7,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <format>
-#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -98,8 +96,14 @@ class CodecContent final : public PageContent {
 
   bool click(POINT where) override {
     for (const Hit& hit : hits_) {
-      if (PtInRect(&hit.place, where) != FALSE && hit.on_click) {
-        hit.on_click();
+      if (PtInRect(&hit.place, where) != FALSE) {
+        if (hit.pick != nullptr) {
+          hit.pick(*this, hit.index);
+        } else if (hit.step != nullptr) {
+          hit.step(*this, hit.direction);
+        } else if (hit.flag != nullptr) {
+          *hit.flag = !*hit.flag;
+        }
         return true;
       }
     }
@@ -146,43 +150,51 @@ class CodecContent final : public PageContent {
   }
 
  private:
+  // What a click does: picks an option of a row, steps a value, or turns a switch. Plain
+  // functions and a pointer, not std::function: the places are made again at every
+  // painting (once a second), and a std::function too large for its own room is an
+  // allocation each.
+  using Pick = void (*)(CodecContent& page, std::size_t index);
+  using Step = void (*)(CodecContent& page, int direction);
+
   // A place that answers a click. (The mouse wheel only ever scrolls the page: a row that
   // took it changed codec, quality and the rest by accident while scrolling - the user,
   // 2026-12-05.)
   struct Hit {
     RECT place{};
-    std::function<void()> on_click;
+    Pick pick = nullptr;
+    std::size_t index = 0;
+    Step step = nullptr;
+    int direction = 0;
+    bool* flag = nullptr;
   };
 
   // A row of choices: a click picks one.
   void choice(Canvas& canvas, std::string_view name, std::span<const std::string_view> options,
-              std::size_t chosen, const std::function<void(std::size_t)>& pick, bool enabled = true) {
+              std::size_t chosen, Pick pick, bool enabled = true) {
     const bool in_use = enabled && rows_on_;
-    const std::vector<RECT> places = controls::choices(canvas, name, options, chosen, in_use);
-    if (!in_use || places.empty()) {
-      return;
-    }
-    for (std::size_t index = 0; index < places.size(); ++index) {
-      hits_.push_back(Hit{.place = places[index], .on_click = [pick, index] { pick(index); }});
-    }
+    controls::choices(canvas, name, options, chosen, in_use, [this, in_use, pick](std::size_t index, const RECT& place) {
+      if (in_use) {
+        hits_.push_back(Hit{.place = place, .pick = pick, .index = index});
+      }
+    });
   }
 
   void toggle(Canvas& canvas, std::string_view name, std::string_view text, bool& value) {
     const RECT place = controls::toggle(canvas, name, text, value, rows_on_);
     if (rows_on_) {
-      hits_.push_back(Hit{.place = place, .on_click = [&value] { value = !value; }});
+      hits_.push_back(Hit{.place = place, .flag = &value});
     }
   }
 
   // A value with steps: a click on - or +.
-  void stepper(Canvas& canvas, std::string_view name, std::string_view value, bool enabled,
-               const std::function<void(int)>& step) {
+  void stepper(Canvas& canvas, std::string_view name, std::string_view value, bool enabled, Step step) {
     const std::array<RECT, 3> places = controls::stepper(canvas, name, value, enabled && rows_on_);
     if (!enabled || !rows_on_) {
       return;
     }
-    hits_.push_back(Hit{.place = places[0], .on_click = [step] { step(-1); }});
-    hits_.push_back(Hit{.place = places[2], .on_click = [step] { step(1); }});
+    hits_.push_back(Hit{.place = places[0], .step = step, .direction = -1});
+    hits_.push_back(Hit{.place = places[2], .step = step, .direction = 1});
   }
 
   // The sound: its format, depth, rate and level - for every cast, with a picture or not.
@@ -193,23 +205,23 @@ class CodecContent final : public PageContent {
         "Track", "44.1", "48", "88.2", "96"};
     canvas.heading("Audio");
     choice(canvas, "Format", kFormats, sound_edited_.flac ? 0 : 1,
-           [this](std::size_t index) { sound_edited_.flac = index == 0; });
+           [](CodecContent& page, std::size_t index) { page.sound_edited_.flac = index == 0; });
     controls::note(canvas, sound_edited_.flac ? "Lossless, a third fewer bytes than WAV"
                                               : "Lossless; with a picture, FLAC all the same");
     choice(canvas, "Depth", kDepths, sound_edited_.sixteen_bits ? 1 : 0,
-           [this](std::size_t index) { sound_edited_.sixteen_bits = index == 1; });
+           [](CodecContent& page, std::size_t index) { page.sound_edited_.sixteen_bits = index == 1; });
     if (sound_edited_.sixteen_bits) {
       controls::note(canvas, "For a device that cannot play 24");
     }
     const std::size_t rate = index_of(settings::kSampleRateChoices, sound_edited_.sample_rate);
     choice(canvas, "Rate (kHz)", kRates, rate,
-           [this](std::size_t index) { sound_edited_.sample_rate = settings::kSampleRateChoices.at(index); });
+           [](CodecContent& page, std::size_t index) { page.sound_edited_.sample_rate = settings::kSampleRateChoices.at(index); });
     if (rate == kRates.size()) {
-      controls::note(canvas, std::format("Now {} Hz (set in Advanced before)", sound_edited_.sample_rate));
+      controls::note(canvas, say("Now {} Hz (set in Advanced before)", sound_edited_.sample_rate));
     }
-    stepper(canvas, "Attenuation", std::format("{} dB", sound_edited_.attenuation_db), true, [this](int direction) {
-      const auto moved = static_cast<std::int64_t>(sound_edited_.attenuation_db) + direction;
-      sound_edited_.attenuation_db =
+    stepper(canvas, "Attenuation", say("{} dB", sound_edited_.attenuation_db), true, [](CodecContent& page, int direction) {
+      const auto moved = static_cast<std::int64_t>(page.sound_edited_.attenuation_db) + direction;
+      page.sound_edited_.attenuation_db =
           static_cast<std::uint32_t>(std::clamp<std::int64_t>(moved, 0, settings::kMostAttenuationDb));
     });
     controls::note(canvas, "Headroom for a device that distorts");
@@ -229,10 +241,10 @@ class CodecContent final : public PageContent {
     } else if (edited_.hevc) {
       chosen = 2;
     }
-    choice(canvas, "Video", video, chosen, [this](std::size_t index) {
-      send_edited_ = index != 0;
+    choice(canvas, "Video", video, chosen, [](CodecContent& page, std::size_t index) {
+      page.send_edited_ = index != 0;
       if (index != 0) {
-        edited_.hevc = index == 2;
+        page.edited_.hevc = index == 2;
       }
     });
     if (!send_edited_) {
@@ -246,15 +258,15 @@ class CodecContent final : public PageContent {
     controls::note(canvas, "A device without a screen gets sound alone");
     rows_on_ = send_edited_;
     choice(canvas, "Size", kSizes, index_of(settings::kPictureHeights, edited_.height),
-           [this](std::size_t index) {
-             edited_.height = settings::kPictureHeights.at(index);
-             edited_.width = settings::width_for(edited_.height);
+           [](CodecContent& page, std::size_t index) {
+             page.edited_.height = settings::kPictureHeights.at(index);
+             page.edited_.width = settings::width_for(page.edited_.height);
            });
     if (!edited_.hevc && edited_.height > kH264Tallest) {
       controls::note(canvas, "H.264 above 1080p is past most Chromecasts' decoders: use HEVC");
     }
     choice(canvas, "Frames a second", kRates, index_of(settings::kPictureRates, edited_.frames_per_second),
-           [this](std::size_t index) { edited_.frames_per_second = settings::kPictureRates.at(index); });
+           [](CodecContent& page, std::size_t index) { page.edited_.frames_per_second = settings::kPictureRates.at(index); });
     toggle(canvas, "Layout", "Cover, text and progress", edited_.layout);
     toggle(canvas, "Zero copy", "Keep pictures on the graphics card", edited_.zero_copy);
   }
@@ -264,17 +276,17 @@ class CodecContent final : public PageContent {
                                                             "Quality"};
     canvas.heading("Bits");
     choice(canvas, "Rate control", kRateControls, static_cast<std::size_t>(edited_.rate),
-           [this](std::size_t index) { edited_.rate = static_cast<PictureRate>(index); });
+           [](CodecContent& page, std::size_t index) { page.edited_.rate = static_cast<PictureRate>(index); });
     const bool by_quality = edited_.rate == PictureRate::Quality;
-    stepper(canvas, "Bitrate", std::format("{} kbit/s", edited_.kbps), !by_quality,
-            [this](int direction) { edited_.kbps = step_along(kBitrates, edited_.kbps, direction); });
+    stepper(canvas, "Bitrate", say("{} kbit/s", edited_.kbps), !by_quality,
+            [](CodecContent& page, int direction) { page.edited_.kbps = step_along(kBitrates, page.edited_.kbps, direction); });
     if (edited_.rate == PictureRate::Variable) {
-      controls::note(canvas, std::format("on average; up to {} kbit/s", edited_.kbps * 2));
+      controls::note(canvas, say("on average; up to {} kbit/s", edited_.kbps * 2));
     }
-    stepper(canvas, "Quality", std::format("{}", edited_.quality), by_quality, [this](int direction) {
+    stepper(canvas, "Quality", say("{}", edited_.quality), by_quality, [](CodecContent& page, int direction) {
       const auto moved =
-          static_cast<std::int64_t>(edited_.quality) + (direction * std::int64_t{kQualityStep});
-      edited_.quality = static_cast<std::uint32_t>(
+          static_cast<std::int64_t>(page.edited_.quality) + (direction * std::int64_t{kQualityStep});
+      page.edited_.quality = static_cast<std::uint32_t>(
           std::clamp<std::int64_t>(moved, settings::kLeastQuality, settings::kMostQuality));
     });
     if (by_quality) {
@@ -288,40 +300,42 @@ class CodecContent final : public PageContent {
     constexpr std::array<std::string_view, 5> kReferences{"Auto", "1", "2", "3", "4"};
     canvas.heading("Encoder");
     choice(canvas, "Speed", kSpeeds, static_cast<std::size_t>(edited_.speed),
-           [this](std::size_t index) { edited_.speed = static_cast<PictureSpeed>(index); });
+           [](CodecContent& page, std::size_t index) { page.edited_.speed = static_cast<PictureSpeed>(index); });
     choice(canvas, "Keyframe every", kKeyframes,
            index_of(settings::kKeyframeChoices, edited_.keyframe_seconds),
-           [this](std::size_t index) { edited_.keyframe_seconds = settings::kKeyframeChoices.at(index); });
+           [](CodecContent& page, std::size_t index) { page.edited_.keyframe_seconds = settings::kKeyframeChoices.at(index); });
     choice(canvas, "References", kReferences, std::min<std::size_t>(edited_.references, kReferences.size()),
-           [this](std::size_t index) { edited_.references = static_cast<std::uint32_t>(index); });
+           [](CodecContent& page, std::size_t index) { page.edited_.references = static_cast<std::uint32_t>(index); });
     controls::note(canvas, "B-frames: none (frames go out in display order)");
     controls::note(canvas, "Low latency: on (a rare new picture leaves at once)");
   }
 
   // What the encoder of the last picture was asked for, and what it took.
-  static void taken(Canvas& canvas) {
-    const VideoStatus status = VideoBoard::instance().snapshot();
+  void taken(Canvas& canvas) {
+    VideoBoard::instance().snapshot(status_);
+    const VideoStatus& status = status_;
     canvas.heading("This PC's encoder (last picture)");
     if (status.encoder.empty()) {
       canvas.text("No picture yet", true);
       return;
     }
-    canvas.text(std::format("{}{}{}", status.encoder, status.hardware ? ", hardware" : ", software",
+    canvas.text(say("{}{}{}", status.encoder, status.hardware ? ", hardware" : ", software",
                             status.gpu ? ", pictures as textures" : ""));
     for (const video::SettingNote& note : status.settings_taken) {
-      std::string line = std::format("{}: {}", note.name, note.wanted);
+      Line line("{}: {}", note.name, note.wanted);
       if (!note.accepted) {
-        line += ", refused";
+        line.add(", refused");
       } else if (note.now && *note.now != note.wanted) {
-        line += std::format(", taken as {}", *note.now);
+        line.append(", taken as {}", *note.now);
       } else {
-        line += ", taken";
+        line.add(", taken");
       }
       canvas.text(line, true);
     }
   }
 
   std::vector<Hit> hits_;
+  VideoStatus status_;  // the last picture's, kept from one painting to the next (its room reused)
   PictureFormat kept_;
   PictureFormat edited_;
   settings::SoundFormat sound_kept_;

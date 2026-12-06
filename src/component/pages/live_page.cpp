@@ -6,10 +6,9 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
-#include <vector>
 
-#include "core/attributes.h"
 
 namespace foc {
 namespace {
@@ -21,21 +20,6 @@ constexpr UINT kRefreshMs = 1000;
 // the visible height.
 constexpr int kStepsPerPage = 8;
 constexpr int kWheelNotch = WHEEL_DELTA;
-
-// A page that only shows: its drawing function.
-class DrawnContent final : public PageContent {
- public:
-  DrawnContent(DrawPage draw FOC_LIFETIMEBOUND, PageVersion version FOC_LIFETIMEBOUND)
-      : draw_(draw), version_(version) {}
-  int draw(HDC dc, const RECT& area) override { return draw_(dc, area); }
-  [[nodiscard]] std::optional<std::uint64_t> version() override {
-    return version_ != nullptr ? std::optional<std::uint64_t>(version_()) : std::nullopt;
-  }
-
- private:
-  DrawPage draw_;
-  PageVersion version_;
-};
 
 // The off-screen picture a page paints through: kept while the page is open and its size
 // stays. (Made anew for every paint, its memory was first touched every time: ~300 page
@@ -136,14 +120,17 @@ void update_scroll_bar(HWND window, const PageState& state) {
   SetScrollInfo(window, SB_VERT, &info, TRUE);
 }
 
-// Moves to `scroll`, kept within the content.
+// Moves to `scroll`, kept within the content: what is on the screen is moved (by Windows,
+// a copy within the window) and only the strip that uncovers is painted - a step of the
+// wheel paints an eighth of the page, not all of it.
 void scroll_to(HWND window, PageState& state, int scroll) {
   const int most = std::max(state.content - visible_height(window), 0);
   const int wanted = std::clamp(scroll, 0, most);
   if (wanted != state.scroll) {
+    const int by = state.scroll - wanted;
     state.scroll = wanted;
     update_scroll_bar(window, state);
-    InvalidateRect(window, nullptr, FALSE);
+    ScrollWindowEx(window, 0, by, nullptr, nullptr, nullptr, nullptr, SW_INVALIDATE);
   }
 }
 
@@ -155,7 +142,7 @@ void on_tick(HWND window, const PageState* state) {
     InvalidateRect(window, nullptr, FALSE);
     return;
   }
-  if (const std::optional<std::vector<PageContent::Rows>> rows = state->page->changed_rows(); rows) {
+  if (const std::optional<std::span<const PageContent::Rows>> rows = state->page->changed_rows(); rows) {
     RECT client{};
     GetClientRect(window, &client);
     for (const PageContent::Rows& row : *rows) {
@@ -348,11 +335,6 @@ void register_window_class() {
 }
 
 }  // namespace
-
-LivePageInstance::LivePageInstance(HWND parent, DrawPage draw, PageVersion version)
-    : content_(std::make_shared<DrawnContent>(draw, version)) {
-  create(parent);
-}
 
 LivePageInstance::LivePageInstance(HWND parent, std::shared_ptr<PageContent> content,
                                    preferences_page_callback::ptr callback)

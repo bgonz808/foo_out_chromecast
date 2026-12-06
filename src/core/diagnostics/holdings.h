@@ -17,6 +17,8 @@
 #include <string_view>
 #include <vector>
 
+#include "core/text/fixed_text.h"
+
 namespace foc::holdings {
 
 enum class Part : std::uint8_t {
@@ -82,7 +84,7 @@ struct Snapshot {
 
 // "Encoder: setting up -> in use after 218 ms (started)"; a note: "Session: LOAD sent
 // (ready for 12 ms)".
-[[nodiscard]] std::string text(const Change& change);
+[[nodiscard]] Line text(const Change& change);
 
 // Told of every change, on the thread that made it, outside any lock of this.
 using Listener = void (*)(const Change& change);

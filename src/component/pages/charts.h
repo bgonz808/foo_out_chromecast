@@ -5,6 +5,12 @@
 //
 // The charts read the shared statistics primitives: RollingCounts' counts for
 // histograms, RollingSeries for histories and timelines.
+//
+// A painting asks the heap for nothing (the user, 2026-12-06: "a churn is not good"): text
+// is made and converted in room on the stack (core/text/fixed_text.h, WideText here), and
+// a chart's working lists come from an arena on the stack (core/memory/stack_arena.h). And
+// only what is painted is drawn: a row outside the clip box - all but the strip a scroll
+// uncovered, say - is stepped over, its words not even converted.
 #pragma once
 
 #include <SDK/foobar2000.h>
@@ -12,10 +18,12 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <format>
+#include <initializer_list>
+#include <memory_resource>
 #include <optional>
 #include <span>
 #include <string>
@@ -24,18 +32,53 @@
 
 #include "core/attributes.h"
 #include "core/charts/chart_geometry.h"
+#include "core/memory/stack_arena.h"
+#include "core/text/fixed_text.h"
 
 namespace foc {
 
-inline std::wstring wide(std::string_view text) {
-  if (text.empty()) {
-    return {};
+// Text as Windows draws it (UTF-16), converted into room of its own on the stack; longer
+// than its room, on the heap - whole, never cut.
+template <std::size_t Room>
+class WideText {
+ public:
+  // (The text's size goes with its letters to every call: no terminating nought is needed.)
+  // NOLINTBEGIN(bugprone-suspicious-stringview-data-usage)
+  explicit WideText(std::string_view text) {
+    if (text.empty()) {
+      return;
+    }
+    const int asked = static_cast<int>(text.size());
+    const int written =
+        MultiByteToWideChar(CP_UTF8, 0, text.data(), asked, room_.data(), static_cast<int>(room_.size()));
+    if (written > 0) {
+      size_ = written;
+      return;
+    }
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, text.data(), asked, nullptr, 0);
+    if (needed > 0) {
+      spill_.resize(static_cast<std::size_t>(needed));
+      MultiByteToWideChar(CP_UTF8, 0, text.data(), asked, spill_.data(), needed);
+      spilled_ = true;
+    }
   }
-  const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-  std::wstring out(static_cast<std::size_t>(std::max(length, 0)), L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), length);
-  return out;
-}
+  // NOLINTEND(bugprone-suspicious-stringview-data-usage)
+
+  [[nodiscard]] const wchar_t* data() const noexcept FOC_LIFETIMEBOUND {
+    return spilled_ ? spill_.c_str() : room_.data();
+  }
+  [[nodiscard]] int size() const noexcept { return spilled_ ? static_cast<int>(spill_.size()) : size_; }
+  [[nodiscard]] std::wstring_view view() const noexcept FOC_LIFETIMEBOUND {
+    return spilled_ ? std::wstring_view(spill_) : std::wstring_view(room_.data(), static_cast<std::size_t>(size_));
+  }
+
+ private:
+  std::array<wchar_t, Room> room_{};
+  int size_ = 0;
+  bool spilled_ = false;
+  std::wstring spill_;
+};
+using WideLine = WideText<kLineRoom>;
 
 inline COLORREF blend(COLORREF first, COLORREF second, int share_of_first_percent) {
   constexpr int kWhole = 100;
@@ -84,7 +127,17 @@ inline void fill(HDC dc, const RECT& area, COLORREF colour) {
   FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
 }
 
-// Draws the page top to bottom, keeping track of where the next row goes.
+inline SIZE extent_of(HDC dc, std::wstring_view text) {
+  SIZE extent{};
+  GetTextExtentPoint32W(dc, text.data(), static_cast<int>(text.size()), &extent);
+  return extent;
+}
+
+// An axis's name for a bucket's lower edge (empty: the edge goes unnamed).
+using AxisLabel = Line (*)(std::uint32_t);
+
+// Draws the page top to bottom, keeping track of where the next row goes. Lives for one
+// painting.
 class Canvas {
  public:
   // A chart's height, in lines of text, unless told otherwise.
@@ -99,15 +152,34 @@ class Canvas {
         right_(std::max(static_cast<int>(client.right) - margin_, left_ + (line_ * kMinWidthLines))),
         y_(static_cast<int>(client.top) + margin_) {
     SetBkMode(dc_, TRANSPARENT);
+    if (GetClipBox(dc_, &clip_) == ERROR) {
+      clip_ = RECT{LONG_MIN / 2, LONG_MIN / 2, LONG_MAX / 2, LONG_MAX / 2};  // (no box: all of it)
+    }
+  }
+  ~Canvas() {
+    if (small_font_ != nullptr) {
+      DeleteObject(small_font_);
+    }
+  }
+  Canvas(const Canvas&) = delete;
+  Canvas& operator=(const Canvas&) = delete;
+  Canvas(Canvas&&) = delete;
+  Canvas& operator=(Canvas&&) = delete;
+
+  // Whether a band `height` tall from where the next row goes is in what is being painted.
+  // One that is not is only stepped over.
+  [[nodiscard]] bool shown(int height) const noexcept {
+    return y_ < static_cast<int>(clip_.bottom) && y_ + height > static_cast<int>(clip_.top);
   }
 
   void text(std::string_view content, bool dim = false) {
-    const std::wstring wide_text = wide(content);
-    SetTextColor(dc_, dim ? theme_.dim : theme_.text);
-    // Clipped to the page width, with an ellipsis, rather than running off the edge.
-    RECT row{left_, y_, right_, y_ + line_};
-    DrawTextW(dc_, wide_text.c_str(), static_cast<int>(wide_text.size()), &row,
-              DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    if (shown(line_)) {
+      const WideLine words(content);
+      SetTextColor(dc_, dim ? theme_.dim : theme_.text);
+      // Clipped to the page width, with an ellipsis, rather than running off the edge.
+      RECT row{left_, y_, right_, y_ + line_};
+      DrawTextW(dc_, words.data(), words.size(), &row, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
     y_ += line_ + (line_ / kRowGapDivisor);
   }
 
@@ -119,7 +191,7 @@ class Canvas {
   // A labelled level: a track `full` wide, filled up to `value`.
   template <typename Series>
   void level(std::string_view label, std::uint32_t value, std::uint32_t full, const Series& history) {
-    text(std::format("{}: {} ms", label, value));
+    text(say("{}: {} ms", label, value));
     const RECT track{left_, y_, right_, y_ + (line_ / 2)};
     fill(dc_, track, theme_.track);
     if (full > 0) {
@@ -139,8 +211,13 @@ class Canvas {
     constexpr int kCellWidth = 4;
     constexpr int kFullPercent = 100;
     const int height = std::max(line_ / kStripDivisor, 2);
+    if (!shown(height)) {
+      y_ += height;
+      return;
+    }
     const int cells = std::max((right_ - left_) / kCellWidth, 1);
-    std::vector<std::uint32_t> hits(static_cast<std::size_t>(cells), 0);
+    StackArena<kArenaBytes> arena;
+    std::pmr::vector<std::uint32_t> hits(static_cast<std::size_t>(cells), 0, arena.resource());
     if (full > 0) {
       for (std::size_t ago = 0; ago < history.size(); ++ago) {
         const auto cell = (static_cast<std::uint64_t>(std::min<std::uint32_t>(history.ago(ago), full)) *
@@ -184,10 +261,15 @@ class Canvas {
   // what `counts` has beyond them faint - a chart whose bars cover more than its marks
   // (a window of minutes, marks of the last half minute) must show which bars the marks
   // speak for, or a bar to the right of "max" reads as a mistake.
-  void histogram(std::span<const std::uint64_t> counts, std::span<const std::uint32_t> edges,
-                 std::string (*label_of)(std::uint32_t), std::span<const Marker> markers,
-                 int chart_lines = kDefaultChartLines, std::span<const std::uint64_t> recent = {}) {
+  void histogram(std::span<const std::uint64_t> counts, std::span<const std::uint32_t> edges, AxisLabel label_of,
+                 std::span<const Marker> markers, int chart_lines = kDefaultChartLines,
+                 std::span<const std::uint64_t> recent = {}) {
     const int height = line_ * chart_lines;
+    const int whole = (line_ * 2) + height + 2 + (markers.empty() ? line_ / 2 : marks_height());
+    if (!shown(whole) || counts.empty()) {
+      y_ += whole;
+      return;
+    }
     const int slot = std::max((right_ - left_) / static_cast<int>(counts.size()), kBarGap + 1);
     const auto recent_of = [recent](std::size_t index) {
       return index < recent.size() ? recent[index] : std::uint64_t{0};
@@ -207,10 +289,10 @@ class Canvas {
     };
     constexpr int kFaintShare = 38;
     const COLORREF faint = blend(theme_.accent, theme_.background, kFaintShare);
-    HFONT count_font = smaller_font();
     const int floor = y_ + line_ + height;
-    std::vector<std::uint64_t> totals(counts.size());
-    std::vector<int> bars(counts.size());
+    StackArena<kArenaBytes> arena;
+    std::pmr::vector<std::uint64_t> totals(counts.size(), arena.resource());
+    std::pmr::vector<int> bars(counts.size(), arena.resource());
     for (std::size_t index = 0; index < counts.size(); ++index) {
       const int column = left_ + (static_cast<int>(index) * slot);
       totals[index] = all_of(index);
@@ -219,15 +301,14 @@ class Canvas {
       fill(dc_, RECT{column, floor - bars[index], column + slot - kBarGap, floor - solid}, faint);
       fill(dc_, RECT{column, floor - solid, column + slot - kBarGap, floor}, theme_.accent);
     }
-    bar_numbers(totals, bars, slot, floor, count_font);
-    axis_names(counts.size(), slot, edges, label_of, floor, count_font);
+    bar_numbers(totals, bars, slot, floor);
+    axis_names(counts.size(), slot, edges, label_of, floor);
     y_ += (line_ * 2) + height + 2;
     if (markers.empty()) {
       y_ += line_ / 2;  // without marks, nothing goes below the axis
     } else {
-      marks_below(markers, edges, slot, count_font);
+      marks_below(markers, edges, slot);
     }
-    DeleteObject(count_font);
   }
 
   // One of the series a bar is shared among: its counts by bucket, and its colour.
@@ -242,18 +323,24 @@ class Canvas {
   // count in a bucket still has its pixel there). What kind of thing is where, in one
   // chart: a keyframe's size is not a predicted frame's, and one colour for all hid
   // which bars were which.
-  void stacked_histogram(std::span<const Series> series, std::span<const std::uint32_t> edges,
-                         std::string (*label_of)(std::uint32_t), int chart_lines = kDefaultChartLines) {
+  void stacked_histogram(std::span<const Series> series, std::span<const std::uint32_t> edges, AxisLabel label_of,
+                         int chart_lines = kDefaultChartLines) {
     const std::size_t buckets = edges.size();
     if (series.empty() || buckets == 0) {
       return;
     }
     const int height = line_ * chart_lines;
+    const int whole = (line_ * 2) + height + 2 + (line_ / 2);
+    if (!shown(whole)) {
+      y_ += whole;
+      return;
+    }
     const int slot = std::max((right_ - left_) / static_cast<int>(buckets), kBarGap + 1);
     const auto count_of = [](const Series& one, std::size_t index) {
       return index < one.counts.size() ? one.counts[index] : std::uint64_t{0};
     };
-    std::vector<std::uint64_t> totals(buckets, 0);
+    StackArena<kArenaBytes> arena;
+    std::pmr::vector<std::uint64_t> totals(buckets, 0, arena.resource());
     for (const Series& one : series) {
       for (std::size_t index = 0; index < buckets; ++index) {
         totals[index] += count_of(one, index);
@@ -261,10 +348,9 @@ class Canvas {
     }
     const std::uint64_t highest = std::ranges::max(totals);
     const double scale = highest > 0 ? std::log1p(static_cast<double>(highest)) : 1.0;
-    HFONT count_font = smaller_font();
     const int floor = y_ + line_ + height;
-    std::vector<int> bars(buckets, 0);
-    std::vector<std::uint64_t> shares(series.size());
+    std::pmr::vector<int> bars(buckets, 0, arena.resource());
+    std::pmr::vector<std::uint64_t> shares(series.size(), arena.resource());
     for (std::size_t index = 0; index < buckets; ++index) {
       if (totals[index] == 0) {
         continue;
@@ -274,7 +360,8 @@ class Canvas {
       for (std::size_t which = 0; which < series.size(); ++which) {
         shares[which] = count_of(series[which], index);
       }
-      const std::vector<int> parts = charts::split_bar(bars[index], shares);
+      // (Each bar's parts from the arena too: a few ints a bar, given back with it.)
+      const std::pmr::vector<int> parts = charts::split_bar(bars[index], shares, arena.resource());
       const int column = left_ + (static_cast<int>(index) * slot);
       int base = floor;
       for (std::size_t which = 0; which < series.size(); ++which) {
@@ -282,10 +369,9 @@ class Canvas {
         base -= parts[which];
       }
     }
-    bar_numbers(totals, bars, slot, floor, count_font);
-    axis_names(buckets, slot, edges, label_of, floor, count_font);
-    DeleteObject(count_font);
-    y_ += (line_ * 2) + height + 2 + (line_ / 2);
+    bar_numbers(totals, bars, slot, floor);
+    axis_names(buckets, slot, edges, label_of, floor);
+    y_ += whole;
   }
 
   // A row of named colours: what a chart's colours stand for.
@@ -294,6 +380,10 @@ class Canvas {
     COLORREF colour = 0;
   };
   void legend(std::span<const LegendEntry> entries) {
+    if (!shown(line_)) {
+      y_ += line_ + (line_ / kRowGapDivisor);
+      return;
+    }
     const int square = std::max((line_ * 2) / 3, 4);
     int across = left_;
     SetTextColor(dc_, theme_.dim);
@@ -301,23 +391,40 @@ class Canvas {
       const int top = y_ + ((line_ - square) / 2);
       fill(dc_, RECT{across, top, across + square, top + square}, entry.colour);
       across += square + (square / 2);
-      const std::wstring name = wide(entry.name);
-      SIZE extent{};
-      GetTextExtentPoint32W(dc_, name.c_str(), static_cast<int>(name.size()), &extent);
-      TextOutW(dc_, across, y_, name.c_str(), static_cast<int>(name.size()));
-      across += static_cast<int>(extent.cx) + line_;
+      const WideLine name(entry.name);
+      TextOutW(dc_, across, y_, name.data(), name.size());
+      across += static_cast<int>(extent_of(dc_, name.view()).cx) + line_;
     }
     y_ += line_ + (line_ / kRowGapDivisor);
   }
 
   // The font of a chart's small print - the counts over its bars, its axis, its marks:
-  // one point smaller than the page's (the bars are narrow). The caller deletes it.
-  [[nodiscard]] HFONT smaller_font() const {
+  // one point smaller than the page's (the bars are narrow). Made once a painting, at its
+  // first use, and let go with the canvas: not the caller's to delete.
+  [[nodiscard]] HFONT small_font() {
+    if (small_font_ == nullptr) {
+      small_font_ = font_under(1);
+      HGDIOBJ normal = SelectObject(dc_, small_font_);
+      TEXTMETRICW metrics{};
+      GetTextMetricsW(dc_, &metrics);
+      SelectObject(dc_, normal);
+      small_line_ = static_cast<int>(metrics.tmHeight);
+    }
+    return small_font_;
+  }
+  // A line of the small print's height.
+  [[nodiscard]] int small_line() {
+    (void)small_font();
+    return small_line_;
+  }
+
+  // The page's font `points` smaller: a new font, the caller's to delete.
+  [[nodiscard]] HFONT font_under(int points) const {
     LOGFONTW smaller{};
     GetObjectW(theme_.font, sizeof(smaller), &smaller);
     constexpr int kPointsPerInch = 72;
-    const int one_point = std::max(MulDiv(1, GetDeviceCaps(dc_, LOGPIXELSY), kPointsPerInch), 1);
-    smaller.lfHeight += smaller.lfHeight < 0 ? one_point : -one_point;
+    const int under = std::max(MulDiv(points, GetDeviceCaps(dc_, LOGPIXELSY), kPointsPerInch), 1);
+    smaller.lfHeight += smaller.lfHeight < 0 ? under : -under;
     return CreateFontIndirectW(&smaller);
   }
 
@@ -325,26 +432,26 @@ class Canvas {
   // the tallest bars' first (chart_geometry.h keep_clear): a number wider than its bar
   // reaches over its neighbours' if theirs are not in the way, and overlapping numbers
   // are worse than none. (Ten thousand and more are written short - "13k".)
-  void bar_numbers(std::span<const std::uint64_t> totals, std::span<const int> bars, int slot, int floor,
-                   HFONT count_font) {
-    std::vector<std::size_t> order;
+  void bar_numbers(std::span<const std::uint64_t> totals, std::span<const int> bars, int slot, int floor) {
+    StackArena<kArenaBytes> arena;
+    std::pmr::vector<std::size_t> order(arena.resource());
+    order.reserve(totals.size());
     for (std::size_t index = 0; index < totals.size(); ++index) {
       if (totals[index] != 0) {
         order.push_back(index);
       }
     }
-    std::ranges::stable_sort(order, [totals](std::size_t one, std::size_t other) {
-      return totals[one] > totals[other];
+    // The tallest first; of equal ones, the leftmost (a sort that needs no scratch).
+    std::ranges::sort(order, [totals](std::size_t one, std::size_t other) {
+      return totals[one] != totals[other] ? totals[one] > totals[other] : one < other;
     });
-    HGDIOBJ normal_font = SelectObject(dc_, count_font);
+    HGDIOBJ normal_font = SelectObject(dc_, small_font());
     SetTextColor(dc_, theme_.dim);
-    std::vector<std::wstring> numbers(order.size());
-    std::vector<charts::Box> boxes(order.size());
+    std::pmr::vector<charts::Box> boxes(order.size(), arena.resource());
     for (std::size_t place = 0; place < order.size(); ++place) {
       const std::size_t index = order[place];
-      numbers[place] = wide(charts::compact_count(totals[index]));
-      SIZE extent{};
-      GetTextExtentPoint32W(dc_, numbers[place].c_str(), static_cast<int>(numbers[place].size()), &extent);
+      const WideText<kCountRoom> number(charts::compact_count(totals[index]));
+      const SIZE extent = extent_of(dc_, number.view());
       const int width = static_cast<int>(extent.cx);
       const int middle = left_ + (static_cast<int>(index) * slot) + ((slot - kBarGap) / 2);
       const int start = std::clamp(middle - (width / 2), left_, std::max(right_ - width, left_));
@@ -352,11 +459,11 @@ class Canvas {
       // (A pixel of air either side: two numbers end to end read as one.)
       boxes[place] = {.left = start - 1, .top = top, .right = start + width + 1, .bottom = floor - bars[index]};
     }
-    const std::vector<bool> clear = charts::keep_clear(boxes);
+    const std::pmr::vector<bool> clear = charts::keep_clear(boxes, arena.resource());
     for (std::size_t place = 0; place < order.size(); ++place) {
       if (clear[place]) {
-        TextOutW(dc_, boxes[place].left + 1, boxes[place].top, numbers[place].c_str(),
-                 static_cast<int>(numbers[place].size()));
+        const WideText<kCountRoom> number(charts::compact_count(totals[order[place]]));
+        TextOutW(dc_, boxes[place].left + 1, boxes[place].top, number.data(), number.size());
       }
     }
     SelectObject(dc_, normal_font);
@@ -365,63 +472,55 @@ class Canvas {
   // The axis's names under the bars, in the smaller font, and only where a name does
   // not run into the one before: a crowded axis keeps every other one rather than a
   // smear.
-  void axis_names(std::size_t buckets, int slot, std::span<const std::uint32_t> edges,
-                  std::string (*label_of)(std::uint32_t), int floor, HFONT count_font) {
-    HGDIOBJ normal_font = SelectObject(dc_, count_font);
+  void axis_names(std::size_t buckets, int slot, std::span<const std::uint32_t> edges, AxisLabel label_of,
+                  int floor) {
+    HGDIOBJ normal_font = SelectObject(dc_, small_font());
     SetTextColor(dc_, theme_.dim);
     int axis_free_from = left_ - margin_;
-    for (std::size_t index = 0; index < buckets; ++index) {
+    for (std::size_t index = 0; index < buckets && index < edges.size(); ++index) {
       const int column = left_ + (static_cast<int>(index) * slot);
-      const std::wstring label = wide(label_of(edges[index]));
-      if (label.empty()) {
+      const Line name = label_of(edges[index]);
+      if (name.empty()) {
         continue;
       }
-      SIZE extent{};
-      GetTextExtentPoint32W(dc_, label.c_str(), static_cast<int>(label.size()), &extent);
+      const WideLine label(name);
+      const SIZE extent = extent_of(dc_, label.view());
       // The first label is wider than its bar: end it where its bar ends, so it
       // grows into the margin and not over its neighbour.
       const int start = index == 0 ? column + slot - kBarGap - static_cast<int>(extent.cx) : column;
       if (start < axis_free_from) {
         continue;
       }
-      TextOutW(dc_, start, floor + 2, label.c_str(), static_cast<int>(label.size()));
+      TextOutW(dc_, start, floor + 2, label.data(), label.size());
       axis_free_from = start + static_cast<int>(extent.cx) + kBarGap + kBarGap;
     }
     SelectObject(dc_, normal_font);
   }
 
-  // The histogram's marks, under its axis (`slot`: a bucket's width; `count_font`: the
-  // smaller font of the counts).
-  void marks_below(std::span<const Marker> markers, std::span<const std::uint32_t> edges, int slot,
-                   HFONT count_font) {
+  // The histogram's marks, under its axis (`slot`: a bucket's width).
+  void marks_below(std::span<const Marker> markers, std::span<const std::uint32_t> edges, int slot) {
     // Below the axis: a short tick exactly where each named value falls; then its name
     // and, under that, its value - in the smaller font. Values close together have
     // their ticks close together and their labels side by side (chart_geometry.h), a
     // line from each tick to its label: every mark keeps its words.
-    HGDIOBJ normal_font = SelectObject(dc_, count_font);
-    struct Words {
-      std::wstring name;
-      std::wstring value;
-      SIZE name_extent{};
-      SIZE value_extent{};
+    HGDIOBJ normal_font = SelectObject(dc_, small_font());
+    const auto value_of = [](const Marker& marker) {
+      return marker.label.empty() ? Line("{}", marker.value_ms) : Line(marker.label);
     };
-    std::vector<Words> words(markers.size());
-    std::vector<charts::Label> labels(markers.size());
-    int row = line_;
+    StackArena<kArenaBytes> arena;
+    std::pmr::vector<charts::Label> labels(markers.size(), arena.resource());
     for (std::size_t index = 0; index < markers.size(); ++index) {
       const Marker& marker = markers[index];
-      Words& its = words[index];
-      its.name = wide(marker.name);
-      its.value = marker.label.empty() ? std::to_wstring(marker.value_ms) : wide(marker.label);
-      GetTextExtentPoint32W(dc_, its.name.c_str(), static_cast<int>(its.name.size()), &its.name_extent);
-      GetTextExtentPoint32W(dc_, its.value.c_str(), static_cast<int>(its.value.size()), &its.value_extent);
+      const WideLine name(marker.name);
+      const WideLine value(value_of(marker));
       labels[index] = {.tick = left_ + charts::axis_position(marker.value_ms, slot, edges),
-                       .width = static_cast<int>(std::max(its.name_extent.cx, its.value_extent.cx))};
-      row = static_cast<int>(its.name_extent.cy);
+                       .width = static_cast<int>(std::max(extent_of(dc_, name.view()).cx,
+                                                          extent_of(dc_, value.view()).cx))};
     }
+    const int row = small_line_;
     constexpr int kLabelGap = 6;
-    const std::vector<std::optional<int>> starts =
-        charts::place_labels(labels, left_ - margin_, right_, kLabelGap);
+    const std::pmr::vector<std::optional<int>> starts =
+        charts::place_labels(labels, left_ - margin_, right_, kLabelGap, arena.resource());
     const int tick = std::max(line_ / kStripDivisor, 3);
     const int lead = std::max(line_ / 2, tick);
     HPEN line_pen = CreatePen(PS_SOLID, 1, theme_.dim);
@@ -438,39 +537,40 @@ class Canvas {
       const int start = placed.value_or(column);
       MoveToEx(dc_, column, y_ + tick, nullptr);
       LineTo(dc_, start + (width / 2), y_ + tick + lead);
-      const Words& its = words[index];
-      TextOutW(dc_, start + ((width - static_cast<int>(its.name_extent.cx)) / 2), y_ + tick + lead,
-               its.name.c_str(), static_cast<int>(its.name.size()));
-      TextOutW(dc_, start + ((width - static_cast<int>(its.value_extent.cx)) / 2), y_ + tick + lead + row,
-               its.value.c_str(), static_cast<int>(its.value.size()));
+      const WideLine name(markers[index].name);
+      const WideLine value(value_of(markers[index]));
+      TextOutW(dc_, start + ((width - static_cast<int>(extent_of(dc_, name.view()).cx)) / 2), y_ + tick + lead,
+               name.data(), name.size());
+      TextOutW(dc_, start + ((width - static_cast<int>(extent_of(dc_, value.view()).cx)) / 2),
+               y_ + tick + lead + row, value.data(), value.size());
     }
     SelectObject(dc_, normal_pen);
     DeleteObject(line_pen);
     SelectObject(dc_, normal_font);
-    y_ += tick + lead + (row * 2) + (line_ / 4);
+    y_ += marks_height();
   }
 
   // The axis names every other bucket or so - the 1-2-5 steps - and each unit once.
-  [[nodiscard]] static std::string delay_axis_label(std::uint32_t lower_edge_ms) {
+  [[nodiscard]] static Line delay_axis_label(std::uint32_t lower_edge_ms) {
     constexpr std::uint32_t kSecond = 1000;
     constexpr std::uint32_t kLast = 5000;
     constexpr std::array<std::uint32_t, 12> kNamed{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000};
     if (lower_edge_ms == 0) {
-      return "<1ms";
+      return {"<1ms"};
     }
     if (std::ranges::find(kNamed, lower_edge_ms) == kNamed.end()) {
       return {};
     }
     if (lower_edge_ms < kSecond) {
-      return std::to_string(lower_edge_ms);
+      return Line("{}", lower_edge_ms);
     }
-    std::string label = std::to_string(lower_edge_ms / kSecond);
+    std::string_view unit;
     if (lower_edge_ms == kSecond) {
-      label += 's';
+      unit = "s";
     } else if (lower_edge_ms == kLast) {
-      label += '+';
+      unit = "+";
     }
-    return label;
+    return Line("{}{}", lower_edge_ms / kSecond, unit);
   }
 
   // For drawing other things in the same rows (controls.h): the device context and
@@ -483,19 +583,15 @@ class Canvas {
   [[nodiscard]] int top() const noexcept { return y_; }
   void advance(int pixels) noexcept { y_ += pixels; }
 
-  // How far down the page the content has gone, margin included, from the top of the
-  // area it was given: the content's height.
   // A path as boxes in a row, an arrow between each two (a picture's route, the steps of
   // a pipeline). The boxes go on to further rows where the page is too narrow.
-  void flow(std::span<const std::string> boxes) {
+  void flow(std::span<const std::string_view> boxes) {
     const int pad = line_ / 2;
     const int box_height = line_ + pad;
     int across = left_;
     for (std::size_t index = 0; index < boxes.size(); ++index) {
-      const std::wstring label = wide(boxes[index]);
-      SIZE extent{};
-      GetTextExtentPoint32W(dc_, label.c_str(), static_cast<int>(label.size()), &extent);
-      const int width = static_cast<int>(extent.cx) + (2 * pad);
+      const WideLine label(boxes[index]);
+      const int width = static_cast<int>(extent_of(dc_, label.view()).cx) + (2 * pad);
       if (across != left_ && across + width > right_) {
         across = left_;
         y_ += box_height + (line_ / kRowGapDivisor);
@@ -503,7 +599,7 @@ class Canvas {
       fill(dc_, RECT{across, y_, across + width, y_ + box_height}, theme_.track);
       SetTextColor(dc_, theme_.text);
       RECT inner{across + pad, y_ + (pad / 2), across + width - pad, y_ + (pad / 2) + line_};
-      DrawTextW(dc_, label.c_str(), static_cast<int>(label.size()), &inner, DT_SINGLELINE | DT_NOPREFIX);
+      DrawTextW(dc_, label.data(), label.size(), &inner, DT_SINGLELINE | DT_NOPREFIX);
       across += width;
       if (index + 1 < boxes.size()) {
         SetTextColor(dc_, theme_.dim);
@@ -513,6 +609,9 @@ class Canvas {
     }
     y_ += box_height + (line_ / kRowGapDivisor);
   }
+  void flow(std::initializer_list<std::string_view> boxes) {
+    flow(std::span<const std::string_view>(boxes.begin(), boxes.size()));
+  }
 
   // Parts of a whole as one bar - each part `value` of `full` wide, shaded in turn, the
   // rest of the track left empty (a frame's time and what each step takes of it) - and
@@ -521,7 +620,7 @@ class Canvas {
   struct Part {
     std::string_view name;
     std::uint32_t value = 0;
-    std::string words;
+    std::string_view words;
   };
   void parts(std::span<const Part> parts, std::uint32_t full) {
     constexpr int kPercent = 100;
@@ -538,17 +637,17 @@ class Canvas {
     }
     y_ += bar + (line_ / kRowGapDivisor);
     for (std::size_t index = 0; index < parts.size(); ++index) {
-      const int swatch = line_ / 2;
-      fill(dc_, RECT{left_, y_ + (line_ / 4), left_ + swatch, y_ + (line_ / 4) + swatch}, shade(index));
-      const std::uint64_t percent =
-          full == 0 ? 0 : (static_cast<std::uint64_t>(parts[index].value) * kPercent) / full;
-      const std::wstring words = wide(std::format(
-          "{}  {}  {}", parts[index].name, parts[index].words,
-          percent == 0 && parts[index].value != 0 ? std::string("<1%") : std::format("{}%", percent)));
-      SetTextColor(dc_, theme_.text);
-      RECT row{left_ + line_, y_, right_, y_ + line_};
-      DrawTextW(dc_, words.c_str(), static_cast<int>(words.size()), &row,
-                DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+      if (shown(line_)) {
+        const int swatch = line_ / 2;
+        fill(dc_, RECT{left_, y_ + (line_ / 4), left_ + swatch, y_ + (line_ / 4) + swatch}, shade(index));
+        const std::uint64_t percent =
+            full == 0 ? 0 : (static_cast<std::uint64_t>(parts[index].value) * kPercent) / full;
+        const Line share = percent == 0 && parts[index].value != 0 ? Line("<1%") : Line("{}%", percent);
+        const WideLine words(say("{}  {}  {}", parts[index].name, parts[index].words, share));
+        SetTextColor(dc_, theme_.text);
+        RECT row{left_ + line_, y_, right_, y_ + line_};
+        DrawTextW(dc_, words.data(), words.size(), &row, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+      }
       y_ += line_;
     }
     y_ += line_ / kRowGapDivisor;
@@ -556,26 +655,33 @@ class Canvas {
 
   // A row of a table: a name at the left, then the cells in columns of equal width,
   // each set against its column's right edge (figures line up).
-  void row(std::string_view name, std::span<const std::string> cells, bool dim = false) {
+  void row(std::string_view name, std::span<const std::string_view> cells, bool dim = false) {
+    if (!shown(line_)) {
+      y_ += line_;
+      return;
+    }
     constexpr int kNameShare = 2;  // of 5: the name's part of the row
     constexpr int kShares = 5;
     const int first = left_ + (((right_ - left_) * kNameShare) / kShares);
     const int column = (right_ - first) / std::max(static_cast<int>(cells.size()), 1);
     SetTextColor(dc_, dim ? theme_.dim : theme_.text);
-    const std::wstring label = wide(name);
+    const WideLine label(name);
     RECT name_area{left_, y_, first, y_ + line_};
-    DrawTextW(dc_, label.c_str(), static_cast<int>(label.size()), &name_area,
-              DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    DrawTextW(dc_, label.data(), label.size(), &name_area, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     for (std::size_t index = 0; index < cells.size(); ++index) {
-      const std::wstring cell = wide(cells[index]);
+      const WideLine cell(cells[index]);
       const int left = first + (static_cast<int>(index) * column);
       RECT area{left, y_, left + column, y_ + line_};
-      DrawTextW(dc_, cell.c_str(), static_cast<int>(cell.size()), &area,
-                DT_SINGLELINE | DT_NOPREFIX | DT_RIGHT | DT_END_ELLIPSIS);
+      DrawTextW(dc_, cell.data(), cell.size(), &area, DT_SINGLELINE | DT_NOPREFIX | DT_RIGHT | DT_END_ELLIPSIS);
     }
     y_ += line_;
   }
+  void row(std::string_view name, std::initializer_list<std::string_view> cells, bool dim = false) {
+    row(name, std::span<const std::string_view>(cells.begin(), cells.size()), dim);
+  }
 
+  // How far down the page the content has gone, margin included, from the top of the
+  // area it was given: the content's height.
   [[nodiscard]] int height(const RECT& area) const noexcept {
     return (y_ + margin_) - static_cast<int>(area.top);
   }
@@ -597,19 +703,23 @@ class Canvas {
   void stacked(std::size_t count, std::uint64_t floor, const Lower& lower, const Upper& upper) {
     constexpr int kUpperShare = 45;
     const int height = line_ * kTimelineLines;
+    if (!shown(height)) {
+      y_ += height + (line_ / 4);
+      return;
+    }
     const RECT area{left_, y_, right_, y_ + height};
     fill(dc_, area, theme_.track);
     const int width = right_ - left_;
     // Columns as wide as the space allows, at least a pixel each.
     const int column_width =
         std::max(1, count == 0 ? 1 : width / static_cast<int>(std::max<std::size_t>(count, 1)));
-    const std::size_t shown = std::min(count, static_cast<std::size_t>(std::max(width / column_width, 0)));
+    const std::size_t shown_columns = std::min(count, static_cast<std::size_t>(std::max(width / column_width, 0)));
     std::uint64_t highest = std::max<std::uint64_t>(floor, 1);
-    for (std::size_t ago = 0; ago < shown; ++ago) {
+    for (std::size_t ago = 0; ago < shown_columns; ++ago) {
       highest = std::max(highest, lower(ago) + upper(ago));
     }
     const COLORREF quieter = blend(theme_.text, theme_.background, kUpperShare);
-    for (std::size_t ago = 0; ago < shown; ++ago) {
+    for (std::size_t ago = 0; ago < shown_columns; ++ago) {
       const int column = right_ - (column_width * static_cast<int>(ago + 1));
       const auto below = static_cast<int>((lower(ago) * static_cast<std::uint64_t>(height)) / highest);
       const auto above =
@@ -624,36 +734,37 @@ class Canvas {
   // A heat map: one row per counter, one column per step of time (newest at the
   // right), each cell as bright as its count compared with the largest. Brightness
   // follows the square root, like the history strips, so that rare values show.
-  template <typename Grid>
   // `first_row` leaves out rows above it (ones that never hold anything).
+  template <typename Grid>
   void heat_map(const Grid& grid, std::span<const std::string_view> row_names, std::size_t first_row = 0) {
     constexpr int kFloorPercent = 18;
     constexpr int kFullPercent = 100;
     const int row_height = std::max(line_, 2);  // each row as tall as its name
+    const int whole = (static_cast<int>(Grid::kRows - first_row) * row_height) + (line_ / 4);
+    if (!shown(whole)) {
+      y_ += whole;
+      return;
+    }
     int names_width = 0;
     for (const std::string_view name : row_names) {
-      const std::wstring text = wide(name);
-      SIZE extent{};
-      GetTextExtentPoint32W(dc_, text.c_str(), static_cast<int>(text.size()), &extent);
-      names_width = std::max(names_width, static_cast<int>(extent.cx));
+      names_width = std::max(names_width, static_cast<int>(extent_of(dc_, WideLine(name).view()).cx));
     }
     const int cells_left = left_ + names_width + (line_ / 2);
     const int width = right_ - cells_left;
     const int column_width = std::max(1, width / static_cast<int>(Grid::kColumns));
-    const std::size_t shown =
+    const std::size_t shown_columns =
         std::min(grid.columns(), static_cast<std::size_t>(std::max(width / column_width, 0)));
     const std::uint32_t most = std::max<std::uint32_t>(grid.largest(), 1);
     SetTextColor(dc_, theme_.dim);
     for (std::size_t row = first_row; row < Grid::kRows; ++row) {
       const int top = y_ + (static_cast<int>(row - first_row) * row_height);
       if (row < row_names.size() && !row_names[row].empty()) {
-        const std::wstring text = wide(row_names[row]);
+        const WideLine text(row_names[row]);
         RECT place{left_, top - (line_ / 4), cells_left, top + row_height + (line_ / 4)};
-        DrawTextW(dc_, text.c_str(), static_cast<int>(text.size()), &place,
-                  DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
+        DrawTextW(dc_, text.data(), text.size(), &place, DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
       }
       fill(dc_, RECT{cells_left, top, right_, top + row_height - 1}, theme_.track);
-      for (std::size_t ago = 0; ago < shown; ++ago) {
+      for (std::size_t ago = 0; ago < shown_columns; ++ago) {
         const std::uint32_t count = grid.ago(ago).at(row);
         if (count == 0) {
           continue;
@@ -666,38 +777,37 @@ class Canvas {
              blend(theme_.accent, theme_.track, share));
       }
     }
-    y_ += (static_cast<int>(Grid::kRows - first_row) * row_height) + (line_ / 4);
+    y_ += whole;
   }
 
   // Axis names for other scales. Each names its scale's lower edges; the last one
   // gets a "+": it holds everything above.
-  [[nodiscard]] static std::string micros_axis_label(std::uint32_t lower_edge_us) {
+  [[nodiscard]] static Line micros_axis_label(std::uint32_t lower_edge_us) {
     constexpr std::uint32_t kMicrosPerMilli = 1000;
     if (lower_edge_us == 0) {
       return {};  // the first bar starts at nothing: its neighbour's label says enough
     }
     if (lower_edge_us < kMicrosPerMilli) {
-      return std::format(".{}", (lower_edge_us * 100) / kMicrosPerMilli);
+      return Line(".{}", (lower_edge_us * 100) / kMicrosPerMilli);
     }
-    return std::to_string(lower_edge_us / kMicrosPerMilli);
+    return Line("{}", lower_edge_us / kMicrosPerMilli);
   }
   // A size's axis: 0, and the whole kilobytes that are powers of two ("1k", "2k", "4k");
   // the edges between them (512, 1.5k, 3k, ...) have their bars and no name.
-  [[nodiscard]] static std::string bytes_axis_label(std::uint32_t lower_edge) {
+  [[nodiscard]] static Line bytes_axis_label(std::uint32_t lower_edge) {
     constexpr std::uint32_t kKilo = 1024;
     if (lower_edge == 0) {
-      return "0";
+      return {"0"};
     }
     if (lower_edge < kKilo || !std::has_single_bit(lower_edge)) {
       return {};
     }
-    return std::to_string(lower_edge / kKilo) + "k";
+    return Line("{}k", lower_edge / kKilo);
   }
-  [[nodiscard]] static std::string tenths_axis_label(std::uint32_t lower_edge_tenths) {
+  [[nodiscard]] static Line tenths_axis_label(std::uint32_t lower_edge_tenths) {
     constexpr std::uint32_t kTenths = 10;
-    return lower_edge_tenths % kTenths == 0
-               ? std::to_string(lower_edge_tenths / kTenths)
-               : std::format("{:.1f}", static_cast<double>(lower_edge_tenths) / kTenths);
+    return lower_edge_tenths % kTenths == 0 ? Line("{}", lower_edge_tenths / kTenths)
+                                            : Line("{:.1f}", static_cast<double>(lower_edge_tenths) / kTenths);
   }
 
  private:
@@ -705,6 +815,14 @@ class Canvas {
     TEXTMETRICW metrics{};
     GetTextMetricsW(dc, &metrics);
     return static_cast<int>(metrics.tmHeight + metrics.tmExternalLeading);
+  }
+
+  // How tall a histogram's marks are under its axis: a tick, the lead to the words, the
+  // name and the value in the small print, and some air.
+  [[nodiscard]] int marks_height() {
+    const int tick = std::max(line_ / kStripDivisor, 3);
+    const int lead = std::max(line_ / 2, tick);
+    return tick + lead + (small_line() * 2) + (line_ / 4);
   }
 
   // The shade of the nth part of a bar: the accent, weaker in turn, then round again.
@@ -719,6 +837,9 @@ class Canvas {
   static constexpr int kBarGap = 2;
   static constexpr int kStripDivisor = 4;
   static constexpr std::uint32_t kDefaultFloor = 100;
+  // A chart's working lists: a few hundred buckets' worth (more goes on to the heap).
+  static constexpr std::size_t kArenaBytes = 8192;
+  static constexpr std::size_t kCountRoom = 24;
 
   HDC dc_;
   const Theme& theme_;  // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members): lives for one paint
@@ -727,6 +848,9 @@ class Canvas {
   int left_ = 0;
   int right_ = 0;
   int y_ = 0;
+  RECT clip_{};               // what is being painted, in the drawing's pixels
+  HFONT small_font_ = nullptr;  // (small_font)
+  int small_line_ = 0;
 };
 
 }  // namespace foc

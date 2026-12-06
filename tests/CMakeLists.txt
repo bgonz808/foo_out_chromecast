@@ -7,6 +7,7 @@ add_executable(foc_tests
   test_media_messages.cpp
   test_start_timeline.cpp
   test_start_rules.cpp
+  test_fixed_text.cpp
   test_flac_wasted_bits.cpp
   test_flac_steady.cpp
   test_let_go_timer.cpp

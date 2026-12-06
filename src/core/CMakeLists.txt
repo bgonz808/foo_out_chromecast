@@ -21,6 +21,7 @@ add_library(foc_core STATIC
   memory/buffer_pool.h
   memory/byte_ring.cpp
   memory/byte_ring.h
+  memory/stack_arena.h
   net.cpp
   net.h
   rolling_counts.h
@@ -29,6 +30,7 @@ add_library(foc_core STATIC
   pcm_stream.h
   stream_server.cpp
   stream_server.h
+  text/fixed_text.h
   attributes.h
   charts/chart_geometry.cpp
   charts/chart_geometry.h

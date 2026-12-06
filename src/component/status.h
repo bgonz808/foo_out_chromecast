@@ -66,6 +66,8 @@ class StatusBoard {
   void add_played_second() FOC_EXCLUDES(mutex_);
 
   [[nodiscard]] StatusSnapshot snapshot() const FOC_EXCLUDES(mutex_);
+  // The same into one kept by the caller (the page): its words and lists reused.
+  void snapshot(StatusSnapshot& into) const FOC_EXCLUDES(mutex_);
 
   static constexpr std::size_t kTimelineSeconds = kStatusSeconds;
   static constexpr std::size_t kMaxEvents = 12;

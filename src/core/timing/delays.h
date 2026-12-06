@@ -15,6 +15,8 @@
 #include <string>
 #include <string_view>
 
+#include "core/text/fixed_text.h"
+
 namespace foc::delays {
 
 enum class Delay : std::uint8_t {
@@ -63,6 +65,6 @@ std::chrono::milliseconds set(Delay delay, std::chrono::milliseconds value) noex
                                                 int direction) noexcept;
 
 // "0.5 s", "15 s", "2 m"; "none" for 0.
-[[nodiscard]] std::string text(std::chrono::milliseconds value);
+[[nodiscard]] Line text(std::chrono::milliseconds value);
 
 }  // namespace foc::delays

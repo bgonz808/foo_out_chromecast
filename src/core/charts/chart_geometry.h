@@ -2,13 +2,19 @@
 // these (component/pages/charts.h), and the tests ask them the awkward questions - a
 // value on a bucket's edge, six labels wanted on the same pixel, a chart narrower than
 // its labels - without a window.
+//
+// The lists they give, and those they work with, come from `memory`: a page hands them its
+// painting's arena (core/memory/stack_arena.h), and a painting asks the heap for nothing.
 #pragma once
 
 #include <cstdint>
+#include <memory_resource>
 #include <optional>
 #include <span>
 #include <string>
 #include <vector>
+
+#include "core/text/fixed_text.h"
 
 namespace foc::charts {
 
@@ -20,7 +26,8 @@ namespace foc::charts {
 
 // A count short enough for a narrow bar: as it is up to 9999, then "13k", "999k",
 // "1.2M", "12M". Rounded down: a bar never claims more than it has.
-[[nodiscard]] std::string compact_count(std::uint64_t count);
+using CountText = FixedText<24>;
+[[nodiscard]] CountText compact_count(std::uint64_t count);
 
 // A label wanted centred on a tick.
 struct Label {
@@ -37,15 +44,17 @@ struct Label {
 // If the labels cannot all fit the width, some get no place (nullopt): of those that
 // are neither the first nor the last tick, the one whose tick is nearest a neighbour's
 // goes first - the ends say the range, and a crowd says one thing several times.
-[[nodiscard]] std::vector<std::optional<int>> place_labels(std::span<const Label> labels, int left, int right,
-                                                           int gap);
+[[nodiscard]] std::pmr::vector<std::optional<int>> place_labels(
+    std::span<const Label> labels, int left, int right, int gap,
+    std::pmr::memory_resource* memory = std::pmr::get_default_resource());
 
 // A bar `height` pixels tall shared among several series (`counts`: one each, the
 // bottom one first): each one's part of it, in pixels. The parts add up to `height`,
 // each by its share of the counts - but a series that has any count at all gets a
 // pixel while there is one to give, taken from the largest part: one keyframe among
 // thousands of other frames is what such a bar is looked at for.
-[[nodiscard]] std::vector<int> split_bar(int height, std::span<const std::uint64_t> counts);
+[[nodiscard]] std::pmr::vector<int> split_bar(int height, std::span<const std::uint64_t> counts,
+                                              std::pmr::memory_resource* memory = std::pmr::get_default_resource());
 
 // A piece of text's place.
 struct Box {
@@ -59,6 +68,7 @@ struct Box {
 // order given - the most wanted first - and one that would overlap one already taken
 // is left out. (A bar's number is wider than a narrow bar; it may reach over its
 // neighbours where they have no number of their own in the way.)
-[[nodiscard]] std::vector<bool> keep_clear(std::span<const Box> boxes);
+[[nodiscard]] std::pmr::vector<bool> keep_clear(std::span<const Box> boxes,
+                                                std::pmr::memory_resource* memory = std::pmr::get_default_resource());
 
 }  // namespace foc::charts
