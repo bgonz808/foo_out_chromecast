@@ -1759,6 +1759,12 @@ class VideoPipeline::Worker {
     second_.catch_up += catching_up_ ? 1 : 0;
     encoded_.clear();
     const bool key = std::exchange(key_wanted_, false);
+    if (key) {
+      // Counted from here, when it is asked for - not when the encoder gives it back a few
+      // pictures later: until then every frame given asked for one again (4 keyframes in a
+      // row at 2160p HEVC Better, 2 at Faster, every keyframe interval - until 0.0.92).
+      last_key_ = number;
+    }
     const Clock::time_point encoding = Clock::now();
     const bool new_picture = shows.fresh && shows.changed;
     if (shows.changed) {
@@ -2139,7 +2145,7 @@ class VideoPipeline::Worker {
         timings_.age_encoded.record(micros_since(given->finished));
       }
       if (frame.key) {
-        last_key_ = frame.number;
+        last_key_ = std::max(last_key_, frame.number);  // (one the encoder made of its own too)
       }
       record(frame, encode_micros);
       active_.frames->push(std::move(frame));
