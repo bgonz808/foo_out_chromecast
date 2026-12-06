@@ -23,10 +23,14 @@ constexpr std::array<About, kDelays> kAbout{{
      .usual = seconds(15),
      .least = seconds(1),
      .most = minutes(5)},
+    // 30 s since 0.0.98 (none before; the user, 2026-12-06): a start within it costs
+    // nothing; a new picture at 2160p is ~650 MB committed, 185,000 page faults in its
+    // first second and 0.7 s of the encoder's set-up. The price: that memory held 30 s
+    // after a stop (~240 MB at 1080p); the visualizer idles meanwhile.
     {.key = "picture_after_output",
      .name = "Picture after a stop",
      .words = "kept for the next start",
-     .usual = seconds(0),
+     .usual = seconds(30),
      .least = seconds(0),
      .most = minutes(5)},
     {.key = "visualizer_quiet",

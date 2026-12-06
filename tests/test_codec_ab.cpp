@@ -10,7 +10,8 @@
 //     FOC_CODEC_AB=1920x1080x60x8000:C:/scratch/ab foc_tests codec_ab
 //
 // writes C:/scratch/ab.h264 and C:/scratch/ab.hevc. Optional: FOC_CODEC_AB_RATE (cbr,
-// vbr, or q and a quality 0-100: q70), FOC_CODEC_AB_SPEED (0-100), FOC_CODEC_AB_REFS.
+// vbr, or q and a quality 0-100: q70), FOC_CODEC_AB_SPEED (0-100), FOC_CODEC_AB_REFS,
+// FOC_CODEC_AB_KEYSEC (seconds between keyframes; 2).
 #include <Windows.h>
 
 #include <algorithm>
@@ -49,6 +50,7 @@ struct Request {
   std::uint32_t quality = 0;
   std::uint32_t speed = 50;
   std::uint32_t references = 0;
+  std::uint32_t keyframe_seconds = 2;
 };
 
 // An environment variable's text; empty if it is not set.
@@ -77,6 +79,7 @@ void options(Request& wanted) {
   }
   wanted.speed = number_in(environment("FOC_CODEC_AB_SPEED"), wanted.speed);
   wanted.references = number_in(environment("FOC_CODEC_AB_REFS"), 0);
+  wanted.keyframe_seconds = std::max<std::uint32_t>(number_in(environment("FOC_CODEC_AB_KEYSEC"), 2), 1);
 }
 
 // "WIDTHxHEIGHTxFPSxKBPS:path"; nothing if FOC_CODEC_AB is not set or not in that form.
@@ -183,7 +186,6 @@ FOC_TEST(codec_ab_measured) {
     std::cout << "  (FOC_CODEC_AB not set: skipped)\n";
     return;
   }
-  constexpr std::uint32_t kKeyframeSeconds = 2;
   std::array<Side, 2> sides;
   constexpr std::array<Codec, 2> kCodecs{Codec::H264, Codec::Hevc};
   for (std::size_t index = 0; index < sides.size(); ++index) {
@@ -196,7 +198,7 @@ FOC_TEST(codec_ab_measured) {
     setup.settings.quality = wanted.quality;
     setup.settings.references = wanted.references;
     setup.settings.effort = wanted.speed;
-    setup.settings.keyframe_seconds = kKeyframeSeconds;
+    setup.settings.keyframe_seconds = wanted.keyframe_seconds;
     setup.settings.low_latency = true;
     setup.codec = kCodecs.at(index);
     FOC_CHECK(sides.at(index).encoder.start(setup));

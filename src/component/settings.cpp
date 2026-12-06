@@ -254,7 +254,16 @@ void load_delays() {
 }
 
 void save_delay(delays::Delay delay, std::chrono::milliseconds value) {
-  fb2k::configStore::get()->setConfigInt(delays::setting_name(delay).c_str(), delays::set(delay, value).count());
+  const std::chrono::milliseconds now = delays::set(delay, value);
+  const std::string name = delays::setting_name(delay);
+  // At its usual value nothing is stored, so that a later version's usual applies: a
+  // stored usual pinned the one before (Reset kept "Picture after a stop" at none when
+  // 0.0.98 made it 30 s).
+  if (now == delays::about(delay).usual) {
+    fb2k::configStore::get()->deleteConfigInt(name.c_str());
+  } else {
+    fb2k::configStore::get()->setConfigInt(name.c_str(), now.count());
+  }
 }
 
 bool sixteen_bits() {

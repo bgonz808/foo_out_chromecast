@@ -135,6 +135,11 @@ void picture_start(std::string_view visualiser, std::string_view encoder, bool h
                    std::uint32_t height, std::uint32_t frames_per_second, std::uint32_t kbps) noexcept;
 // It cannot go on: why.
 void picture_failed(std::string_view reason) noexcept;
+// The encoded frames' ring got a block, a larger or smaller one, or let its block go
+// ("made", "grown", "shrunk", "idled", "let go"): sizes in bytes. A block made has its
+// pages touched once as frames fill it - page faults a trace can now put a name to.
+void frame_ring(std::string_view what, std::uint64_t before, std::uint64_t after, std::uint64_t in_flight,
+                std::uint64_t peak, std::uint64_t expected) noexcept;
 // A stream's picture begins (or ends): its number in this pipeline.
 void picture_stream(std::uint64_t stream, bool begins) noexcept;
 // Once a second while it runs: what the pipeline did in that second.

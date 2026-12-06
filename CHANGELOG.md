@@ -2,6 +2,20 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.98
+
+- "Picture after a stop" is 30 s by default (none before): a start within it takes the
+  picture as it was. A new picture at 2160p commits ~650 MB (the encoder and its textures,
+  in the graphics driver), takes ~185,000 page faults in its first second and 0.7 s to set
+  up; kept, it holds that memory for the 30 s, the visualizer idle. Set it to none on the
+  Resources page to let the picture go with the output.
+- A wait set to its usual value is no longer stored, so a later version's usual reaches it.
+  "Reset page" had stored every wait at its usual value then, which kept "Picture after a
+  stop" at none: press it once more to get the new 30 s.
+- A new ETW event, FrameRing: the encoded frames' ring got a block, a larger or smaller
+  one, or let its block go, with the sizes. A new block has its pages touched once as
+  frames fill it, and a trace can now say whose page faults those are.
+
 ## 0.0.97
 
 - The frame ring is made smaller only once its need has stayed small for 10 minutes, not

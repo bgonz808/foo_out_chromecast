@@ -81,8 +81,11 @@ FOC_TEST(delays_stay_within_their_bounds_and_step_along_the_page_s_values) {
   FOC_CHECK(delays::set(Delay::PictureRest, seconds(7)) == seconds(7));
   FOC_CHECK(delays::get(Delay::PictureRest) == seconds(7));
   delays::set(Delay::PictureRest, before);
-  // Today's behavior is the usual value: an output that closes takes its picture with it.
-  FOC_CHECK(delays::about(Delay::PictureAfterOutput).usual == milliseconds(0));
+  // The picture is kept 30 s after its output closes (0.0.98; none before): a start
+  // within it costs nothing. None is still allowed.
+  FOC_CHECK(delays::about(Delay::PictureAfterOutput).usual == seconds(30));
+  FOC_CHECK(delays::about(Delay::PictureAfterOutput).least == milliseconds(0));
+  FOC_CHECK(delays::get(Delay::PictureAfterOutput) == seconds(30));
   // Steps: to the next value of the page's row, from a value between two of them too.
   FOC_CHECK(delays::stepped(Delay::PictureAfterOutput, seconds(0), 1) == milliseconds(500));
   FOC_CHECK(delays::stepped(Delay::PictureAfterOutput, seconds(15), 1) == seconds(30));

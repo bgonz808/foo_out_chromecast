@@ -197,7 +197,13 @@ bool ByteRing::replace_block(std::size_t size, std::shared_ptr<ring_detail::Bloc
   return true;
 }
 
-void ByteRing::look(Clock::time_point now, std::shared_ptr<ring_detail::Block>& replaced) {
+void ByteRing::tell(const Change& change) const noexcept {
+  if (change.what != Change::What::None && limits_.told != nullptr) {
+    limits_.told(change);
+  }
+}
+
+void ByteRing::look(Clock::time_point now, std::shared_ptr<ring_detail::Block>& replaced, Change& change) {
   if (limits_.calm == Clock::duration::zero() || block_ == nullptr) {
     looked_ = now;
     return;
@@ -214,21 +220,49 @@ void ByteRing::look(Clock::time_point now, std::shared_ptr<ring_detail::Block>& 
   // What decides how small: the most in flight over `remember` (or since the last look).
   const std::size_t peak = std::max(high_, recent_.peak(now));
   const std::size_t expected = block_expected();
-  if (high_ * kQuarter < block_->size() && in_flight == 0 && expected == 0) {
+  const std::size_t before = block_->size();
+  if (high_ * kQuarter < before && in_flight == 0 && expected == 0) {
     // Nothing in it: let go until pieces come again - in a block for the flow before.
     replaced = std::move(block_);
     next_ = block_for((std::max({was_high_, high_, peak}) * 4) / 3);
     ++figures_.idled;
-  } else if (peak * kQuarter < block_->size()) {
+    change = {.what = Change::What::Idled, .before = before, .after = 0, .in_flight = in_flight, .peak = peak,
+              .expected = expected};
+  } else if (peak * kQuarter < before) {
     // Twice what was in flight, at most - never less than the flow expects.
     const std::size_t smaller = std::max(block_for((peak * 4) / 3), expected);
-    if (smaller < block_->size() && replace_block(smaller, replaced)) {
+    if (smaller < before && replace_block(smaller, replaced)) {
       ++figures_.shrunk;
+      change = {.what = Change::What::Shrunk, .before = before, .after = smaller, .in_flight = in_flight,
+                .peak = peak, .expected = expected};
     }
   }
   was_high_ = high_;
   high_ = block_ != nullptr ? block_->in_flight() : 0;
   looked_ = now;
+}
+
+bool ByteRing::grow(std::size_t bytes, Clock::time_point now, std::shared_ptr<ring_detail::Block>& outgrown,
+                    Change& change) {
+  // Outgrown (or none yet): a block half as large again as what is in flight, and than
+  // the block it replaces. (Or at once as large as the flow expects to have in flight.)
+  std::size_t size = std::max({block_for(bytes), next_, block_expected()});
+  const bool had = block_ != nullptr;
+  const std::size_t before = had ? block_->size() : 0;
+  const std::size_t in_flight = had ? block_->in_flight() : 0;
+  if (had) {
+    size = std::max({block_for(in_flight + bytes), block_for(before), block_expected()});
+  }
+  if (size < bytes || !replace_block(size, outgrown)) {
+    return false;
+  }
+  figures_.grown += had ? 1 : 0;
+  change = {.what = had ? Change::What::Grown : Change::What::Made, .before = before, .after = size,
+            .in_flight = in_flight, .peak = std::max(high_, in_flight), .expected = block_expected()};
+  next_ = 0;
+  high_ = 0;
+  looked_ = now;
+  return true;
 }
 
 RingBytes ByteRing::copy(std::span<const std::byte> bytes, Clock::time_point now) {
@@ -240,31 +274,18 @@ RingBytes ByteRing::copy(std::span<const std::byte> bytes, Clock::time_point now
   std::shared_ptr<ring_detail::Block> replaced;  // let go after the lock (they may go with it)
   std::shared_ptr<ring_detail::Block> outgrown;
   ring_detail::Block::Placed placed;
+  Change looked;  // (told after the lock)
+  Change grew;
   {
     const MutexLock lock(mutex_);
     ++figures_.pieces;
     if (bytes.size() <= limits_.most) {
-      look(now, replaced);
+      look(now, replaced, looked);
       if (block_ != nullptr) {
         placed = block_->place(bytes.size());
       }
-      if (!placed.ok) {
-        // Outgrown (or none yet): a block half as large again as what is in flight, and
-        // than the block it replaces.
-        // (Or at once as large as the flow expects to have in flight.)
-        std::size_t size = std::max({block_for(bytes.size()), next_, block_expected()});
-        const bool had = block_ != nullptr;
-        if (had) {
-          size = std::max(
-              {block_for(block_->in_flight() + bytes.size()), block_for(block_->size()), block_expected()});
-        }
-        if (size >= bytes.size() && replace_block(size, outgrown)) {
-          figures_.grown += had ? 1 : 0;
-          next_ = 0;
-          high_ = 0;
-          looked_ = now;
-          placed = block_->place(bytes.size());
-        }
+      if (!placed.ok && grow(bytes.size(), now, outgrown, grew)) {
+        placed = block_->place(bytes.size());
       }
       if (placed.ok) {
         block = block_;
@@ -277,6 +298,8 @@ RingBytes ByteRing::copy(std::span<const std::byte> bytes, Clock::time_point now
       ++figures_.own;
     }
   }
+  tell(looked);
+  tell(grew);
   if (!placed.ok) {
     return RingBytes(std::vector<std::byte>(bytes.begin(), bytes.end()));
   }
@@ -286,8 +309,12 @@ RingBytes ByteRing::copy(std::span<const std::byte> bytes, Clock::time_point now
 
 void ByteRing::tend(Clock::time_point now) {
   std::shared_ptr<ring_detail::Block> replaced;  // let go after the lock
-  const MutexLock lock(mutex_);
-  look(now, replaced);
+  Change change;
+  {
+    const MutexLock lock(mutex_);
+    look(now, replaced, change);
+  }
+  tell(change);
 }
 
 void ByteRing::expect(std::size_t bytes) {
@@ -297,10 +324,18 @@ void ByteRing::expect(std::size_t bytes) {
 
 void ByteRing::let_go_all() {
   std::shared_ptr<ring_detail::Block> going;  // let go after the lock
-  const MutexLock lock(mutex_);
-  going = std::move(block_);
-  high_ = 0;
-  next_ = 0;
+  Change change;
+  {
+    const MutexLock lock(mutex_);
+    if (block_ != nullptr) {
+      change = {.what = Change::What::LetGo, .before = block_->size(), .after = 0,
+                .in_flight = block_->in_flight(), .peak = high_, .expected = block_expected()};
+    }
+    going = std::move(block_);
+    high_ = 0;
+    next_ = 0;
+  }
+  tell(change);
 }
 
 ByteRing::Figures ByteRing::figures() const {

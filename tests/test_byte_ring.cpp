@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -188,6 +189,70 @@ FOC_TEST(byte_ring_remembers_its_peak_before_it_is_made_smaller) {
     ring.tend(start + seconds(second));
   }
   FOC_CHECK(ring.figures().idled == 1 && ring.figures().block == 0);
+}
+
+// What a ring tells as its block changes (Limits::told; the pipeline's FrameRing trace
+// event): each block made, grown, made smaller, let go idle or let go, with its sizes -
+// after the ring's lock, so that whoever is told may ask the ring itself.
+struct Told {
+  std::array<int, 6> times{};  // by ByteRing::Change::What
+  ByteRing::Change last;
+  ByteRing* ring = nullptr;
+  std::size_t block_seen = 0;  // the ring's block, asked from inside the hook
+};
+Told g_told;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables): the hook has no context
+
+int told(ByteRing::Change::What what) {
+  return g_told.times.at(static_cast<std::size_t>(what));
+}
+
+FOC_TEST(byte_ring_tells_each_change_of_its_block) {
+  using What = ByteRing::Change::What;
+  g_told = {};
+  ByteRing::Limits telling = limits(4096);
+  telling.remember = seconds(300);
+  telling.told = [](const ByteRing::Change& change) noexcept {
+    ++g_told.times.at(static_cast<std::size_t>(change.what));
+    g_told.last = change;
+    if (g_told.ring != nullptr) {
+      g_told.block_seen = g_told.ring->figures().block;  // (under the ring's lock: never returns)
+    }
+  };
+  ByteRing ring(telling);
+  g_told.ring = &ring;
+  const Clock::time_point start = Clock::now();
+  std::deque<RingBytes> pieces;
+  const auto flow = [&](std::size_t size, std::size_t in_flight, int from_s, int to_s) {
+    for (int tenth = from_s * 10; tenth < to_s * 10; ++tenth) {
+      pieces.push_back(ring.copy(bytes_of(size, 0), start + std::chrono::milliseconds(tenth * 100)));
+      while (pieces.size() > in_flight) {
+        pieces.pop_front();
+      }
+    }
+  };
+  flow(40000, 10, 0, 5);  // ~400 KB in flight: made, then grown to it
+  const ByteRing::Figures busy = ring.figures();
+  FOC_CHECK(told(What::Made) == 1 && told(What::Grown) == static_cast<int>(busy.grown) && busy.grown > 0);
+  FOC_CHECK(g_told.last.what == What::Grown && g_told.last.after == busy.block && g_told.block_seen == busy.block);
+  FOC_CHECK(g_told.last.before < g_told.last.after);
+  flow(4000, 10, 5, 520);  // quiet for longer than the span: made smaller, once
+  const ByteRing::Figures quiet = ring.figures();
+  FOC_CHECK(told(What::Shrunk) == 1 && g_told.last.what == What::Shrunk);
+  FOC_CHECK(g_told.last.before == busy.block && g_told.last.after == quiet.block && g_told.block_seen == quiet.block);
+  FOC_CHECK(g_told.last.peak * 4 < g_told.last.before);
+  pieces.clear();
+  for (int second = 525; second <= 570; second += 5) {
+    ring.tend(start + seconds(second));
+  }
+  FOC_CHECK(told(What::Idled) == 1 && g_told.last.before == quiet.block && g_told.last.after == 0);
+  pieces.push_back(ring.copy(bytes_of(4000, 0), start + seconds(600)));  // pieces again: a block made
+  FOC_CHECK(told(What::Made) == 2 && g_told.last.before == 0 && g_told.last.after == ring.figures().block);
+  pieces.clear();
+  ring.let_go_all();
+  FOC_CHECK(told(What::LetGo) == 1 && g_told.last.after == 0 && ring.figures().block == 0);
+  ring.let_go_all();  // nothing to let go: nothing told
+  FOC_CHECK(told(What::LetGo) == 1 && told(What::None) == 0);
+  g_told.ring = nullptr;
 }
 
 // A picture held: no frames come, so the ring is tended; empty through a whole calm, its

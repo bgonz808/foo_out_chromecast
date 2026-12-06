@@ -90,6 +90,20 @@ class ByteRing {
   using Clock = std::chrono::steady_clock;
   // Where a block's memory comes from: tests refuse some to try the way round.
   using Allocate = std::byte* (*)(std::size_t size) noexcept;
+  // A block made, made larger or smaller, or let go - told as it happens, so that a
+  // trace names it (the user, 2026-12-06: page-fault blips after "Memory" fell 34 MB; a
+  // block made smaller has its new pages touched once as pieces fill it).
+  struct Change {
+    enum class What : std::uint8_t { None, Made, Grown, Shrunk, Idled, LetGo };
+    What what = What::None;
+    std::size_t before = 0;     // the block's size before (0: none)
+    std::size_t after = 0;      // and after (0: none)
+    std::size_t in_flight = 0;  // bytes in the block before
+    std::size_t peak = 0;       // the most in flight over `remember` (or since the last look)
+    std::size_t expected = 0;   // the block the flow says it needs (0: it does not say)
+  };
+  // Called after the lock, on the thread that made the change: no locks of the ring's.
+  using Told = void (*)(const Change& change) noexcept;
   struct Limits {
     std::size_t first = 0;        // bytes: the first block
     std::size_t most = 0;         // bytes: no block larger (a piece larger gets memory of its own)
@@ -101,6 +115,7 @@ class ByteRing {
                                      // is made (zero: since the last look only); a block with nothing
                                      // in it is let go after `calm` all the same
     Allocate allocate = nullptr;  // (tests) none: new (std::nothrow)
+    Told told = nullptr;          // each Change (none: not told)
   };
   struct Figures {
     std::uint64_t pieces = 0;        // copies made
@@ -140,8 +155,16 @@ class ByteRing {
 
  private:
   // After a calm: a block too large is made smaller, or let go; `replaced` is let go by
-  // the caller after the lock.
-  void look(Clock::time_point now, std::shared_ptr<ring_detail::Block>& replaced) FOC_REQUIRES(mutex_);
+  // the caller after the lock, and `change` told then.
+  void look(Clock::time_point now, std::shared_ptr<ring_detail::Block>& replaced, Change& change)
+      FOC_REQUIRES(mutex_);
+  // A change to whoever wants it (Limits::told), outside the lock.
+  void tell(const Change& change) const noexcept FOC_EXCLUDES(mutex_);
+  // No room for `bytes` (or no block yet): a larger block made, the one there was put in
+  // `outgrown` (let go by the caller after the lock), `change` told then. False: its
+  // memory could not be had.
+  [[nodiscard]] bool grow(std::size_t bytes, Clock::time_point now, std::shared_ptr<ring_detail::Block>& outgrown,
+                          Change& change) FOC_REQUIRES(mutex_);
   // A new block of `size` for the pieces to come, the one there was put in `replaced` (to
   // be let go after the lock). False: its memory could not be had (counted).
   [[nodiscard]] bool replace_block(std::size_t size, std::shared_ptr<ring_detail::Block>& replaced)

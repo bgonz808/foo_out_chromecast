@@ -103,6 +103,34 @@ std::chrono::microseconds time_since(Clock::time_point start) noexcept {
 using life_stages::Part;
 using life_stages::Way;
 
+// The frame ring's blocks as they change, to the trace (FrameRing): the page faults a
+// block made brings - its pages touched once as frames fill it - get a name there (the
+// user, 2026-12-06: blips of ~500 a second after "Memory" fell 34 MB). Nothing when no
+// session listens.
+void trace_frame_ring(const ByteRing::Change& change) noexcept {
+  using What = ByteRing::Change::What;
+  std::string_view what = "made";
+  switch (change.what) {
+    case What::None:
+      return;
+    case What::Made:
+      break;
+    case What::Grown:
+      what = "grown";
+      break;
+    case What::Shrunk:
+      what = "shrunk";
+      break;
+    case What::Idled:
+      what = "idled";
+      break;
+    case What::LetGo:
+      what = "let go";
+      break;
+  }
+  trace::frame_ring(what, change.before, change.after, change.in_flight, change.peak, change.expected);
+}
+
 // The parts' last times one way, as a line for the events ("encoder 301 ms, ..."):
 // those this thread times itself (the host's window and the shared textures are the
 // visualizer's thread's, and may not have been let go of yet).
@@ -2793,7 +2821,8 @@ class VideoPipeline::Worker {
                        .places = static_cast<std::size_t>(timing().frames_in(kQueuedSeconds + 2)),
                        .calm = kRingCalm,
                        .calm_flowing = kRingCalmFlowing,
-                       .remember = kRingRemember});
+                       .remember = kRingRemember,
+                       .told = &trace_frame_ring});
   std::uint64_t ring_refused_told_ = 0;
   own_heap::Figures stream_heap_from_;  // as the stream began
   Clock::time_point stream_heap_since_ = Clock::now();
