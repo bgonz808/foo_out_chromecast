@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstdint>
 #include <array>
 #include <cstddef>
 #include <initializer_list>
@@ -7,6 +8,7 @@
 #include <string>
 
 #include "core/cast_message.h"
+#include "core/diagnostics/own_heap.h"
 #include "testing.h"
 
 namespace {
@@ -55,6 +57,27 @@ FOC_TEST(cast_message_round_trips) {
   frame.clear();
   FOC_CHECK(foc::encode_cast_frame(binary, frame));
   FOC_CHECK(foc::decode_cast_message(std::span(frame).subspan(foc::kCastFrameHeaderSize)) == binary);
+}
+
+// Received messages decoded into one kept (as the session does): once it has held a message
+// as large, the next asks the heap for nothing, and reads as decoded afresh.
+FOC_TEST(cast_message_decoded_into_a_kept_one_reuses_its_room) {
+  foc::CastMessage sent;
+  sent.source_id = "receiver-0-with-a-name-longer-than-small";
+  sent.destination_id = "sender-0-with-a-name-longer-than-small";
+  sent.name_space = "urn:x-cast:com.google.cast.media";
+  sent.payload_utf8 = std::string(300, 'x');
+  foc::ByteBuffer frame;
+  FOC_CHECK(foc::encode_cast_frame(sent, frame));
+  const std::span<const std::byte> body = std::span<const std::byte>(frame).subspan(foc::kCastFrameHeaderSize);
+  foc::CastMessage kept;
+  FOC_CHECK(foc::decode_cast_message(body, kept));
+  const std::uint64_t before = foc::own_heap::figures().allocations;
+  for (int round = 0; round < 3; ++round) {
+    FOC_CHECK(foc::decode_cast_message(body, kept));
+  }
+  FOC_CHECK_HEAP(foc::own_heap::figures().allocations - before == 0);
+  FOC_CHECK(kept == sent);
 }
 
 FOC_TEST(cast_message_skips_unknown_fields) {

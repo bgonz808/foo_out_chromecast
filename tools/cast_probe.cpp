@@ -6,6 +6,7 @@
 //   cast_probe queue <host> [port] [seconds] two tones as two queue items; times the hand-over
 //   cast_probe art <host> [port] [delay]     withholds the artwork: does audio wait for it?
 //   cast_probe fields <host> [port] [secs]   every metadata field labelled with its own name
+//   cast_probe level <host> [port] [0-1]     the device's volume; with a value, set it
 //   cast_probe volume <host> [port]          requests low volume levels; prints what the device reports
 //   cast_probe soak <host> <port> <bits> <seconds> [router]  a long tone with pings to the device
 //                                            and the router alongside, to place a delay
@@ -163,6 +164,35 @@ bool wait_ready(const foc::CastSession& session) {
 int connect(const foc::CastEndpoint& endpoint) {
   const foc::CastSession session(endpoint);
   return wait_ready(session) ? 0 : 1;
+}
+
+// The device's volume level (0-1) as "level: <value>"; with `wanted`, set to that first and
+// printed as "level: <before> -> <after>" - for a test to pin the device quiet and put it
+// back as it was.
+int level(const foc::CastEndpoint& endpoint, std::span<const std::string_view> arguments) {
+  constexpr auto kSettle = 1500ms;
+  constexpr std::size_t kLevelArgument = 3;
+  std::optional<double> wanted;
+  if (arguments.size() > kLevelArgument) {
+    const std::string_view text = arguments[kLevelArgument];
+    double value = 0.0;
+    if (std::from_chars(std::to_address(text.begin()), std::to_address(text.end()), value).ec == std::errc{}) {
+      wanted = value;
+    }
+  }
+  foc::CastSession session(endpoint);
+  if (!wait_ready(session)) {
+    return 1;
+  }
+  const double before = session.snapshot().volume_level.value_or(-1.0);
+  if (!wanted) {
+    std::cout << "level: " << before << '\n';
+    return 0;
+  }
+  session.set_volume(std::clamp(*wanted, 0.0, 1.0));
+  std::this_thread::sleep_for(kSettle);
+  std::cout << "level: " << before << " -> " << session.snapshot().volume_level.value_or(-1.0) << '\n';
+  return 0;
 }
 
 // Tops the stream up with a quiet sine tone, finishing it once `total_frames` have
@@ -1150,6 +1180,7 @@ int usage() {
                "  cast_probe art <host> [port] [artwork-delay-seconds]\n"
                "  cast_probe fields <host> [port] [seconds]\n"
                "  cast_probe volume <host> [port]\n"
+               "  cast_probe level <host> [port] [0-1]\n"
                "  cast_probe video <host> <port> [width height fps profile b-frames seconds kbps hw]\n"
                "  cast_probe video <host> <port> <file.mp4> [seconds]\n"
                "  cast_probe avlive <host> <port> [seconds width height fps kbps]\n"
@@ -1160,6 +1191,17 @@ int usage() {
   return 2;
 }
 
+// The commands about the device's volume. Empty for any other command.
+std::optional<int> run_volume_command(std::string_view command, const foc::CastEndpoint& endpoint,
+                                      std::span<const std::string_view> arguments) {
+  if (command == "volume") {
+    return volume_test(endpoint);
+  }
+  if (command == "level") {
+    return level(endpoint, arguments);
+  }
+  return std::nullopt;
+}
 // The commands that send a picture to a device. Empty for any other command.
 std::optional<int> run_picture_command(std::string_view command, const foc::CastEndpoint& endpoint,
                                        std::span<const std::string_view> arguments) {
@@ -1231,8 +1273,8 @@ int run(std::span<const std::string_view> arguments) {
     return tone(endpoint, arguments.size() > 3 ? parse_or(arguments[3], fallback) : fallback, update_metadata,
                 kCdFormat);
   }
-  if (command == "volume") {
-    return volume_test(endpoint);
+  if (const std::optional<int> result = run_volume_command(command, endpoint, arguments)) {
+    return *result;
   }
   if (command == "art") {
     return art_test(endpoint,

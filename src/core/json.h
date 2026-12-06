@@ -9,6 +9,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <memory_resource>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -22,13 +23,18 @@ namespace foc::json {
 class Value;
 struct Member;
 
-using Array = std::vector<Value>;
+// The tree's strings and lists are std::pmr: from the default heap, unless parse() is given
+// an arena - a received message's tree then costs no allocation at all (cast_session.cpp).
+// A copy of a value is on the default heap again; a value moved out of an arena's tree
+// keeps pointing into it, and must not outlive the arena.
+using String = std::pmr::string;
+using Array = std::pmr::vector<Value>;
 // Insertion-ordered; lookups are linear, which is right for a handful of keys.
-using Object = std::vector<Member>;
+using Object = std::pmr::vector<Member>;
 
 class Value {
  public:
-  using Storage = std::variant<std::nullptr_t, bool, double, std::string, Array, Object>;
+  using Storage = std::variant<std::nullptr_t, bool, double, String, Array, Object>;
 
   // Constructors and destructor are defined in json.cpp: Array and Object hold
   // Value/Member, which are incomplete types inside this class body.
@@ -39,7 +45,7 @@ class Value {
   template <std::integral Int>
     requires(!std::same_as<Int, bool>)
   explicit Value(Int value) noexcept : Value(static_cast<double>(value)) {}
-  explicit Value(std::string value) noexcept;
+  explicit Value(String value) noexcept;
   explicit Value(std::string_view value);
   explicit Value(const char* value);
   explicit Value(Array value) noexcept;
@@ -48,7 +54,10 @@ class Value {
   Value(const Value& other);
   Value& operator=(const Value& other);
   Value(Value&& other) noexcept;
-  Value& operator=(Value&& other) noexcept;
+  // Not noexcept: a tree moved over one whose memory is another's is copied into it (std::pmr),
+  // so nothing is left pointing into an arena that is gone; it throws only out of memory.
+  // NOLINTNEXTLINE(cppcoreguidelines-noexcept-move-operations,performance-noexcept-move-constructor)
+  Value& operator=(Value&& other);
 
   [[nodiscard]] bool is_null() const noexcept { return std::holds_alternative<std::nullptr_t>(storage_); }
   [[nodiscard]] bool is_object() const noexcept { return std::holds_alternative<Object>(storage_); }
@@ -77,8 +86,9 @@ class Value {
   Storage storage_;
 };
 
-struct Member {
-  std::string key;
+// (Its move assignment may copy, as Value's: see there.)
+struct Member {  // NOLINT(bugprone-exception-escape)
+  String key;
   Value value;
 };
 
@@ -110,8 +120,10 @@ class ObjectBuilder {
 inline constexpr std::size_t kMaxDepth = 32;
 
 // Parses a complete JSON text. Returns nullopt on any syntax error, on trailing
-// non-whitespace, or when nesting exceeds kMaxDepth.
-[[nodiscard]] std::optional<Value> parse(std::string_view text);
+// non-whitespace, or when nesting exceeds kMaxDepth. The tree's memory comes from
+// `memory` (see String).
+[[nodiscard]] std::optional<Value> parse(std::string_view text,
+                                         std::pmr::memory_resource* memory = std::pmr::get_default_resource());
 
 // Compact serialization (no insignificant whitespace). Non-finite numbers, which
 // JSON cannot represent, are written as null.

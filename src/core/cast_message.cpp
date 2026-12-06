@@ -109,10 +109,10 @@ class Reader {
   std::span<const std::byte> data_;
 };
 
-std::string to_string(std::span<const std::byte> bytes) {
-  std::string text(bytes.size(), '\0');
+// Bytes as text, into `text` (its room reused).
+void assign_text(std::string& text, std::span<const std::byte> bytes) {
+  text.resize(bytes.size());
   std::ranges::transform(bytes, text.begin(), [](std::byte value) { return std::to_integer<char>(value); });
-  return text;
 }
 
 // What the decoder has seen so far; all four are `required` in the schema.
@@ -140,19 +140,19 @@ bool decode_varint_field(Field field, std::uint64_t value, CastMessage& message,
 void decode_bytes_field(Field field, std::span<const std::byte> bytes, CastMessage& message, Seen& seen) {
   switch (field) {
     case Field::SourceId:
-      message.source_id = to_string(bytes);
+      assign_text(message.source_id, bytes);
       seen.source = true;
       break;
     case Field::DestinationId:
-      message.destination_id = to_string(bytes);
+      assign_text(message.destination_id, bytes);
       seen.destination = true;
       break;
     case Field::Namespace:
-      message.name_space = to_string(bytes);
+      assign_text(message.name_space, bytes);
       seen.name_space = true;
       break;
     case Field::PayloadUtf8:
-      message.payload_utf8 = to_string(bytes);
+      assign_text(message.payload_utf8, bytes);
       break;
     case Field::PayloadBinary:
       message.payload_binary.assign(bytes.begin(), bytes.end());
@@ -231,17 +231,27 @@ bool encode_cast_frame(const CastMessage& message, ByteBuffer& out) {
 
 std::optional<CastMessage> decode_cast_message(std::span<const std::byte> body) {
   CastMessage message;
+  if (!decode_cast_message(body, message)) {
+    return std::nullopt;
+  }
+  return message;
+}
+
+bool decode_cast_message(std::span<const std::byte> body, CastMessage& message) {
+  message.source_id.clear();
+  message.destination_id.clear();
+  message.name_space.clear();
+  message.payload_utf8.clear();
+  message.payload_binary.clear();
+  message.binary = false;
   Seen seen;
   Reader reader(body);
   while (!reader.at_end()) {
     if (!decode_field(reader, message, seen)) {
-      return std::nullopt;
+      return false;
     }
   }
-  if (!seen.complete()) {
-    return std::nullopt;
-  }
-  return message;
+  return seen.complete();
 }
 
 void CastFrameAssembler::append(std::span<const std::byte> data) {

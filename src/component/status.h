@@ -68,6 +68,9 @@ class StatusBoard {
   [[nodiscard]] StatusSnapshot snapshot() const FOC_EXCLUDES(mutex_);
   // The same into one kept by the caller (the page): its words and lists reused.
   void snapshot(StatusSnapshot& into) const FOC_EXCLUDES(mutex_);
+  // Whether an output exists and has reported - the one thing the resume tracker asks, four
+  // times a second (a whole snapshot copied for it was its every allocation).
+  [[nodiscard]] bool active() const FOC_EXCLUDES(mutex_);
 
   static constexpr std::size_t kTimelineSeconds = kStatusSeconds;
   static constexpr std::size_t kMaxEvents = 12;

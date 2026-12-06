@@ -103,4 +103,9 @@ void StatusBoard::snapshot(StatusSnapshot& into) const {
   into = current_;
 }
 
+bool StatusBoard::active() const {
+  const MutexLock lock(mutex_);
+  return current_.active;
+}
+
 }  // namespace foc

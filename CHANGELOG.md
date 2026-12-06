@@ -2,6 +2,20 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.96
+
+- The device's messages (its status, several times a second while casting) are read
+  without the heap: the decrypted bytes and the frame in buffers kept for the session, the
+  message decoded into one kept, its JSON parsed into an arena on the stack. A real cast to
+  the TV at 2160p60 with the picture moving: 282 -> 8 allocations a second (463 -> 46 over
+  the whole stream, its start included).
+- A new ETW event, Resources: what the Resources page shows (processor time and cycles,
+  memory, page faults, handles, GDI and USER objects, our heap, our allocations and
+  copies) once a second - only while a trace session has the provider on: no thread, timer
+  or memory otherwise. Ten a second for a session asking for keyword 0x20.
+- The resume tracker reads the one flag it needs instead of copying the whole status four
+  times a second.
+
 ## 0.0.95
 
 - The Preferences pages ask nothing of the heap while they paint: their words are made in

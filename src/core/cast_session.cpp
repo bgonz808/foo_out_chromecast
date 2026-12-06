@@ -17,6 +17,7 @@
 #include "diagnostics/holdings.h"
 #include "json.h"
 #include "log.h"
+#include "memory/stack_arena.h"
 #include "net.h"
 #include "sync.h"
 #include "thread_name.h"
@@ -67,6 +68,9 @@ constexpr auto kSupersedeWait = 750ms;
 // sleeps when no deadline is nearer.
 constexpr DWORD kLoopTickMs = 250;
 constexpr auto kMaxIdleWait = 5000ms;
+// A received message's JSON tree: a media status (~1-2 KB of text) makes ~40 strings and
+// lists; a larger message takes the rest from the heap.
+constexpr std::size_t kMessageArenaBytes = 16384;
 // After losing the connection: how long to keep trying to get back, and how often.
 constexpr auto kReconnectBudget = 120s;
 constexpr DWORD kReconnectPauseMs = 1000;
@@ -669,7 +673,8 @@ class CastSession::Worker {
 
   [[nodiscard]] bool on_ciphertext(std::span<const std::byte> data) {
     const bool was_established = tls_.state() == TlsClient::State::Established;
-    std::vector<std::byte> plain;
+    std::vector<std::byte>& plain = plain_;
+    plain.clear();
     if (!tls_.receive(data, out_, plain)) {
       return lost(tls_.error());
     }
@@ -682,7 +687,7 @@ class CastSession::Worker {
     }
 
     assembler_.append(plain);
-    ByteBuffer body;
+    ByteBuffer& body = body_;
     while (true) {
       const CastFrameAssembler::Result result = assembler_.next(body);
       if (result == CastFrameAssembler::Result::NeedMore) {
@@ -691,11 +696,10 @@ class CastSession::Worker {
       if (result == CastFrameAssembler::Result::Invalid) {
         return fail(SessionFailure::Error, "protocol error: oversized message");
       }
-      const std::optional<CastMessage> message = decode_cast_message(body);
-      if (!message) {
+      if (!decode_cast_message(body, received_)) {
         return fail(SessionFailure::Error, "protocol error: malformed message");
       }
-      if (!handle_message(*message)) {
+      if (!handle_message(received_)) {
         return false;
       }
     }
@@ -1119,7 +1123,11 @@ class CastSession::Worker {
     if (message.binary) {
       return true;
     }
-    const std::optional<json::Value> payload = json::parse(message.payload_utf8);
+    // The message's tree in an arena on this thread's stack: the device's statuses come
+    // several a second, each a tree of ~40 strings and lists (measured 2026-12-06: ~230
+    // allocations a second of the cast's ~280). Nothing of it is kept past this call.
+    StackArena<kMessageArenaBytes> arena;
+    const std::optional<json::Value> payload = json::parse(message.payload_utf8, arena.resource());
     if (!payload) {
       return true;  // not JSON; nothing we understand, harmless
     }
@@ -1414,10 +1422,14 @@ class CastSession::Worker {
     media.position_time = now;
     trace::media_status(endpoint_.host, state_text, position.value_or(media.position_seconds));
     // (The start's notes: a state said again with nothing changed is not noted again.)
-    if (std::string said = std::format("device: {} at {:.2f} s", state_text, position.value_or(media.position_seconds));
-        said != last_noted_state_ && start_timeline::noting()) {
-      start_timeline::note(said);
-      last_noted_state_ = std::move(said);
+    // (Made only while a start is being noted: every status made it, 3-6 a second.)
+    if (start_timeline::noting()) {
+      if (std::string said =
+              std::format("device: {} at {:.2f} s", state_text, position.value_or(media.position_seconds));
+          said != last_noted_state_) {
+        start_timeline::note(said);
+        last_noted_state_ = std::move(said);
+      }
     }
     if (media.player_state == PlayerState::Playing) {
       start_timeline::reached(start_timeline::Stage::Playing);
@@ -1486,6 +1498,11 @@ class CastSession::Worker {
   TlsClient tls_;
   CastFrameAssembler assembler_;
   ByteBuffer out_;                         // ciphertext waiting for the socket
+  // The receiving side's room, kept (as large as the largest message, let go with the
+  // session): the plaintext of a read, a frame, a message decoded.
+  std::vector<std::byte> plain_;
+  ByteBuffer body_;
+  CastMessage received_;
   std::vector<std::byte> receive_buffer_;  // what recv() fills (drain_socket)
   std::size_t out_sent_ = 0;
 

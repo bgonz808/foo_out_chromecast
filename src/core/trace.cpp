@@ -3,8 +3,10 @@
 #include <Windows.h>
 
 #include <TraceLoggingProvider.h>
+#include <winmeta.h>
 
 #include <atomic>
+#include <chrono>
 
 // The TraceLogging macros expand to SDK-internal code (section pragmas, C-style
 // casts, reserved identifiers) that this project's own rules would reject.
@@ -21,6 +23,25 @@ TRACELOGGING_DEFINE_PROVIDER(g_provider, "foo_out_chromecast",
                              (0x8dc9c1ef, 0x3e87, 0x4413, 0xab, 0xb3, 0x71, 0x82, 0x95, 0x45, 0x4a, 0x3a));
 
 std::atomic<int> g_registrations{0};
+std::atomic<foc::trace::EnableListener> g_listener{nullptr};
+
+// A session turned the provider on or off (or changed what it asks): the sampler of
+// Resources follows - on while any session has it on, ten times a second if the one that
+// turned it on asked for kKeywordResourcesFast alone.
+void NTAPI on_enable(LPCGUID /*source*/, ULONG is_enabled, UCHAR /*level*/, ULONGLONG any_keyword,
+                     ULONGLONG /*all_keywords*/, PEVENT_FILTER_DESCRIPTOR /*filter*/, PVOID /*context*/) {
+  constexpr ULONG kCaptureState = 2;  // (EVENT_CONTROL_CODE_CAPTURE_STATE: nothing changes)
+  if (is_enabled == kCaptureState) {
+    return;
+  }
+  constexpr std::chrono::milliseconds kSecond{1000};
+  constexpr std::chrono::milliseconds kFast{100};
+  const bool fast = is_enabled != 0 && (any_keyword & foc::trace::kKeywordResourcesFast) != 0 &&
+                    any_keyword != ~ULONGLONG{0};
+  if (const foc::trace::EnableListener listener = g_listener.load(); listener != nullptr) {
+    listener(TraceLoggingProviderEnabled(g_provider, 0, 0) != FALSE, fast ? kFast : kSecond);
+  }
+}
 
 ULONG length_of(std::string_view text) noexcept {
   return static_cast<ULONG>(text.size());
@@ -32,14 +53,41 @@ namespace foc::trace {
 
 void start() noexcept {
   if (g_registrations.fetch_add(1) == 0) {
-    TraceLoggingRegister(g_provider);
+    TraceLoggingRegisterEx(g_provider, &on_enable, nullptr);
   }
 }
 
 void stop() noexcept {
   if (g_registrations.fetch_sub(1) == 1) {
+    if (const EnableListener listener = g_listener.load(); listener != nullptr) {
+      listener(false, std::chrono::milliseconds{0});  // (no sample is being written as the provider goes)
+    }
     TraceLoggingUnregister(g_provider);
   }
+}
+
+void set_enable_listener(EnableListener listener) noexcept {
+  g_listener.store(listener);
+}
+
+void resources(const ResourcesSample& sample) noexcept {
+  TraceLoggingWrite(g_provider, "Resources", TraceLoggingLevel(WINEVENT_LEVEL_INFO),
+                    TraceLoggingUInt32(sample.period_ms, "PeriodMs"),
+                    TraceLoggingUInt64(sample.process_cycles, "ProcessCycles"),
+                    TraceLoggingUInt64(sample.process_cpu_100ns, "ProcessCpu100ns"),
+                    TraceLoggingUInt64(sample.ours_cpu_100ns, "OursCpu100ns"),
+                    TraceLoggingUInt32(sample.our_threads, "OurThreads"),
+                    TraceLoggingUInt64(sample.private_bytes, "PrivateBytes"),
+                    TraceLoggingUInt64(sample.working_set_bytes, "WorkingSetBytes"),
+                    TraceLoggingUInt32(sample.page_faults, "PageFaults"), TraceLoggingUInt32(sample.handles, "Handles"),
+                    TraceLoggingUInt32(sample.gdi_objects, "GdiObjects"),
+                    TraceLoggingUInt32(sample.user_objects, "UserObjects"),
+                    TraceLoggingUInt64(sample.heap_bytes, "HeapBytes"),
+                    TraceLoggingUInt64(sample.heap_blocks, "HeapBlocks"),
+                    TraceLoggingUInt64(sample.allocations, "Allocations"),
+                    TraceLoggingUInt64(sample.requested_bytes, "RequestedBytes"),
+                    TraceLoggingUInt64FixedArray(sample.copied.data(), static_cast<UINT16>(sample.copied.size()),
+                                                 "CopiedByStage"));
 }
 
 void session_phase(std::string_view device, std::string_view phase) noexcept {

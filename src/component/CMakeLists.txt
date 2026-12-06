@@ -8,6 +8,7 @@ add_library(foo_out_chromecast SHARED
   # (A file of core/diagnostics, built into the DLL itself and not the core library: it
   # replaces operator new, which takes only from an object the link is given directly.)
   ${PROJECT_SOURCE_DIR}/src/core/diagnostics/own_heap.cpp
+  ${PROJECT_SOURCE_DIR}/src/core/diagnostics/resource_sampler.cpp
   ${PROJECT_SOURCE_DIR}/src/core/diagnostics/own_heap.h
   component.cpp
   cover_art.cpp

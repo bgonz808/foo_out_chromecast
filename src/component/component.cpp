@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include "core/diagnostics/holdings.h"
+#include "core/diagnostics/resource_sampler.h"
 #include "core/log.h"
 #include "core/trace.h"
 #include "core/video/encode/video_encoder.h"
@@ -58,6 +59,8 @@ class Lifetime : public initquit {
         console::print(line.c_str());
       }
     });
+    // The Resources event, while a trace asks for it (resource_sampler.h).
+    trace::set_enable_listener(&resource_sampler::follow);
     trace::start();
     settings::load_delays();
     // Every change of what exists (holdings.h) is an ETW event already; with the events'

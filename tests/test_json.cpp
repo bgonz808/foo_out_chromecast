@@ -1,7 +1,11 @@
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
+#include "core/diagnostics/own_heap.h"
 #include "core/json.h"
+#include "core/memory/stack_arena.h"
 #include "testing.h"
 
 namespace {
@@ -94,6 +98,44 @@ FOC_TEST(json_escapes_on_output) {
 FOC_TEST(json_round_trips) {
   const std::string text = R"({"a":[1,2.5,"x",null,false],"b":{"c":-7}})";
   FOC_CHECK(serialize(parsed(text)) == text);
+}
+
+// A device's media status (as one arrives several times a second while casting), parsed into
+// an arena on the stack as the session parses it: read as from the heap, and the heap is
+// not asked once. A copy of a value out of it is on the heap again (it outlives the arena).
+FOC_TEST(json_parsed_into_an_arena_asks_the_heap_for_nothing) {
+  constexpr std::string_view kStatus = R"({"type":"MEDIA_STATUS","status":[{"mediaSessionId":1,"playbackRate":1,"playerState":"PLAYING","currentTime":12.5,"supportedMediaCommands":12303,"volume":{"level":1,"muted":false},"media":{"contentId":"http://192.168.1.2:8080/stream.mp4","streamType":"LIVE","contentType":"video/mp4","metadata":{"metadataType":3,"title":"A title \u00e9","artist":"An artist","images":[{"url":"http://192.168.1.2:8080/art.jpg"}]}},"currentItemId":1,"items":[{"itemId":1,"media":{"contentId":"x"},"autoplay":true}],"repeatMode":"REPEAT_OFF"}],"requestId":0})";
+  // The status's first entry, and what is read from it - each step checked.
+  const auto read = [](const foc::json::Value& status) {
+    const foc::json::Value* entries = status.find("status");
+    const foc::json::Array* list = entries != nullptr ? entries->as_array() : nullptr;
+    if (list == nullptr || list->size() != 1) {
+      return false;
+    }
+    const foc::json::Value& entry = list->front();
+    const foc::json::Value* media = entry.find("media");
+    const foc::json::Value* metadata = media != nullptr ? media->find("metadata") : nullptr;
+    return entry.string_at("playerState") == "PLAYING" && entry.number_at("currentTime") == 12.5 &&
+           metadata != nullptr && metadata->string_at("title") == "A title \xC3\xA9";
+  };
+  const std::uint64_t before = foc::own_heap::figures().allocations;
+  {
+    foc::StackArena<16384> arena;
+    const std::optional<foc::json::Value> status = foc::json::parse(kStatus, arena.resource());
+    FOC_CHECK(status.has_value() && read(*status));
+  }
+  FOC_CHECK_HEAP(foc::own_heap::figures().allocations - before == 0);
+  // The same text on the heap reads the same, and a copy out of the arena's tree outlives it.
+  foc::json::Value kept;
+  {
+    foc::StackArena<16384> arena;
+    if (const std::optional<foc::json::Value> status = foc::json::parse(kStatus, arena.resource()); status) {
+      kept = *status;  // (a copy: on the heap)
+    }
+  }
+  FOC_CHECK(read(kept));
+  const std::optional<foc::json::Value> on_heap = foc::json::parse(kStatus);
+  FOC_CHECK(on_heap.has_value() && read(*on_heap) && foc::json::serialize(*on_heap) == foc::json::serialize(kept));
 }
 
 }  // namespace

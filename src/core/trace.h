@@ -10,17 +10,57 @@
 //   xperf -stop foc
 //
 // The events are self-describing (TraceLogging): no manifest has to be installed.
-// When nobody is listening an event costs one predictable branch.
+// When nobody is listening an event costs one predictable branch (the SDK's macro tests the
+// session's level and keyword before its arguments are evaluated).
 #pragma once
 
+#include <array>
+#include <chrono>
 #include <cstdint>
 #include <string_view>
+
+#include "core/diagnostics/moved_bytes.h"
 
 namespace foc::trace {
 
 // Registers / unregisters the provider with the system. Safe to call repeatedly.
 void start() noexcept;
 void stop() noexcept;
+
+// Told when sessions turn the provider on or off (from ETW's enable callback; and off as
+// the provider is unregistered): the component's sampler of Resources
+// (diagnostics/resource_sampler.h). Set before start().
+using EnableListener = void (*)(bool on, std::chrono::milliseconds period) noexcept;
+void set_enable_listener(EnableListener listener) noexcept;
+
+// A session that enables the provider with this keyword - and not with every keyword -
+// gets Resources ten times a second instead of once (xperf: -on <guid>:0x20). Every other
+// event has no keyword: a session gets them all at its level.
+inline constexpr std::uint64_t kKeywordResourcesFast = 0x20;
+
+// The process's resources (diagnostics/resource_sampler.h), written only while a session
+// has the provider on. Counters are totals since the process (or our DLL) started - a
+// rate is the difference of two samples over their times, and a lost sample loses
+// nothing; the rest are as they are now.
+struct ResourcesSample {
+  std::uint32_t period_ms = 0;            // how often samples come (1000, or 100)
+  std::uint64_t process_cycles = 0;       // total: every thread of the process
+  std::uint64_t process_cpu_100ns = 0;    // total: kernel and user time
+  std::uint64_t ours_cpu_100ns = 0;       // total: our threads (own_threads.h)
+  std::uint32_t our_threads = 0;          // now
+  std::uint64_t private_bytes = 0;        // now: the whole process (Task Manager's commit)
+  std::uint64_t working_set_bytes = 0;    // now
+  std::uint32_t page_faults = 0;          // total: the process's, every kind
+  std::uint32_t handles = 0;              // now
+  std::uint32_t gdi_objects = 0;          // now
+  std::uint32_t user_objects = 0;         // now
+  std::uint64_t heap_bytes = 0;           // now: what our code holds (own_heap.h)
+  std::uint64_t heap_blocks = 0;          // now
+  std::uint64_t allocations = 0;          // total: our code's
+  std::uint64_t requested_bytes = 0;      // total: the room they asked for
+  std::array<std::uint64_t, moved::kStages> copied{};  // total: our copies by stage (moved_bytes.h's order)
+};
+void resources(const ResourcesSample& sample) noexcept;
 
 // The control connection to `device` changed phase ("connecting", "ready", ...).
 void session_phase(std::string_view device, std::string_view phase) noexcept;

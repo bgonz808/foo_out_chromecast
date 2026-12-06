@@ -137,7 +137,7 @@ class ResumeTracker : public play_callback_static {
     position_ = position;
     ticked_ = std::chrono::steady_clock::now();
     // Whether this playback is going through the Chromecast output right now.
-    via_chromecast_ = StatusBoard::instance().snapshot().active;
+    via_chromecast_ = StatusBoard::instance().active();
   }
 
   // Once per run, for the first track played: act on the note left at shutdown.

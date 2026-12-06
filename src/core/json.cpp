@@ -14,16 +14,17 @@ Value::Value() noexcept : storage_(nullptr) {}
 Value::Value(std::nullptr_t /*unused*/) noexcept : storage_(nullptr) {}
 Value::Value(bool value) noexcept : storage_(value) {}
 Value::Value(double value) noexcept : storage_(value) {}
-Value::Value(std::string value) noexcept : storage_(std::move(value)) {}
-Value::Value(std::string_view value) : storage_(std::string(value)) {}
-Value::Value(const char* value) : storage_(std::string(value)) {}
+Value::Value(String value) noexcept : storage_(std::move(value)) {}
+Value::Value(std::string_view value) : storage_(String(value)) {}
+Value::Value(const char* value) : storage_(String(value)) {}
 Value::Value(Array value) noexcept : storage_(std::move(value)) {}
 Value::Value(Object value) noexcept : storage_(std::move(value)) {}
 Value::~Value() = default;
 Value::Value(const Value& other) = default;
 Value& Value::operator=(const Value& other) = default;
 Value::Value(Value&& other) noexcept = default;
-Value& Value::operator=(Value&& other) noexcept = default;
+// NOLINTNEXTLINE(cppcoreguidelines-noexcept-move-operations,performance-noexcept-move-constructor,bugprone-exception-escape): see json.h
+Value& Value::operator=(Value&& other) = default;
 
 std::optional<bool> Value::as_bool() const noexcept {
   if (const bool* value = std::get_if<bool>(&storage_)) {
@@ -51,7 +52,7 @@ std::optional<std::int64_t> Value::as_integer() const noexcept {
 }
 
 std::optional<std::string_view> Value::as_string() const noexcept {
-  if (const std::string* value = std::get_if<std::string>(&storage_)) {
+  if (const String* value = std::get_if<String>(&storage_)) {
     return std::string_view(*value);
   }
   return std::nullopt;
@@ -99,7 +100,7 @@ std::optional<bool> Value::bool_at(std::string_view key) const noexcept {
 }
 
 ObjectBuilder& ObjectBuilder::add(std::string_view key, Value value) {
-  members_.push_back(Member{.key = std::string(key), .value = std::move(value)});
+  members_.push_back(Member{.key = String(key), .value = std::move(value)});
   return *this;
 }
 
@@ -116,7 +117,7 @@ constexpr char32_t kLowSurrogateLast = 0xDFFF;
 constexpr char32_t kSupplementaryBase = 0x10000;
 constexpr unsigned kSurrogateShift = 10;
 
-void append_utf8(std::string& out, char32_t code_point) {
+void append_utf8(String& out, char32_t code_point) {
   constexpr char32_t kOneByteMax = 0x7F;
   constexpr char32_t kTwoByteMax = 0x7FF;
   constexpr char32_t kThreeByteMax = 0xFFFF;
@@ -151,7 +152,8 @@ void append_utf8(std::string& out, char32_t code_point) {
 
 class Parser {
  public:
-  explicit Parser(std::string_view text FOC_LIFETIMEBOUND) noexcept : text_(text) {}
+  Parser(std::string_view text FOC_LIFETIMEBOUND, std::pmr::memory_resource* memory FOC_LIFETIMEBOUND) noexcept
+      : text_(text), memory_(memory) {}
 
   std::optional<Value> parse_document() {
     std::optional<Value> value = parse_value(0);
@@ -206,7 +208,7 @@ class Parser {
       case '[':
         return parse_array(depth);
       case '"': {
-        std::optional<std::string> text = parse_string();
+        std::optional<String> text = parse_string();
         return text ? std::optional<Value>(Value(std::move(*text))) : std::nullopt;
       }
       case 't':
@@ -222,14 +224,14 @@ class Parser {
 
   std::optional<Value> parse_object(std::size_t depth) {
     ++pos_;  // '{'
-    Object members;
+    Object members(memory_);
     skip_whitespace();
     if (consume('}')) {
       return Value(std::move(members));
     }
     while (true) {
       skip_whitespace();
-      std::optional<std::string> key = parse_string();
+      std::optional<String> key = parse_string();
       if (!key) {
         return std::nullopt;
       }
@@ -254,7 +256,7 @@ class Parser {
 
   std::optional<Value> parse_array(std::size_t depth) {
     ++pos_;  // '['
-    Array elements;
+    Array elements(memory_);
     skip_whitespace();
     if (consume(']')) {
       return Value(std::move(elements));
@@ -293,7 +295,7 @@ class Parser {
   }
 
   // Handles the part of an escape sequence after "\u", including surrogate pairs.
-  bool parse_unicode_escape(std::string& out) {
+  bool parse_unicode_escape(String& out) {
     const std::optional<char32_t> first = parse_hex4();
     if (!first) {
       return false;
@@ -317,7 +319,7 @@ class Parser {
     return true;
   }
 
-  bool parse_escape(std::string& out) {
+  bool parse_escape(String& out) {
     if (at_end()) {
       return false;
     }
@@ -350,11 +352,11 @@ class Parser {
     }
   }
 
-  std::optional<std::string> parse_string() {
+  std::optional<String> parse_string() {
     if (!consume('"')) {
       return std::nullopt;
     }
-    std::string out;
+    String out(memory_);
     while (!at_end()) {
       const char ch = text_[pos_++];
       if (ch == '"') {
@@ -414,6 +416,7 @@ class Parser {
   }
 
   std::string_view text_;
+  std::pmr::memory_resource* memory_;  // where the tree's strings and lists go
   std::size_t pos_ = 0;
 };
 
@@ -519,7 +522,7 @@ void write_value(std::string& out, const Value& value) {
     void operator()(std::nullptr_t /*unused*/) const { *out += "null"; }
     void operator()(bool boolean) const { *out += boolean ? "true" : "false"; }
     void operator()(double number) const { write_number(*out, number); }
-    void operator()(const std::string& text) const { write_string(*out, text); }
+    void operator()(const String& text) const { write_string(*out, text); }
     void operator()(const Array& elements) const { write_array(*out, elements); }
     void operator()(const Object& members) const { write_object(*out, members); }
   };
@@ -528,8 +531,8 @@ void write_value(std::string& out, const Value& value) {
 
 }  // namespace
 
-std::optional<Value> parse(std::string_view text) {
-  return Parser(text).parse_document();
+std::optional<Value> parse(std::string_view text, std::pmr::memory_resource* memory) {
+  return Parser(text, memory).parse_document();
 }
 
 std::string serialize(const Value& value) {

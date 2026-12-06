@@ -56,6 +56,9 @@ inline constexpr std::size_t kCastFrameHeaderSize = 4;
 // Decodes one message body (without the length prefix). Unknown fields are skipped.
 // Returns nullopt for malformed input or when a required field is missing.
 [[nodiscard]] std::optional<CastMessage> decode_cast_message(std::span<const std::byte> body);
+// The same into `message`, its fields assigned over (their room reused: a session decodes
+// every message the device sends into one it keeps). False: malformed, `message` unspecified.
+[[nodiscard]] bool decode_cast_message(std::span<const std::byte> body, CastMessage& message);
 
 // Reassembles frames from an arbitrary chunking of the byte stream.
 class CastFrameAssembler {
