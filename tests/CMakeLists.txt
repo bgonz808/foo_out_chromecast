@@ -16,6 +16,7 @@ add_executable(foc_tests
   test_copy_names.cpp
   test_level_limits.cpp
   test_rate_guard.cpp
+  test_recent_peak.cpp
   test_holdings.cpp
   test_frames_in_flight.cpp
   test_picture_clock.cpp

@@ -21,7 +21,11 @@
 // of it for `calm`: back to twice that, or - nothing in it - let go until pieces come
 // again (a picture held: no frames are made), when they get one as large as the flow
 // before the calm wanted. Growing is at once, shrinking slow, and
-// a quarter apart, so that a stream that swings does not make block after block. A
+// a quarter apart, so that a stream that swings does not make block after block. With
+// `remember`, slower still: a block is made smaller only when the most in flight over that
+// span stayed under a quarter of it - a picture busy now and then (a cast's bitrate swings
+// with what it shows) keeps one block, and still gives the room back once it has been
+// quiet that long (recent_peak.h; the user, 2026-12-06). A
 // piece larger than `most`, one more than a block has places for, or one for which no
 // block could be had, gets memory of its own, as every frame did before.
 //
@@ -37,6 +41,7 @@
 #include <vector>
 
 #include "core/attributes.h"
+#include "core/memory/recent_peak.h"
 #include "core/sync.h"
 
 namespace foc {
@@ -92,6 +97,9 @@ class ByteRing {
     Clock::duration calm{};       // under a quarter of the block this long: made smaller (zero: never)
     Clock::duration calm_flowing{};  // the same while the flow expects something (zero: `calm`): a
                                      // block made again costs more than one kept a while longer
+    Clock::duration remember{};      // the most in flight over this long decides how small a block
+                                     // is made (zero: since the last look only); a block with nothing
+                                     // in it is let go after `calm` all the same
     Allocate allocate = nullptr;  // (tests) none: new (std::nothrow)
   };
   struct Figures {
@@ -141,10 +149,14 @@ class ByteRing {
   // The block for what the flow expects (0: nothing expected).
   [[nodiscard]] std::size_t block_expected() const FOC_REQUIRES(mutex_);
 
+  // The span `remember` in slots: the peak forgets in tenths of it.
+  static constexpr std::size_t kRememberSlots = 10;
+
   const Limits limits_;
   mutable Mutex mutex_;
   std::shared_ptr<ring_detail::Block> block_ FOC_GUARDED_BY(mutex_);
   std::size_t high_ FOC_GUARDED_BY(mutex_) = 0;      // in flight, at most, since the last look
+  RecentPeak<kRememberSlots> recent_ FOC_GUARDED_BY(mutex_);  // the same over `remember`
   std::size_t was_high_ FOC_GUARDED_BY(mutex_) = 0;  // the same, the look before
   Clock::time_point looked_ FOC_GUARDED_BY(mutex_);
   std::size_t next_ FOC_GUARDED_BY(mutex_) = 0;  // the next block's size, after one was let go idle

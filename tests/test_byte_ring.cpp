@@ -154,6 +154,42 @@ FOC_TEST(byte_ring_made_smaller_after_a_calm) {
   FOC_CHECK(calm.shrunk == 1 && calm.block < heavy / 4 && calm.block >= std::size_t{2} * 40000);
 }
 
+// With `remember`: a picture busy, then quiet for minutes, then busy again keeps its one
+// block (shrunk after the first quiet calm, it was grown again - its pages first-touched
+// twice: the user's cast, 2026-12-06); quiet for longer than the span, it is made smaller
+// all the same; and a block with nothing in it still goes after the calm.
+FOC_TEST(byte_ring_remembers_its_peak_before_it_is_made_smaller) {
+  ByteRing::Limits remembering = limits(4096);
+  remembering.remember = seconds(300);
+  ByteRing ring(remembering);
+  const Clock::time_point start = Clock::now();
+  std::deque<RingBytes> pieces;
+  const auto flow = [&](std::size_t size, std::size_t in_flight, int from_s, int to_s) {
+    for (int tenth = from_s * 10; tenth < to_s * 10; ++tenth) {
+      pieces.push_back(ring.copy(bytes_of(size, 0), start + std::chrono::milliseconds(tenth * 100)));
+      while (pieces.size() > in_flight) {
+        pieces.pop_front();
+      }
+    }
+  };
+  flow(40000, 10, 0, 5);  // ~400 KB in flight (grown to it from the first block)
+  const ByteRing::Figures busy = ring.figures();
+  flow(4000, 10, 5, 185);  // three minutes quiet: under a quarter, but within the span
+  FOC_CHECK(ring.figures().block == busy.block && ring.figures().shrunk == 0);
+  flow(40000, 10, 185, 190);  // busy again: the same block, none made
+  FOC_CHECK(ring.figures().blocks == busy.blocks && ring.figures().grown == busy.grown);
+  flow(4000, 10, 190, 520);  // quiet for longer than the span: made smaller
+  const ByteRing::Figures quiet = ring.figures();
+  FOC_CHECK(quiet.shrunk == 1 && quiet.block < busy.block / 4);
+  // Nothing in it and nothing expected: let go after a whole calm empty, the span
+  // notwithstanding.
+  pieces.clear();
+  for (int second = 525; second <= 570; second += 5) {
+    ring.tend(start + seconds(second));
+  }
+  FOC_CHECK(ring.figures().idled == 1 && ring.figures().block == 0);
+}
+
 // A picture held: no frames come, so the ring is tended; empty through a whole calm, its
 // block is let go - and the next frames get a block like the one they had.
 FOC_TEST(byte_ring_lets_an_idle_block_go) {

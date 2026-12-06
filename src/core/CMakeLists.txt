@@ -21,6 +21,7 @@ add_library(foc_core STATIC
   memory/buffer_pool.h
   memory/byte_ring.cpp
   memory/byte_ring.h
+  memory/recent_peak.h
   memory/stack_arena.h
   net.cpp
   net.h

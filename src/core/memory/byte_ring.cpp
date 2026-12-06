@@ -159,7 +159,7 @@ void RingBytes::reset() noexcept {
   own_ = std::vector<std::byte>();
 }
 
-ByteRing::ByteRing(Limits limits) noexcept : limits_(limits) {}
+ByteRing::ByteRing(Limits limits) noexcept : limits_(limits), recent_(limits.remember) {}
 
 std::size_t ByteRing::block_for(std::size_t bytes) const noexcept {
   constexpr std::size_t kPage = 4096;
@@ -210,16 +210,19 @@ void ByteRing::look(Clock::time_point now, std::shared_ptr<ring_detail::Block>& 
   constexpr std::size_t kQuarter = 4;
   const std::size_t in_flight = block_->in_flight();
   high_ = std::max(high_, in_flight);
-  if (high_ * kQuarter < block_->size()) {
+  recent_.note(now, high_);
+  // What decides how small: the most in flight over `remember` (or since the last look).
+  const std::size_t peak = std::max(high_, recent_.peak(now));
+  const std::size_t expected = block_expected();
+  if (high_ * kQuarter < block_->size() && in_flight == 0 && expected == 0) {
+    // Nothing in it: let go until pieces come again - in a block for the flow before.
+    replaced = std::move(block_);
+    next_ = block_for((std::max({was_high_, high_, peak}) * 4) / 3);
+    ++figures_.idled;
+  } else if (peak * kQuarter < block_->size()) {
     // Twice what was in flight, at most - never less than the flow expects.
-    const std::size_t expected = block_expected();
-    const std::size_t smaller = std::max(block_for((high_ * 4) / 3), expected);
-    if (in_flight == 0 && expected == 0) {
-      // Nothing in it: let go until pieces come again - in a block for the flow before.
-      replaced = std::move(block_);
-      next_ = block_for((std::max(was_high_, high_) * 4) / 3);
-      ++figures_.idled;
-    } else if (smaller < block_->size() && replace_block(smaller, replaced)) {
+    const std::size_t smaller = std::max(block_for((peak * 4) / 3), expected);
+    if (smaller < block_->size() && replace_block(smaller, replaced)) {
       ++figures_.shrunk;
     }
   }

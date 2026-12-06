@@ -2782,12 +2782,18 @@ class VideoPipeline::Worker {
       sizeof(void*) == 4 ? std::size_t{16} << 20U : std::size_t{64} << 20U;
   static constexpr std::chrono::seconds kRingCalm{10};
   static constexpr std::chrono::seconds kRingCalmFlowing{60};
+  // Made smaller only after this long under a quarter of the block: a cast's bitrate swings
+  // with what it shows, and a block shrunk after one quiet minute was grown again when the
+  // picture got busy - 33.5 MB made again, its pages first-touched (~500 faults a second
+  // for 10-15 s; a trace of the user's cast, 2026-12-06).
+  static constexpr std::chrono::minutes kRingRemember{10};
   std::shared_ptr<ByteRing> frame_ring_ = std::make_shared<ByteRing>(
       ByteRing::Limits{.first = kFirstRingBytes,
                        .most = kMostRingBytes,
                        .places = static_cast<std::size_t>(timing().frames_in(kQueuedSeconds + 2)),
                        .calm = kRingCalm,
-                       .calm_flowing = kRingCalmFlowing});
+                       .calm_flowing = kRingCalmFlowing,
+                       .remember = kRingRemember});
   std::uint64_t ring_refused_told_ = 0;
   own_heap::Figures stream_heap_from_;  // as the stream began
   Clock::time_point stream_heap_since_ = Clock::now();

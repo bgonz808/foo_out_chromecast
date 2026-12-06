@@ -2,6 +2,16 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.97
+
+- The frame ring is made smaller only once its need has stayed small for 10 minutes, not
+  after one quiet minute: a cast's bitrate swings with what the picture shows, and the
+  ring shrank, then grew back to 33.5 MB with its pages touched anew - bursts of ~500 page
+  faults a second for 10-15 s (a trace of a cast at 2160p60). It still gives the room
+  back after the 10 minutes, and at once when no frames come.
+- The canvas a visualizer's window is read into is made at the first read: a visualizer
+  that presents on the graphics card never needs it (18 MB less at 2160p).
+
 ## 0.0.96
 
 - The device's messages (its status, several times a second while casting) are read

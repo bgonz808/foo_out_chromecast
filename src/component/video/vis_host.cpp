@@ -1513,7 +1513,9 @@ class VisualiserHost::Session : public OnCopyThread,
       }
       SetWindowPos(instance_->get_wnd(), nullptr, 0, 0, width_, height_,
                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-      make_canvas();
+      // (The canvas a window is read into is made at the first read: a visualizer that
+      // presents on the card never needs it - 17.6 MB committed at every start before.)
+      started_.store(Clock::now().time_since_epoch().count());
       state_.store(State::Running);
     } catch (const std::exception& error) {
       fail(std::string("The visualizer failed to start: ") + error.what());
@@ -1581,12 +1583,12 @@ class VisualiserHost::Session : public OnCopyThread,
     if (remake_wanted_.load()) {
       return last_remade_ + kRemakeAtMost;
     }
-    if (idle_.load() || state_.load() != State::Running || memory_ == nullptr || bits_ == nullptr) {
+    if (idle_.load() || state_.load() != State::Running) {
       return Clock::time_point::max();
     }
-    // While it presents, the window is not read: due when presents stop coming.
-    const Clock::time_point presented{Clock::duration(last_presented_.load())};
-    return std::max(next_picture_, presented + kPresentsCount);
+    // While it presents, the window is not read: due when presents stop coming (or, never
+    // presented yet, once it has had as long to start).
+    return std::max(next_picture_, last_present_or_start() + kPresentsCount);
   }
 
   // On the copy's thread: reads the window's picture - only while the visualiser
@@ -1604,13 +1606,12 @@ class VisualiserHost::Session : public OnCopyThread,
     if (idle_.load()) {
       return;  // nothing is being cast
     }
-    if (state_.load() != State::Running || memory_ == nullptr || bits_ == nullptr ||
-        Clock::now() < next_picture_) {
+    if (state_.load() != State::Running || Clock::now() < next_picture_) {
       return;
     }
     const Clock::time_point started = Clock::now();
     next_picture_ = started + picture_every_;
-    if (started - Clock::time_point(Clock::duration(last_presented_.load())) < kPresentsCount) {
+    if (started - last_present_or_start() < kPresentsCount) {
       return;
     }
     // Frames on demand: what the window shows is for no ask in particular - read only
@@ -1618,7 +1619,10 @@ class VisualiserHost::Session : public OnCopyThread,
     if (asking_.load() && last_presented_.load() != 0) {
       return;
     }
-    if (PrintWindow(window_, memory_, kWholeContent) == 0) {
+    if (memory_ == nullptr) {
+      make_canvas();  // the first window read
+    }
+    if (memory_ == nullptr || bits_ == nullptr || PrintWindow(window_, memory_, kWholeContent) == 0) {
       return;
     }
     // A slow read (it can take 100 ms and more) must not take all of the copy's time:
@@ -1680,6 +1684,13 @@ class VisualiserHost::Session : public OnCopyThread,
   using Callback = ui_element_instance_callback_impl<ui_element_instance_callback_receiver>;
   // Presents that came this recently mean the window need not be read.
   static constexpr std::chrono::milliseconds kPresentsCount{250};
+
+  // When it last presented, or - never yet - when it started.
+  [[nodiscard]] Clock::time_point last_present_or_start() const noexcept {
+    const Clock::rep presented = last_presented_.load();
+    return Clock::time_point(Clock::duration(presented != 0 ? presented : started_.load()));
+  }
+  std::atomic<Clock::rep> started_{0};  // when the visualizer element was started (open)
   static constexpr std::chrono::seconds kRemakeAtMost{5};
 
   // Keeps a picture as the latest: blue first, top row first; counts it, and whether it
