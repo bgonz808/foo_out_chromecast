@@ -2,6 +2,18 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.91
+
+- When this PC cannot encode the picture fast enough (a busy graphics card, a slow Speed),
+  the cast keeps time with the sound: fewer new pictures, evenly spaced (1 frame in 2, 3,
+  4...), instead of a picture that falls behind until the device stops to wait for it. The
+  events say when it happens and which setting would carry more.
+- The Video page shows the new pictures a second (what moves on the TV), the longest still,
+  and the frames held by why: nothing new, paced, encoder busy, too late, too heavy.
+- The Chromecast preview, drawing as the cast will, shows the TV's own pictures while a cast
+  of the same visualizer runs (one instance), labeled with how far ahead of the TV they are;
+  its own copy idles meanwhile.
+
 ## 0.0.90
 
 - Casting while the Chromecast preview draws the visualizer as the cast will no longer
