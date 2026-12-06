@@ -37,6 +37,31 @@ FOC_TEST(a_start_with_a_picture_waits_for_megabytes_not_seconds) {
   FOC_CHECK(rules::enough_to_play({.sound_ms = 1500, .picture_ms = 1500, .bytes = 2'500'000}, kWanted, 2'500'000));
 }
 
+// The freeze a second into every start (0.0.92): the device began holding 1.3 s of picture
+// while a frame it would reach within 2 s was given up - so the picture must be made as far
+// as that margin (and a quarter second) before "play", or as far as the sound written lets it.
+FOC_TEST(a_start_with_a_picture_waits_for_the_picture_made_to_the_margin) {
+  constexpr std::uint64_t kWanted = 2000;
+  constexpr std::uint64_t kBytes = 3'200'000;
+  const rules::Delivered delivered{.sound_ms = 2000, .picture_ms = 1300, .bytes = kBytes};
+  // Enough delivered, the picture made to 1.3 s with 3 s of sound written: not yet.
+  FOC_CHECK(!rules::enough_to_play(delivered, kWanted, kBytes, rules::Made{.picture_ms = 1300, .sound_written_ms = 3000}));
+  // Made to the margin and its cushion: play; to the margin alone, not yet.
+  FOC_CHECK(rules::enough_to_play(delivered, kWanted, kBytes,
+                                  rules::Made{.picture_ms = rules::kPictureStartAheadMs, .sound_written_ms = 3000}));
+  FOC_CHECK(!rules::enough_to_play(delivered, kWanted, kBytes,
+                                   rules::Made{.picture_ms = rules::kPictureMarginMs, .sound_written_ms = 3000}));
+  // The sound written lets the picture go only to 1.5 s (its last half second the visualizer
+  // reads ahead into): that far is enough.
+  FOC_CHECK(rules::enough_to_play(delivered, kWanted, kBytes, rules::Made{.picture_ms = 1500, .sound_written_ms = 2000}));
+  FOC_CHECK(!rules::enough_to_play(delivered, kWanted, kBytes, rules::Made{.picture_ms = 1400, .sound_written_ms = 2000}));
+  // Made far enough is not enough alone: the bytes and the second delivered still count.
+  FOC_CHECK(!rules::enough_to_play({.sound_ms = 2000, .picture_ms = 1300, .bytes = 1'000'000}, kWanted, kBytes,
+                                   rules::Made{.picture_ms = 3000, .sound_written_ms = 4000}));
+  // Not known: as before.
+  FOC_CHECK(rules::enough_to_play(delivered, kWanted, kBytes));
+}
+
 // The buffer after a start, a seek or a skip: shallow, then deeper while playback is steady.
 FOC_TEST(the_lead_begins_shallow_and_deepens_while_playback_is_steady) {
   constexpr std::uint32_t kTarget = 20000;

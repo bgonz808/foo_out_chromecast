@@ -132,6 +132,14 @@ void draw_making(Canvas& canvas, const VideoStatus& status) {
   if (status.stride > 1) {
     canvas.text(std::format("paced: 1 frame in {} gets a new picture - the encoder is not keeping up", status.stride));
   }
+  constexpr double kMillisPerSecond = 1000.0;
+  canvas.text(std::format("ahead of what the TV needs next: {}   encoder pace: {}",
+                          status.ahead_ms == trace::kNotPlaying
+                              ? std::string("not playing yet")
+                              : std::format("{:.1f} s", status.ahead_ms / kMillisPerSecond),
+                          status.encoder_pace == 0 ? std::string("not measured yet")
+                                                   : std::format("~{} pictures a second", status.encoder_pace)),
+              true);
   canvas.text(std::format("held: nothing new {}   paced {}   encoder busy {}   too late {}   too heavy {}   passed {}",
                           status.held.unchanged, status.held.paced, status.held.busy, status.held.late,
                           status.held.heavy, status.held.passed),

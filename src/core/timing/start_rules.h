@@ -30,6 +30,13 @@ struct Delivered {
   std::uint64_t bytes = 0;
 };
 
+// With a picture: how far it has been made, sent or not, and how far the sound has been
+// written - the picture can be made only as far as its sound (ms of each).
+struct Made {
+  std::uint64_t picture_ms = 0;
+  std::uint64_t sound_written_ms = 0;
+};
+
 // With a picture the device goes by bytes, not by seconds (forty-three starts on a
 // Chromecast Ultra, 2026-11-30, 1080p60 H.264 at 4 and 8 Mbit/s and 2160p60 HEVC at 20:
 // holding under 2 MB when it began to play it stalled in 14 of 20 starts, holding 2 to
@@ -37,12 +44,40 @@ struct Delivered {
 inline constexpr std::uint64_t kPictureStartBytes = 3'000'000;
 inline constexpr std::uint64_t kPictureStartMs = 1000;  // and never on less than this of both
 
+// How far ahead of where the device plays its picture must be made: a frame later than that
+// could not be sent before the device reached it, and is given up (the picture pipeline's
+// frames_given_up) - the frame before stays on screen. So a device that begins to play must
+// find this much of the picture made, or the frames it then needs are given up in a row: at
+// every start the encoder had not got there (2160p60 HEVC speed Better, ~80 pictures a
+// second; the device told to play holding 1.3 s), a still of 0.7 s a second into the
+// picture (the cast simulator, 2026-12-05; the user: "you see a second or so, then hiccup").
+inline constexpr std::uint64_t kPictureMarginMs = 2000;
+// And a quarter second more, so that the picture is not within reach of being held for
+// time (the picture pipeline's keep_time) the moment the device begins: what a device must
+// find made to begin (measured in the simulator: begun at the margin itself, a 0.15 s still
+// followed).
+inline constexpr std::uint64_t kPictureCushionMs = 250;
+inline constexpr std::uint64_t kPictureStartAheadMs = kPictureMarginMs + kPictureCushionMs;
+// The picture can be made only as far as the visualizer has its sound: up to what it reads
+// past the time it draws (the Oscilloscope ~0.5 s) short of the sound written.
+inline constexpr std::uint64_t kPictureShortOfSoundMs = 500;
+
 // Whether that is enough for "play". Sound alone: `wanted_ms` of it. With a picture:
-// `wanted_bytes` of the stream, and kPictureStartMs of sound and of picture both.
+// `wanted_bytes` of the stream, kPictureStartMs of sound and of picture both delivered, and
+// - when `made` is known - the picture made kPictureStartAheadMs ahead (or as far as the
+// sound written lets it).
 [[nodiscard]] constexpr bool enough_to_play(const Delivered& delivered, std::uint64_t wanted_ms,
-                                            std::uint64_t wanted_bytes = kPictureStartBytes) noexcept {
+                                            std::uint64_t wanted_bytes = kPictureStartBytes,
+                                            std::optional<Made> made = std::nullopt) noexcept {
   if (!delivered.picture_ms) {
     return delivered.sound_ms >= wanted_ms;
+  }
+  if (made) {
+    const std::uint64_t can_make =
+        made->sound_written_ms > kPictureShortOfSoundMs ? made->sound_written_ms - kPictureShortOfSoundMs : 0;
+    if (made->picture_ms < std::min(kPictureStartAheadMs, can_make)) {
+      return false;
+    }
   }
   return delivered.bytes >= wanted_bytes && std::min(delivered.sound_ms, *delivered.picture_ms) >= kPictureStartMs;
 }

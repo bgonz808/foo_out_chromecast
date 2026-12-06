@@ -18,6 +18,7 @@
 #include <format>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <thread>
@@ -56,7 +57,8 @@ constexpr const char* kTestIdleSecondsKey = "foo_out_chromecast.video.picture_te
 constexpr const char* kTestPauseAtKey = "foo_out_chromecast.video.picture_test_pause_at";
 constexpr const char* kTestPauseSecondsKey = "foo_out_chromecast.video.picture_test_pause_seconds";
 // A test aid: sound given as at a cast's cold start (see Burst): 1, the start; 2, and the
-// lead built after it.
+// lead built after it; 3, the start with a device that begins on its own (a skip in its
+// queue), whatever the picture holds.
 constexpr const char* kBurstKey = "foo_out_chromecast.video.picture_test_burst";
 // A test aid: frames made on demand (VideoPipeline::Setup::stepped).
 constexpr const char* kSteppedKey = "foo_out_chromecast.video.picture_test_stepped";
@@ -115,14 +117,35 @@ class Burst {
                : static_cast<std::size_t>(kSendBehindSeconds * format.sample_rate) * format.bytes_per_frame();
   }
 
-  // Where a device would be playing the stream at `now`: from a second after the first
-  // seconds go (it starts once it holds some), at real time. Before that, at 0; without
-  // the burst, no device.
+  // Where a device would be playing the stream at `now`: from when it begins (note_made),
+  // at real time. Before that, at 0; without the burst, no device.
   [[nodiscard]] double device_seconds(Clock::time_point now) const noexcept {
-    if (mode_ == 0 || !started_) {
+    if (mode_ == 0 || !began_) {
       return 0.0;
     }
-    return std::max(std::chrono::duration<double>(now - first_).count() - collect() - kDeviceStarts, 0.0);
+    return std::chrono::duration<double>(now - *began_).count();
+  }
+
+  // How far the picture has been made: the device begins as the output lets it - a second
+  // after the first seconds go at the earliest, and once the picture is made to its margin
+  // or as far as the sound given lets it (start_rules::enough_to_play's rule). Mode 3: at
+  // that second whatever the picture holds (a device that begins on its own: a skip played
+  // in its queue).
+  void note_made(double picture_seconds, Clock::time_point now) noexcept {
+    constexpr double kMillisecondsPerSecond = 1000.0;
+    constexpr int kOnItsOwn = 3;
+    if (mode_ == 0 || !started_ || began_ || rate_ == 0 || channels_ == 0) {
+      return;
+    }
+    if (std::chrono::duration<double>(now - first_).count() < collect() + kDeviceStarts) {
+      return;
+    }
+    const double given_seconds = static_cast<double>(given_) / channels_ / rate_;
+    const double margin = static_cast<double>(start_rules::kPictureStartAheadMs) / kMillisecondsPerSecond;
+    const double short_of_sound = static_cast<double>(start_rules::kPictureShortOfSoundMs) / kMillisecondsPerSecond;
+    if (mode_ == kOnItsOwn || picture_seconds >= std::min(margin, given_seconds - short_of_sound)) {
+      began_ = now;
+    }
   }
 
   [[nodiscard]] std::span<const audio_sample> pass(std::span<const audio_sample> arrived FOC_LIFETIMEBOUND,
@@ -138,6 +161,8 @@ class Burst {
     if (!started_) {
       started_ = true;
       first_ = now;
+      channels_ = channels;
+      rate_ = rate;
     }
     // (Kept in one vector, read from the front: a deque of samples is a small block of
     // the heap for every few of them.)
@@ -152,7 +177,7 @@ class Burst {
       const double after = since - collect();
       if (after < kQuicklyOver) {
         seconds = kAtOnce + (kQuickly * after / kQuicklyOver);
-      } else if (mode_ == 1) {
+      } else if (mode_ != 2) {  // (1, and 3: the same sound)
         seconds = kAtOnce + kQuickly + (after - kQuicklyOver);
       } else {
         const double played = after - kDeviceStarts;  // (kQuicklyOver: the device starts as the rush ends)
@@ -182,8 +207,11 @@ class Burst {
   }
 
   int mode_;
+  unsigned channels_ = 0;
+  unsigned rate_ = 0;
   bool started_ = false;
   Clock::time_point first_;
+  std::optional<Clock::time_point> began_;  // the device (note_made)
   std::vector<audio_sample> held_;
   std::size_t front_ = 0;  // where what is held begins
   std::vector<audio_sample> out_;
@@ -497,7 +525,9 @@ void run_test(GUID visualiser, metadb_handle_ptr playing, int burst_on,
                    format.sample_rate, Clock::now());
     follow_track(*pipeline, playing);
     // The device's position, as the output tells it (the picture gives up what it would
-    // reach first).
+    // reach first) - begun as the output would let it.
+    burst.note_made(static_cast<double>(frames->decided_through()) / std::max<std::uint32_t>(frames->frames_per_second(), 1),
+                    Clock::now());
     frames->note_played(static_cast<std::uint64_t>(burst.device_seconds(Clock::now()) * format.sample_rate));
     pipeline->sound(samples);
     converted.clear();

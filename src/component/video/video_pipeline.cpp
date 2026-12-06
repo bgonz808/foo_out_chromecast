@@ -41,6 +41,7 @@
 #include "core/thread_name.h"
 #include "core/timing/delays.h"
 #include "core/timing/life_stages.h"
+#include "core/timing/start_rules.h"
 #include "core/timing/start_timeline.h"
 #include "core/trace.h"
 #include "core/video/encode/encoder_feed.h"
@@ -57,6 +58,7 @@
 #include "core/video/stream/frame_timing.h"
 #include "core/video/stream/frames_in_flight.h"
 #include "core/video/stream/picture_clock.h"
+#include "core/video/stream/picture_pace.h"
 #include "core/video/stream/video_frames.h"
 #include "picture_keeper.h"
 #include "video_board.h"
@@ -629,7 +631,7 @@ class VideoPipeline::Worker {
            "convert_us,share_refused,acquire_us,paint_us,end_draw_us,vp_us,presents,past_end,past_end_ms,"
            "before_start,reach_ms,reach_back_ms,given_up_late,given_up_gone,made_late,sound_pages,sound_lost,"
            "played,kept_time,without_video,held_unchanged,held_late,held_heavy,held_passed,new_pictures,"
-           "still_ms,held_paced,stride\n";
+           "still_ms,held_paced,stride,ahead_ms,encoder_pace\n";
   }
 
   // What there is to route the picture over (core/video/route): the cards and their
@@ -1173,6 +1175,8 @@ class VideoPipeline::Worker {
                       .start_seconds = piece.start_seconds};
       sound_frames_ = 0;
       frames_made_ = 0;
+      start_most_ = 0;  // (start_stride: a new start)
+      start_paced_ = 0;
       ahead_frame_ = kNoFrame;  // (a picture asked for ahead was for the stream before)
       origin_frame_ = 0;
       origin_seconds_ = piece.start_seconds;
@@ -1199,6 +1203,9 @@ class VideoPipeline::Worker {
     }
     host_.feed(piece.samples, active_.sample_rate, active_.channels,
                static_cast<double>(sound_frames_) / active_.sample_rate);
+    if (sound_frames_ == 0) {
+      first_sound_ = last_sound_;  // (start_stride's time counts from here)
+    }
     sound_frames_ += piece.samples.size() / active_.channels;
   }
 
@@ -1256,19 +1263,36 @@ class VideoPipeline::Worker {
                     frames_made_ + std::max<std::uint64_t>(setup_.frames_per_second / kTurnsPerSecond, 1));
   }
 
+  // The first frame the device can still be sent in time, playing at `played` (frames of
+  // its sound): start_rules::kPictureMarginMs ahead of it - for a frame to be made, put in
+  // a fragment (about a second of sound) and fetched.
+  [[nodiscard]] std::uint64_t needed_from(std::uint64_t played) const noexcept {
+    constexpr std::uint64_t kMillisPerSecond = 1000;
+    return timing().frames_over_by(played + ((start_rules::kPictureMarginMs * active_.sample_rate) / kMillisPerSecond),
+                                   active_.sample_rate);
+  }
+
+  // How far ahead of the device's need (needed_from) the picture is made, in frames -
+  // negative: behind it. None while the device does not play this stream yet.
+  [[nodiscard]] std::optional<std::int64_t> ahead_of_need() const {
+    const std::uint64_t played = active_.frames != nullptr ? active_.frames->played() : 0;
+    if (played == 0) {
+      return std::nullopt;
+    }
+    return static_cast<std::int64_t>(frames_made_) - static_cast<std::int64_t>(needed_from(played));
+  }
+
   // The frames to give up rather than make: those the device would reach before they
-  // could be sent - its position (the output notes it on the stream's queue) and
-  // kSendSeconds for a frame to be made, put in a fragment (about a second of sound)
-  // and fetched - and those that would read sound the host has written over (its room
-  // at the most: core/video/host/audio_window.h). Nothing else: frames the device has
-  // not reached are still shown however far behind the sound they are (a fragment sent
+  // could be sent (needed_from its position, which the output notes on the stream's
+  // queue) and those that would read sound the host has written over (its room at the
+  // most: core/video/host/audio_window.h). Nothing else: frames the device has not
+  // reached are still shown however far behind the sound they are (a fragment sent
   // without them carries them in the next), and its buffer holds seconds.
   struct GivenUp {
     std::uint64_t until = 0;  // frames before it
     bool late = false;        // for the device's position (else for the sound)
   };
   [[nodiscard]] GivenUp frames_given_up() const {
-    constexpr std::uint64_t kSendSeconds = 2;
     constexpr double kMicrosPerSecond = 1e6;
     GivenUp out;
     if (active_.frames == nullptr) {
@@ -1276,7 +1300,7 @@ class VideoPipeline::Worker {
     }
     if (const std::uint64_t played = active_.frames->played();
         played > 0 && setup_.late_rule == Setup::LateRule::Device) {
-      out.until = timing().frames_over_by(played + (kSendSeconds * active_.sample_rate), active_.sample_rate);
+      out.until = needed_from(played);
       out.late = true;
     } else if (setup_.late_rule == Setup::LateRule::BehindSound) {
       constexpr std::uint64_t kKeptSeconds = 10;  // (0.0.82: the host kept 12)
@@ -1320,21 +1344,54 @@ class VideoPipeline::Worker {
     return frames_made_ + 1 < until && !setup_.stepped;
   }
 
-  // Frames on demand, behind the sound by half a second or more with the encoder still
-  // busy with the picture before: this slot is held rather than waited for. The encoder
-  // gets as many pictures as it can take, the frames between them are held (not drawn,
-  // not encoded), and the picture keeps time with the sound: a slower encoder - its card
-  // busy with other work, a slower setting - shows fewer new pictures instead of a
-  // picture that falls behind until the device stops to wait for it (2026-12-05, the
-  // user's TV: an encoder ten times slower for 49 s, the picture 32 s behind, the device
-  // buffering every 3 s). On time, nothing changes: every frame waits for the encoder.
+  // How close to the device's need (ahead_of_need) the picture may come before frames are
+  // held for time, and how far ahead counts as calm again (pace_stride). With a lead of 2 s
+  // the sound itself is only about a second past the need (the output's buffer), so both
+  // stay under that.
+  static constexpr std::uint64_t kCushionMs = start_rules::kPictureCushionMs;  // (a device begins past it)
+  static constexpr std::uint64_t kCalmAheadMs = 400;
+  // However far the device's need is (a deep lead), the picture is held to this far behind
+  // the sound: the visualizer's sound is kept for it (16 MB: 10 s at 192 kHz).
+  static constexpr std::uint64_t kMostBehindSeconds = 8;
+
+  // The encoder's pace (as learned) is a tenth or more past what the stride in use needs:
+  // the picture gains on the device's need by itself, and nothing is held for a cushion
+  // (a device that began with the picture just past its need - a skip played in its queue
+  // - got a 0.23 s still from those holds where the picture was gaining 17 frames a second).
+  [[nodiscard]] bool gaining() const noexcept {
+    constexpr std::uint64_t kTenths = 10;
+    constexpr std::uint64_t kNeededTenths = 11;
+    constexpr std::uint64_t kMicrosPerSecond = 1'000'000;
+    return picture_cost_us_ != 0 && kTenths * kMicrosPerSecond * stride_now_ >=
+                                        kNeededTenths * std::uint64_t{picture_cost_us_} * setup_.frames_per_second;
+  }
+
+  [[nodiscard]] std::int64_t frames_in_ms(std::uint64_t milliseconds) const noexcept {
+    constexpr std::uint64_t kMillisPerSecond = 1000;
+    return static_cast<std::int64_t>((milliseconds * setup_.frames_per_second) / kMillisPerSecond);
+  }
+
+  // Frames on demand, the device playing and the picture within kCushionMs of what it
+  // needs (or kMostBehindSeconds behind the sound) with the encoder still busy with the
+  // picture before: this slot is held rather than waited for. The encoder gets as many
+  // pictures as it can take, the frames between them are held (not drawn, not encoded),
+  // and the picture keeps ahead of the device: a slower encoder - its card busy with other
+  // work, a slower setting - shows fewer new pictures instead of a picture that falls
+  // behind until the device stops to wait for it (2026-12-05, the user's TV: an encoder
+  // ten times slower for 49 s, the picture 32 s behind, the device buffering every 3 s).
+  // Ahead, nothing changes: every frame waits for the encoder. Measured against the
+  // device's need, not the sound's head (0.0.91): a start hands over seconds of sound at
+  // once, and held against that the picture stood still for its first 1.5 s (0.0.92).
+  // While the device does not play yet nothing is held for time: it waits for the picture
+  // (start_rules), and the start's stride brings it there (start_stride).
   [[nodiscard]] bool keep_time() {
-    constexpr std::uint64_t kBehindMs = 500;
-    // (Behind the sound's head, as the per-second figure measures it - not the turn's
-    // `until`, which is a few frames on at most: stepped_until.)
-    const std::uint64_t due = frames_due();
-    if (!keep_time_on_ || !setup_.stepped || feed_ == nullptr || due <= frames_made_ ||
-        timing().milliseconds_of(due - frames_made_) < kBehindMs || !feed_->busy()) {
+    if (!keep_time_on_ || !setup_.stepped || feed_ == nullptr) {
+      return false;
+    }
+    const std::optional<std::int64_t> ahead = ahead_of_need();
+    const bool near_need = ahead && *ahead < frames_in_ms(kCushionMs) && !gaining();
+    const bool far_behind = frames_due() > frames_made_ + timing().frames_in(kMostBehindSeconds);
+    if ((!near_need && !far_behind) || !feed_->busy()) {
       return false;
     }
     ++kept_time_.held;
@@ -1352,25 +1409,42 @@ class VideoPipeline::Worker {
   // towards what the encoder took this second, at most doubling a second; lowered a step
   // after a calm, the calm needed doubling (to a minute) when a lower step fell behind again
   // within 10 s.
+  // (Measured against the device's need, as keep_time: falling behind is the picture
+  // within kCushionMs of it while more could be made - not waiting for its sound - or
+  // kMostBehindSeconds behind the sound, or a quarter of the second's frames held busy;
+  // calm is kCalmAheadMs ahead, or as far as the sound lets it, none held busy. While the
+  // device does not play yet the start's stride is the one in use: start_stride.)
   void pace_stride() {
-    constexpr std::uint32_t kBehindMs = 500;
-    constexpr std::uint32_t kCalmMs = 150;
+    constexpr std::uint32_t kBusyShare = 4;
+    constexpr std::uint32_t kMillisPerSecond = 1000;
+    if (!keep_time_on_ || !setup_.stepped) {
+      return;
+    }
+    const std::optional<std::int64_t> ahead = ahead_of_need();
+    if (!ahead) {
+      second_.stride = stride_now_;
+      status_.stride = stride_now_;
+      return;
+    }
+    // (Every frame: a quarter of them held busy - not a moment's few; paced: any.)
+    const std::uint32_t busy_limit = stride_ == 1 ? setup_.frames_per_second / kBusyShare : 1;
+    const bool far_behind = second_.behind_ms >= kMostBehindSeconds * kMillisPerSecond;
+    // (frames_ready reads the copy's clock figures under its lock: once a second here.)
+    const bool as_far_as_sound = frames_made_ + static_cast<std::uint64_t>(frames_in_ms(kCushionMs)) >= frames_ready();
+    const bool falling_behind = (*ahead < frames_in_ms(kCushionMs) && !as_far_as_sound && !gaining()) ||
+                                far_behind || second_.kept_time >= busy_limit;
+    const bool calm = (*ahead >= frames_in_ms(kCalmAheadMs) || as_far_as_sound) && !far_behind &&
+                      second_.kept_time == 0;
+    step_stride(falling_behind, calm);
+  }
+
+  void step_stride(bool falling_behind, bool calm) {
     constexpr std::uint32_t kMostStride = 12;  // (5 a second at 60)
     constexpr std::uint32_t kFirstCalm = 3;
     constexpr std::uint32_t kMostCalm = 60;
     constexpr std::chrono::seconds kSoon{10};
-    constexpr std::uint32_t kBusyShare = 4;
-    if (!keep_time_on_ || !setup_.stepped) {
-      return;
-    }
-    // (Busy holds are keep_time's: they keep the picture under half a second behind, so a
-    // second with a quarter of its frames held for the encoder counts as falling behind.)
     const std::uint32_t before = stride_;
     const Clock::time_point now = Clock::now();
-    // (Every frame: a quarter of them held busy - not a start's or a moment's few; paced: any.)
-    const std::uint32_t busy_limit = stride_ == 1 ? setup_.frames_per_second / kBusyShare : 1;
-    const bool falling_behind = second_.behind_ms >= kBehindMs || second_.kept_time >= busy_limit;
-    const bool calm = second_.behind_ms <= kCalmMs && second_.kept_time == 0;
     if (falling_behind) {
       const std::uint32_t encoded = second_.frames - second_.repeats;
       const std::uint32_t needed = (setup_.frames_per_second + std::max(encoded, 1U) - 1) / std::max(encoded, 1U);
@@ -1402,6 +1476,83 @@ class VideoPipeline::Worker {
                                      "keeps up with now",
                                      stride_, setup_.frames_per_second / stride_));
     }
+  }
+
+  // Once a second: how far ahead of the device's need the picture is, and the encoder's pace
+  // (the seconds file, the trace, the Video page).
+  void note_ahead() {
+    constexpr std::int64_t kMillisPerSecond = 1000;
+    constexpr double kMicrosPerSecond = 1e6;
+    const std::optional<std::int64_t> ahead = ahead_of_need();
+    second_.ahead_ms = ahead ? static_cast<std::int32_t>((*ahead * kMillisPerSecond) /
+                                                         static_cast<std::int64_t>(setup_.frames_per_second))
+                             : trace::kNotPlaying;
+    second_.encoder_pace =
+        picture_cost_us_ == 0 ? 0 : static_cast<std::uint32_t>(kMicrosPerSecond / picture_cost_us_);
+    status_.ahead_ms = second_.ahead_ms;
+    status_.encoder_pace = second_.encoder_pace;
+  }
+
+  // A stream's start, frames on demand, the device not playing it yet: one frame in this
+  // many gets a new picture until the picture is made kCushionMs past what the device will
+  // need as it begins (start_rules::kPictureMarginMs) - the fewest that get it there within
+  // kStartWithin of the stream's first sound at the encoder's pace (picture_pace.h). 1
+  // otherwise. (From the first sound, not the stream's announcement: in the simulator that
+  // came 4 s before any sound, and the time was gone before a frame was made: 1 in 3.)
+  // Measured 2026-12-05 (the cast simulator, 2160p60 HEVC Better, ~80 pictures a second):
+  // the device began with 1.3 s of picture and a 0.7 s still followed a second in, every
+  // start; Faster (~160 a second) got there with every frame.
+  [[nodiscard]] std::uint32_t start_stride() {
+    constexpr std::chrono::milliseconds kStartWithin{1200};
+    // (30 a second at 60: beyond that the device's start waits for the picture - at ~75
+    // pictures a second ~0.1 s later than it began before; 1 in 3 got there no sooner.)
+    constexpr std::uint32_t kMostStartStride = 2;
+    if (!start_on()) {
+      return 1;
+    }
+    const auto left = std::chrono::duration_cast<std::chrono::microseconds>(first_sound_ + kStartWithin - Clock::now());
+    const std::uint32_t stride =
+        video::start_stride(frames_made_, start_target(), picture_cost_us_, left, kMostStartStride);
+    start_most_ = std::max(start_most_, stride);
+    return stride;
+  }
+
+  [[nodiscard]] std::uint64_t start_target() const noexcept {
+    return static_cast<std::uint64_t>(frames_in_ms(start_rules::kPictureStartAheadMs));
+  }
+
+  // The start is on: frames on demand, the device not playing yet, the picture short of
+  // start_target.
+  [[nodiscard]] bool start_on() const noexcept {
+    return keep_time_on_ && setup_.stepped && active_.frames != nullptr && active_.frames->played() == 0 &&
+           frames_made_ < start_target();
+  }
+
+  // The frame's stride: the start's while it is on, else pace_stride's; and once a start
+  // that used a stride of its own is over, it is told (once a stream).
+  void choose_stride() {
+    stride_now_ = std::max(stride_, start_stride());
+    if (start_most_ > 1 && !start_on()) {
+      constexpr double kMicrosPerSecond = 1e6;
+      VideoBoard::instance().add_event(std::format(
+          "Picture: the start - up to 1 frame in {} got a new picture ({} held) until the picture was made to "
+          "{:.2f} s, {:.2f} s after its first sound{}; the encoder ~{} pictures a second",
+          start_most_, start_paced_, timing().seconds_of(frames_made_),
+          std::chrono::duration<double>(Clock::now() - first_sound_).count(),
+          frames_made_ < start_target() ? " (the device began first)" : "",
+          picture_cost_us_ == 0 ? 0 : static_cast<std::uint32_t>(kMicrosPerSecond / picture_cost_us_)));
+      start_most_ = 0;
+    }
+  }
+
+  // The encoder's pace, learned from pictures made back to back - more frames due at once in
+  // this turn: the next is asked for straight after - and not from a stream's first (its
+  // keyframe, the visualizer's first draw). Kept from stream to stream: the next start's.
+  void learn_pace(Clock::time_point began, std::uint64_t until) {
+    if (frames_made_ <= 1 || frames_made_ >= until) {
+      return;
+    }
+    picture_cost_us_ = video::learn_cost(picture_cost_us_, micros_since(began));
   }
 
   // After a long stretch the encoder could not keep up with: what would carry more pictures
@@ -1509,8 +1660,8 @@ class VideoPipeline::Worker {
     // (frames_ready() only when paced: it reads the copy's clock figures under the lock the
     // copy holds while it reads its sound - measured +1.6 % on the hand-over when asked every
     // frame, 2026-12-05.)
-    const std::uint64_t next = ((frames_made_ + stride_ - 1) / stride_) * stride_;
-    if (!setup_.stepped || kept_time_.active || (next >= until && (stride_ == 1 || next >= frames_ready()))) {
+    const std::uint64_t next = ((frames_made_ + stride_now_ - 1) / stride_now_) * stride_now_;
+    if (!setup_.stepped || kept_time_.active || (next >= until && (stride_now_ == 1 || next >= frames_ready()))) {
       return;
     }
     ahead_before_ = host_.step(timing().middle_of(next));
@@ -1571,7 +1722,9 @@ class VideoPipeline::Worker {
         hold(HoldWhy::Passed);
         continue;
       }
-      if (stride_ > 1 && frames_made_ % stride_ != 0) {
+      choose_stride();
+      if (stride_now_ > 1 && frames_made_ % stride_now_ != 0) {
+        start_paced_ += start_most_ > 1 ? 1 : 0;
         hold(HoldWhy::Paced);
         continue;
       }
@@ -1579,6 +1732,7 @@ class VideoPipeline::Worker {
         hold(HoldWhy::Busy);
         continue;
       }
+      const Clock::time_point picture_began = Clock::now();
       step_host();
       const FramePicture shows = frame_picture();
       const bool refresh = frames_made_ - last_encoded_ >= kRefreshFrames;
@@ -1594,6 +1748,7 @@ class VideoPipeline::Worker {
       if (!encode_frame(shows, until)) {
         return;
       }
+      learn_pace(picture_began, until);
     }
   }
 
@@ -2283,6 +2438,7 @@ class VideoPipeline::Worker {
     const std::uint64_t due = frames_due();
     second_.behind_ms =
         due > frames_made_ ? static_cast<std::uint32_t>(timing().milliseconds_of(due - frames_made_)) : 0;
+    note_ahead();
     note_kept_time(false);
     pace_stride();
     if (last_new_ != kNoFrame && frames_made_ > last_new_) {
@@ -2346,7 +2502,11 @@ class VideoPipeline::Worker {
                      << sent.fragments_without_video << ',' << second_.held_unchanged << ','
                      << second_.held_late << ',' << second_.held_heavy << ',' << second_.held_passed << ','
                      << second_.new_pictures << ',' << second_.still_ms << ',' << second_.held_paced << ','
-                     << second_.stride << '\n';
+                     << second_.stride << ',';
+      if (second_.ahead_ms != trace::kNotPlaying) {
+        *seconds_file_ << second_.ahead_ms;
+      }
+      *seconds_file_ << ',' << second_.encoder_pace << '\n';
       seconds_file_->flush();
       compose_longest_ = CastComposer::Timing{};
       vp_longest_us_ = 0;
@@ -2457,6 +2617,7 @@ class VideoPipeline::Worker {
   SIZE hosted_{};
   HostedFrame picture_;             // the visualiser's latest picture
   Clock::time_point stream_began_;  // the stream being written began (its clock from 0)
+  Clock::time_point first_sound_;   // and its first sound came
   std::vector<std::byte> nv12_;     // the same, as the encoder takes it (made when wanted)
   std::vector<video::EncodedFrame> encoded_;
   std::vector<video::HandOver> hand_overs_;
@@ -2512,9 +2673,13 @@ class VideoPipeline::Worker {
   std::uint64_t last_new_ = UINT64_MAX;  // the last frame that changed what the device shows (none yet)
   Clock::time_point tapped_at_;          // (tap_picture)
   std::optional<Clock::time_point> stride_lowered_;  // (pace_stride)
-  // (Four 4-byte members together, for the x86 layout.)
-  std::uint32_t stride_ = 1;
-  std::uint32_t stride_calm_ = 0;  // calm seconds in a row
+  // (Eight 4-byte members together, for the x86 layout.)
+  std::uint32_t stride_ = 1;       // pace_stride's
+  std::uint32_t stride_now_ = 1;   // in use: the start's or pace_stride's (choose_stride)
+  std::uint32_t start_most_ = 0;   // the start's stride at its most, this stream (start_stride; 0: none)
+  std::uint32_t start_paced_ = 0;  // frames held for it
+  std::uint32_t picture_cost_us_ = 0;  // a picture's cost at the encoder's pace (learn_pace; 0: not yet)
+  std::uint32_t stride_calm_ = 0;      // calm seconds in a row
   std::uint32_t stride_calm_needed_ = 3;
   int gpu_priority_ = 0;  // (the test switch gpu_priority)
   static constexpr std::uint64_t kNoFrame = UINT64_MAX;

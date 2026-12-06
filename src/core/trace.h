@@ -98,6 +98,8 @@ void picture_failed(std::string_view reason) noexcept;
 // A stream's picture begins (or ends): its number in this pipeline.
 void picture_stream(std::uint64_t stream, bool begins) noexcept;
 // Once a second while it runs: what the pipeline did in that second.
+inline constexpr std::int32_t kNotPlaying = INT32_MIN;  // (PictureSecond::ahead_ms)
+
 struct PictureSecond {
   std::uint32_t frames = 0;     // encoded
   std::uint32_t pictures = 0;   // pictures read from the visualiser and used
@@ -146,6 +148,11 @@ struct PictureSecond {
   // and the longest stretch of the stream without one, ending in this second (ms).
   std::uint32_t new_pictures = 0;
   std::uint32_t still_ms = 0;
+  // How far ahead of what the device needs next the picture was made, at the end (ms;
+  // negative: behind it - frames given up); kNotPlaying while the device does not play.
+  std::int32_t ahead_ms = kNotPlaying;
+  // The pictures a second the encoder takes, as learned (0: not yet).
+  std::uint32_t encoder_pace = 0;
 };
 void picture_second(const PictureSecond& second) noexcept;
 

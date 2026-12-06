@@ -15,6 +15,7 @@
 #include "core/rolling_counts.h"
 #include "core/rolling_series.h"
 #include "core/sync.h"
+#include "core/trace.h"
 #include "core/video/encode/video_encoder.h"
 #include "core/video/stats/stage_timing.h"
 #include "core/video/stats/video_stats.h"
@@ -112,6 +113,10 @@ struct VideoStatus {
   };
   Held held;
   std::uint32_t stride = 1;  // 1 frame in this many gets a new picture now (the encoder not keeping up)
+  std::uint32_t encoder_pace = 0;  // pictures a second the encoder takes, as learned (0: not yet)
+  // How far ahead of what the device needs next the picture is made (ms; negative: behind
+  // it); trace::kNotPlaying while the device does not play.
+  std::int32_t ahead_ms = trace::kNotPlaying;
   // What would carry more pictures here, said when the encoder could not keep up for long.
   std::string suggestion;
   ClockFigures clock;        // the visualiser's clock, as it saw it

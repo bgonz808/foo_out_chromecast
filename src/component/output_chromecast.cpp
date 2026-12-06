@@ -853,12 +853,18 @@ class OutputChromecast : public output_impl {
         segments_.empty() ? PcmStream::Delivered{} : segments_.front().stream->delivered();
     const std::uint64_t sent_ms = (delivered.sound_frames * kMillisecondsPerSecond) / format_.sample_rate;
     start_rules::Delivered so_far{.sound_ms = sent_ms, .picture_ms = std::nullopt, .bytes = delivered.bytes};
+    std::optional<start_rules::Made> made;
     if (const std::shared_ptr<video::VideoFrames>& frames =
             segments_.empty() ? nullptr : segments_.front().stream->video();
         frames != nullptr && frames->frames_per_second() != 0) {
       so_far.picture_ms = (delivered.picture_frames * kMillisecondsPerSecond) / frames->frames_per_second();
+      // And as far as it has been made, sent or not (start_rules::kPictureMarginMs).
+      made = start_rules::Made{
+          .picture_ms = (frames->decided_through() * kMillisecondsPerSecond) / frames->frames_per_second(),
+          .sound_written_ms =
+              (segments_.front().stream->frames_written() * kMillisecondsPerSecond) / format_.sample_rate};
     }
-    if (!now && !start_rules::enough_to_play(so_far, start_ms_, start_bytes_) && held < kLongestHold) {
+    if (!now && !start_rules::enough_to_play(so_far, start_ms_, start_bytes_, made) && held < kLongestHold) {
       return;
     }
     start_hold_.reset();
