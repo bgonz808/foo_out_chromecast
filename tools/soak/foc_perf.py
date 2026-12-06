@@ -12,7 +12,7 @@ any process.
             One run: a line a state - the start, never played, playing, casting (the
             picture test: no device), 5, 30 and 60 s after - and what the process
             gained. "none": the component is parked for the run.
-    matrix  <dll> <results.tsv> --deadline WHEN [--casts N] [--cells REGEX] [--plan]
+    matrix  <dll> <results.tsv> --deadline WHEN [--casts N] [--cells REGEX] [--picture ...] [--kbps N] [--plan]
             The leak matrix: for every visualizer, route and mode, casts in a row, with
             what the process holds after each. Appends as it goes; resumes where a
             stopped run left off; never runs past the deadline (HH:MM, +90m, +2h).
@@ -129,6 +129,8 @@ VISUALIZERS = {
     "sa": "3247C894-E585-4025-A866-C7D4933FB2E3", "spectrogram": "709234F8-4114-48B6-82EA-1C7AF29592C7",
     "peak": "AABC24D4-5AA2-4BE4-B38A-E93719EA56A8", "scope": "5B6DBE39-18FB-4122-B7D1-12A2FE46B26E",
     "spectrum": "A66E6BA8-CA39-441A-8596-331117FC79A7", "projectm": "489C7F0E-2073-442B-AF4A-00519912AF70",
+    # foo_vis_oscilloscope, "Oscilloscope (Direct2D)": DirectComposition, its device by D3D11CreateDevice
+    "osc2d": "3DC976A0-F5DB-4B07-B9ED-01BDE2360249",
 }
 DEFAULT_PICTURE = (1080, 60, False)   # height, pictures a second, HEVC
 DEFAULT_KBPS = 8000
@@ -1072,6 +1074,7 @@ CELLS = {
     "spectrogram-demand-canvasmemory": ("spectrogram", 1, 1, 1, 0, 0),
     "projectm-demand-memory": ("projectm", 1, 0, 0, 0, 0),
     "peak-demand-memory": ("peak", 1, 0, 0, 0, 0),
+    "osc2d-demand": ("osc2d", 1, 1, 0, 0, 0),
 }
 
 
@@ -1115,7 +1118,8 @@ def matrix(arguments):
                 out.write(f"# not started {name}: it could not finish by the deadline\n")
                 continue
             visualizer, stepped, zero_copy, canvas, pixel_buffers, direct = CELLS[name]
-            sandbox.configure(VISUALIZERS[visualizer], MATRIX_CAST, stepped, zero_copy, canvas, pixel_buffers, direct)
+            sandbox.configure(VISUALIZERS[visualizer], MATRIX_CAST, stepped, zero_copy, canvas, pixel_buffers, direct,
+                              picture=picture_of(arguments.picture), kbps=arguments.kbps)
             shutil.rmtree(sandbox.folder / "profile" / "crash reports", ignore_errors=True)
             EVENTS.unlink(missing_ok=True)
             run = f"{datetime.datetime.now():%H%M%S}"
@@ -1398,6 +1402,8 @@ def main():
     one.add_argument("--deadline", required=True)
     one.add_argument("--casts", type=int, default=14)
     one.add_argument("--cells", default=".")
+    one.add_argument("--picture")
+    one.add_argument("--kbps", type=int)
     one.add_argument("--plan", action="store_true")
     one = commands.add_parser("cast")
     one.add_argument("dll")

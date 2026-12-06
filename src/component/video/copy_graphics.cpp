@@ -1766,6 +1766,60 @@ HRESULT watch_dxgi_factory(HRESULT result, void* const* factory) {
   return result;
 }
 
+// The factory behind a device the copy made: a visualizer that makes its device with
+// D3D11CreateDevice reaches the factory for its swap chains through the device's adapter
+// (IDXGIAdapter::GetParent), never through CreateDXGIFactory - the Oscilloscope (Direct2D)
+// does; unwatched, its presents were never seen and its window was read instead (PrintWindow:
+// ~10 pictures a second at 2160p and 4,300 page faults each, measured 2026-12-06).
+void watch_device_factory(ID3D11Device* device) {
+  ComPtr<IDXGIDevice> dxgi;
+  ComPtr<IDXGIAdapter> adapter;
+  void* factory = nullptr;
+  if (device == nullptr ||
+      device->QueryInterface(IID_IDXGIDevice, reinterpret_cast<void**>(dxgi.GetAddressOf())) < 0 ||
+      dxgi->GetAdapter(adapter.GetAddressOf()) < 0 || adapter->GetParent(IID_IDXGIFactory2, &factory) < 0 ||
+      factory == nullptr) {
+    return;
+  }
+  (void)watch_dxgi_factory(S_OK, &factory);
+  static_cast<IUnknown*>(factory)->Release();
+}
+
+// The copy's D3D11CreateDevice: the real one, and the factory behind the device is watched.
+HRESULT WINAPI create_device(IDXGIAdapter* adapter, D3D_DRIVER_TYPE type, HMODULE software, UINT flags,
+                             const D3D_FEATURE_LEVEL* levels, UINT level_count, UINT sdk_version,
+                             ID3D11Device** device, D3D_FEATURE_LEVEL* level, ID3D11DeviceContext** context) {
+  const HRESULT result =
+      D3D11CreateDevice(adapter, type, software, flags, levels, level_count, sdk_version, device, level, context);
+  if (result >= 0 && device != nullptr) {
+    watch_device_factory(*device);
+  }
+  return result;
+}
+
+// The copy's D3D11CreateDeviceAndSwapChain: the same, and the swap chain made with the
+// device is watched as one its factory made.
+HRESULT WINAPI create_device_and_chain(IDXGIAdapter* adapter, D3D_DRIVER_TYPE type, HMODULE software, UINT flags,
+                                       const D3D_FEATURE_LEVEL* levels, UINT level_count, UINT sdk_version,
+                                       const DXGI_SWAP_CHAIN_DESC* description, IDXGISwapChain** chain,
+                                       ID3D11Device** device, D3D_FEATURE_LEVEL* level,
+                                       ID3D11DeviceContext** context) {
+  const HRESULT result = D3D11CreateDeviceAndSwapChain(adapter, type, software, flags, levels, level_count,
+                                                       sdk_version, description, chain, device, level, context);
+  if (result < 0) {
+    return result;
+  }
+  if (device != nullptr) {
+    watch_device_factory(*device);
+  }
+  ComPtr<IDXGISwapChain1> first;
+  if (chain != nullptr && *chain != nullptr && description != nullptr &&
+      (*chain)->QueryInterface(IID_IDXGISwapChain1, reinterpret_cast<void**>(first.GetAddressOf())) >= 0) {
+    watch_chain(first.Get(), description->OutputWindow);
+  }
+  return result;
+}
+
 // Whether the copy is asking about a window it is to believe is on show: its hosted
 // window (or a window inside it), or foobar2000's main window.
 bool shown(Registry& registry, HWND window) FOC_REQUIRES(registry.mutex) {
@@ -2593,7 +2647,7 @@ void watch_copy_graphics(HMODULE copy, HWND main_window) {
   }
   // The functions' addresses, as an import table holds them.
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
-  const std::array<video::ImportRedirect, 27> redirects{
+  const std::array<video::ImportRedirect, 29> redirects{
       video::ImportRedirect{.library = "GDI32.dll",
                             .function = "SwapBuffers",
                             .replacement = reinterpret_cast<void*>(&swap_buffers)},
@@ -2633,6 +2687,12 @@ void watch_copy_graphics(HMODULE copy, HWND main_window) {
       video::ImportRedirect{.library = "dxgi.dll",
                             .function = "CreateDXGIFactory",
                             .replacement = reinterpret_cast<void*>(&create_factory)},
+      video::ImportRedirect{.library = "d3d11.dll",
+                            .function = "D3D11CreateDevice",
+                            .replacement = reinterpret_cast<void*>(&create_device)},
+      video::ImportRedirect{.library = "d3d11.dll",
+                            .function = "D3D11CreateDeviceAndSwapChain",
+                            .replacement = reinterpret_cast<void*>(&create_device_and_chain)},
       video::ImportRedirect{.library = "WTSAPI32.dll",
                             .function = "WTSRegisterSessionNotification",
                             .replacement = reinterpret_cast<void*>(&register_session_notification)},

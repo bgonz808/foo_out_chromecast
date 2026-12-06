@@ -37,12 +37,70 @@ class DrawnContent final : public PageContent {
   PageVersion version_;
 };
 
+// The off-screen picture a page paints through: kept while the page is open and its size
+// stays. (Made anew for every paint, its memory was first touched every time: ~300 page
+// faults a second with the Resources page open - the page that counts them - measured
+// 2026-12-06.)
+class BackBuffer {
+ public:
+  BackBuffer() = default;
+  BackBuffer(const BackBuffer&) = delete;
+  BackBuffer& operator=(const BackBuffer&) = delete;
+  BackBuffer(BackBuffer&&) = delete;
+  BackBuffer& operator=(BackBuffer&&) = delete;
+  ~BackBuffer() { let_go(); }
+
+  // A memory DC holding a picture of this size, made only when the size changed; null if
+  // none could be made.
+  [[nodiscard]] HDC fit(HDC screen, int width, int height) {
+    if (memory_ != nullptr && width == width_ && height == height_) {
+      return memory_;
+    }
+    let_go();
+    memory_ = CreateCompatibleDC(screen);
+    bitmap_ = CreateCompatibleBitmap(screen, width, height);
+    if (memory_ == nullptr || bitmap_ == nullptr) {
+      let_go();
+      return nullptr;
+    }
+    previous_ = SelectObject(memory_, bitmap_);
+    width_ = width;
+    height_ = height;
+    return memory_;
+  }
+
+ private:
+  void let_go() noexcept {
+    if (memory_ != nullptr) {
+      if (previous_ != nullptr) {
+        SelectObject(memory_, previous_);
+      }
+      DeleteDC(memory_);
+    }
+    if (bitmap_ != nullptr) {
+      DeleteObject(bitmap_);
+    }
+    memory_ = nullptr;
+    bitmap_ = nullptr;
+    previous_ = nullptr;
+    width_ = 0;
+    height_ = 0;
+  }
+
+  HDC memory_ = nullptr;
+  HBITMAP bitmap_ = nullptr;
+  HGDIOBJ previous_ = nullptr;
+  int width_ = 0;
+  int height_ = 0;
+};
+
 struct PageState {
   std::shared_ptr<PageContent> page;
   preferences_page_callback::ptr callback;  // empty for a page that only shows
   int scroll = 0;                           // how far the content is scrolled, in pixels
   int content = 0;                          // how tall the content was when last painted
   std::optional<std::uint64_t> painted;     // the page's version when last painted, if it has one
+  BackBuffer back;                          // what paints go through
 };
 
 // An edit: paint again, and tell the dialog (its Apply button follows).
@@ -122,9 +180,14 @@ void paint(HWND window, PageState& state) {
   HDC screen = BeginPaint(window, &paint_state);
   RECT client{};
   GetClientRect(window, &client);
-  HDC memory = CreateCompatibleDC(screen);
-  HBITMAP bitmap = CreateCompatibleBitmap(screen, client.right, client.bottom);
-  HGDIOBJ old_bitmap = SelectObject(memory, bitmap);
+  HDC memory = state.back.fit(screen, client.right, client.bottom);
+  if (memory == nullptr) {
+    EndPaint(window, &paint_state);
+    return;
+  }
+  // What the page selects into the kept DC while it draws is put back after it: the DC
+  // outlives this paint, and an object still selected in it could never be deleted.
+  const int saved = SaveDC(memory);
   const RECT area{
       .left = client.left, .top = client.top - state.scroll, .right = client.right, .bottom = client.bottom};
   // (Asked before drawing: a change while it draws is then painted at the next tick.)
@@ -138,9 +201,9 @@ void paint(HWND window, PageState& state) {
   const int content = state.page->draw(memory, area);
   BitBlt(screen, asked.left, asked.top, asked.right - asked.left, asked.bottom - asked.top, memory, asked.left,
          asked.top, SRCCOPY);
-  SelectObject(memory, old_bitmap);
-  DeleteObject(bitmap);
-  DeleteDC(memory);
+  if (saved != 0) {
+    RestoreDC(memory, saved);
+  }
   EndPaint(window, &paint_state);
   if (content != state.content) {
     state.content = content;

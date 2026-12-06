@@ -9,6 +9,7 @@
 #include <SDK/foobar2000.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -28,6 +29,7 @@
 #include "compose/seek_watch.h"
 #include "copy_graphics.h"
 #include "core/attributes.h"
+#include "core/diagnostics/moved_bytes.h"
 #include "core/diagnostics/own_heap.h"
 #include "core/pcm_stream.h"
 #include "core/sync.h"
@@ -222,13 +224,15 @@ class Burst {
 // sound waits (the pipeline is fed meanwhile, so the keyframe can come). Never blocks.
 // What our code asks of the heap during the test, past its set-up (kSitesFrom): how many
 // allocations a second, and what it holds at the end - in any build; in a FOC_ALLOC_SITES
-// build also by call stack, written beside the test's file (own_heap.h).
+// build also by call stack, written beside the test's file (own_heap.h). And what it copied
+// meanwhile, by stage (moved_bytes.h): the Resources page's "Copies".
 class HeapWatch {
  public:
   void at(Clock::duration into_test) {
     if (!watching_ && into_test >= kSitesFrom) {
       watching_ = true;
       from_ = own_heap::figures();
+      moved_from_ = moved::totals();
       since_ = Clock::now();
       own_heap::record_sites(true);
     }
@@ -248,11 +252,25 @@ class HeapWatch {
         "Picture test: our allocations {:.0f} a second (from {} s on); our heap {:.1f} MB in {} blocks",
         static_cast<double>(now.allocations - from_.allocations) / took, kSitesFrom.count(),
         static_cast<double>(now.bytes) / kMegabyte, now.blocks));
+    const std::array<std::uint64_t, moved::kStages> moved_now = moved::totals();
+    std::string stages;
+    std::uint64_t copied = 0;
+    for (std::size_t stage = 0; stage < moved::kStages; ++stage) {
+      const std::uint64_t bytes = moved_now.at(stage) - moved_from_.at(stage);
+      copied += bytes;
+      if (bytes != 0) {
+        stages += std::format("{}{} {:.1f}", stages.empty() ? "" : ", ", moved::name(static_cast<moved::Stage>(stage)),
+                              static_cast<double>(bytes) / kMegabyte / took);
+      }
+    }
+    board.add_event(std::format("Picture test: copies {:.1f} MB/s ({})", static_cast<double>(copied) / kMegabyte / took,
+                                stages.empty() ? std::string("none") : stages));
   }
 
  private:
   bool watching_ = false;
   own_heap::Figures from_;
+  std::array<std::uint64_t, moved::kStages> moved_from_{};
   Clock::time_point since_;
 };
 
