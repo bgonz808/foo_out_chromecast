@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.93
+
+- Keyframes come one at a time: each keyframe interval made 4 in a row (2 at Faster), four
+  times the bytes in 67 ms and four of the encoder's slowest frames back to back.
+- The Video page's encoder figure is the encoder's own: "keeping up", or how many frames a
+  second it takes while frames wait for it (it read the frame loop before: 75 where 9 got
+  through, under load).
+- Shorter wording for the frame-rate events and the Video page.
+
 ## 0.0.92
 
 - The picture no longer stands still for a moment a second into a cast (0.7 s at 2160p,
