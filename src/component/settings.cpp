@@ -325,6 +325,8 @@ constexpr const char* kReferences = "foo_out_chromecast.picture_references";
 constexpr const char* kKeyAtCover = "foo_out_chromecast.picture_key_at_cover";
 constexpr const char* kLevel = "foo_out_chromecast.picture_level";
 constexpr const char* kCeilingKbps = "foo_out_chromecast.picture_ceiling_kbps";  // unlisted; 0: by level
+constexpr const char* kDrawSmaller = "foo_out_chromecast.picture_draw_smaller";  // unlisted
+constexpr const char* kDrawEighths = "foo_out_chromecast.picture_draw_eighths";
 }  // namespace picture_keys
 
 std::uint32_t width_for(std::uint32_t height) noexcept {
@@ -362,6 +364,8 @@ PictureFormat default_picture_format() {
                        .layout = true,
                        .hevc = false,
                        .key_at_cover = true,
+                       .draw_eighths = 8,
+                       .draw_smaller = false,
                        .rate = PictureRate::Constant,
                        .speed = PictureSpeed::Faster,
                        .quality = kQuality,
@@ -391,6 +395,10 @@ PictureFormat picture_format() {
   format.layout = store.getConfigBool(picture_keys::kLayout, shipped.layout);
   format.hevc = store.getConfigBool(picture_keys::kHevc, shipped.hevc);
   format.key_at_cover = store.getConfigBool(picture_keys::kKeyAtCover, shipped.key_at_cover);
+  constexpr std::int64_t kHalfEighths = 4;
+  constexpr std::int64_t kWholeEighths = 8;
+  format.draw_eighths = number(picture_keys::kDrawEighths, shipped.draw_eighths, kHalfEighths, kWholeEighths);
+  format.draw_smaller = store.getConfigBool(picture_keys::kDrawSmaller, shipped.draw_smaller);
   format.rate =
       static_cast<PictureRate>(number(picture_keys::kRateControl, static_cast<std::uint32_t>(shipped.rate), 0,
                                       static_cast<std::int64_t>(PictureRate::Quality)));
@@ -417,6 +425,7 @@ void save_picture_format(const PictureFormat& format) {
   store.setConfigBool(picture_keys::kLayout, format.layout);
   store.setConfigBool(picture_keys::kHevc, format.hevc);
   store.setConfigBool(picture_keys::kKeyAtCover, format.key_at_cover);
+  store.setConfigInt(picture_keys::kDrawEighths, format.draw_eighths);
   store.setConfigInt(picture_keys::kRateControl, static_cast<std::int64_t>(format.rate));
   store.setConfigInt(picture_keys::kSpeed, static_cast<std::int64_t>(format.speed));
   store.setConfigInt(picture_keys::kQuality, format.quality);

@@ -137,6 +137,11 @@ class VisualiserHost {
   // Call from the thread that calls start().
   void set_idle(bool idle);
 
+  // Draws at this size from now - smaller than its place when it falls behind, scaled up
+  // into it (core/video/host/draw_scale.h) - as if its window had been resized. Call from
+  // the thread that calls start().
+  void resize(int width, int height);
+
   // When the next picture is wanted: the visualizer draws one picture for it, finished
   // by then (see set_picture_due). Any thread; cheap (nothing is woken).
   void set_due(std::chrono::steady_clock::time_point due);

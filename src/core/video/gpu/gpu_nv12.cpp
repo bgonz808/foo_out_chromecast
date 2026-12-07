@@ -128,7 +128,18 @@ bool GpuNv12::ready_shaders(DXGI_FORMAT input) {
                                   .MiscFlags = 0,
                                   .StructureByteStride = 0};
     const D3D11_SUBRESOURCE_DATA initial{.pSysMem = &none, .SysMemPitch = 0, .SysMemSlicePitch = 0};
-    if (device->CreateBuffer(&place, &initial, place_buffer_.GetAddressOf()) < 0) {
+    const D3D11_SAMPLER_DESC smooth{.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                                    .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                    .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                    .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                    .MipLODBias = 0.0F,
+                                    .MaxAnisotropy = 1,
+                                    .ComparisonFunc = D3D11_COMPARISON_NEVER,
+                                    .BorderColor = {0.0F, 0.0F, 0.0F, 0.0F},
+                                    .MinLOD = 0.0F,
+                                    .MaxLOD = D3D11_FLOAT32_MAX};
+    if (device->CreateBuffer(&place, &initial, place_buffer_.GetAddressOf()) < 0 ||
+        device->CreateSamplerState(&smooth, smooth_.GetAddressOf()) < 0) {
       cover_.Reset();
       return false;
     }
@@ -282,7 +293,7 @@ ID3D11Texture2D* GpuNv12::convert(ID3D11Texture2D& picture) {
   return blt(local_);
 }
 
-ID3D11Texture2D* GpuNv12::convert(ID3D11Texture2D& layout, ID3D11Texture2D& visual, POINT origin) {
+ID3D11Texture2D* GpuNv12::convert(ID3D11Texture2D& layout, ID3D11Texture2D& visual, POINT origin, SIZE place) {
   D3D11_TEXTURE2D_DESC description{};
   layout.GetDesc(&description);
   D3D11_TEXTURE2D_DESC visual_description{};
@@ -312,10 +323,17 @@ ID3D11Texture2D* GpuNv12::convert(ID3D11Texture2D& layout, ID3D11Texture2D& visu
   if (!keep(layout, local_) || !keep(visual, *kept)) {
     return nullptr;
   }
-  place(Place{.left = origin.x,
-              .top = origin.y,
-              .width = static_cast<std::int32_t>(visual_description.Width),
-              .height = static_cast<std::int32_t>(visual_description.Height)});
+  // (A visual larger than its place is read as it is, its corner in the place: the
+  // shader scales up only.)
+  const auto source_width = static_cast<std::int32_t>(visual_description.Width);
+  const auto source_height = static_cast<std::int32_t>(visual_description.Height);
+  const bool smaller = source_width <= place.cx && source_height <= place.cy;
+  this->place(Place{.left = origin.x,
+                    .top = origin.y,
+                    .width = smaller ? static_cast<std::int32_t>(place.cx) : source_width,
+                    .height = smaller ? static_cast<std::int32_t>(place.cy) : source_height,
+                    .source_width = source_width,
+                    .source_height = source_height});
   return draw(local_, kept);
 }
 
@@ -387,6 +405,7 @@ ID3D11Texture2D* GpuNv12::draw(const Input& input, const Input* visual) {
       input.resource.Get(), visual != nullptr ? visual->resource.Get() : nullptr};
   context_->PSSetShaderResources(0, static_cast<UINT>(pictures.size()), pictures.data());
   context_->PSSetConstantBuffers(0, 1, place_buffer_.GetAddressOf());
+  context_->PSSetSamplers(0, 1, smooth_.GetAddressOf());
   context_->OMSetRenderTargets(1, output.brightness.GetAddressOf(), nullptr);
   context_->RSSetViewports(1, &whole);
   context_->PSSetShader(brightness_.Get(), nullptr, 0);
@@ -469,6 +488,7 @@ ID3D11Texture2D* GpuNv12::shrink(const RECT& area, UINT width, UINT height) {
   context_->PSSetShaderResources(0, static_cast<UINT>(pictures.size()), pictures.data());
   const std::array<ID3D11Buffer*, 2> buffers{place_buffer_.Get(), shrink_buffer_.Get()};
   context_->PSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+  context_->PSSetSamplers(0, 1, smooth_.GetAddressOf());
   context_->OMSetRenderTargets(1, small_view_.GetAddressOf(), nullptr);
   context_->RSSetViewports(1, &whole);
   context_->PSSetShader(shrunk_.Get(), nullptr, 0);

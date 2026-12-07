@@ -39,7 +39,8 @@ class CastComposer {
   [[nodiscard]] bool ready() const noexcept { return target_ != nullptr; }
   [[nodiscard]] const std::string& problem() const noexcept FOC_LIFETIMEBOUND { return problem_; }
 
-  // The visualizer's place at an output of this size, in pixels (it is hosted at that size).
+  // The visualizer's place at an output of this size, in pixels (it is hosted at that size,
+  // or smaller and scaled up into it: draw_scale.h).
   [[nodiscard]] static SIZE visualiser_size(std::uint32_t width, std::uint32_t height);
 
   void set_cover(const layout::CoverPixels& cover);
@@ -66,8 +67,9 @@ class CastComposer {
   [[nodiscard]] ID3D11Texture2D* folded_visual() const noexcept {
     return folded_ && held_ != nullptr ? held_->texture.Get() : nullptr;
   }
-  // Where it goes, in pixels: the top left of the visualizer's place.
+  // Where it goes, in pixels: the top left of the visualizer's place, and its size.
   [[nodiscard]] POINT visualiser_origin() const noexcept;
+  [[nodiscard]] SIZE visualiser_place() const noexcept { return place_; }
 
  private:
   struct Opened {
@@ -108,6 +110,7 @@ class CastComposer {
   std::uint64_t taken_number_ = 0;  // the picture it shows
   std::string problem_;
   float scale_ = 1.0F;  // canvas units to pixels
+  SIZE place_{};        // the visualizer's place, in pixels
   Timing timing_;
   // What the picture shows now: the next compose() draws only what differs (the
   // picture is kept from one to the next). `whole_`: everything is to be drawn.

@@ -2815,6 +2815,17 @@ void set_picture_sink(HWND window, std::uint32_t width, std::uint32_t height, Pi
   }
 }
 
+void set_picture_size(HWND window, std::uint32_t width, std::uint32_t height) {
+  Registry& registry = Registry::instance();
+  const MutexLock taking(registry.taking);  // no picture is being handed over meanwhile
+  const MutexLock lock(registry.mutex);
+  const auto found = registry.sinks.find(window);
+  if (found != registry.sinks.end()) {
+    found->second.width = width;
+    found->second.height = height;
+  }
+}
+
 void set_picture_idle(HWND window, bool idle) {
   Registry& registry = Registry::instance();
   const MutexLock lock(registry.mutex);

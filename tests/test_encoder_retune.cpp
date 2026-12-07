@@ -108,6 +108,28 @@ std::vector<Change> changes() {
   return list;
 }
 
+// Within quality mode (the user, 2026-12-06: "can you test that changing the Q (0-100) value
+// must have a whole Chromecast session or track restart like we currently do in order to
+// take effect? Actually test it"): the Codec page's Quality moved, from 70.
+EncoderSettings quality_base() {
+  EncoderSettings settings = base();
+  settings.rate_control = RateControl::Quality;
+  settings.quality = 70;
+  return settings;
+}
+
+std::vector<Change> quality_changes() {
+  constexpr std::uint32_t kHigher = 100;
+  constexpr std::uint32_t kLower = 40;
+  std::vector<Change> list;
+  EncoderSettings changed = quality_base();
+  changed.quality = kHigher;
+  list.push_back({.name = "quality 70 -> 100", .settings = changed});
+  changed.quality = kLower;
+  list.push_back({.name = "quality 70 -> 40", .settings = changed});
+  return list;
+}
+
 struct Run {
   std::size_t bytes = 0;
   double quantiser = 0.0;  // mean
@@ -179,11 +201,11 @@ bool start_encoder(VideoEncoder& encoder, Codec codec, const EncoderSettings& se
 
 // Each change two ways: told to the running encoder (live), and given to a fresh one
 // (restart: the same stream could go on if its parameter sets are the same).
-void measure(Codec codec, const Pictures& pictures) {
+void measure(Codec codec, const Pictures& pictures, const EncoderSettings& from, const std::vector<Change>& list) {
   std::cout << "  " << foc::video::codec_name(codec) << " (1280x720 at 60):\n";
-  for (const Change& change : changes()) {
+  for (const Change& change : list) {
     VideoEncoder encoder;
-    if (!start_encoder(encoder, codec, base())) {
+    if (!start_encoder(encoder, codec, from)) {
       std::cout << "    (no hardware encoder: skipped)\n";
       return;
     }
@@ -204,6 +226,29 @@ void measure(Codec codec, const Pictures& pictures) {
               << differences(before, fresh) << ", frames " << third.bytes / kFramesEachSide << " bytes, qp "
               << third.quantiser << '\n';
     FOC_CHECK(before.complete() && live.complete() && fresh.complete());
+  }
+}
+
+// Our own way (the rate guard's): the running encoder in quality mode, a quantiser given with
+// every picture from one frame on - no new encoder, no new parameter sets.
+void ours(Codec codec, const Pictures& pictures) {
+  constexpr std::uint32_t kFiner = 20;
+  constexpr std::uint32_t kCoarser = 40;
+  for (const std::uint32_t qp : {kFiner, kCoarser}) {
+    VideoEncoder encoder;
+    if (!start_encoder(encoder, codec, quality_base())) {
+      return;
+    }
+    VideoParameters before;
+    VideoParameters after;
+    const Run first = run(encoder, codec, pictures, kFramesEachSide, before);
+    const bool taken = encoder.set_frame_quantiser(qp);
+    const Run second = run(encoder, codec, pictures, kFramesEachSide, after);
+    std::cout << "  " << foc::video::codec_name(codec) << " quality 70, then a quantiser of " << qp
+              << " with each picture (ours): " << (taken ? "taken" : "REFUSED") << ", parameter sets "
+              << differences(before, after) << ", frames " << first.bytes / kFramesEachSide << " -> "
+              << second.bytes / kFramesEachSide << " bytes, qp " << first.quantiser << " -> " << second.quantiser
+              << '\n';
   }
 }
 
@@ -232,8 +277,12 @@ FOC_TEST(encoder_retune_measured) {
   const double before = private_megabytes();
   std::cout << "  private memory " << at_start << " MB at the start, " << before
             << " MB after one encoder of each codec" << '\n';
-  measure(Codec::H264, pictures);
-  measure(Codec::Hevc, pictures);
+  measure(Codec::H264, pictures, base(), changes());
+  measure(Codec::Hevc, pictures, base(), changes());
+  measure(Codec::H264, pictures, quality_base(), quality_changes());
+  measure(Codec::Hevc, pictures, quality_base(), quality_changes());
+  ours(Codec::H264, pictures);
+  ours(Codec::Hevc, pictures);
   // Every encoder above is gone: what they held must be too. Before encoders were shut
   // down on destruction, 28 kept 1756 MB (about 63 MB each, which also ran a 32-bit
   // process out of room); since, the heap and driver pools level off (Intel: +83 MB,

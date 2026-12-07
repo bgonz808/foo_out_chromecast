@@ -49,7 +49,9 @@ POINT CastComposer::visualiser_origin() const noexcept {
 }
 
 CastComposer::CastComposer(ID3D11Device& device, std::uint32_t width, std::uint32_t height)
-    : device_(&device), scale_(static_cast<float>(height) / layout::kCanvasHeight) {
+    : device_(&device),
+      scale_(static_cast<float>(height) / layout::kCanvasHeight),
+      place_(visualiser_size(width, height)) {
   ComPtr<IDXGIDevice> dxgi;
   ComPtr<ID2D1Device> drawing;
   const D2D1_FACTORY_OPTIONS options{.debugLevel = D2D1_DEBUG_LEVEL_NONE};
@@ -235,7 +237,12 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
   const Clock::time_point acquired = Clock::now();
   const std::function<void(D2D1_RECT_F)> visualiser = [this, visual, fold](D2D1_RECT_F area) {
     if (visual != nullptr && !fold) {
-      context_->DrawBitmap(visual, area, 1.0F, D2D1_INTERPOLATION_MODE_LINEAR, nullptr);
+      // Drawn smaller than its place (draw_scale.h): scaled up as the conversion does.
+      const D2D1_SIZE_U pixels = visual->GetPixelSize();
+      const bool scaled = std::cmp_not_equal(pixels.width, place_.cx) || std::cmp_not_equal(pixels.height, place_.cy);
+      context_->DrawBitmap(visual, area, 1.0F,
+                           scaled ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC : D2D1_INTERPOLATION_MODE_LINEAR,
+                           nullptr);
     }
   };
   // Only what changed is drawn again: the text, the cover and the colours are drawn

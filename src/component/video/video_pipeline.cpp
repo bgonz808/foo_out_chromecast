@@ -47,6 +47,7 @@
 #include "core/video/encode/encoder_feed.h"
 #include "core/video/encode/frame_kind.h"
 #include "core/video/encode/keyframe_policy.h"
+#include "core/video/host/draw_scale.h"
 #include "core/video/encode/level_limits.h"
 #include "core/video/encode/nv12.h"
 #include "core/video/encode/rate_guard.h"
@@ -839,7 +840,15 @@ class VideoPipeline::Worker {
     holdings::set(holdings::Part::Visualizer, holdings::State::SettingUp, status_.visualiser);
     const life_stages::Timed timed(Part::Host, Way::SetUp);
     host_started_ = Clock::now();
-    host_.start(setup_.visualiser, hosted_.cx, hosted_.cy, static_cast<int>(setup_.frames_per_second));
+    // (Smaller only where the layout scales it up.)
+    drawn_ = drawn_at(composer_ != nullptr
+                          ? std::clamp(setup_.draw_eighths, video::DrawScale::kLeast, video::DrawScale::kWhole)
+                          : video::DrawScale::kWhole);
+    status_.drawn_width = static_cast<std::uint32_t>(drawn_.cx);
+    status_.drawn_height = static_cast<std::uint32_t>(drawn_.cy);
+    status_.draw_eighths = static_cast<std::uint32_t>(drawn_.cx) * video::DrawScale::kWhole /
+                           static_cast<std::uint32_t>(std::max(hosted_.cx, 1L));
+    host_.start(setup_.visualiser, drawn_.cx, drawn_.cy, static_cast<int>(setup_.frames_per_second));
   }
 
   // The encoder is running: said in the log, the trace, the status and the events.
@@ -1889,8 +1898,7 @@ class VideoPipeline::Worker {
   // The visualizer's latest picture, if there is a new one of the size hosted: counted
   // and timed. True if it differs from the one before.
   [[nodiscard]] bool take_latest() {
-    if (!host_.latest(picture_.number, picture_) || picture_.width != hosted_.cx ||
-        picture_.height != hosted_.cy) {
+    if (!host_.latest(picture_.number, picture_) || !fits_place(picture_.width, picture_.height)) {
       return false;
     }
     ++second_.pictures;
@@ -1938,7 +1946,8 @@ class VideoPipeline::Worker {
         // The visualizer's picture set into the layout by the conversion, when the
         // composer left it out.
         ID3D11Texture2D* visual = composer_->folded_visual();
-        converted = visual != nullptr ? on_card_->convert(*composed, *visual, composer_->visualiser_origin())
+        converted = visual != nullptr ? on_card_->convert(*composed, *visual, composer_->visualiser_origin(),
+                                                          composer_->visualiser_place())
                                       : on_card_->convert(*composed);
       }
       const std::uint32_t vp = micros_since(converting);
@@ -2034,6 +2043,65 @@ class VideoPipeline::Worker {
     return frames_made_ > played ? static_cast<double>(timing().milliseconds_of(frames_made_ - played)) /
                                        kMillisecondsPerSecond
                                  : 0.0;
+  }
+
+  // The size the visualizer draws at, `eighths` of its place each way (even sides).
+  [[nodiscard]] SIZE drawn_at(std::uint32_t eighths) const noexcept {
+    return SIZE{.cx = static_cast<LONG>(video::drawn_side(static_cast<std::uint32_t>(hosted_.cx), eighths)),
+                .cy = static_cast<LONG>(video::drawn_side(static_cast<std::uint32_t>(hosted_.cy), eighths))};
+  }
+
+  // Whether its size follows how it keeps up (a test aid): with the layout (whose conversion
+  // scales it up into its place), from its whole size.
+  [[nodiscard]] bool adapting() const noexcept {
+    return composer_ != nullptr && setup_.draw_smaller && setup_.draw_eighths >= video::DrawScale::kWhole;
+  }
+
+  // A picture of the visualizer's that can fill its place: its size, or - with the layout,
+  // which scales it up - smaller down to half each way (one drawn before a resize, or
+  // after, is as good as any).
+  [[nodiscard]] bool fits_place(int width, int height) const noexcept {
+    if (width == hosted_.cx && height == hosted_.cy) {
+      return true;
+    }
+    constexpr int kSlack = 2;  // (the sides are made even)
+    return composer_ != nullptr && width <= hosted_.cx && height <= hosted_.cy &&
+           (width * 2) + kSlack >= hosted_.cx && (height * 2) + kSlack >= hosted_.cy;
+  }
+
+  // Once a second: a visualizer that falls behind draws smaller, and larger again when it
+  // keeps up (core/video/host/draw_scale.h). Judged only on seconds that say how fast it
+  // draws: a stream running for a few seconds, in real time, not idle.
+  void tend_draw_scale() {
+    constexpr std::uint32_t kWarmSeconds = 5;
+    streaming_seconds_ = active_.frames != nullptr ? streaming_seconds_ + 1 : 0;
+    if (!adapting()) {
+      return;
+    }
+    const bool judged = !idle_ && !catching_up_ && seen_picture_ && streaming_seconds_ > kWarmSeconds &&
+                        host_.state() == VisualiserHost::State::Running;
+    const std::uint32_t wanted = second_.frames;
+    const std::optional<video::DrawScale::Change> change =
+        draw_scale_.second(std::min(second_.distinct, wanted), wanted, judged);
+    if (!change) {
+      return;
+    }
+    drawn_ = drawn_at(change->eighths);
+    host_.resize(drawn_.cx, drawn_.cy);
+    constexpr double kPerMille = 1000.0;
+    const auto drew = static_cast<std::uint32_t>(std::lround(change->ratio * kPerMille));
+    const std::string_view why = video::draw_scale_why(change->why);
+    status_.draw_eighths = change->eighths;
+    status_.drawn_width = static_cast<std::uint32_t>(drawn_.cx);
+    status_.drawn_height = static_cast<std::uint32_t>(drawn_.cy);
+    status_.draw_why = why;
+    status_.draw_drew_permille = drew;
+    status_.draw_changed = Clock::now();
+    trace::draw_scale(change->eighths, why, static_cast<std::uint32_t>(drawn_.cx), static_cast<std::uint32_t>(drawn_.cy),
+                      drew);
+    VideoBoard::instance().add_event(std::format("Picture: the visualizer draws at {}x{} ({} of 8 each way): {}, {} of {} a second",
+                                                 drawn_.cx, drawn_.cy, change->eighths, why,
+                                                 std::lround(change->ratio * wanted), wanted));
   }
 
   // No sound for a while (stopped, paused, nothing cast yet): the visualizer idles and
@@ -2589,6 +2657,7 @@ class VideoPipeline::Worker {
     status_.repeats_total += second_.repeats;
     status_.catch_up_total += second_.catch_up;
     watch_ceiling();
+    tend_draw_scale();
     if (++seconds_published_ % kRotateEverySeconds == 0) {
       status_.stats.rotate();
       timings_.age_taken.rotate();
@@ -2684,7 +2753,10 @@ class VideoPipeline::Worker {
   std::chrono::milliseconds next_wait_{kIdleWait};  // until the next frame is due (until_next_frame)
   CastComposer::Timing compose_longest_;            // this second's longest, by step
   std::uint32_t vp_longest_us_ = 0;
-  SIZE hosted_{};
+  SIZE hosted_{};  // the visualizer's place (its whole size)
+  SIZE drawn_{};   // the size it draws at: its place, or smaller (draw_scale_)
+  video::DrawScale draw_scale_;
+  std::uint32_t streaming_seconds_ = 0;  // seconds a stream has been running (tend_draw_scale)
   HostedFrame picture_;             // the visualiser's latest picture
   Clock::time_point stream_began_;  // the stream being written began (its clock from 0)
   Clock::time_point first_sound_;   // and its first sound came
@@ -2875,6 +2947,8 @@ VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings:
       .zero_copy = format.zero_copy,
       .layout = format.layout,
       .key_at_cover = format.key_at_cover,
+      .draw_eighths = format.draw_eighths,
+      .draw_smaller = format.draw_smaller,
       .codec = format.hevc ? video::Codec::Hevc : video::Codec::H264,
       .rate_control = rate,
       .quality = format.quality,

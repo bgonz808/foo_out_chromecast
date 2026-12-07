@@ -105,6 +105,13 @@ struct PictureFormat {
   bool layout = true;     // cover, text and progress around the visualizer
   bool hevc = false;      // HEVC instead of H.264 (a device that plays it)
   bool key_at_cover = true;  // a keyframe where a new cover shows (the interval counted from it)
+  // The visualizer drawn at this many eighths of its place each way, scaled up into it
+  // (8: whole; 6, 4: the Codec page's 3/4 and Half) - for one that falls behind.
+  std::uint32_t draw_eighths = 8;
+  // A test aid (unlisted: foo_out_chromecast.picture_draw_smaller): the size follows how it
+  // keeps up (core/video/host/draw_scale.h). Off: a live resize stalled projectM for ~8 s
+  // and the trigger took the encoder's held-back frames for the visualizer's (2026-12-06).
+  bool draw_smaller = false;
   PictureRate rate = PictureRate::Constant;
   PictureSpeed speed = PictureSpeed::Faster;
   std::uint32_t quality = 0;           // 1-100, for PictureRate::Quality

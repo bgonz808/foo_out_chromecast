@@ -6,9 +6,11 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "copy_graphics.h"
@@ -44,6 +46,15 @@ struct VideoStatus {
   std::uint32_t height = video_settings::kHeight;
   std::uint32_t frames_per_second = video_settings::kFramesPerSecond;
   std::uint32_t kbps = video_settings::kKbps;
+  // The visualizer drawn smaller than its place and scaled up (draw_scale.h): eighths of
+  // the place each way (8: whole), the size drawn, the share of the pictures wanted it drew
+  // at the last change (per mille), why, and when.
+  std::uint32_t draw_eighths = 8;
+  std::uint32_t drawn_width = 0;
+  std::uint32_t drawn_height = 0;
+  std::uint32_t draw_drew_permille = 0;
+  std::string_view draw_why;
+  std::chrono::steady_clock::time_point draw_changed;
 
   // Each second, for the last two minutes.
   PictureHistory frames;     // encoded

@@ -10,8 +10,9 @@
 //
 // So every stream is told its level (the encoder writes it into the stream, and a decoder
 // reads from it what it must handle), and gets a ceiling in every rate mode: a share of
-// the limit of the lowest level its size and rate fit (main tier for HEVC; the base
-// figure for H.264, which its High profile may exceed by a quarter - not counted on).
+// the limit of the level it is told - by default the lowest its size and rate fit (main
+// tier for HEVC; the base figure for H.264, which its High profile may exceed by a
+// quarter - not counted on) - and never more than a Cast device has been seen to take.
 // Telling an encoder the level does not make it keep to the level's bitrate (it writes
 // the number; what it spends is its rate control's): the ceiling is set as well.
 #pragma once
@@ -122,14 +123,23 @@ struct LevelName {
   return level_for(hevc, width, height, frames_per_second, wanted).kbps;
 }
 
+// The most kbit/s a stream is held to whatever its level allows. H.264's levels from 5
+// allow 135 and 240 Mbit/s - figures for discs and broadcast, not for a Cast device on a
+// home network (the user, 2026-12-06, at H.264 2160p60: "held to 192"; "adjust the Level
+// stuff for H264 vs HEVC"). 48: the most a Cast device has played - a Chromecast Ultra,
+// HEVC told 5.2, a minute at quality 100 without buffering (2026-12-06); asked for 85 on
+// 2026-12-02 it took about 46 and stalled.
+inline constexpr std::uint32_t kMostStreamKbps = 48'000;
+
 // The ceiling a stream is held to: four fifths of its level's limit - the limit is what
 // a decoder must take, not what a device and its network take at ease, and a second's
-// bits are never exactly what was asked.
+// bits are never exactly what was asked - and never above kMostStreamKbps.
 [[nodiscard]] constexpr std::uint32_t ceiling_kbps(bool hevc, std::uint32_t width, std::uint32_t height,
                                                    std::uint32_t frames_per_second, std::uint32_t wanted = 0) noexcept {
   constexpr std::uint32_t kShare = 4;
   constexpr std::uint32_t kOf = 5;
-  return (level_limit_kbps(hevc, width, height, frames_per_second, wanted) / kOf) * kShare;
+  const std::uint32_t share = (level_limit_kbps(hevc, width, height, frames_per_second, wanted) / kOf) * kShare;
+  return share < kMostStreamKbps ? share : kMostStreamKbps;
 }
 
 }  // namespace foc::video

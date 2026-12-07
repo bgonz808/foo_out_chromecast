@@ -212,6 +212,13 @@ void keyframe(std::uint64_t frame, std::string_view why, std::uint32_t bytes, st
                     TraceLoggingUInt32(quantiser, "Quantiser"), TraceLoggingUInt64(since, "FramesSince"));
 }
 
+void draw_scale(std::uint32_t eighths, std::string_view why, std::uint32_t width, std::uint32_t height,
+                std::uint32_t drew_permille) noexcept {
+  TraceLoggingWrite(g_provider, "DrawScale", TraceLoggingUInt32(eighths, "Eighths"),
+                    TraceLoggingCountedUtf8String(why.data(), length_of(why), "Why"), TraceLoggingUInt32(width, "Width"),
+                    TraceLoggingUInt32(height, "Height"), TraceLoggingUInt32(drew_permille, "DrewPermille"));
+}
+
 void frame_ring(std::string_view what, std::uint64_t before, std::uint64_t after, std::uint64_t in_flight,
                 std::uint64_t peak, std::uint64_t expected) noexcept {
   TraceLoggingWrite(g_provider, "FrameRing", TraceLoggingCountedUtf8String(what.data(), length_of(what), "What"),

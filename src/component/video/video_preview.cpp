@@ -868,7 +868,7 @@ void show_menu(HWND window, Preview& preview, POINT at) {
   AppendMenuW(menu, MF_STRING | (preview.as_cast() ? MF_CHECKED : MF_UNCHECKED), kAsCast,
               L"Draw the visualizer as the cast will (private copy)");
   AppendMenuW(menu, MF_STRING | (video_settings::send_picture() ? MF_CHECKED : MF_UNCHECKED), kSendPicture,
-              L"Send the visualizer's picture to the Chromecast (experimental)");
+              L"Send the visualizer's picture to the Chromecast");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   const std::vector<ElementChoice> visualisers = list_visualisers();
   AppendMenuW(menu, MF_STRING | (preview.chosen() == pfc::guid_null ? MF_CHECKED : MF_UNCHECKED),

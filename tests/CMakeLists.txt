@@ -14,6 +14,8 @@ add_executable(foc_tests
   test_life_stages.cpp
   test_chart_geometry.cpp
   test_copy_names.cpp
+  test_draw_scale.cpp
+  test_upscale_cost.cpp
   test_level_limits.cpp
   test_rate_guard.cpp
   test_recent_peak.cpp

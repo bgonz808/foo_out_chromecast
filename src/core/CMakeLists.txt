@@ -4,6 +4,7 @@
 add_library(foc_core STATIC
   cast_message.cpp
   cast_message.h
+  cast/device_levels.h
   cast/media_messages.cpp
   cast/media_messages.h
   cast_session.cpp
@@ -88,6 +89,7 @@ add_library(foc_core STATIC
   video/host/copy_names.h
   video/host/import_redirect.cpp
   video/host/import_redirect.h
+  video/host/draw_scale.h
   video/host/step_rules.h
   video/host/stepped_counter.h
   video/encode/level_limits.h

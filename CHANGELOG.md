@@ -2,6 +2,21 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.102
+
+- Codec > Draw size: Whole, 3/4 or Half. A visualizer that falls behind at 2160p can draw
+  smaller and be scaled up into its place on the graphics card (Catmull-Rom; at most
+  ~0.2 ms a frame); the Video page says the size. projectM at Half held 60 pictures a
+  second in the sandbox. (Adapting the size on its own is built but off: resizing projectM
+  while it runs stalled it for seconds.)
+- Levels per codec: H.264 is offered 4.2, 5.1, 5.2 and HEVC 4.1, 5.1, 5.2 (those the
+  picture fits), and no stream is held above 48 Mbit/s whatever its level allows (H.264
+  2160p60 was "held to 192"). A Chromecast Ultra gets HEVC 5.2 on Auto (48 Mbit/s instead
+  of 32) and is never sent H.264 above 40 Mbit/s (its listed 4.2).
+- A visualizer that crashes foobar2000 is held only after a second crash at the same size
+  and rate, and only for a day or until "Send the picture" is turned off and on.
+- The preview's "Send the visualizer's picture" is no longer marked experimental.
+
 ## 0.0.101
 
 - The Codec page chooses the level the stream is told: Auto (the lowest its size and rate

@@ -1572,6 +1572,32 @@ class VisualiserHost::Session : public OnCopyThread,
   }
 
   // From any thread: the window is published when made and withdrawn when it goes; a
+  // On the copy's thread: draws at this size from now (draw_scale.h). The window and the
+  // element's take the size - the visualizer hears of it as of any resize (WM_SIZE) and
+  // draws on at it - and its pictures are looked for at it. A window made again later
+  // (lost()) is made at it too.
+  void resize(int width, int height) {
+    if (width == width_ && height == height_) {
+      return;
+    }
+    width_ = width;
+    height_ = height;
+    drop_canvas();
+    if (window_ == nullptr) {
+      return;
+    }
+    set_picture_size(window_, static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
+    SetWindowPos(window_, nullptr, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    try {
+      if (instance_.is_valid()) {
+        SetWindowPos(instance_->get_wnd(), nullptr, 0, 0, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+      }
+    } catch (const std::exception& error) {
+      // (An element that throws from get_wnd: its window keeps its size, the host's did not.)
+      VideoBoard::instance().add_event(std::string("Visualizer: its element was not resized (") + error.what() + ")");
+    }
+  }
+
   // window replaced meanwhile simply finds no sink.
   void set_due(Clock::time_point due) {
     if (HWND window = published_window_.load(); window != nullptr) {
@@ -1660,16 +1686,7 @@ class VisualiserHost::Session : public OnCopyThread,
       callback_->orphan();
       callback_.release();
     }
-    if (memory_ != nullptr) {
-      SelectObject(memory_, previous_);
-      DeleteDC(memory_);
-      memory_ = nullptr;
-    }
-    if (bitmap_ != nullptr) {
-      DeleteObject(bitmap_);
-      bitmap_ = nullptr;
-      bits_ = nullptr;
-    }
+    drop_canvas();
     if (window_ != nullptr) {
       DestroyWindow(window_);
       window_ = nullptr;
@@ -1768,6 +1785,21 @@ class VisualiserHost::Session : public OnCopyThread,
     state_.store(State::Failed);
   }
 
+  // The bitmap the window's picture is read into: gone (made again, at the window's size,
+  // at the next read).
+  void drop_canvas() {
+    if (memory_ != nullptr) {
+      SelectObject(memory_, previous_);
+      DeleteDC(memory_);
+      memory_ = nullptr;
+    }
+    if (bitmap_ != nullptr) {
+      DeleteObject(bitmap_);
+      bitmap_ = nullptr;
+      bits_ = nullptr;
+    }
+  }
+
   // The bitmap the window's picture is read into: 32-bit, top row first.
   void make_canvas() {
     constexpr WORD kBitsPerPixel = 32;
@@ -1843,12 +1875,17 @@ void VisualiserHost::start(const GUID& which, int width, int height, int picture
   stop();
   refused_.clear();
   const std::wstring component = component_file_of(which);
-  // One that crashed foobar2000 before (at this version of it and of us) is not hosted.
+  // One that crashed foobar2000 twice hosted at these settings (at this version of it and of
+  // us) is not hosted at them; the settings are noted before it is (a crash counts there).
+  const std::string hosted_at = std::format("{}x{} {}/s", width, height, pictures_per_second);
   if (const std::optional<std::string> why =
-          component.empty() ? std::nullopt : visualizer_guard::blocked(component);
+          component.empty() ? std::nullopt : visualizer_guard::blocked(component, hosted_at);
       why) {
     refused_ = *why;
     return;
+  }
+  if (!component.empty()) {
+    visualizer_guard::note_settings(component, hosted_at);
   }
   LoadedCopy* copy = component.empty() ? nullptr : Copies::instance().take(component);
   if (copy == nullptr) {
@@ -1970,6 +2007,13 @@ void VisualiserHost::set_position(double track_seconds) {
   if (session_ != nullptr) {
     session_->copy()->story().set_position(track_seconds);
   }
+}
+
+void VisualiserHost::resize(int width, int height) {
+  if (session_ == nullptr) {
+    return;
+  }
+  session_->copy()->post([session = session_, width, height] { session->resize(width, height); });
 }
 
 void VisualiserHost::set_idle(bool idle) {

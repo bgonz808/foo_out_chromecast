@@ -40,9 +40,11 @@ class GpuNv12 {
   // The same for a picture of this device's own (B8G8R8A8, the size wanted), not shared.
   [[nodiscard]] ID3D11Texture2D* convert(ID3D11Texture2D& picture);
   // A layout (the size wanted) with the visualizer's picture set into it, as NV12 in one
-  // go: `visual`, its own size, is read where it is at `origin` - not drawn into the
-  // layout first. Only where the 3D engine converts (shades()); null otherwise.
-  [[nodiscard]] ID3D11Texture2D* convert(ID3D11Texture2D& layout, ID3D11Texture2D& visual, POINT origin);
+  // go: `visual` is read where it is - the place at `origin`, `place` in size - not drawn
+  // into the layout first; a visual smaller than its place is scaled up into it
+  // (Catmull-Rom). Only where the 3D engine converts (shades()); null otherwise.
+  [[nodiscard]] ID3D11Texture2D* convert(ID3D11Texture2D& layout, ID3D11Texture2D& visual, POINT origin,
+                                         SIZE place);
   // Whether pictures of `input`'s format are converted by the 3D engine (what the call
   // above needs). Sets the converter up for them.
   [[nodiscard]] bool shades(DXGI_FORMAT input);
@@ -86,13 +88,18 @@ class GpuNv12 {
   [[nodiscard]] bool open(const SharedPicture& picture);
   // `picture` as `kept` has it for this device's way of converting (made once per texture).
   [[nodiscard]] bool keep(ID3D11Texture2D& picture, Input& kept);
-  // Where the visualizer's picture goes (nv12_shaders.hlsl's Place), in pixels; an extent
-  // of 0: none, a plain conversion.
+  // Where the visualizer's picture goes (nv12_shaders.hlsl's Place), in pixels, and its
+  // own size; an extent of 0: none, a plain conversion. (Two rows of four: a constant
+  // buffer is whole 16-byte rows.)
   struct Place {
     std::int32_t left = 0;
     std::int32_t top = 0;
     std::int32_t width = 0;
     std::int32_t height = 0;
+    std::int32_t source_width = 0;
+    std::int32_t source_height = 0;
+    std::int32_t unused_x = 0;
+    std::int32_t unused_y = 0;
     bool operator==(const Place&) const = default;
   };
   void place(const Place& wanted);
@@ -121,6 +128,7 @@ class GpuNv12 {
   Microsoft::WRL::ComPtr<ID3D11PixelShader> colour_;
   Microsoft::WRL::ComPtr<ID3D11RasterizerState> rasterizer_;
   Microsoft::WRL::ComPtr<ID3D11Buffer> place_buffer_;  // the shaders' Place
+  Microsoft::WRL::ComPtr<ID3D11SamplerState> smooth_;  // the shaders' sampler: bilinear, clamped
   Place placed_;                                       // what place_buffer_ holds
   std::shared_ptr<const SharedRing> ring_;             // the ring the inputs were opened from
   std::array<Input, kSharedSlots> inputs_;

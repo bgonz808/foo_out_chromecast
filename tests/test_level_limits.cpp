@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "core/cast/device_levels.h"
 #include "core/video/encode/level_limits.h"
 #include "testing.h"
 
@@ -58,6 +59,47 @@ FOC_TEST(the_ceiling_is_under_the_level_s_limit_and_never_nothing) {
     }
   }
   FOC_CHECK(ceiling_kbps(kHevc, 0, 0, 0) > 0);
+}
+
+FOC_TEST(no_level_holds_a_stream_above_what_a_cast_device_took) {
+  // H.264's levels from 5 allow 135 and 240 Mbit/s: 2160p60 H.264 (5.2) was "held to 192"
+  // (the user, 2026-12-06). Now the most a Cast device has played, whatever the codec.
+  FOC_CHECK(ceiling_kbps(kH264, 3840, 2160, 60) == foc::video::kMostStreamKbps);
+  FOC_CHECK(ceiling_kbps(kH264, 1920, 1080, 60, 52) == foc::video::kMostStreamKbps);
+  // HEVC told 5.2 at 2160p60: four fifths of 60 - the 48 the Chromecast Ultra played.
+  FOC_CHECK(ceiling_kbps(kHevc, 3840, 2160, 60, 156) == 48000);
+  // Below the bound nothing moved: 5.1's 32, H.264 1080p60's 40.
+  FOC_CHECK(ceiling_kbps(kHevc, 3840, 2160, 60, 153) == 32000);
+  FOC_CHECK(ceiling_kbps(kH264, 1920, 1080, 60) == 40000);
+}
+
+FOC_TEST(auto_tells_a_known_device_its_level_and_any_other_the_lowest_that_fits) {
+  using foc::cast::level_to_tell;
+  using foc::video::level_for;
+  // A Chromecast Ultra, HEVC: 5.2 (played, 2026-12-06), so 48 Mbit/s instead of 32.
+  const std::uint32_t ultra = level_to_tell(kHevc, "Chromecast Ultra", 0);
+  FOC_CHECK(level_for(kHevc, 3840, 2160, 60, ultra).idc == 156);
+  FOC_CHECK(ceiling_kbps(kHevc, 3840, 2160, 60, ultra) == 48000);
+  // Its H.264 is listed to 4.2: a 2160p60 picture still needs 5.2 (never told less).
+  FOC_CHECK(level_for(kH264, 3840, 2160, 60, level_to_tell(kH264, "Chromecast Ultra", 0)).idc == 52);
+  // Any other device: the lowest that fits, as before.
+  FOC_CHECK(level_to_tell(kHevc, "Google Nest Hub", 0) == 0);
+  FOC_CHECK(level_for(kHevc, 3840, 2160, 60, level_to_tell(kHevc, "", 0)).idc == 153);
+  // A level chosen on the Codec page is the one told, whatever the device.
+  FOC_CHECK(level_to_tell(kHevc, "Chromecast Ultra", 153) == 153);
+}
+
+FOC_TEST(a_known_device_is_held_to_its_own_level_s_bits_whatever_the_picture_needs) {
+  using foc::cast::device_ceiling_kbps;
+  // 2160p60 H.264 needs 5.2; the Ultra is listed to 4.2 (50 Mbit/s): held to 40, not 48 -
+  // it played simple pictures there and dropped the session on others (the user, 2026-12-06).
+  FOC_CHECK(device_ceiling_kbps(kH264, "Chromecast Ultra", 3840, 2160, 60, 0) == 40000);
+  // Its HEVC: 5.2's 48 (what it played); told 5.1, 5.1's 32.
+  FOC_CHECK(device_ceiling_kbps(kHevc, "Chromecast Ultra", 3840, 2160, 60, 156) == 48000);
+  FOC_CHECK(device_ceiling_kbps(kHevc, "Chromecast Ultra", 3840, 2160, 60, 153) == 32000);
+  // A device not known: the level's ceiling alone.
+  FOC_CHECK(device_ceiling_kbps(kH264, "XK03H", 3840, 2160, 60, 0) == foc::video::kMostStreamKbps);
+  FOC_CHECK(device_ceiling_kbps(kHevc, "", 3840, 2160, 60, 0) == 32000);
 }
 
 }  // namespace

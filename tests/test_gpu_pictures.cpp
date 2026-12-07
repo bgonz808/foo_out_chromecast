@@ -396,7 +396,8 @@ FOC_TEST(gpu_layout_with_the_visualizer_set_in_matches_memory) {
                                   Case{.place = kPlaces.at(0), .visual = red_first_texture.Get()}};
   for (const Case& tried : cases) {
     const POINT place = tried.place;
-    ID3D11Texture2D* nv12 = converter.convert(*layout_texture.Get(), *tried.visual, place);
+    ID3D11Texture2D* nv12 =
+        converter.convert(*layout_texture.Get(), *tried.visual, place, SIZE{.cx = kVisualWidth, .cy = kVisualHeight});
     FOC_CHECK(nv12 != nullptr);
     if (nv12 == nullptr) {
       std::cout << "  " << converter.problem() << '\n';
@@ -437,4 +438,125 @@ FOC_TEST(gpu_layout_with_the_visualizer_set_in_matches_memory) {
   }
 }
 
+// The brightness of the NV12 picture `nv12` (the test's size) at (column, row).
+int luma_at(const std::vector<std::byte>& nv12, std::uint32_t column, std::uint32_t row) {
+  return static_cast<int>(nv12.at((static_cast<std::size_t>(row) * kWidth) + column));
+}
+
+// Along `row` across `area`: never falling by more than one.
+bool rises_along(const std::vector<std::byte>& nv12, std::uint32_t row, const RECT& area) {
+  for (std::uint32_t column = static_cast<std::uint32_t>(area.left) + 1U; std::cmp_less(column, area.right);
+       ++column) {
+    if (luma_at(nv12, column, row) + 1 < luma_at(nv12, column - 1, row)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// A third of the way across `area`: every row within one of the middle one.
+bool rows_alike(const std::vector<std::byte>& nv12, const RECT& area) {
+  const auto column = static_cast<std::uint32_t>(area.left + ((area.right - area.left) / 3));
+  const auto middle = static_cast<std::uint32_t>((area.top + area.bottom) / 2);
+  for (auto row = static_cast<std::uint32_t>(area.top); std::cmp_less(row, area.bottom); ++row) {
+    if (std::abs(luma_at(nv12, column, row) - luma_at(nv12, column, middle)) > 1) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Brightness values outside `area` more than one away from `expected`'s.
+std::size_t moved_outside(const std::vector<std::byte>& nv12, const std::vector<std::byte>& expected,
+                          const RECT& area) {
+  std::size_t moved = 0;
+  for (std::uint32_t row = 0; row < kHeight; ++row) {
+    for (std::uint32_t column = 0; column < kWidth; ++column) {
+      const POINT at{.x = static_cast<LONG>(column), .y = static_cast<LONG>(row)};
+      const std::size_t index = (static_cast<std::size_t>(row) * kWidth) + column;
+      if (PtInRect(&area, at) == FALSE &&
+          std::abs(static_cast<int>(nv12.at(index)) - static_cast<int>(expected.at(index))) > 1) {
+        ++moved;
+      }
+    }
+  }
+  return moved;
+}
+
+// Drawn at half its place each way (draw_scale.h) and scaled up into it: a ramp stays a ramp
+// from end to end, alike in every row, and nothing outside the place moves.
+FOC_TEST(gpu_a_visualizer_drawn_smaller_is_scaled_up_into_its_place) {
+  ComPtr<ID3D11Device> device;
+  if (D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                        static_cast<UINT>(D3D11_CREATE_DEVICE_VIDEO_SUPPORT) |
+                            static_cast<UINT>(D3D11_CREATE_DEVICE_BGRA_SUPPORT),
+                        nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr) < 0) {
+    std::cout << "  (no graphics card here: skipped)\n";
+    return;
+  }
+  GpuNv12 converter(*device.Get(), kWidth, kHeight);
+  if (!converter.shades(DXGI_FORMAT_B8G8R8A8_UNORM)) {
+    std::cout << "  (the 3D engine does not convert here: skipped)\n";
+    return;
+  }
+  constexpr std::uint32_t kVisualWidth = 200;
+  constexpr std::uint32_t kVisualHeight = 120;
+  constexpr std::array<POINT, 1> kPlaces{POINT{.x = 100, .y = 80}};
+  const std::vector<std::uint32_t> layout = test_picture();
+  D3D11_TEXTURE2D_DESC description = picture_description(DXGI_FORMAT_B8G8R8A8_UNORM);
+  description.BindFlags =
+      static_cast<UINT>(D3D11_BIND_RENDER_TARGET) | static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE);
+  const D3D11_SUBRESOURCE_DATA layout_data{
+      .pSysMem = layout.data(), .SysMemPitch = kWidth * sizeof(std::uint32_t), .SysMemSlicePitch = 0};
+  ComPtr<ID3D11Texture2D> layout_texture;
+  FOC_CHECK(device->CreateTexture2D(&description, &layout_data, layout_texture.GetAddressOf()) >= 0);
+  if (layout_texture == nullptr) {
+    return;
+  }
+  constexpr std::uint32_t kHalfWidth = kVisualWidth / 2;
+  constexpr std::uint32_t kHalfHeight = kVisualHeight / 2;
+  constexpr std::uint32_t kRampMost = 255;
+  constexpr std::uint32_t kOpaque = 0xFF000000U;
+  constexpr std::uint32_t kGreyStep = 0x010101U;
+  std::vector<std::uint32_t> ramp(static_cast<std::size_t>(kHalfWidth) * kHalfHeight);
+  for (std::uint32_t row = 0; row < kHalfHeight; ++row) {
+    for (std::uint32_t column = 0; column < kHalfWidth; ++column) {
+      ramp.at((static_cast<std::size_t>(row) * kHalfWidth) + column) =
+          kOpaque | (kGreyStep * (column * kRampMost / (kHalfWidth - 1)));
+    }
+  }
+  D3D11_TEXTURE2D_DESC halved = description;
+  halved.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  halved.Width = kHalfWidth;
+  halved.Height = kHalfHeight;
+  const D3D11_SUBRESOURCE_DATA ramp_data{
+      .pSysMem = ramp.data(), .SysMemPitch = kHalfWidth * sizeof(std::uint32_t), .SysMemSlicePitch = 0};
+  ComPtr<ID3D11Texture2D> ramp_texture;
+  FOC_CHECK(device->CreateTexture2D(&halved, &ramp_data, ramp_texture.GetAddressOf()) >= 0);
+  const POINT place = kPlaces.at(0);
+  ID3D11Texture2D* scaled = ramp_texture != nullptr
+                                ? converter.convert(*layout_texture.Get(), *ramp_texture.Get(), place,
+                                                    SIZE{.cx = kVisualWidth, .cy = kVisualHeight})
+                                : nullptr;
+  FOC_CHECK(scaled != nullptr);
+  if (scaled == nullptr) {
+    return;
+  }
+  const std::vector<std::byte> on_card = read_back(*device.Get(), *scaled);
+  std::vector<std::byte> layout_only(foc::video::nv12_bytes(kWidth, kHeight));
+  foc::video::bgra_to_nv12(layout, kWidth, kHeight, layout_only);
+  const RECT area{.left = place.x, .top = place.y, .right = place.x + static_cast<LONG>(kVisualWidth),
+                  .bottom = place.y + static_cast<LONG>(kVisualHeight)};
+  const std::uint32_t middle = static_cast<std::uint32_t>(place.y) + (kVisualHeight / 2);
+  // Along the middle row: rising (Catmull-Rom may overshoot a step; a ramp has none),
+  // black-ish at the left end and white-ish at the right (limited range: 16-235).
+  constexpr int kBlackLuma = 16;
+  constexpr int kWhiteLuma = 235;
+  constexpr int kNear = 3;
+  FOC_CHECK(rises_along(on_card, middle, area));
+  FOC_CHECK(std::abs(luma_at(on_card, static_cast<std::uint32_t>(area.left), middle) - kBlackLuma) <= kNear);
+  FOC_CHECK(std::abs(luma_at(on_card, static_cast<std::uint32_t>(area.right) - 1, middle) - kWhiteLuma) <= kNear);
+  FOC_CHECK(rows_alike(on_card, area));
+  FOC_CHECK(moved_outside(on_card, layout_only, area) == 0);
+}
 }  // namespace

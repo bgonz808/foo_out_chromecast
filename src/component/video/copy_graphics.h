@@ -155,6 +155,10 @@ void set_picture_speed(double speed) noexcept;
 void set_picture_sink(HWND window, std::uint32_t width, std::uint32_t height, PictureSink* sink,
                       std::chrono::microseconds every = kSixtyAsecond);
 
+// The hosted `window` is drawn at another size from now (its sink kept as it is, stepped
+// or not): presents of a swap chain made for composition are matched by it.
+void set_picture_size(HWND window, std::uint32_t width, std::uint32_t height);
+
 // While `idle` (nothing is being cast), the visualizer in `window` is held to a couple
 // of pictures a second; it is let go at once when that ends.
 void set_picture_idle(HWND window, bool idle);

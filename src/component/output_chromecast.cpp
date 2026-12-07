@@ -26,6 +26,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "core/cast/device_levels.h"
 #include "core/cast_session.h"
 #include "core/delay_histogram.h"
 #include "core/diagnostics/stream_log.h"
@@ -171,6 +172,7 @@ class OutputChromecast : public output_impl {
       throw exception_output_device_not_found();
     }
     device_name_ = info->name;
+    device_model_ = info->model;
     no_screen_ = !shows_pictures(*info);
     device_key_ = pfc::print_guid(device).c_str();
     server_ = acquire_stream_server();
@@ -935,7 +937,13 @@ class OutputChromecast : public output_impl {
       why_not = "not sent: more than two channels";
     }
     // A pipeline that failed is never given another stream: it is replaced.
-    const settings::PictureFormat format = settings::picture_format();
+    // As kept, an "Auto" level made this device's (core/cast/device_levels.h).
+    settings::PictureFormat format = settings::picture_format();
+    format.level = cast::level_to_tell(format.hevc, device_model_, format.level);
+    if (format.ceiling_kbps == 0) {  // (none set: the level's, bounded by the device's own)
+      format.ceiling_kbps = cast::device_ceiling_kbps(format.hevc, device_model_, format.width, format.height,
+                                                      format.frames_per_second, format.level);
+    }
     if (why_not.empty() && video_settings::picture_failed_on(device_key_, picture_named(visualiser, format))) {
       why_not = "not sent: it failed on this device with this visualizer and format; choose another, or turn "
                 "the switch off and on, to retry";
@@ -1155,6 +1163,7 @@ class OutputChromecast : public output_impl {
   // foobar2000's volume as last set, in dB.
   double volume_decibels_ = 0.0;
   std::string device_name_;
+  std::string device_model_;  // as it advertises itself ("Chromecast Ultra")
   std::string device_key_;  // the device's identifier as text, for per-device settings
   // The picture sent with the sound, when there is one.
   std::unique_ptr<VideoPipeline> picture_;

@@ -135,6 +135,11 @@ void picture_start(std::string_view visualiser, std::string_view encoder, bool h
                    std::uint32_t height, std::uint32_t frames_per_second, std::uint32_t kbps) noexcept;
 // It cannot go on: why.
 void picture_failed(std::string_view reason) noexcept;
+// The hosted visualizer draws at another size (core/video/host/draw_scale.h): eighths of its
+// place each way, why, and the share of the pictures wanted it drew (per mille) that decided.
+void draw_scale(std::uint32_t eighths, std::string_view why, std::uint32_t width, std::uint32_t height,
+                std::uint32_t drew_permille) noexcept;
+
 // A keyframe came out of the encoder: its frame in the stream, why (keyframe_policy.h's
 // words), its bytes and quantiser (0: not said), frames since the one before.
 void keyframe(std::uint64_t frame, std::string_view why, std::uint32_t bytes, std::uint32_t quantiser,

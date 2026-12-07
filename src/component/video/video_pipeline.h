@@ -67,6 +67,11 @@ class VideoPipeline {
     // A keyframe where a new cover shows in the layout (not within 2 s of another): the
     // frame is coded nearly as one anyway; the interval is counted from it.
     bool key_at_cover = true;
+    // The visualizer drawn at this many eighths of its place each way (8: whole), scaled up
+    // into it - with the layout, whose conversion scales; and (a test aid) its size
+    // following how it keeps up from there (core/video/host/draw_scale.h).
+    std::uint32_t draw_eighths = 8;
+    bool draw_smaller = false;
     // HEVC needs a device that decodes it (Chromecast Ultra, with Google TV, TVs with
     // Cast built in) and a hardware encoder; H.264 plays everywhere.
     video::Codec codec = video::Codec::H264;

@@ -18,6 +18,7 @@
 #include "component/settings.h"
 #include "component/video/video_board.h"
 #include "component/video/video_settings.h"
+#include "core/cast/device_levels.h"
 #include "core/video/codec.h"
 #include "core/video/encode/level_limits.h"
 #include "core/video/encode/video_encoder.h"
@@ -267,12 +268,17 @@ class CodecContent final : public PageContent {
              page.edited_.width = settings::width_for(page.edited_.height);
            });
     if (!edited_.hevc && edited_.height > kH264Tallest) {
-      controls::note(canvas, "H.264 above 1080p is past most Chromecasts' decoders: use HEVC");
+      controls::note(canvas, "Most Chromecasts play H.264 to 1080p: use HEVC");
     }
     choice(canvas, "Frames a second", kRates, index_of(settings::kPictureRates, edited_.frames_per_second),
            [](CodecContent& page, std::size_t index) { page.edited_.frames_per_second = settings::kPictureRates.at(index); });
     toggle(canvas, "Layout", "Cover, text and progress", edited_.layout);
     toggle(canvas, "Zero copy", "Keep pictures on the graphics card", edited_.zero_copy);
+    constexpr std::array<std::string_view, 3> kDrawSizes{"Whole", "3/4", "Half"};
+    static constexpr std::array<std::uint32_t, 3> kDrawEighths{8, 6, 4};
+    choice(canvas, "Draw size", kDrawSizes, index_of(kDrawEighths, edited_.draw_eighths),
+           [](CodecContent& page, std::size_t index) { page.edited_.draw_eighths = kDrawEighths.at(index); });
+    controls::note(canvas, "For a visualizer that falls behind: scaled up");
   }
 
   void bits(Canvas& canvas) {
@@ -316,29 +322,74 @@ class CodecContent final : public PageContent {
     controls::note(canvas, "Low latency: on (a rare new picture leaves at once)");
   }
 
-  // The level the stream is told - Auto (the lowest its size and rate fit), 5.1 or 5.2,
-  // never below what it needs - with its profile and the bitrate it is held to (four
-  // fifths of the level's), worked out from the settings as edited.
+  // The levels offered for the codec and picture as edited: each codec's own (H.264's
+  // 1080p60 level is 4.2, HEVC's 4.1), only those the picture fits.
+  struct Levels {
+    std::array<std::string_view, 4> names{};
+    std::array<std::uint32_t, 4> ids{};
+    std::size_t count = 0;
+  };
+  static Levels levels_offered(const PictureFormat& format) {
+    static constexpr std::array<std::string_view, 3> kHevcNames{"4.1", "5.1", "5.2"};
+    static constexpr std::array<std::uint32_t, 3> kHevcIds{123, 153, 156};
+    static constexpr std::array<std::string_view, 3> kH264Names{"4.2", "5.1", "5.2"};
+    static constexpr std::array<std::uint32_t, 3> kH264Ids{42, 51, 52};
+    const std::uint32_t lowest =
+        video::level_of(format.hevc, format.width, format.height, format.frames_per_second).idc;
+    Levels offered;
+    offered.names.at(0) = "Auto";
+    offered.count = 1;
+    for (std::size_t at = 0; at < kHevcIds.size(); ++at) {
+      const std::uint32_t id = format.hevc ? kHevcIds.at(at) : kH264Ids.at(at);
+      if (id >= lowest) {
+        offered.names.at(offered.count) = format.hevc ? kHevcNames.at(at) : kH264Names.at(at);
+        offered.ids.at(offered.count) = id;
+        ++offered.count;
+      }
+    }
+    return offered;
+  }
+
+  // The level the stream is told - Auto, or one of the codec's that the picture fits -
+  // with its profile and the bitrate it is held to, worked out from the settings as
+  // edited; and what Auto tells a device known to take more (core/cast/device_levels.h).
   void level(Canvas& canvas) {
-    constexpr std::array<std::string_view, 3> kLevels{"Auto", "5.1", "5.2"};
-    static constexpr std::array<std::uint32_t, 3> kHevcIdc{0, 153, 156};
-    static constexpr std::array<std::uint32_t, 3> kH264Idc{0, 51, 52};
-    const std::array<std::uint32_t, 3>& ids = edited_.hevc ? kHevcIdc : kH264Idc;
-    choice(canvas, "Level", kLevels, index_of(ids, edited_.level), [](CodecContent& page, std::size_t index) {
-      page.edited_.level = (page.edited_.hevc ? kHevcIdc : kH264Idc).at(index);
-    });
-    const video::LevelLimit& lowest =
-        video::level_of(edited_.hevc, edited_.width, edited_.height, edited_.frames_per_second);
-    const video::LevelLimit& told = video::level_for(edited_.hevc, edited_.width, edited_.height,
-                                                     edited_.frames_per_second, edited_.level);
-    const video::LevelName name = video::level_name(edited_.hevc, told.idc);
-    const std::uint32_t ceiling = video::ceiling_kbps(edited_.hevc, edited_.width, edited_.height,
-                                                      edited_.frames_per_second, edited_.level);
+    const Levels offered = levels_offered(edited_);
+    // (A level kept that the picture no longer fits is the lowest that does: as Auto.)
+    const std::span<const std::uint32_t> ids = std::span(offered.ids).first(offered.count);
+    const auto found = static_cast<std::size_t>(std::ranges::find(ids, edited_.level) - ids.begin());
+    choice(canvas, "Level", std::span(offered.names).first(offered.count), found < offered.count ? found : 0,
+           [](CodecContent& page, std::size_t index) { page.edited_.level = levels_offered(page.edited_).ids.at(index); });
+    const bool hevc = edited_.hevc;
+    const video::LevelLimit& lowest = video::level_of(hevc, edited_.width, edited_.height, edited_.frames_per_second);
+    const video::LevelLimit& told =
+        video::level_for(hevc, edited_.width, edited_.height, edited_.frames_per_second, edited_.level);
+    const video::LevelName name = video::level_name(hevc, told.idc);
+    controls::note(canvas, say("{} {} {}.{}{}", hevc ? "HEVC" : "H.264", hevc ? "Main" : "High", name.major, name.minor,
+                               told.idc == lowest.idc ? ", the lowest that fits" : ""));
     constexpr std::uint32_t kKbpsPerMbps = 1000;
-    controls::note(canvas, say("{} {}, level {}.{}{}: held to {} Mbit/s (four fifths of {})",
-                               edited_.hevc ? "HEVC" : "H.264", edited_.hevc ? "Main" : "High", name.major,
-                               name.minor, told.idc == lowest.idc ? " (the lowest that fits)" : "",
-                               ceiling / kKbpsPerMbps, told.kbps / kKbpsPerMbps));
+    const std::uint32_t ceiling =
+        video::ceiling_kbps(hevc, edited_.width, edited_.height, edited_.frames_per_second, edited_.level);
+    if (ceiling == video::kMostStreamKbps) {
+      controls::note(canvas, say("Held to {} Mbit/s, the most a Cast device took", ceiling / kKbpsPerMbps));
+    } else {
+      controls::note(canvas, say("Held to {} Mbit/s, four fifths of the level's {}", ceiling / kKbpsPerMbps,
+                                 told.kbps / kKbpsPerMbps));
+    }
+    // A device known to take more, or less: what it gets instead.
+    for (const cast::DeviceLevels& device : cast::kKnownDevices) {
+      const std::uint32_t level = cast::level_to_tell(hevc, device.model, edited_.level);
+      const video::LevelLimit& its =
+          video::level_for(hevc, edited_.width, edited_.height, edited_.frames_per_second, level);
+      const std::uint32_t its_ceiling = cast::device_ceiling_kbps(hevc, device.model, edited_.width, edited_.height,
+                                                                  edited_.frames_per_second, level);
+      if (its.idc == told.idc && its_ceiling == ceiling) {
+        continue;
+      }
+      const video::LevelName named = video::level_name(hevc, its.idc);
+      controls::note(canvas, say("On a {}: {}.{}, held to {}", device.model, named.major, named.minor,
+                                 its_ceiling / kKbpsPerMbps));
+    }
   }
 
   // What the encoder of the last picture was asked for, and what it took.

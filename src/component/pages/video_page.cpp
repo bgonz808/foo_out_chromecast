@@ -19,6 +19,7 @@
 #include "core/timing/start_timeline.h"
 #include "core/video/encode/frame_kind.h"
 #include "core/video/encode/keyframe_policy.h"
+#include "core/video/host/draw_scale.h"
 #include "core/video/stats/video_stats.h"
 #include "live_page.h"
 #include "page_ids.h"
@@ -84,6 +85,30 @@ std::uint32_t latest(const PictureHistory& series) {
 }
 
 constexpr int kSmallChart = 3;  // lines high
+
+// The visualizer drawn smaller than its place (core/video/host/draw_scale.h): at what size,
+// since when and why - and where it is switched off. Nothing while it draws its place.
+void draw_drawn_size(Canvas& canvas, const VideoStatus& status) {
+  if (status.draw_eighths >= video::DrawScale::kWhole && status.draw_why.empty()) {
+    return;
+  }
+  constexpr std::uint32_t kPercent = 100;
+  const std::uint32_t percent = status.draw_eighths * kPercent / video::DrawScale::kWhole;
+  if (status.draw_why.empty()) {  // (as set)
+    canvas.text(say("Visualizer drawn at {}x{} ({} %), scaled up (Codec > Draw size)", status.drawn_width,
+                    status.drawn_height, percent),
+                true);
+    return;
+  }
+  constexpr std::uint32_t kPerMille = 1000;
+  const auto since = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() -
+                                                                      status.draw_changed);
+  canvas.text(say("Visualizer drawn at {}x{} ({} %){}: {} ({} % of frames), {} s ago (Codec > Draw size)",
+                  status.drawn_width, status.drawn_height, percent,
+                  status.draw_eighths < video::DrawScale::kWhole ? ", scaled up" : "", status.draw_why,
+                  status.draw_drew_permille * kPercent / kPerMille, since.count()),
+              true);
+}
 
 void draw_making(Canvas& canvas, const VideoStatus& status) {
   constexpr std::uint32_t kBehindFloorMs = 1000;
@@ -457,6 +482,7 @@ int draw(HDC dc, const RECT& client, const VideoStatus& status) {
       say("{}  >  {} ({})    {}x{}  {} fps  {} kbit/s", status.visualiser, short_name(status.encoder),
                   kind, status.width, status.height, status.frames_per_second, status.kbps),
       true);
+  draw_drawn_size(canvas, status);
   const start_timeline::Snapshot start = start_timeline::snapshot();
   if (start.started) {
     const auto at = [&start](start_timeline::Stage stage) {

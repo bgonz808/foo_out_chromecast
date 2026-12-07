@@ -2,18 +2,49 @@
 // NV12 texture's two planes, with nv12.h's arithmetic - BT.709, limited range;
 // brightness per pixel, colour per 2x2 block from the block's average.
 //
-// The picture may be a layout with the visualizer's picture set into it: `visual`, its
-// own size, read where it is at `origin` (not drawn into the layout first). An empty
-// place (extent 0) is a plain conversion.
+// The picture may be a layout with the visualizer's picture set into it: `visual` read
+// where it is at `origin` (not drawn into the layout first) - as it is when it is the
+// place's size, scaled up into the place when the visualizer draws smaller (draw_scale.h:
+// one that fell behind). An empty place (extent 0) is a plain conversion.
 // Compiled when the component is built (the Windows SDK's fxc; see src/core/CMakeLists.txt).
 
 Texture2D<float4> picture : register(t0);
 Texture2D<float4> visual : register(t1);
 
+SamplerState smooth : register(s0);  // bilinear, edges clamped
+
 cbuffer Place : register(b0) {
   int2 origin;
-  int2 extent;
+  int2 extent;  // the place, in the picture's pixels
+  int2 source;  // the visualizer's picture: the place's size, or smaller
+  int2 unused;
 };
+
+// The visualizer's picture at `inside` its place, scaled up: Catmull-Rom (sharper than
+// bilinear, as the card's video processor scales) in five bilinear reads - the four
+// corner taps of the sixteen, whose weights are smallest, left out and the rest weighed
+// up to one.
+float3 scaled(int2 inside) {
+  float2 size = float2(source);
+  float2 at = (float2(inside) + 0.5) * size / float2(extent);
+  float2 centre = floor(at - 0.5) + 0.5;
+  float2 f = at - centre;
+  float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+  float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+  float2 w3 = f * f * (-0.5 + 0.5 * f);
+  float2 w12 = w1 + w2;
+  float2 t0 = (centre - 1.0) / size;
+  float2 t3 = (centre + 2.0) / size;
+  float2 t12 = (centre + w2 / w12) / size;
+  float3 sum = visual.SampleLevel(smooth, float2(t12.x, t0.y), 0).rgb * (w12.x * w0.y) +
+               visual.SampleLevel(smooth, float2(t0.x, t12.y), 0).rgb * (w0.x * w12.y) +
+               visual.SampleLevel(smooth, t12, 0).rgb * (w12.x * w12.y) +
+               visual.SampleLevel(smooth, float2(t3.x, t12.y), 0).rgb * (w3.x * w12.y) +
+               visual.SampleLevel(smooth, float2(t12.x, t3.y), 0).rgb * (w12.x * w3.y);
+  float weight = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+  return saturate(sum / weight);
+}
 
 // One triangle covering the whole target.
 float4 cover(uint id : SV_VertexID) : SV_Position {
@@ -24,12 +55,39 @@ float4 cover(uint id : SV_VertexID) : SV_Position {
 static const float3 kLuma = float3(0.2126, 0.7152, 0.0722);
 
 // The picture's pixel at `at`: the visualizer's inside its place, the layout's elsewhere.
-float3 texel(int2 at) {
+// `sharp`: a scaled visualizer read Catmull-Rom (the cast's picture), else bilinear (the
+// preview's shrunk copy, which averages sixteen reads a pixel anyway).
+float3 pixel(int2 at, bool sharp) {
   int2 inside = at - origin;
-  [branch] if (all(inside >= 0) && all(inside < extent)) {
-    return visual.Load(int3(inside, 0)).rgb;
+  float3 colour = float3(0, 0, 0);
+  [branch] if (any(inside < 0) || any(inside >= extent)) {
+    colour = picture.Load(int3(at, 0)).rgb;
+  } else if (all(source == extent)) {
+    colour = visual.Load(int3(inside, 0)).rgb;
+  } else if (sharp) {
+    colour = scaled(inside);
+  } else {
+    colour = visual.SampleLevel(smooth, (float2(inside) + 0.5) / float2(extent), 0).rgb;
   }
-  return picture.Load(int3(at, 0)).rgb;
+  return colour;
+}
+
+float3 texel(int2 at) {
+  return pixel(at, true);
+}
+
+// The average of the 2 x 2 pixels from `at`: inside a scaled place one bilinear read at
+// the block's middle (the colour plane is half the size each way: its detail is the
+// scaled picture's at most), elsewhere the four.
+float3 block(int2 at) {
+  int2 inside = at - origin;
+  float3 average = float3(0, 0, 0);
+  [branch] if (any(source != extent) && all(inside >= 0) && all(inside + 1 < extent)) {
+    average = visual.SampleLevel(smooth, (float2(inside) + 1.0) / float2(extent), 0).rgb;
+  } else {
+    average = (texel(at) + texel(at + int2(1, 0)) + texel(at + int2(0, 1)) + texel(at + int2(1, 1))) * 0.25;
+  }
+  return average;
 }
 
 // The brightness plane (8 bits a pixel), at the picture's size.
@@ -39,11 +97,10 @@ float brightness(float4 position : SV_Position) : SV_Target {
 
 // The colour plane (blue difference, red difference), at half the size each way.
 float2 colour(float4 position : SV_Position) : SV_Target {
-  int2 at = int2(position.xy) * 2;
-  float3 block = (texel(at) + texel(at + int2(1, 0)) + texel(at + int2(0, 1)) + texel(at + int2(1, 1))) * 0.25;
-  float luma = dot(block, kLuma);
-  return float2((128.0 + 224.0 * (block.b - luma) / 1.8556) / 255.0,
-                (128.0 + 224.0 * (block.r - luma) / 1.5748) / 255.0);
+  float3 average = block(int2(position.xy) * 2);
+  float luma = dot(average, kLuma);
+  return float2((128.0 + 224.0 * (average.b - luma) / 1.8556) / 255.0,
+                (128.0 + 224.0 * (average.r - luma) / 1.5748) / 255.0);
 }
 
 // A shrunk copy of an area of the picture (the visualizer's place in the layout), for the
@@ -60,7 +117,7 @@ float4 shrunk(float4 position : SV_Position) : SV_Target {
   float3 sum = 0;
   [unroll] for (int y = 0; y < 4; ++y) {
     [unroll] for (int x = 0; x < 4; ++x) {
-      sum += texel(int2(corner + (float2(x, y) + 0.5) * scale * 0.25));
+      sum += pixel(int2(corner + (float2(x, y) + 0.5) * scale * 0.25), false);
     }
   }
   return float4(sum / 16.0, 1.0);
