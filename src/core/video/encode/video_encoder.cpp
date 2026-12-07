@@ -779,7 +779,7 @@ class VideoEncoder::Impl {
     // The level as well (level_limits.h): the lowest the picture's size and rate fit, so
     // that the stream says what a decoder must handle - and an encoder that keeps to the
     // level it is given keeps to its bitrate too. What it wrote is read back below.
-    level_ = level_of(hevc, setup_.width, setup_.height, setup_.frames_per_second).idc;
+    level_ = level_for(hevc, setup_.width, setup_.height, setup_.frames_per_second, setup_.settings.level).idc;
     output->SetUINT32(MF_MT_MPEG2_LEVEL, level_);
     if (const HRESULT taken = encoder_->SetOutputType(0, output.Get(), 0); taken < 0) {
       refusal_ = std::format("did not take the picture's format as its output (0x{:08X})",
@@ -821,8 +821,8 @@ class VideoEncoder::Impl {
   // The most bits a second this stream may carry, whatever the mode: its level's ceiling
   // (level_limits.h).
   [[nodiscard]] std::uint32_t ceiling_bits() const noexcept {
-    const std::uint32_t by_level =
-        ceiling_kbps(setup_.codec == Codec::Hevc, setup_.width, setup_.height, setup_.frames_per_second);
+    const std::uint32_t by_level = ceiling_kbps(setup_.codec == Codec::Hevc, setup_.width, setup_.height,
+                                                setup_.frames_per_second, setup_.settings.level);
     return (setup_.settings.ceiling_kbps != 0 ? setup_.settings.ceiling_kbps : by_level) * kBitsPerKilobit;
   }
 

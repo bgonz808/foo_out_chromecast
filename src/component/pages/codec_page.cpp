@@ -19,6 +19,7 @@
 #include "component/video/video_board.h"
 #include "component/video/video_settings.h"
 #include "core/video/codec.h"
+#include "core/video/encode/level_limits.h"
 #include "core/video/encode/video_encoder.h"
 #include "controls.h"
 #include "live_page.h"
@@ -244,6 +245,9 @@ class CodecContent final : public PageContent {
     choice(canvas, "Video", video, chosen, [](CodecContent& page, std::size_t index) {
       page.send_edited_ = index != 0;
       if (index != 0) {
+        if (page.edited_.hevc != (index == 2)) {
+          page.edited_.level = 0;  // (a level is the codec's own: Auto again)
+        }
         page.edited_.hevc = index == 2;
       }
     });
@@ -307,8 +311,34 @@ class CodecContent final : public PageContent {
     toggle(canvas, "At new cover", "A keyframe; the interval restarts", edited_.key_at_cover);
     choice(canvas, "References", kReferences, std::min<std::size_t>(edited_.references, kReferences.size()),
            [](CodecContent& page, std::size_t index) { page.edited_.references = static_cast<std::uint32_t>(index); });
+    level(canvas);
     controls::note(canvas, "B-frames: none (frames go out in display order)");
     controls::note(canvas, "Low latency: on (a rare new picture leaves at once)");
+  }
+
+  // The level the stream is told - Auto (the lowest its size and rate fit), 5.1 or 5.2,
+  // never below what it needs - with its profile and the bitrate it is held to (four
+  // fifths of the level's), worked out from the settings as edited.
+  void level(Canvas& canvas) {
+    constexpr std::array<std::string_view, 3> kLevels{"Auto", "5.1", "5.2"};
+    static constexpr std::array<std::uint32_t, 3> kHevcIdc{0, 153, 156};
+    static constexpr std::array<std::uint32_t, 3> kH264Idc{0, 51, 52};
+    const std::array<std::uint32_t, 3>& ids = edited_.hevc ? kHevcIdc : kH264Idc;
+    choice(canvas, "Level", kLevels, index_of(ids, edited_.level), [](CodecContent& page, std::size_t index) {
+      page.edited_.level = (page.edited_.hevc ? kHevcIdc : kH264Idc).at(index);
+    });
+    const video::LevelLimit& lowest =
+        video::level_of(edited_.hevc, edited_.width, edited_.height, edited_.frames_per_second);
+    const video::LevelLimit& told = video::level_for(edited_.hevc, edited_.width, edited_.height,
+                                                     edited_.frames_per_second, edited_.level);
+    const video::LevelName name = video::level_name(edited_.hevc, told.idc);
+    const std::uint32_t ceiling = video::ceiling_kbps(edited_.hevc, edited_.width, edited_.height,
+                                                      edited_.frames_per_second, edited_.level);
+    constexpr std::uint32_t kKbpsPerMbps = 1000;
+    controls::note(canvas, say("{} {}, level {}.{}{}: held to {} Mbit/s (four fifths of {})",
+                               edited_.hevc ? "HEVC" : "H.264", edited_.hevc ? "Main" : "High", name.major,
+                               name.minor, told.idc == lowest.idc ? " (the lowest that fits)" : "",
+                               ceiling / kKbpsPerMbps, told.kbps / kKbpsPerMbps));
   }
 
   // What the encoder of the last picture was asked for, and what it took.

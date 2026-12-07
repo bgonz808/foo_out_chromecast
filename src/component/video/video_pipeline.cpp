@@ -548,7 +548,7 @@ class VideoPipeline::Worker {
     return setup_.ceiling_kbps != 0
                ? setup_.ceiling_kbps
                : video::ceiling_kbps(codec_.load() == video::Codec::Hevc, setup_.width, setup_.height,
-                                     setup_.frames_per_second);
+                                     setup_.frames_per_second, setup_.level);
   }
 
   // Whether the encoder keeps to the stream's ceiling (core/video/encode/level_limits.h;
@@ -926,6 +926,7 @@ class VideoPipeline::Worker {
     encoding.settings.effort = setup_.effort;
     encoding.settings.keyframe_seconds = std::max<std::uint32_t>(setup_.keyframe_seconds, 1);
     encoding.settings.references = setup_.references;
+    encoding.settings.level = setup_.level;
     encoding.settings.ceiling_kbps = setup_.ceiling_kbps;
     // Each frame out as soon as it is made: a picture that changes rarely must not
     // wait inside the encoder for the next one.
@@ -2880,6 +2881,7 @@ VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings:
       .effort = settings::effort_of(format.speed),
       .keyframe_seconds = format.keyframe_seconds,
       .references = format.references,
+      .level = format.level,
       .ceiling_kbps = format.ceiling_kbps};
 }
 

@@ -323,6 +323,7 @@ constexpr const char* kQuality = "foo_out_chromecast.picture_quality";
 constexpr const char* kKeyframeSeconds = "foo_out_chromecast.picture_keyframe_seconds";
 constexpr const char* kReferences = "foo_out_chromecast.picture_references";
 constexpr const char* kKeyAtCover = "foo_out_chromecast.picture_key_at_cover";
+constexpr const char* kLevel = "foo_out_chromecast.picture_level";
 constexpr const char* kCeilingKbps = "foo_out_chromecast.picture_ceiling_kbps";  // unlisted; 0: by level
 }  // namespace picture_keys
 
@@ -400,6 +401,8 @@ PictureFormat picture_format() {
   format.keyframe_seconds =
       number(picture_keys::kKeyframeSeconds, shipped.keyframe_seconds, 1, kMostKeyframeSeconds);
   format.references = number(picture_keys::kReferences, shipped.references, 0, kMostReferences);
+  constexpr std::int64_t kMostLevelIdc = 255;
+  format.level = number(picture_keys::kLevel, shipped.level, 0, kMostLevelIdc);
   constexpr std::int64_t kMostCeilingKbps = 400000;
   format.ceiling_kbps = number(picture_keys::kCeilingKbps, 0, 0, kMostCeilingKbps);
   return format;
@@ -419,6 +422,7 @@ void save_picture_format(const PictureFormat& format) {
   store.setConfigInt(picture_keys::kQuality, format.quality);
   store.setConfigInt(picture_keys::kKeyframeSeconds, format.keyframe_seconds);
   store.setConfigInt(picture_keys::kReferences, format.references);
+  store.setConfigInt(picture_keys::kLevel, format.level);
 }
 
 }  // namespace foc::settings

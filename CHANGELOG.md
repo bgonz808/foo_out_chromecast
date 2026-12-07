@@ -2,6 +2,16 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.101
+
+- The Codec page chooses the level the stream is told: Auto (the lowest its size and rate
+  fit, as before), 5.1 or 5.2 - never below what the picture needs - and shows the
+  profile, the level and the bitrate the stream is held to (four fifths of the level's).
+  2160p60 HEVC at 5.2 is held to 48 Mbit/s instead of 32: on a Chromecast Ultra (Google
+  lists it to 5.1) it loaded and played a minute at quality 100 without stopping to buffer.
+- Keyframe decisions are one tested class; each keyframe goes to the trace (a Keyframe ETW
+  event: frame, reason, size, quantiser).
+
 ## 0.0.100
 
 - The device's messages are read in place (core/json/view.h): a status is checked whole in

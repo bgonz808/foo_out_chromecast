@@ -18,6 +18,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 
 namespace foc::video {
 
@@ -79,20 +80,56 @@ inline constexpr std::array<LevelLimit, 8> kH264Levels{{{.idc = 31, .picture = 3
   return kH264Levels.back();
 }
 
+// A level by its number (level_idc); none if the table has no such level.
+[[nodiscard]] constexpr const LevelLimit* level_by_idc(bool hevc, std::uint32_t idc) noexcept {
+  for (const LevelLimit& level : hevc ? std::span<const LevelLimit>(kHevcLevels) : std::span<const LevelLimit>(kH264Levels)) {
+    if (level.idc == idc) {
+      return &level;
+    }
+  }
+  return nullptr;
+}
+
+// The level a stream is told: `wanted` (a level_idc; 0: none - the Codec page's "Auto")
+// when it is at least the lowest the picture fits, else that lowest. A higher one lets a
+// stream carry more (2160p60 HEVC: 5.1 40 Mbit/s, 5.2 60) of a device whose decoder takes
+// it - the user, 2026-12-06: "I am curious if I can cast Level 5.2 to this thing".
+[[nodiscard]] constexpr const LevelLimit& level_for(bool hevc, std::uint32_t width, std::uint32_t height,
+                                                    std::uint32_t frames_per_second, std::uint32_t wanted) noexcept {
+  const LevelLimit& lowest = level_of(hevc, width, height, frames_per_second);
+  const LevelLimit* asked = wanted != 0 ? level_by_idc(hevc, wanted) : nullptr;
+  return asked != nullptr && asked->idc >= lowest.idc ? *asked : lowest;
+}
+
+// A level's number as people write it: 5.1 (HEVC's level_idc is the level times thirty,
+// H.264's times ten).
+struct LevelName {
+  std::uint32_t major = 0;
+  std::uint32_t minor = 0;
+};
+[[nodiscard]] constexpr LevelName level_name(bool hevc, std::uint32_t idc) noexcept {
+  constexpr std::uint32_t kHevcScale = 30;
+  constexpr std::uint32_t kHevcMinor = 3;
+  constexpr std::uint32_t kH264Scale = 10;
+  return hevc ? LevelName{.major = idc / kHevcScale, .minor = (idc % kHevcScale) / kHevcMinor}
+              : LevelName{.major = idc / kH264Scale, .minor = idc % kH264Scale};
+}
+
 // Its limit, in kbit/s.
 [[nodiscard]] constexpr std::uint32_t level_limit_kbps(bool hevc, std::uint32_t width, std::uint32_t height,
-                                                       std::uint32_t frames_per_second) noexcept {
-  return level_of(hevc, width, height, frames_per_second).kbps;
+                                                       std::uint32_t frames_per_second,
+                                                       std::uint32_t wanted = 0) noexcept {
+  return level_for(hevc, width, height, frames_per_second, wanted).kbps;
 }
 
 // The ceiling a stream is held to: four fifths of its level's limit - the limit is what
 // a decoder must take, not what a device and its network take at ease, and a second's
 // bits are never exactly what was asked.
 [[nodiscard]] constexpr std::uint32_t ceiling_kbps(bool hevc, std::uint32_t width, std::uint32_t height,
-                                                   std::uint32_t frames_per_second) noexcept {
+                                                   std::uint32_t frames_per_second, std::uint32_t wanted = 0) noexcept {
   constexpr std::uint32_t kShare = 4;
   constexpr std::uint32_t kOf = 5;
-  return (level_limit_kbps(hevc, width, height, frames_per_second) / kOf) * kShare;
+  return (level_limit_kbps(hevc, width, height, frames_per_second, wanted) / kOf) * kShare;
 }
 
 }  // namespace foc::video
