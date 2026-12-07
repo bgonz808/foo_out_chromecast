@@ -172,12 +172,16 @@ class VisualizersContent final : public PageContent {
     read_visualizers();
     read_crashes();
     constexpr std::size_t kHitsPerRow = 5;
-    constexpr std::size_t kOtherHits = 2;
+    constexpr std::size_t kOtherHits = 3;  // the mark, Prefer, Show folder
     hits_.reserve((rows_.size() * kHitsPerRow) + kOtherHits);
     row_tops_.reserve(rows_.size());
   }
 
   ~VisualizersContent() override {
+    let_go_faces();
+    if (faces_dc_ != nullptr) {
+      DeleteDC(faces_dc_);
+    }
     if (combo_theme_ != nullptr) {
       CloseThemeData(combo_theme_);
     }
@@ -208,7 +212,6 @@ class VisualizersContent final : public PageContent {
     hits_.clear();
     row_tops_.clear();
     table(canvas);
-    legend(canvas);
     past(canvas);
     SelectObject(dc, old_font);
     return canvas.height(area);
@@ -225,6 +228,18 @@ class VisualizersContent final : public PageContent {
     for (const Hit& hit : hits_) {
       if (PtInRect(&hit.place, where) != FALSE) {
         hit.act(*this, hit.index, hit.place);
+        ++revision_;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // A double click on a visualizer's name: chosen, and applied at once.
+  bool double_click(POINT where) override {
+    for (const Hit& hit : hits_) {
+      if (hit.act == &choose && PtInRect(&hit.place, where) != FALSE) {
+        choose(*this, hit.index, hit.place);
         ++revision_;
         return true;
       }
@@ -261,7 +276,10 @@ class VisualizersContent final : public PageContent {
   }
 
   void apply() override {
-    bool restart = use_edited_ != use_kept_ || prefer_edited_ != prefer_kept_;
+    // Another visualizer, or its effort or Disabled: a new stream. How it draws (Render, its
+    // FPS target, Prefer): retuned as it goes.
+    bool restart = use_edited_ != use_kept_;
+    bool retune = prefer_edited_ != prefer_kept_;
     if (prefer_edited_ != prefer_kept_) {
       visualizers::set_prefer_fps(prefer_edited_);
       prefer_kept_ = prefer_edited_;
@@ -275,7 +293,11 @@ class VisualizersContent final : public PageContent {
         continue;
       }
       visualizers::save_choices(row.id, row.edited);
-      restart = restart || row.id == use_edited_;
+      if (row.id == use_edited_) {
+        const bool new_stream = row.edited.speed != row.kept.speed || row.edited.disabled != row.kept.disabled;
+        restart = restart || new_stream;
+        retune = retune || !new_stream;
+      }
       row.kept = row.edited;
     }
     if (use_edited_ != use_kept_) {
@@ -285,8 +307,13 @@ class VisualizersContent final : public PageContent {
     read_crashes();
     ++revision_;
     // Taken where a stream begins: a playing cast of the one in use starts again where it is.
-    if (restart && video_settings::send_picture()) {
+    if (!video_settings::send_picture()) {
+      return;
+    }
+    if (restart) {
       restart_stream_in_place();
+    } else if (retune) {
+      retune_picture_in_place();
     }
   }
 
@@ -338,6 +365,8 @@ class VisualizersContent final : public PageContent {
     int draw_right = 0;
     int enc_right = 0;
     int frame_right = 0;
+    int mark_width = 0;    // the mark's dropdown, on the heading row
+    int prefer_width = 0;  // Prefer's
   };
 
   // ---- Reading (when the page opens, and after Apply).
@@ -494,6 +523,8 @@ class VisualizersContent final : public PageContent {
     at.draw_right = at.target + at.target_width + gap + figure;
     at.enc_right = at.draw_right + gap + figure;
     at.frame_right = at.enc_right + gap + figure;
+    at.mark_width = widest(dc, kMarkNames) + pad + chevron_;
+    at.prefer_width = widest(dc, kPrefer) + pad + chevron_;
     spread(at, canvas.right());
     columns_ = at;
     measured_ = true;
@@ -536,9 +567,8 @@ class VisualizersContent final : public PageContent {
             UINT align = DT_LEFT) const {
     const WideLine words(text);
     SetTextColor(canvas.dc(), colour);
-    RECT place{left, top, right, top + row_height_};
-    DrawTextW(canvas.dc(), words.data(), words.size(), &place,
-              DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | align);
+    const RECT place{left, top, right, top + row_height_};
+    draw_line(canvas.dc(), words.data(), words.size(), place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | align);
   }
 
   // A figure right-aligned at `right`: its whole part in the page's font, ".dd" smaller, in the
@@ -578,10 +608,10 @@ class VisualizersContent final : public PageContent {
                    std::size_t index) {
     const RECT place{left, top + 1, left + width, top + row_height_ - 1};
     HDC dc = canvas.dc();
-    if (combo_theme_ != nullptr) {
-      DrawThemeBackground(combo_theme_, dc, CP_READONLY, CBRO_NORMAL, &place, nullptr);
-      const RECT button{place.right - chevron_, place.top, place.right, place.bottom};
-      DrawThemeBackground(combo_theme_, dc, CP_DROPDOWNBUTTONRIGHT, CBXSR_NORMAL, &button, nullptr);
+    if (HBITMAP shown = face(dc, width, row_height_ - 2, canvas.theme().background); shown != nullptr) {
+      HGDIOBJ before = SelectObject(faces_dc_, shown);
+      BitBlt(dc, place.left, place.top, width, row_height_ - 2, faces_dc_, 0, 0, SRCCOPY);
+      SelectObject(faces_dc_, before);
     } else {
       fill(dc, place, canvas.theme().track);
     }
@@ -590,26 +620,113 @@ class VisualizersContent final : public PageContent {
     room.right -= chevron_;
     const WideLine words(text);
     SetTextColor(dc, dim ? canvas.theme().dim : canvas.theme().text);
-    DrawTextW(dc, words.data(), words.size(), &room, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    draw_line(dc, words.data(), words.size(), room, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
     hits_.push_back(Hit{.place = place, .act = act, .index = index});
+  }
+
+  // Windows' combo box face, `width` x `height` on `background`, with its button: drawn by the
+  // theme the first time and copied after (the theme's drawing was a quarter of the page's
+  // painting: 32 faces a paint, 2026-12-07); drawn again when the theme, the background or the
+  // height changes. None without a theme.
+  [[nodiscard]] HBITMAP face(HDC dc, int width, int height, COLORREF background) {
+    if (combo_theme_ == nullptr || width <= 0 || height <= 0) {
+      return nullptr;
+    }
+    if (faces_dc_ == nullptr) {
+      faces_dc_ = CreateCompatibleDC(dc);
+      if (faces_dc_ == nullptr) {
+        return nullptr;
+      }
+    }
+    if (faces_height_ != height || faces_background_ != background || faces_dark_ != combo_dark_) {
+      let_go_faces();
+      faces_height_ = height;
+      faces_background_ = background;
+      faces_dark_ = combo_dark_;
+    }
+    Face* empty = nullptr;
+    for (Face& kept : faces_) {
+      if (kept.bitmap != nullptr && kept.width == width) {
+        return kept.bitmap;
+      }
+      if (kept.bitmap == nullptr && empty == nullptr) {
+        empty = &kept;
+      }
+    }
+    if (empty == nullptr) {  // (more widths than kept: start again)
+      let_go_faces();
+      empty = faces_.data();
+    }
+    HBITMAP bitmap = CreateCompatibleBitmap(dc, width, height);
+    if (bitmap == nullptr) {
+      return nullptr;
+    }
+    HGDIOBJ before = SelectObject(faces_dc_, bitmap);
+    const RECT all{0, 0, width, height};
+    fill(faces_dc_, all, background);
+    DrawThemeBackground(combo_theme_, faces_dc_, CP_READONLY, CBRO_NORMAL, &all, nullptr);
+    const RECT button{width - chevron_, 0, width, height};
+    DrawThemeBackground(combo_theme_, faces_dc_, CP_DROPDOWNBUTTONRIGHT, CBXSR_NORMAL, &button, nullptr);
+    SelectObject(faces_dc_, before);
+    *empty = Face{.bitmap = bitmap, .width = width};
+    return bitmap;
+  }
+
+  void let_go_faces() noexcept {
+    for (Face& kept : faces_) {
+      if (kept.bitmap != nullptr) {
+        DeleteObject(kept.bitmap);
+      }
+      kept = Face{};
+    }
   }
 
   // A group's heading from `left` to `right` on the half line at the top: its name centred on a
   // rule in the track's colour.
   void group(const Canvas& canvas, int left, int right, std::string_view name) const {
     HDC dc = canvas.dc();
-    const int width = text_width(dc, name);
-    const int middle = (left + right) / 2;
-    const int text_left = middle - (width / 2) - 2;
-    const int text_right = middle + (width / 2) + 2;
-    const int top = canvas.top() - (row_height_ / 2);
+    HGDIOBJ before = SelectObject(dc, small_font_);
+    const int top = canvas.top();
+    const int gap = canvas.line() / 4;
+    const int label = text_width(dc, name);
+    const int label_left = ((left + right) - label) / 2;
     const int rule_y = top + (row_height_ / 2);
-    for (const auto& [from, to] : {std::pair{left, text_left}, std::pair{text_right, right}}) {
+    for (const auto& [from, to] : {std::pair{left, label_left - gap}, std::pair{label_left + label + gap, right}}) {
       if (to > from) {
         fill(dc, RECT{from, rule_y, to, rule_y + 1}, canvas.theme().track);
       }
     }
-    cell(canvas, text_left, text_right, top, name, canvas.theme().dim, DT_CENTER);
+    cell(canvas, label_left, label_left + label, top, name, canvas.theme().dim);
+    SelectObject(dc, before);
+  }
+
+  // On the heading row: Prefer (kept until Apply) at the left; the mark the timings are at
+  // (taken at once) just left of the groups, over Res.
+  void heading_controls(const Canvas& canvas) {
+    HDC dc = canvas.dc();
+    const int top = canvas.top();
+    const Line label("Prefer");
+    cell(canvas, canvas.left(), canvas.right(), top, label, canvas.theme().dim);
+    const int left = canvas.left() + text_width(dc, label.view()) + (canvas.line() / 2);
+    dropdown_at(canvas, left, top, columns_.prefer_width, kPrefer.at(prefer_edited_ ? 0 : 1), false, &pick_prefer,
+                0);
+    dropdown_at(canvas, columns_.res_right - columns_.mark_width, top, columns_.mark_width, kMarkNames.at(mark_),
+                false, &pick_mark, 0);
+  }
+
+  // When it falls behind with Render and the target both Auto: which gives way.
+  static void pick_prefer(VisualizersContent& page, std::size_t /*row*/, const RECT& place) {
+    if (const auto picked = pick(place, kPrefer, page.prefer_edited_ ? 0 : 1); picked) {
+      page.prefer_edited_ = *picked == 0;
+    }
+  }
+
+  // The mark the timings are at: taken at once, and kept.
+  static void pick_mark(VisualizersContent& page, std::size_t /*row*/, const RECT& place) {
+    if (const auto picked = pick(place, kMarkNames, page.mark_); picked) {
+      page.mark_ = *picked;
+      fb2k::configStore::get()->setConfigInt(kMarkKey, static_cast<std::int64_t>(*picked));
+    }
   }
 
   // A popup menu under `place` (the page window's coordinates) listing `options`, `chosen`
@@ -645,19 +762,19 @@ class VisualizersContent final : public PageContent {
 
   void table_rows(Canvas& canvas) {
     const Columns& at = columns_;
-    // The figures' groups, a line above their headings: a rule with the group's name on it.
-    HGDIOBJ table_font = SelectObject(canvas.dc(), small_font_);
+    // The heading row: Prefer at the left, the mark the timings are at, then the figures'
+    // groups - a rule with the group's name on it.
+    heading_controls(canvas);
     group(canvas, at.res_right + controls::kGap, at.target + at.target_width, "per second");
     group(canvas, at.target + at.target_width + controls::kGap, at.frame_right, "ms");
-    SelectObject(canvas.dc(), table_font);
-    canvas.advance(row_height_ / 2);
+    canvas.advance(row_height_);
     const int top = canvas.top();
     const COLORREF dim = canvas.theme().dim;
     cell(canvas, at.name, at.render, top, "Visualizer", dim);
     cell(canvas, at.render, at.effort, top, "Render", dim);
     cell(canvas, at.effort, at.res_right, top, "Enc. effort", dim);
     // (The figures' headings in the small font: as wide as their figures.)
-    table_font = SelectObject(canvas.dc(), small_font_);
+    HGDIOBJ table_font = SelectObject(canvas.dc(), small_font_);
     cell(canvas, at.effort + at.effort_width, at.res_right, top, "Res.", dim, DT_RIGHT);
     cell(canvas, at.res_right, at.fps_right, top, "FPS", dim, DT_RIGHT);
     cell(canvas, at.target, at.target + at.target_width, top, "(target)", dim);
@@ -720,6 +837,12 @@ class VisualizersContent final : public PageContent {
     const bool chosen = visualizer.id == use_edited_;
     if (chosen) {
       fill(dc, place, canvas.theme().accent);
+    } else if (visualizer.id == use_kept_) {  // the one cast now, while another is chosen
+      SetDCBrushColor(dc, canvas.theme().accent);
+      for (int ring = 0; ring < 2; ++ring) {
+        const RECT edge{place.left + ring, place.top + ring, place.right - ring, place.bottom - ring};
+        FrameRect(dc, &edge, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+      }
     }
     COLORREF colour = canvas.theme().text;
     if (chosen) {
@@ -729,12 +852,13 @@ class VisualizersContent final : public PageContent {
     }
     cell(canvas, columns_.name, columns_.render, top, visualizer.name, colour);
     if (!visualizer.edited.disabled) {
-      hits_.push_back(Hit{.place = place,
-                          .act = [](VisualizersContent& page, std::size_t row, const RECT& /*place*/) {
-                            page.use_edited_ = page.rows_.at(row).id;
-                          },
-                          .index = index});
+      hits_.push_back(Hit{.place = place, .act = &choose, .index = index});
     }
+  }
+
+  // A click on a visualizer's name: the cast's choice from Apply (a double click: at once).
+  static void choose(VisualizersContent& page, std::size_t row, const RECT& /*place*/) {
+    page.use_edited_ = page.rows_.at(row).id;
   }
 
   void choices(const Canvas& canvas, int top, std::size_t index) {
@@ -813,52 +937,6 @@ class VisualizersContent final : public PageContent {
     constexpr COLORREF kOnDark = RGB(240, 196, 40);
     constexpr COLORREF kOnLight = RGB(176, 120, 0);
     return combo_dark_ ? kOnDark : kOnLight;
-  }
-
-  // The legend, with the mark the figures are at (a dropdown: taken at once, kept).
-  void legend(Canvas& canvas) {
-    canvas.advance(controls::kGap);
-    const int top = canvas.top();
-    const Line before("Draw, Enc, Frame: ms at");
-    cell(canvas, canvas.left(), canvas.right(), top, before, canvas.theme().dim);
-    HDC dc = canvas.dc();
-    const int left = canvas.left() + text_width(dc, before.view()) + (canvas.line() / 2);
-    constexpr std::array<std::string_view, 1> kWidest{"median"};
-    const int width = widest(dc, kWidest) + (canvas.line() / 2) + chevron_;
-    dropdown_at(canvas, left, top, width, kMarkNames.at(mark_), false,
-                [](VisualizersContent& page, std::size_t /*row*/, const RECT& place) {
-                  if (const auto picked = pick(place, kMarkNames, page.mark_); picked) {
-                    page.mark_ = *picked;
-                    fb2k::configStore::get()->setConfigInt(kMarkKey, static_cast<std::int64_t>(*picked));
-                  }
-                },
-                0);
-    cell(canvas, left + width + (canvas.line() / 2), canvas.right(), top, "of the last 2000 frames.",
-         canvas.theme().dim);
-    canvas.advance(row_height_ + kRowGap);
-    prefer(canvas);
-    canvas.text("Dim: Auto, or the Codec page's.  * its own default.", true);
-    canvas.text("Click a name to cast it; right-click a row for more.", true);
-  }
-
-  // Falling behind with Render and the target both Auto: which gives way (kept until Apply).
-  void prefer(Canvas& canvas) {
-    const int top = canvas.top();
-    const Line before("Falling behind, prefer");
-    cell(canvas, canvas.left(), canvas.right(), top, before, canvas.theme().dim);
-    HDC dc = canvas.dc();
-    const int left = canvas.left() + text_width(dc, before.view()) + (canvas.line() / 2);
-    const int width = widest(dc, kPrefer) + (canvas.line() / 2) + chevron_;
-    dropdown_at(canvas, left, top, width, kPrefer.at(prefer_edited_ ? 0 : 1), false,
-                [](VisualizersContent& page, std::size_t /*row*/, const RECT& place) {
-                  if (const auto picked = pick(place, kPrefer, page.prefer_edited_ ? 0 : 1); picked) {
-                    page.prefer_edited_ = *picked == 0;
-                  }
-                },
-                0);
-    cell(canvas, left + width + (canvas.line() / 2), canvas.right(), top,
-         prefer_edited_ ? "(the size gives way first)" : "(the FPS gives way first)", canvas.theme().dim);
-    canvas.advance(row_height_ + kRowGap);
   }
 
   // The newest crash reports kept, with the folder a click away on their heading.
@@ -990,6 +1068,17 @@ class VisualizersContent final : public PageContent {
   bool prefer_edited_ = true;
   std::uint64_t revision_ = 0;
   HTHEME combo_theme_ = nullptr;   // (open_combo_theme)
+  // The combo box faces drawn (face): one per width - Render, Enc. effort, (target), the mark,
+  // Prefer - and a spare.
+  struct Face {
+    HBITMAP bitmap = nullptr;
+    int width = 0;
+  };
+  static constexpr std::size_t kFaces = 6;
+  std::array<Face, kFaces> faces_{};
+  HDC faces_dc_ = nullptr;  // where they are drawn, and copied from
+  COLORREF faces_background_ = 0;
+  int faces_height_ = 0;
   HICON error_icon_ = nullptr;     // Windows' own (stock_icon), made once
   HICON warning_icon_ = nullptr;
   HFONT small_font_ = nullptr;     // the figures' decimals and Res. (prepare_fonts)
@@ -1003,6 +1092,7 @@ class VisualizersContent final : public PageContent {
   bool measured_ = false;
   int measured_right_ = 0;  // the page's right edge the columns were spread to
   bool combo_dark_ = false;
+  bool faces_dark_ = false;
   bool combo_opened_ = false;
 };
 
@@ -1013,7 +1103,7 @@ class VisualizersPage : public preferences_page_v3 {
   GUID get_parent_guid() override { return pages::kRenderPage; }
   preferences_page_instance::ptr instantiate(fb2k::hwnd_t parent,
                                              preferences_page_callback::ptr callback) override {
-    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<VisualizersContent>(), std::move(callback));
+    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<VisualizersContent>(), std::move(callback), get_name());
   }
 };
 

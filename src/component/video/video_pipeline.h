@@ -132,6 +132,9 @@ class VideoPipeline {
   // The lead the device's buffer is to have, in ms (its target): sizes what the encoded
   // frames are kept in - none is made further ahead.
   void set_lead(std::uint32_t lead_ms);
+  // How the visualizer draws, from `format` (its size limit or Auto, FPS target, Prefer):
+  // taken as it goes, within a second - the stream goes on.
+  void retune(const settings::PictureFormat& format);
 
   // True once the picture cannot be made (no visualiser, no encoder): the sound
   // should go on without it. problem() says why, in a sentence.

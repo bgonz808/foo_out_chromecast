@@ -423,9 +423,8 @@ class ResourcesContent : public PageContent {
     if (canvas.shown(canvas.line() * lines)) {
       const WideText<kParagraphRoom> text(words);
       SetTextColor(canvas.dc(), dim ? canvas.theme().dim : canvas.theme().text);
-      RECT place{canvas.left(), canvas.top(), canvas.right(), canvas.top() + (canvas.line() * lines)};
-      DrawTextW(canvas.dc(), text.data(), text.size(), &place,
-                DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX);
+      const RECT place{canvas.left(), canvas.top(), canvas.right(), canvas.top() + (canvas.line() * lines)};
+      draw_line(canvas.dc(), text.data(), text.size(), place, DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
     canvas.advance((canvas.line() * lines) + (canvas.line() / 4));
   }
@@ -464,8 +463,8 @@ class ResourcesContent : public PageContent {
   static void cell(const Canvas& canvas, std::string_view words, int left, int right, bool dim) {
     const WideLine text(words);
     SetTextColor(canvas.dc(), dim ? canvas.theme().dim : canvas.theme().text);
-    RECT place{left, canvas.top(), right, canvas.top() + canvas.line()};
-    DrawTextW(canvas.dc(), text.data(), text.size(), &place, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    const RECT place{left, canvas.top(), right, canvas.top() + canvas.line()};
+    draw_line(canvas.dc(), text.data(), text.size(), place, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
   }
 
   // Where `at` falls on the axis from `left` to `right`: kWindow ago at the left, now at
@@ -527,9 +526,8 @@ class ResourcesContent : public PageContent {
     HGDIOBJ page_font = SelectObject(canvas.dc(), font);
     SetTextColor(canvas.dc(), luminance > kLight ? canvas.theme().background : canvas.theme().text);
     const WideLine text(words);
-    RECT place{left + kAir, top, right - kAir, top + height};
-    DrawTextW(canvas.dc(), text.data(), text.size(), &place,
-              DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | (at_right ? DT_RIGHT : DT_LEFT));
+    const RECT place{left + kAir, top, right - kAir, top + height};
+    draw_line(canvas.dc(), text.data(), text.size(), place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | (at_right ? DT_RIGHT : DT_LEFT));
     SelectObject(canvas.dc(), page_font);
   }
 
@@ -541,10 +539,10 @@ class ResourcesContent : public PageContent {
     for (const POINT step : kAround) {
       RECT moved = place;
       OffsetRect(&moved, step.x, step.y);
-      DrawTextW(canvas.dc(), text.data(), static_cast<int>(text.size()), &moved, format);
+      draw_line(canvas.dc(), text.data(), static_cast<int>(text.size()), moved, format);
     }
     SetTextColor(canvas.dc(), colour);
-    DrawTextW(canvas.dc(), text.data(), static_cast<int>(text.size()), &place, format);
+    draw_line(canvas.dc(), text.data(), static_cast<int>(text.size()), place, format);
   }
 
   // One figure over the same axis: a column a sample. `whole` from its lowest in the
@@ -572,7 +570,7 @@ class ResourcesContent : public PageContent {
       SetTextColor(canvas.dc(), theme.text);
       const auto line_of = [&](std::string_view part, RECT place, UINT where) {
         const WideLine words(part);
-        DrawTextW(canvas.dc(), words.data(), words.size(), &place, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | where);
+        draw_line(canvas.dc(), words.data(), words.size(), place, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | where);
       };
       line_of(name, RECT{canvas.left(), top, left - numbers, top + canvas.line()}, DT_TOP);
       line_of(value, RECT{canvas.left(), top + height - canvas.line(), left - numbers, top + height},
@@ -621,9 +619,8 @@ class ResourcesContent : public PageContent {
     {
       const std::wstring words = L"now";
       SetTextColor(canvas.dc(), canvas.theme().dim);
-      RECT place{left, canvas.top(), canvas.right(), canvas.top() + canvas.line()};
-      DrawTextW(canvas.dc(), words.c_str(), static_cast<int>(words.size()), &place,
-                DT_SINGLELINE | DT_NOPREFIX | DT_RIGHT);
+      const RECT place{left, canvas.top(), canvas.right(), canvas.top() + canvas.line()};
+      draw_line(canvas.dc(), words.c_str(), static_cast<int>(words.size()), place, DT_SINGLELINE | DT_NOPREFIX | DT_RIGHT);
     }
     canvas.advance(canvas.line());
     // The inlays' font, two points under the page's: made once for all the lanes.
@@ -711,8 +708,8 @@ class ResourcesContent : public PageContent {
            shade(canvas.theme(), kShown.at(index)));
       at += box + (canvas.line() / 3);
       const std::wstring_view words = kWords.at(index);
-      RECT place{at, canvas.top(), canvas.right(), canvas.top() + canvas.line()};
-      DrawTextW(canvas.dc(), words.data(), static_cast<int>(words.size()), &place, DT_SINGLELINE | DT_NOPREFIX);
+      const RECT place{at, canvas.top(), canvas.right(), canvas.top() + canvas.line()};
+      draw_line(canvas.dc(), words.data(), static_cast<int>(words.size()), place, DT_SINGLELINE | DT_NOPREFIX);
       at += static_cast<int>(controls::text_size(canvas.dc(), words).cx) + canvas.line();
     }
     canvas.advance(canvas.line() + (canvas.line() / 2));
@@ -744,8 +741,8 @@ class ResourcesContent : public PageContent {
       const auto beside = [&canvas, top, button](std::string_view words, int left, int right) {
         const WideLine text(words);
         SetTextColor(canvas.dc(), canvas.theme().dim);
-        RECT place{left, top, right, top + button};
-        DrawTextW(canvas.dc(), text.data(), text.size(), &place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        const RECT place{left, top, right, top + button};
+        draw_line(canvas.dc(), text.data(), text.size(), place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
       };
       beside(value == about.usual ? Line(about.words) : Line("{} (usual {})", about.words, delays::text(about.usual)),
              words_left, canvas.right());
@@ -784,7 +781,7 @@ class ResourcesPage : public preferences_page_v3 {
   GUID get_parent_guid() override { return pages::kDebugBranch; }
   preferences_page_instance::ptr instantiate(fb2k::hwnd_t parent,
                                              preferences_page_callback::ptr callback) override {
-    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<ResourcesContent>(), std::move(callback));
+    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<ResourcesContent>(), std::move(callback), get_name());
   }
 };
 

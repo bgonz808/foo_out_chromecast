@@ -404,6 +404,12 @@ class VideoPipeline::Worker {
   // The lead the device's buffer is to have (the output's target): no frame is made
   // further ahead than that.
   void set_lead(std::uint32_t lead_ms) noexcept { lead_ms_.store(lead_ms); }
+  // A new size limit (0: whole), FPS target (0: the cast's) and way of adapting, for
+  // take_retune on the worker's thread.
+  void retune(std::uint32_t budget_kpx, std::uint8_t fps, DrawAdapt adapt) noexcept {
+    retune_.store(kRetuneAsked | budget_kpx | (std::uint64_t{fps} << kRetuneFpsShift) |
+                  (std::uint64_t{static_cast<std::uint8_t>(adapt)} << kRetuneAdaptShift));
+  }
 
   [[nodiscard]] bool failed() const noexcept { return failed_.load(); }
   [[nodiscard]] bool resting() const noexcept { return resting_.load(); }
@@ -2170,6 +2176,7 @@ class VideoPipeline::Worker {
   void tend_draw_scale() {
     constexpr std::uint32_t kWarmSeconds = 5;
     constexpr std::uint32_t kTestSeconds = 15;
+    take_retune();
     streaming_seconds_ = active_.frames != nullptr ? streaming_seconds_ + 1 : 0;
     const std::uint32_t shared = std::exchange(shared_taken_, 0);
     if (composer_ != nullptr && setup_.resize_test_at != 0) {  // (a test aid: at set times)
@@ -2199,11 +2206,42 @@ class VideoPipeline::Worker {
     }
   }
 
-  // Draws at `eighths` of its place from now: the host resizes it, and its first picture at
-  // that size is waited for (tend_resize).
-  void resize_to(std::uint32_t eighths, std::string_view why, double ratio, std::uint32_t wanted) {
+  // A new size limit, FPS target or way of adapting, taken while it draws (the Visualizers
+  // page's Apply: no new stream - the user, 2026-12-07: "anything to save the jarring
+  // restarts"). Its size follows at once: the limit's, or whole for Auto.
+  void take_retune() {
+    const std::uint64_t asked = retune_.exchange(0);
+    if ((asked & kRetuneAsked) == 0) {
+      return;
+    }
+    constexpr std::uint64_t kByte = 0xFF;
+    setup_.draw_budget_kpx = static_cast<std::uint32_t>(asked);
+    setup_.draw_fps = static_cast<std::uint8_t>((asked >> kRetuneFpsShift) & kByte);
+    setup_.draw_adapt = static_cast<DrawAdapt>((asked >> kRetuneAdaptShift) & kByte);
+    draw_scale_ = video::DrawScale(video::draw_scale_settings(setup_.draw_adapt != DrawAdapt::Reluctant));
+    VideoBoard::instance().add_event(std::format("Picture: retuned in place: size limit {} kilopixels (0: none), {} a second (0: the cast's), {}",
+                                                 setup_.draw_budget_kpx, setup_.draw_fps,
+                                                 setup_.draw_adapt == DrawAdapt::Off ? "its size kept" : "its size adapting"));
+    if (composer_ == nullptr || host_.state() != VisualiserHost::State::Running || hosted_.cx <= 0) {
+      return;  // (no layout, or not drawing yet: it starts at the new values)
+    }
+    SIZE wanted = hosted_;
+    if (setup_.draw_budget_kpx != 0) {
+      const video::DrawnSize within = video::drawn_within(static_cast<std::uint32_t>(hosted_.cx),
+                                                          static_cast<std::uint32_t>(hosted_.cy), setup_.draw_budget_kpx);
+      wanted = SIZE{.cx = static_cast<LONG>(within.width), .cy = static_cast<LONG>(within.height)};
+    }
+    if (wanted.cx != drawn_.cx || wanted.cy != drawn_.cy) {
+      resize_size(wanted, "its Render changed");
+      VideoBoard::instance().add_event(std::format("Picture: the visualizer draws at {}x{}: its Render changed", drawn_.cx, drawn_.cy));
+    }
+  }
+
+  // Draws at `size` from now: the host resizes it, and its first picture at that size is
+  // waited for (tend_resize).
+  void resize_size(SIZE size, std::string_view why) {
     drawn_before_ = drawn_;
-    drawn_ = drawn_at(eighths);
+    drawn_ = size;
     host_.resize(drawn_.cx, drawn_.cy);
     if (setup_.nudge_resized) {
       host_.nudge();
@@ -2211,14 +2249,21 @@ class VideoPipeline::Worker {
     awaited_ = drawn_;
     resized_at_ = Clock::now();
     nudged_at_ = resized_at_;
-    constexpr double kPerMille = 1000.0;
-    const auto drew = static_cast<std::uint32_t>(std::lround(ratio * kPerMille));
-    status_.draw_eighths = eighths;
+    status_.draw_eighths = static_cast<std::uint32_t>(drawn_.cx) * video::DrawScale::kWhole /
+                           static_cast<std::uint32_t>(std::max(hosted_.cx, 1L));
     status_.drawn_width = static_cast<std::uint32_t>(drawn_.cx);
     status_.drawn_height = static_cast<std::uint32_t>(drawn_.cy);
     status_.draw_why = why;
-    status_.draw_drew_permille = drew;
     status_.draw_changed = resized_at_;
+  }
+
+  // Draws at `eighths` of its place from now (resize_size), told with why and how fast it drew.
+  void resize_to(std::uint32_t eighths, std::string_view why, double ratio, std::uint32_t wanted) {
+    resize_size(drawn_at(eighths), why);
+    constexpr double kPerMille = 1000.0;
+    const auto drew = static_cast<std::uint32_t>(std::lround(ratio * kPerMille));
+    status_.draw_eighths = eighths;
+    status_.draw_drew_permille = drew;
     trace::draw_scale(eighths, why, static_cast<std::uint32_t>(drawn_.cx), static_cast<std::uint32_t>(drawn_.cy), drew);
     VideoBoard::instance().add_event(std::format("Picture: the visualizer draws at {}x{} ({} of 8 each way): {}, drawing {} a second of {}",
                                                  drawn_.cx, drawn_.cy, eighths, why, std::lround(ratio * wanted), wanted));
@@ -2910,8 +2955,8 @@ class VideoPipeline::Worker {
   Clock::time_point resized_at_;    // when it was resized last
   Clock::time_point nudged_at_;     // when its window was last painted again for it
   std::uint32_t shared_taken_ = 0;  // pictures taken on the card this second
-  video::DrawScale draw_scale_;
   std::uint32_t streaming_seconds_ = 0;  // seconds a stream has been running (tend_draw_scale)
+  video::DrawScale draw_scale_;
   HostedFrame picture_;             // the visualiser's latest picture
   Clock::time_point stream_began_;  // the stream being written began (its clock from 0)
   Clock::time_point first_sound_;   // and its first sound came
@@ -2979,6 +3024,12 @@ class VideoPipeline::Worker {
   video::VisualizerSummary summary_;  // the visualizer's cast so far (summary_now, save_summary)
   std::uint64_t ahead_frame_ = kNoFrame;  // the frame whose picture was asked for ahead
   std::uint64_t summary_saved_seconds_ = 0;  // the summary's seconds when last saved (save_summary)
+  // A retune asked (retune): kRetuneAsked, the size limit in the low 32 bits, the FPS
+  // target and the way of adapting above; 0: none.
+  static constexpr std::uint64_t kRetuneAsked = std::uint64_t{1} << 63U;
+  static constexpr unsigned kRetuneFpsShift = 32;
+  static constexpr unsigned kRetuneAdaptShift = 40;
+  std::atomic<std::uint64_t> retune_{0};
   std::uint64_t ahead_before_ = 0;        // the newest picture's number as it was asked
   bool host_failure_told_ = false;
   bool recording_sites_ = false;  // our allocations by call stack (record_sites)
@@ -3158,6 +3209,9 @@ void VideoPipeline::set_track(const metadb_handle_ptr& track) {
 }
 void VideoPipeline::set_lead(std::uint32_t lead_ms) {
   worker_->set_lead(lead_ms);
+}
+void VideoPipeline::retune(const settings::PictureFormat& format) {
+  worker_->retune(format.draw_budget_kpx, static_cast<std::uint8_t>(format.draw_fps), draw_adapt_of(format));
 }
 bool VideoPipeline::resting() const {
   return worker_->resting();

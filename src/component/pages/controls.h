@@ -39,18 +39,17 @@ inline void pill(const Canvas& canvas, const RECT& place, std::wstring_view text
   } else {
     SetTextColor(canvas.dc(), enabled ? theme.text : theme.dim);
   }
-  RECT inner = place;
-  DrawTextW(canvas.dc(), text.data(), static_cast<int>(text.size()), &inner,
-            DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+  const RECT inner = place;
+  draw_line(canvas.dc(), text.data(), static_cast<int>(text.size()), inner, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
 }
 
 // The row's name in the labels' column.
 inline void label(const Canvas& canvas, std::string_view name, bool enabled) {
   const WideLine text(name);
   SetTextColor(canvas.dc(), enabled ? canvas.theme().text : canvas.theme().dim);
-  RECT place{canvas.left(), canvas.top(), canvas.left() + (canvas.line() * kLabelLines),
+  const RECT place{canvas.left(), canvas.top(), canvas.left() + (canvas.line() * kLabelLines),
              canvas.top() + row_height(canvas)};
-  DrawTextW(canvas.dc(), text.data(), text.size(), &place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+  draw_line(canvas.dc(), text.data(), text.size(), place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
 // Pills for `options` after the label, `chosen` filled (none if it is past the end).
@@ -83,9 +82,9 @@ inline RECT toggle(Canvas& canvas, std::string_view name, std::string_view text,
   fill(canvas.dc(), square, on && enabled ? canvas.theme().accent : canvas.theme().track);
   const WideLine words(text);
   SetTextColor(canvas.dc(), enabled ? canvas.theme().text : canvas.theme().dim);
-  RECT place{left + box + (canvas.line() / 2), canvas.top(), canvas.right(),
+  const RECT place{left + box + (canvas.line() / 2), canvas.top(), canvas.right(),
              canvas.top() + row_height(canvas)};
-  DrawTextW(canvas.dc(), words.data(), words.size(), &place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+  draw_line(canvas.dc(), words.data(), words.size(), place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
   const int text_end = static_cast<int>(place.left) + static_cast<int>(text_size(canvas.dc(), words.view()).cx);
   canvas.advance(row_height(canvas) + kGap);
   return RECT{left, place.top, std::min(text_end, canvas.right()), place.bottom};
@@ -107,8 +106,8 @@ inline std::array<RECT, 3> stepper(Canvas& canvas, std::string_view name, std::s
   pill(canvas, down, L"\u2212", false, enabled);
   pill(canvas, up, L"+", false, enabled);
   SetTextColor(canvas.dc(), enabled ? canvas.theme().text : canvas.theme().dim);
-  RECT inner = shown;
-  DrawTextW(canvas.dc(), text.data(), text.size(), &inner, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+  const RECT inner = shown;
+  draw_line(canvas.dc(), text.data(), text.size(), inner, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
   canvas.advance(button + kGap);
   return {down, shown, up};
 }
@@ -117,9 +116,9 @@ inline std::array<RECT, 3> stepper(Canvas& canvas, std::string_view name, std::s
 inline void note(Canvas& canvas, std::string_view text) {
   const WideLine words(text);
   SetTextColor(canvas.dc(), canvas.theme().dim);
-  RECT place{canvas.left() + (canvas.line() * kLabelLines), canvas.top(), canvas.right(),
+  const RECT place{canvas.left() + (canvas.line() * kLabelLines), canvas.top(), canvas.right(),
              canvas.top() + canvas.line()};
-  DrawTextW(canvas.dc(), words.data(), words.size(), &place, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+  draw_line(canvas.dc(), words.data(), words.size(), place, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
   canvas.advance(canvas.line() + kGap);
 }
 

@@ -127,6 +127,43 @@ inline void fill(HDC dc, const RECT& area, COLORREF colour) {
   FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
 }
 
+// One line of text in `place`, where DrawTextW with `format` would put it - left, centred or
+// right; at the top, centred or at the bottom; clipped to it - but measured once and drawn by
+// ExtTextOutW. DrawTextW's own layout cost the Visualizers page ~0.4-0.6 M cycles a line, a
+// line drawn this way a fraction of that (2026-12-07). DrawTextW itself for what this does
+// not do: a line too long for its place that wants its ellipsis, prefixes, several lines.
+inline void draw_line(HDC dc, const wchar_t* text, int count, const RECT& place, UINT format) {
+  constexpr UINT kDone = DT_SINGLELINE | DT_NOPREFIX | DT_CENTER | DT_RIGHT | DT_VCENTER | DT_BOTTOM | DT_END_ELLIPSIS;
+  const auto through_draw_text = [&] {
+    RECT area = place;
+    DrawTextW(dc, text, count, &area, format);
+  };
+  if ((format & DT_SINGLELINE) == 0 || (format & DT_NOPREFIX) == 0 || (format & ~kDone) != 0) {
+    through_draw_text();
+    return;
+  }
+  SIZE extent{};
+  GetTextExtentPoint32W(dc, text, count, &extent);
+  const int width = static_cast<int>(place.right - place.left);
+  if ((format & DT_END_ELLIPSIS) != 0 && extent.cx > width) {
+    through_draw_text();
+    return;
+  }
+  int across = static_cast<int>(place.left);
+  if ((format & DT_RIGHT) != 0) {
+    across = static_cast<int>(place.right - extent.cx);
+  } else if ((format & DT_CENTER) != 0) {
+    across += (width - static_cast<int>(extent.cx)) / 2;
+  }
+  int down = static_cast<int>(place.top);
+  if ((format & DT_VCENTER) != 0) {
+    down += (static_cast<int>(place.bottom - place.top) - static_cast<int>(extent.cy)) / 2;
+  } else if ((format & DT_BOTTOM) != 0) {
+    down = static_cast<int>(place.bottom - extent.cy);
+  }
+  ExtTextOutW(dc, across, down, ETO_CLIPPED, &place, text, static_cast<UINT>(count), nullptr);
+}
+
 inline SIZE extent_of(HDC dc, std::wstring_view text) {
   SIZE extent{};
   GetTextExtentPoint32W(dc, text.data(), static_cast<int>(text.size()), &extent);
@@ -177,8 +214,8 @@ class Canvas {
       const WideLine words(content);
       SetTextColor(dc_, dim ? theme_.dim : theme_.text);
       // Clipped to the page width, with an ellipsis, rather than running off the edge.
-      RECT row{left_, y_, right_, y_ + line_};
-      DrawTextW(dc_, words.data(), words.size(), &row, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+      const RECT row{left_, y_, right_, y_ + line_};
+      draw_line(dc_, words.data(), words.size(), row, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     }
     y_ += line_ + (line_ / kRowGapDivisor);
   }
@@ -598,8 +635,8 @@ class Canvas {
       }
       fill(dc_, RECT{across, y_, across + width, y_ + box_height}, theme_.track);
       SetTextColor(dc_, theme_.text);
-      RECT inner{across + pad, y_ + (pad / 2), across + width - pad, y_ + (pad / 2) + line_};
-      DrawTextW(dc_, label.data(), label.size(), &inner, DT_SINGLELINE | DT_NOPREFIX);
+      const RECT inner{across + pad, y_ + (pad / 2), across + width - pad, y_ + (pad / 2) + line_};
+      draw_line(dc_, label.data(), label.size(), inner, DT_SINGLELINE | DT_NOPREFIX);
       across += width;
       if (index + 1 < boxes.size()) {
         SetTextColor(dc_, theme_.dim);
@@ -645,8 +682,8 @@ class Canvas {
         const Line share = percent == 0 && parts[index].value != 0 ? Line("<1%") : Line("{}%", percent);
         const WideLine words(say("{}  {}  {}", parts[index].name, parts[index].words, share));
         SetTextColor(dc_, theme_.text);
-        RECT row{left_ + line_, y_, right_, y_ + line_};
-        DrawTextW(dc_, words.data(), words.size(), &row, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        const RECT row{left_ + line_, y_, right_, y_ + line_};
+        draw_line(dc_, words.data(), words.size(), row, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
       }
       y_ += line_;
     }
@@ -666,13 +703,13 @@ class Canvas {
     const int column = (right_ - first) / std::max(static_cast<int>(cells.size()), 1);
     SetTextColor(dc_, dim ? theme_.dim : theme_.text);
     const WideLine label(name);
-    RECT name_area{left_, y_, first, y_ + line_};
-    DrawTextW(dc_, label.data(), label.size(), &name_area, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    const RECT name_area{left_, y_, first, y_ + line_};
+    draw_line(dc_, label.data(), label.size(), name_area, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     for (std::size_t index = 0; index < cells.size(); ++index) {
       const WideLine cell(cells[index]);
       const int left = first + (static_cast<int>(index) * column);
-      RECT area{left, y_, left + column, y_ + line_};
-      DrawTextW(dc_, cell.data(), cell.size(), &area, DT_SINGLELINE | DT_NOPREFIX | DT_RIGHT | DT_END_ELLIPSIS);
+      const RECT area{left, y_, left + column, y_ + line_};
+      draw_line(dc_, cell.data(), cell.size(), area, DT_SINGLELINE | DT_NOPREFIX | DT_RIGHT | DT_END_ELLIPSIS);
     }
     y_ += line_;
   }
@@ -760,8 +797,8 @@ class Canvas {
       const int top = y_ + (static_cast<int>(row - first_row) * row_height);
       if (row < row_names.size() && !row_names[row].empty()) {
         const WideLine text(row_names[row]);
-        RECT place{left_, top - (line_ / 4), cells_left, top + row_height + (line_ / 4)};
-        DrawTextW(dc_, text.data(), text.size(), &place, DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
+        const RECT place{left_, top - (line_ / 4), cells_left, top + row_height + (line_ / 4)};
+        draw_line(dc_, text.data(), text.size(), place, DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
       }
       fill(dc_, RECT{cells_left, top, right_, top + row_height - 1}, theme_.track);
       for (std::size_t ago = 0; ago < shown_columns; ++ago) {

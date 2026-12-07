@@ -48,6 +48,10 @@ namespace foc {
 // (a seek to the same place) and the new one follows the new settings - a moment of
 // silence, then sound and picture again. Main thread only.
 void restart_stream_in_place();
+
+// Only how the visualizer draws changed (the Visualizers page: its Render, FPS target,
+// Prefer): the running picture takes the new values as it goes - no new stream. Any thread.
+void retune_picture_in_place();
 }  // namespace foc
 
 namespace foc::video_settings {

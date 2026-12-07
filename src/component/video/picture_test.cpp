@@ -76,6 +76,10 @@ constexpr const char* kCanvasInMemoryKey = "foo_out_chromecast.video.picture_tes
 constexpr const char* kNoRollKey = "foo_out_chromecast.video.picture_test_no_roll";
 // On: each preset the visualizer reads is an event - which preset drew when (copy_reads.h).
 constexpr const char* kNoteReadsKey = "foo_out_chromecast.video.picture_test_note_reads";
+// (A test aid: so many seconds in, the pipeline is retuned to this size limit - kilopixels, 0 whole - as the
+// Visualizers page's Apply does for a Render change: no new stream.)
+constexpr const char* kRetuneAtKey = "foo_out_chromecast.video.picture_test_retune_at";
+constexpr const char* kRetuneKpxKey = "foo_out_chromecast.video.picture_test_retune_kpx";
 constexpr std::chrono::milliseconds kTick{20};
 // A FOC_ALLOC_SITES build counts our allocations by call stack from this far into the test
 // (past the set-up), until its end (own_heap.h).
@@ -507,6 +511,9 @@ void run_test(GUID visualiser, metadb_handle_ptr playing, int burst_on,
   const auto started = Clock::now();
   const std::chrono::seconds pause_at{fb2k::configStore::get()->getConfigInt(kTestPauseAtKey, 0)};
   const std::chrono::seconds pause_for{fb2k::configStore::get()->getConfigInt(kTestPauseSecondsKey, 0)};
+  const std::chrono::seconds retune_at{fb2k::configStore::get()->getConfigInt(kRetuneAtKey, 0)};
+  const auto retune_kpx = static_cast<std::uint32_t>(fb2k::configStore::get()->getConfigInt(kRetuneKpxKey, 0));
+  bool retuned = false;
   board.add_event("Picture test: started, " + std::to_string(length.count()) + " s");
   HeapWatch heap;
   const GraphicsFigures canvas_from = graphics_figures();
@@ -551,6 +558,14 @@ void run_test(GUID visualiser, metadb_handle_ptr playing, int burst_on,
         burst.pass(std::span<const audio_sample>(chunk.get_data(), chunk.get_used_size()), format.channels,
                    format.sample_rate, Clock::now());
     follow_track(*pipeline, playing);
+    if (!retuned && retune_at.count() > 0 && Clock::now() - started >= retune_at) {
+      retuned = true;
+      settings::PictureFormat retuned_format = format_wanted;
+      visualizers::apply_to(visualiser, retuned_format);
+      retuned_format.draw_budget_kpx = retune_kpx;
+      retuned_format.draw_smaller = false;
+      pipeline->retune(retuned_format);
+    }
     // The device's position, as the output tells it (the picture gives up what it would
     // reach first) - begun as the output would let it.
     burst.note_made(static_cast<double>(frames->decided_through()) / std::max<std::uint32_t>(frames->frames_per_second(), 1),

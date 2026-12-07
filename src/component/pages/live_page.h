@@ -52,6 +52,9 @@ class PageContent {
   // A right click at `where` (the window's coordinates): the page's menu there, if any. True if
   // the page changed.
   virtual bool context(POINT /*where*/) { return false; }
+  // A double click at `where`: true if the page's edits are to be applied at once (a
+  // visualizer's name: cast it). Otherwise it is a click like any other.
+  virtual bool double_click(POINT /*where*/) { return false; }
   // The wheel turned over `where` (notches, positive away from the user). True if it
   // changed a value; otherwise the page scrolls.
   virtual bool wheel(POINT /*where*/, int /*notches*/) { return false; }
@@ -66,9 +69,10 @@ class PageContent {
 class LivePageInstance : public preferences_page_instance {
  public:
   // The dialog is told through `callback` when an edit changes whether there is something
-  // to apply (a page that only shows has none).
-  LivePageInstance(HWND parent, std::shared_ptr<PageContent> content,
-                   preferences_page_callback::ptr callback);
+  // to apply (a page that only shows has none). `name`: the page's (a literal - kept), for
+  // what its painting cost, told when it closes.
+  LivePageInstance(HWND parent, std::shared_ptr<PageContent> content, preferences_page_callback::ptr callback,
+                   const char* name);
   ~LivePageInstance();
   LivePageInstance(const LivePageInstance&) = delete;
   LivePageInstance& operator=(const LivePageInstance&) = delete;
@@ -81,7 +85,7 @@ class LivePageInstance : public preferences_page_instance {
   void reset() override;
 
  private:
-  void create(HWND parent);
+  void create(HWND parent, const char* name);
 
   std::shared_ptr<PageContent> content_;
   preferences_page_callback::ptr callback_;

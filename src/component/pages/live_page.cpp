@@ -4,11 +4,14 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <chrono>
+#include <format>
 #include <memory>
 #include <optional>
 #include <span>
 #include <utility>
 
+#include "../video/video_board.h"
 
 namespace foc {
 namespace {
@@ -78,6 +81,55 @@ class BackBuffer {
   int height_ = 0;
 };
 
+// What painting the page cost the UI thread while it was open (its thread's own cycles, and
+// the time), told once when it closes: a page must never make foobar2000's UI sluggish.
+class PaintCost {
+ public:
+  // Around one paint.
+  void began() noexcept {
+    QueryThreadCycleTime(GetCurrentThread(), &began_cycles_);
+    began_ = std::chrono::steady_clock::now();
+  }
+  void ended() noexcept {
+    ULONG64 cycles = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &cycles);
+    const auto micros = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began_).count());
+    const std::uint64_t spent = cycles - began_cycles_;
+    ++paints_;
+    micros_ += micros;
+    cycles_ += spent;
+    longest_micros_ = std::max(longest_micros_, micros);
+    longest_cycles_ = std::max(longest_cycles_, spent);
+  }
+
+  // Once, as the page closes (the one string made: here, not in a paint).
+  void tell(const char* name) const {
+    if (paints_ == 0) {
+      return;
+    }
+    constexpr double kMillion = 1e6;
+    constexpr double kThousand = 1e3;
+    const auto open_s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - opened_);
+    const auto count = static_cast<double>(paints_);
+    VideoBoard::instance().add_event(std::format(
+        "Page {}: {} paints in {} s, {:.2f} ms and {:.2f} M cycles each, the longest {:.2f} ms and {:.2f} M cycles", name,
+        paints_, open_s.count(), static_cast<double>(micros_) / count / kThousand,
+        static_cast<double>(cycles_) / count / kMillion, static_cast<double>(longest_micros_) / kThousand,
+        static_cast<double>(longest_cycles_) / kMillion));
+  }
+
+ private:
+  std::chrono::steady_clock::time_point opened_ = std::chrono::steady_clock::now();
+  std::chrono::steady_clock::time_point began_;
+  ULONG64 began_cycles_ = 0;
+  std::uint64_t paints_ = 0;
+  std::uint64_t micros_ = 0;
+  std::uint64_t cycles_ = 0;
+  std::uint64_t longest_micros_ = 0;
+  std::uint64_t longest_cycles_ = 0;
+};
+
 struct PageState {
   std::shared_ptr<PageContent> page;
   preferences_page_callback::ptr callback;  // empty for a page that only shows
@@ -85,6 +137,8 @@ struct PageState {
   int content = 0;                          // how tall the content was when last painted
   std::optional<std::uint64_t> painted;     // the page's version when last painted, if it has one
   BackBuffer back;                          // what paints go through
+  PaintCost cost;                           // what its paints cost the UI thread
+  const char* name = "";                    // the page's (a literal)
 };
 
 // An edit: paint again, and tell the dialog (its Apply button follows).
@@ -167,6 +221,7 @@ void on_tick(HWND window, const PageState* state) {
 
 // Paints through an off-screen bitmap so the once-a-second refresh does not flicker.
 void paint(HWND window, PageState& state) {
+  state.cost.began();
   PAINTSTRUCT paint_state{};
   HDC screen = BeginPaint(window, &paint_state);
   RECT client{};
@@ -174,6 +229,7 @@ void paint(HWND window, PageState& state) {
   HDC memory = state.back.fit(screen, client.right, client.bottom);
   if (memory == nullptr) {
     EndPaint(window, &paint_state);
+    state.cost.ended();
     return;
   }
   // What the page selects into the kept DC while it draws is put back after it: the DC
@@ -196,6 +252,7 @@ void paint(HWND window, PageState& state) {
     RestoreDC(memory, saved);
   }
   EndPaint(window, &paint_state);
+  state.cost.ended();
   if (content != state.content) {
     state.content = content;
     update_scroll_bar(window, state);
@@ -247,6 +304,30 @@ void clicked(HWND window, const PageState& state, LPARAM lparam, bool right) {
   }
 }
 
+// A double click at the place in `lparam`: applied at once if the page says so (a
+// visualizer's name), else a click like any other (a stepper's quick second press).
+void double_clicked(HWND window, const PageState& state, LPARAM lparam) {
+  const POINT where{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)};
+  if (!state.page->double_click(where)) {
+    clicked(window, state, lparam, false);
+    return;
+  }
+  state.page->apply();
+  InvalidateRect(window, nullptr, FALSE);
+  if (state.callback.is_valid()) {
+    state.callback->on_state_changed();
+  }
+}
+
+// A click of any kind: a left one, a right one (the page's menu), a double one.
+void on_click(HWND window, const PageState& state, UINT message, LPARAM lparam) {
+  if (message == WM_LBUTTONDBLCLK) {
+    double_clicked(window, state, lparam);
+  } else {
+    clicked(window, state, lparam, message == WM_RBUTTONUP);
+  }
+}
+
 LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
   PageState* state = state_of(window);
   switch (message) {
@@ -271,6 +352,9 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
       return 0;
     case WM_DESTROY:
       KillTimer(window, kRefreshTimer);
+      if (state != nullptr) {
+        state->cost.tell(state->name);
+      }
       return 0;
     case WM_TIMER:
       on_tick(window, state);
@@ -311,9 +395,10 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
       }
       break;
     case WM_LBUTTONDOWN:
-    case WM_RBUTTONUP:  // (a right click: the page's own menu there, if any - Visualizers' rows)
+    case WM_RBUTTONUP:     // (a right click: the page's own menu there, if any - Visualizers' rows)
+    case WM_LBUTTONDBLCLK:  // (a double click: applied at once, if the page says so)
       if (state != nullptr) {
-        clicked(window, *state, lparam, message == WM_RBUTTONUP);
+        on_click(window, *state, message, lparam);
         return 0;
       }
       break;
@@ -336,6 +421,7 @@ void register_window_class() {
   static const ATOM registered = [] {
     WNDCLASSEXW description{};
     description.cbSize = sizeof(description);
+    description.style = CS_DBLCLKS;  // (double clicks: double_clicked)
     description.lpfnWndProc = window_procedure;
     description.hInstance = core_api::get_my_instance();
     description.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -348,18 +434,19 @@ void register_window_class() {
 }  // namespace
 
 LivePageInstance::LivePageInstance(HWND parent, std::shared_ptr<PageContent> content,
-                                   preferences_page_callback::ptr callback)
+                                   preferences_page_callback::ptr callback, const char* name)
     : content_(std::move(content)), callback_(std::move(callback)) {
-  create(parent);
+  create(parent, name);
 }
 
-void LivePageInstance::create(HWND parent) {
+void LivePageInstance::create(HWND parent, const char* name) {
   register_window_class();
   RECT area{};
   GetClientRect(parent, &area);
   auto state = std::make_unique<PageState>();
   state->page = content_;
   state->callback = callback_;
+  state->name = name;
   window_ =
       CreateWindowExW(WS_EX_CONTROLPARENT, kWindowClass, L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL, 0, 0,
                       area.right, area.bottom, parent, nullptr, core_api::get_my_instance(), state.get());

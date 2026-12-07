@@ -158,6 +158,9 @@ class LinkProfile {
   std::chrono::steady_clock::time_point rotated_ FOC_GUARDED_BY(mutex_) = std::chrono::steady_clock::now();
 };
 
+// Asks made through retune_picture_in_place (each output looks at the count on its own thread).
+std::atomic<std::uint64_t> g_retunes{0};
+
 class OutputChromecast : public output_impl {
  public:
   // (The depth is ours to choose - 24 bits, or 16 by the setting - not foobar2000's
@@ -304,6 +307,7 @@ class OutputChromecast : public output_impl {
     }
     release_start_hold(false);
     watch_picture();
+    retune_picture();
     const MediaSnapshot& media = snapshot.media;
     retire_played_segments(media.load_id);
     const Segment* current = find_segment(media.load_id);
@@ -1204,6 +1208,7 @@ class OutputChromecast : public output_impl {
 
   bool paused_ = false;
   settings::PictureFormat picture_format_;  // the running pipeline's (see Advanced)
+  std::uint64_t retunes_seen_ = 0;          // retune_picture_in_place's count when last looked at
   bool picture_on_demand_ = false;          // and whether its frames are made on demand
   bool skipped_ = false;                    // a flush happened: the next stream replaces what was playing
   // Set while a fresh stream is held paused on the device (see release_start_hold).
@@ -1219,6 +1224,32 @@ class OutputChromecast : public output_impl {
   double track_seconds_ = 0.0;
   std::shared_ptr<CoverArtRequest> cover_art_;
 
+  // The Visualizers page changed only how the visualizer draws (retune_picture_in_place):
+  // the running picture takes it, and the stream goes on. Anything more waits for the new
+  // stream the page asks for then.
+  void retune_picture() {
+    const std::uint64_t asked = g_retunes.load();
+    if (asked == retunes_seen_) {
+      return;
+    }
+    retunes_seen_ = asked;
+    if (picture_ == nullptr) {
+      return;
+    }
+    settings::PictureFormat format = picture_format_;
+    visualizers::apply_to(picture_visualiser_, format);
+    settings::PictureFormat drawing_aside = format;
+    drawing_aside.draw_budget_kpx = picture_format_.draw_budget_kpx;
+    drawing_aside.draw_fps = picture_format_.draw_fps;
+    drawing_aside.draw_smaller = picture_format_.draw_smaller;
+    drawing_aside.prefer_fps = picture_format_.prefer_fps;
+    if (format == picture_format_ || !(drawing_aside == picture_format_)) {
+      return;
+    }
+    picture_->retune(format);
+    picture_format_ = format;
+  }
+
   // When on_update() first saw that the device had been told about the current stream.
   std::optional<std::chrono::steady_clock::time_point> load_announced_;
 };
@@ -1229,6 +1260,10 @@ bool chromecast_output_selected() {
   outputCoreConfig_t config{};
   output_manager_v2::get()->getCoreConfig(config);
   return config.m_output == kOutputGuid;
+}
+
+void retune_picture_in_place() {
+  g_retunes.fetch_add(1);
 }
 
 void restart_stream_in_place() {

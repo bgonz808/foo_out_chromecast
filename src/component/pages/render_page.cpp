@@ -323,7 +323,7 @@ class RenderPage : public preferences_page_v3 {
   GUID get_parent_guid() override { return pages::kChromecastPage; }
   preferences_page_instance::ptr instantiate(fb2k::hwnd_t parent,
                                              preferences_page_callback::ptr callback) override {
-    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<RenderContent>(), std::move(callback));
+    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<RenderContent>(), std::move(callback), get_name());
   }
 };
 
