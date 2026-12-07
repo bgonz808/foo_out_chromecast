@@ -135,6 +135,10 @@ void picture_start(std::string_view visualiser, std::string_view encoder, bool h
                    std::uint32_t height, std::uint32_t frames_per_second, std::uint32_t kbps) noexcept;
 // It cannot go on: why.
 void picture_failed(std::string_view reason) noexcept;
+// A keyframe came out of the encoder: its frame in the stream, why (keyframe_policy.h's
+// words), its bytes and quantiser (0: not said), frames since the one before.
+void keyframe(std::uint64_t frame, std::string_view why, std::uint32_t bytes, std::uint32_t quantiser,
+              std::uint64_t since) noexcept;
 // The encoded frames' ring got a block, a larger or smaller one, or let its block go
 // ("made", "grown", "shrunk", "idled", "let go"): sizes in bytes. A block made has its
 // pages touched once as frames fill it - page faults a trace can now put a name to.

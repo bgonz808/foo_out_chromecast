@@ -18,6 +18,7 @@
 #include "charts.h"
 #include "core/timing/start_timeline.h"
 #include "core/video/encode/frame_kind.h"
+#include "core/video/encode/keyframe_policy.h"
 #include "core/video/stats/video_stats.h"
 #include "live_page.h"
 #include "page_ids.h"
@@ -30,25 +31,7 @@ using video::KeyframeReason;
 using video::VideoStats;
 
 std::string_view reason_name(KeyframeReason reason) {
-  switch (reason) {
-    case KeyframeReason::Start:
-      return "start of a stream";
-    case KeyframeReason::Interval:
-      return "interval";
-    case KeyframeReason::TrackChange:
-      return "track change";
-    case KeyframeReason::PictureChange:
-      return "new cover";
-    case KeyframeReason::Resume:
-      return "connection asked";
-    case KeyframeReason::Fragment:
-      return "fragment";
-    case KeyframeReason::Encoder:
-      return "encoder's own";
-    case KeyframeReason::None:
-      break;
-  }
-  return "-";
+  return video::keyframe_reason_name(reason);
 }
 
 double milliseconds(std::uint32_t micros) {

@@ -46,6 +46,7 @@
 #include "core/trace.h"
 #include "core/video/encode/encoder_feed.h"
 #include "core/video/encode/frame_kind.h"
+#include "core/video/encode/keyframe_policy.h"
 #include "core/video/encode/level_limits.h"
 #include "core/video/encode/nv12.h"
 #include "core/video/encode/rate_guard.h"
@@ -89,6 +90,9 @@ constexpr std::chrono::seconds kPublishEvery{1};
 // screen - except this often, so that every fragment of the stream carries one.
 constexpr std::uint64_t kRefreshFrames = 30;
 constexpr std::uint64_t kRotateEverySeconds = 300;
+// A new cover's keyframe not this soon after another (a stream's first cover comes ~0.2 s
+// after its first keyframe: a second one there cost ~100 KB at 2160p).
+constexpr std::uint32_t kCoverKeyNotWithinSeconds = 2;
 using Clock = std::chrono::steady_clock;
 
 std::uint32_t micros_since(Clock::time_point start) noexcept {
@@ -532,7 +536,7 @@ class VideoPipeline::Worker {
   // did not change: the frame before stays a frame longer, nothing is converted or
   // encoded. (The layout's change, if it was one, is kept for the next picture.)
   [[nodiscard]] bool kept_for_weight(bool changed) {
-    if (!changed || key_wanted_ || !guard_.has_value() || !guard_->hold_for_weight()) {
+    if (!changed || keys_.wanted() || !guard_.has_value() || !guard_->hold_for_weight()) {
       return changed;
     }
     layout_changed_ = true;
@@ -1209,9 +1213,7 @@ class VideoPipeline::Worker {
       origin_seconds_ = piece.start_seconds;
       told_second_ = -1;
       last_encoded_ = 0;
-      last_key_ = 0;
-      key_wanted_ = true;
-      key_reason_ = video::KeyframeReason::Start;
+      keys_.stream_started();
       clock_.begin(seconds(Clock::now()), follows_song);
       host_.restart_clock(0.0);
       stream_began_ = Clock::now();
@@ -1776,16 +1778,14 @@ class VideoPipeline::Worker {
       step_host();
       const FramePicture shows = frame_picture();
       const bool refresh = frames_made_ - last_encoded_ >= kRefreshFrames;
-      // A keyframe every few seconds of the stream's time, however many pictures were
-      // held meanwhile (the encoder counts only the pictures it is given).
-      const std::uint64_t key_every = timing().frames_in(std::max<std::uint32_t>(setup_.keyframe_seconds, 1));
+      // A keyframe by the policy's rules (keyframe_policy.h): a connection's, the schedule's
+      // - every few seconds of the stream's time, however many pictures were held meanwhile
+      // (the encoder counts only the pictures it is given) - a new cover's.
       if (active_.frames->take_keyframe_request()) {
-        want_key(video::KeyframeReason::Resume);  // a connection started part-way, or lost frames
+        keys_.connection_asked();  // a connection started part-way, or lost frames
       }
-      if (frames_made_ - last_key_ >= key_every) {
-        want_key(video::KeyframeReason::Interval);
-      }
-      if (!shows.changed && !key_wanted_ && !refresh) {
+      const bool key_due = keys_.due(frames_made_) != video::KeyframeReason::None;
+      if (!shows.changed && !key_due && !refresh) {
         hold(shows.heavy ? HoldWhy::Heavy : HoldWhy::Unchanged);
         continue;
       }
@@ -1802,15 +1802,10 @@ class VideoPipeline::Worker {
     ++second_.frames;
     second_.catch_up += catching_up_ ? 1 : 0;
     encoded_.clear();
-    const bool key = std::exchange(key_wanted_, false);
-    if (key) {
-      key_asked_at_ = number;
-      key_asked_why_ = key_reason_;
-      // Counted from here, when it is asked for - not when the encoder gives it back a few
-      // pictures later: until then every frame given asked for one again (4 keyframes in a
-      // row at 2160p HEVC Better, 2 at Faster, every keyframe interval - until 0.0.92).
-      last_key_ = number;
-    }
+    // (The schedule counts from here, when it is asked for - not when the encoder gives it
+    // back a few pictures later: until then every frame given asked for one again, 4
+    // keyframes in a row at 2160p HEVC Better, 2 at Faster, every interval, until 0.0.92.)
+    const bool key = keys_.given(number) != video::KeyframeReason::None;
     const Clock::time_point encoding = Clock::now();
     const bool new_picture = shows.fresh && shows.changed;
     if (shows.changed) {
@@ -2131,19 +2126,7 @@ class VideoPipeline::Worker {
     // nearly as a keyframe anyway, so it is made one - a clean start for the decoder, and
     // the schedule counted from there. Not just after one (a stream's first cover comes a
     // moment after its first keyframe: a second one there cost ~100 KB at 2160p).
-    constexpr std::uint32_t kNotWithinSeconds = 2;
-    if (setup_.key_at_cover && frames_made_ - last_key_ >= timing().frames_in(kNotWithinSeconds)) {
-      want_key(video::KeyframeReason::PictureChange);
-    }
-  }
-
-  // A keyframe for the next frame, and why (the Video page's keyframe list says); the
-  // first reason stands until it is given.
-  void want_key(video::KeyframeReason why) noexcept {
-    if (!key_wanted_) {
-      key_reason_ = why;
-    }
-    key_wanted_ = true;
+    keys_.cover_changed(frames_made_);
   }
 
   // How long the thread may sleep: until the clock reaches the next frame's time (then it
@@ -2207,9 +2190,6 @@ class VideoPipeline::Worker {
       }
       if (given->finished != Clock::time_point{}) {
         timings_.age_encoded.record(micros_since(given->finished));
-      }
-      if (frame.key) {
-        last_key_ = std::max(last_key_, frame.number);  // (one the encoder made of its own too)
       }
       record(frame, encode_micros);
       active_.frames->push(std::move(frame));
@@ -2363,11 +2343,17 @@ class VideoPipeline::Worker {
       record.kind = video::FrameKind::Predicted;
     }
     if (frame.key) {
-      // Why it was asked for - or not asked for at all: the encoder's own.
-      record.reason = frame.number == key_asked_at_ ? key_asked_why_ : video::KeyframeReason::Encoder;
+      // Why it was asked for - or not asked for at all: the encoder's own (the schedule
+      // counts from it too).
+      record.reason = keys_.came_out(frame.number);
     }
     record.bytes = static_cast<std::uint32_t>(frame.bytes.size());
     record.quantiser = frame.quantiser;
+    if (frame.key) {
+      trace::keyframe(frame.number, video::keyframe_reason_name(record.reason), record.bytes, record.quantiser,
+                      frame.number - std::min(frame.number, traced_key_));
+      traced_key_ = frame.number;
+    }
     record.encode_micros = encode_micros;
     record.draw_micros = picture_.read_micros;
     status_.stats.add(record);
@@ -2638,6 +2624,10 @@ class VideoPipeline::Worker {
   }
 
   Setup setup_;
+  // When a frame is a keyframe, and why (keyframe_policy.h).
+  video::KeyframePolicy keys_{{.every = timing().frames_in(std::max<std::uint32_t>(setup_.keyframe_seconds, 1)),
+                               .not_within = timing().frames_in(kCoverKeyNotWithinSeconds),
+                               .at_cover = setup_.key_at_cover}};
   mutable Mutex mutex_;
   CondVar arrived_;
   // What the output handed over, waiting for this thread: the two lists - this and the
@@ -2710,15 +2700,11 @@ class VideoPipeline::Worker {
   double origin_seconds_ = 0.0;
   std::int64_t told_second_ = -1;                // the track position last told to the hosted visualizer
   std::uint64_t encoder_fed_ = 0;                // pictures given to the encoder, ever
+  std::uint64_t traced_key_ = 0;                 // the last keyframe told to the trace
   std::uint64_t last_encoded_ = 0;               // the last frame of that stream that was encoded
-  std::uint64_t last_key_ = 0;                   // the last keyframe of that stream
-  std::uint64_t key_asked_at_ = 0;               // the frame the last keyframe was asked for
   std::unique_ptr<std::ofstream> seconds_file_;  // the test aid's figures, when asked for
   video::FramesInFlight in_flight_;              // pictures inside the encoder (see frames_in_flight.h)
   video::PictureClock clock_{setup_.frames_per_second};  // see picture_clock.h
-  bool key_wanted_ = true;
-  video::KeyframeReason key_reason_ = video::KeyframeReason::Start;     // why key_wanted_
-  video::KeyframeReason key_asked_why_ = video::KeyframeReason::Start;  // why at key_asked_at_
   bool seen_picture_ = false;  // the visualizer's first picture has come
   std::uint8_t encode_place_ = video::route::kProcessor;  // where the encoder runs, in inventory_
   std::uint8_t card_place_ = video::route::kProcessor;    // the card the picture is made on, if any

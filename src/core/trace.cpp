@@ -205,6 +205,13 @@ void picture_failed(std::string_view reason) noexcept {
                     TraceLoggingCountedUtf8String(reason.data(), length_of(reason), "Reason"));
 }
 
+void keyframe(std::uint64_t frame, std::string_view why, std::uint32_t bytes, std::uint32_t quantiser,
+              std::uint64_t since) noexcept {
+  TraceLoggingWrite(g_provider, "Keyframe", TraceLoggingUInt64(frame, "Frame"),
+                    TraceLoggingCountedUtf8String(why.data(), length_of(why), "Why"), TraceLoggingUInt32(bytes, "Bytes"),
+                    TraceLoggingUInt32(quantiser, "Quantiser"), TraceLoggingUInt64(since, "FramesSince"));
+}
+
 void frame_ring(std::string_view what, std::uint64_t before, std::uint64_t after, std::uint64_t in_flight,
                 std::uint64_t peak, std::uint64_t expected) noexcept {
   TraceLoggingWrite(g_provider, "FrameRing", TraceLoggingCountedUtf8String(what.data(), length_of(what), "What"),
