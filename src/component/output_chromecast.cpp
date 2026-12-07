@@ -44,6 +44,7 @@
 #include "session/session_keeper.h"
 #include "settings.h"
 #include "status.h"
+#include "core/timing/track_starts.h"
 #include "video/compose/seek_watch.h"
 #include "video/picture_keeper.h"
 #include "video/video_board.h"
@@ -270,16 +271,28 @@ class OutputChromecast : public output_impl {
     if (!(track &= source)) {
       return;
     }
-    // foobar2000 may announce the same track more than once; only a different
-    // track is a boundary, and only then is the cover looked up again.
+    // foobar2000 may name the same track more than once: a boundary is a different track,
+    // or the same one again as a repeat (core/timing/track_starts.h). The cover is looked up
+    // again only for a different track.
     const bool changed = track_ != track;
+    const bool started = track_starts::starts(track_starts::Naming{.same_track = !changed,
+                                                                   .streaming = !segments_.empty(),
+                                                                   .frames_into_track = frames_total_ - track_from_frame_,
+                                                                   .length_seconds = track->get_length(),
+                                                                   .sample_rate = format_.sample_rate});
+    if (started) {
+      track_from_frame_ = frames_total_;
+      if (!changed) {
+        VideoBoard::instance().add_event("Track: the same track again (a repeat): its time starts at 0:00");
+      }
+    }
     // (With a picture the screen is the picture, and its layout shows the track itself:
     // nothing on the device's own screen needs a new stream, so the stream goes on.)
-    if (per_track_ && !picture_sent_ && changed && track_.is_valid() && !segments_.empty()) {
+    if (per_track_ && !picture_sent_ && started && track_.is_valid() && !segments_.empty()) {
       boundary_pending_ = true;
     }
     track_ = track;
-    if (picture_ && changed) {
+    if (picture_ && started) {
       picture_->set_track(track);
     }
     title_ = format_with(track, settings::title_format());
@@ -357,6 +370,13 @@ class OutputChromecast : public output_impl {
 
   void write(const audio_chunk& chunk) override {
     if (segments_.empty()) {
+      // A fresh stream: its track's place starts from where a seek went (else where the
+      // track began) - so a repeat after it is still told apart (hint_source).
+      constexpr std::chrono::milliseconds kSeekJustNow{3000};
+      if (const std::optional<double> at = recent_seek(track_, kSeekJustNow); at) {
+        const auto into = static_cast<std::uint64_t>(std::max(0.0, *at) * format_.sample_rate);
+        track_from_frame_ = frames_total_ - std::min(frames_total_, into);
+      }
       trace::first_audio();
       refresh_settings();
       start_segment(RequestKind::Load);
@@ -369,6 +389,7 @@ class OutputChromecast : public output_impl {
     }
     const std::span<const audio_sample> samples(chunk.get_data(), chunk.get_used_size());
     segments_.back().stream->write(samples, gain_);
+    frames_total_ += chunk.get_sample_count();
     // (The start's notes: how the sound came from foobar2000, every half second of it.)
     if (start_timeline::noting()) {
       const std::uint64_t written = segments_.back().stream->frames_written();
@@ -1209,6 +1230,8 @@ class OutputChromecast : public output_impl {
   bool paused_ = false;
   settings::PictureFormat picture_format_;  // the running pipeline's (see Advanced)
   std::uint64_t retunes_seen_ = 0;          // retune_picture_in_place's count when last looked at
+  std::uint64_t frames_total_ = 0;          // sample frames written, all streams
+  std::uint64_t track_from_frame_ = 0;      // frames_total_ where the playing track began (from a seek's place)
   bool picture_on_demand_ = false;          // and whether its frames are made on demand
   bool skipped_ = false;                    // a flush happened: the next stream replaces what was playing
   // Set while a fresh stream is held paused on the device (see release_start_hold).
