@@ -329,6 +329,20 @@ class Story {
     return listeners_;
   }
 
+  // Theme listeners the copy registered with us (StandInUiConfig).
+  void add_theme_listener(ui_config_callback* listener) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    theme_listeners_.push_back(listener);
+  }
+  void remove_theme_listener(ui_config_callback* listener) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    std::erase(theme_listeners_, listener);
+  }
+  [[nodiscard]] std::vector<ui_config_callback*> theme_listeners() const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return theme_listeners_;
+  }
+
   // Now-playing cover listeners the copy registered with us (StandInCover).
   void add_cover_listener(now_playing_album_art_notify* listener) FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
@@ -382,6 +396,7 @@ class Story {
   metadb_handle_ptr track_ FOC_GUARDED_BY(mutex_);
   std::vector<play_callback*> listeners_ FOC_GUARDED_BY(mutex_);
   std::vector<now_playing_album_art_notify*> cover_listeners_ FOC_GUARDED_BY(mutex_);
+  std::vector<ui_config_callback*> theme_listeners_ FOC_GUARDED_BY(mutex_);
   HANDLE waker_ FOC_GUARDED_BY(mutex_) = nullptr;
   std::vector<service_ptr_t<main_thread_callback>> callbacks_ FOC_GUARDED_BY(mutex_);
   std::atomic<bool> mono_{false};
@@ -516,6 +531,36 @@ class StandInPlayCallbacks : public play_callback_manager_v2 {
 // the copy's own thread. The real service is main-thread only - MilkDrop 2's window,
 // closing on the copy's thread, unregistered from it and foobar2000 bug-checked
 // (2026-12-05, 12-06, and twice 12-07: Apply with its size changed restarted the stream).
+// The stories of the copies loaded now: what foobar2000 tells on its main thread (a cover,
+// a theme change) is passed to each copy as a callback run on the copy's own thread.
+class CopyStories {
+ public:
+  static CopyStories& instance() {
+    static CopyStories stories;
+    return stories;
+  }
+  void follow(Story* story) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    stories_.push_back(story);
+  }
+  void unfollow(Story* story) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    std::erase(stories_, story);
+  }
+  // Each copy is given the callback `make(story)` makes, to run on its thread.
+  template <typename Make>
+  void tell(const Make& make) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    for (Story* story : stories_) {
+      story->queue_callback(make(story));
+    }
+  }
+
+ private:
+  Mutex mutex_;
+  std::vector<Story*> stories_ FOC_GUARDED_BY(mutex_);
+};
+
 class NowPlayingCover {
  public:
   static NowPlayingCover& instance() {
@@ -528,19 +573,10 @@ class NowPlayingCover {
   }
   // A new cover (foobar2000's main thread): each copy is told on its own thread.
   void set(album_art_data::ptr cover) FOC_EXCLUDES(mutex_);
-  void follow(Story* story) FOC_EXCLUDES(mutex_) {
-    const MutexLock lock(mutex_);
-    stories_.push_back(story);
-  }
-  void unfollow(Story* story) FOC_EXCLUDES(mutex_) {
-    const MutexLock lock(mutex_);
-    std::erase(stories_, story);
-  }
 
  private:
   mutable Mutex mutex_;
   album_art_data::ptr cover_ FOC_GUARDED_BY(mutex_);
-  std::vector<Story*> stories_ FOC_GUARDED_BY(mutex_);
 };
 
 // Run on a copy's thread (its "main thread"): the cover now, to the copy's listeners.
@@ -559,12 +595,59 @@ class TellCover : public main_thread_callback {
 };
 
 void NowPlayingCover::set(album_art_data::ptr cover) {
-  const MutexLock lock(mutex_);
-  cover_ = std::move(cover);
-  for (Story* story : stories_) {
-    story->queue_callback(fb2k::service_new<TellCover>(story));
+  {
+    const MutexLock lock(mutex_);
+    cover_ = std::move(cover);
   }
+  CopyStories::instance().tell([](Story* story) { return fb2k::service_new<TellCover>(story); });
 }
+
+// Run on a copy's thread: the theme's accent (colours) or fonts changed, to the copy's listeners.
+class TellTheme : public main_thread_callback {
+ public:
+  TellTheme(Story* story FOC_LIFETIMEBOUND, bool colours) : story_(story), colours_(colours) {}
+  void callback_run() override {
+    for (ui_config_callback* listener : story_->theme_listeners()) {
+      if (colours_) {
+        listener->ui_colors_changed();
+      } else {
+        listener->ui_fonts_changed();
+      }
+    }
+  }
+
+ private:
+  Story* story_;
+  bool colours_;
+};
+
+void tell_copies_theme(bool colours) {
+  CopyStories::instance().tell([colours](Story* story) { return fb2k::service_new<TellTheme>(story, colours); });
+}
+
+// foobar2000's colours and fonts, for the copy: the cast layout's colours (as its host gives
+// them; dark), the theme's fonts as last read, change callbacks kept with us. The real service
+// is main-thread only (Default UI's built-in visualizers reach it).
+class StandInUiConfig : public ui_config_manager_v2 {
+ public:
+  explicit StandInUiConfig(Story* story FOC_LIFETIMEBOUND) : story_(story) {}
+  void add_callback(ui_config_callback* listener) override { story_->add_theme_listener(listener); }
+  void remove_callback(ui_config_callback* listener) override { story_->remove_theme_listener(listener); }
+  bool query_color(const GUID& what, t_ui_color& out) override { return layout_color(what, out); }
+  t_ui_font query_font(const GUID& what) override { return layout_font(what); }
+  void notify_system_theme_changed() override {}
+
+ private:
+  Story* story_;
+};
+
+// Modeless dialogs, for the copy: its windows are hidden - nobody types into them - and the
+// real service is main-thread only. Taken and forgotten.
+class StandInModeless : public modeless_dialog_manager {
+ public:
+  void add(HWND) override {}
+  void remove(HWND) override {}
+};
 
 // The now-playing cover, for the copy: registering and unregistering stay with us.
 class StandInCover : public now_playing_album_art_notify_manager_v2 {
@@ -587,12 +670,14 @@ class StandInCover : public now_playing_album_art_notify_manager_v2 {
 class CoverFollows : public initquit {
  public:
   void on_init() override {
+    set_layout_theme_listener(&tell_copies_theme);
     if (now_playing_album_art_notify_manager::tryGet(manager_)) {
       NowPlayingCover::instance().set(manager_->current());
       listener_ = manager_->add([](album_art_data::ptr cover) { NowPlayingCover::instance().set(std::move(cover)); });
     }
   }
   void on_quit() override {
+    set_layout_theme_listener(nullptr);
     if (manager_.is_valid() && listener_ != nullptr) {
       manager_->remove(listener_);
     }
@@ -778,6 +863,8 @@ class HostApi : public foobar2000_api {
     playlists_ = fb2k::service_new<StandInPlaylists>();
     callbacks_ = fb2k::service_new<StandInMainThreadCallbacks>(story);
     cover_ = fb2k::service_new<StandInCover>(story);
+    ui_config_ = fb2k::service_new<StandInUiConfig>(story);
+    modeless_ = fb2k::service_new<StandInModeless>();
     main_window_ = main_window;
     ui_control::ptr real_ui;
     if (ui_control::tryGet(real_ui)) {
@@ -911,6 +998,12 @@ class HostApi : public foobar2000_api {
         guid == now_playing_album_art_notify_manager_v2::class_guid) {
       return cover_;
     }
+    if (guid == ui_config_manager::class_guid || guid == ui_config_manager_v2::class_guid) {
+      return ui_config_;
+    }
+    if (guid == modeless_dialog_manager::class_guid) {
+      return modeless_;
+    }
     if (guid == ui_control::class_guid && ui_.is_valid()) {
       return ui_;
     }
@@ -931,6 +1024,8 @@ class HostApi : public foobar2000_api {
   service_ptr_t<service_base> playlists_;
   service_ptr_t<service_base> callbacks_;
   service_ptr_t<service_base> cover_;
+  service_ptr_t<service_base> ui_config_;
+  service_ptr_t<service_base> modeless_;
   service_ptr_t<service_base> ui_;
   HWND main_window_ = nullptr;
 };
@@ -1133,11 +1228,11 @@ class LoadedCopy {
  public:
   explicit LoadedCopy(std::wstring original) : original_(std::move(original)) {
     story_.set_waker(wake_);
-    NowPlayingCover::instance().follow(&story_);
+    CopyStories::instance().follow(&story_);
     thread_ = std::thread([this] { run(); });
   }
   ~LoadedCopy() {
-    NowPlayingCover::instance().unfollow(&story_);
+    CopyStories::instance().unfollow(&story_);
     quit();
   }
   LoadedCopy(const LoadedCopy&) = delete;

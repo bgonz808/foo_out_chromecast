@@ -9,6 +9,13 @@ namespace foc {
 namespace {
 
 std::atomic<COLORREF> g_accent{kLayoutAccentFallback};
+std::atomic<void (*)(bool)> g_theme_listener{nullptr};
+
+void tell_theme(bool colours) {
+  if (void (*told)(bool) = g_theme_listener.load(); told != nullptr) {
+    told(colours);
+  }
+}
 
 // The kinds of font foobar2000's theme has, and each as last read (the first: the default).
 const std::array<GUID, 6> kFontKinds{ui_font_default,   ui_font_tabs,      ui_font_lists,
@@ -23,8 +30,14 @@ std::array<std::atomic<HFONT>, kFontKinds.size()> g_fonts{};
 // open (it used to be the preview's tick that looked).
 class AccentFollows : public ui_config_callback_impl {
  public:
-  void ui_fonts_changed() override { refresh_layout_fonts(); }
-  void ui_colors_changed() override { refresh_layout_accent(); }
+  void ui_fonts_changed() override {
+    refresh_layout_fonts();
+    tell_theme(false);
+  }
+  void ui_colors_changed() override {
+    refresh_layout_accent();
+    tell_theme(true);
+  }
 };
 
 class ReadAccent : public initquit {
@@ -43,6 +56,10 @@ initquit_factory_t<ReadAccent> g_read_accent;
 // NOLINTEND
 
 }  // namespace
+
+void set_layout_theme_listener(void (*told)(bool colours)) noexcept {
+  g_theme_listener.store(told);
+}
 
 COLORREF layout_accent() {
   return g_accent.load(std::memory_order_relaxed);

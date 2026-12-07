@@ -41,25 +41,35 @@ void refresh_layout_fonts();
          static_cast<std::uint32_t>(GetBValue(colour));
 }
 
+// The cast layout's colour of a kind, as a hosted element is given it - from any thread. The
+// layout is dark: asked for dark mode (ui_color_darkmode), it says so (0). False: none of ours.
+[[nodiscard]] inline bool layout_color(const GUID& what, t_ui_color& out) {
+  if (what == ui_color_background) {
+    out = kLayoutPanel;
+  } else if (what == ui_color_text) {
+    out = kLayoutText;
+  } else if (what == ui_color_highlight) {
+    out = layout_accent();
+  } else if (what == ui_color_selection) {
+    out = kLayoutTrack;
+  } else if (what == ui_color_darkmode) {
+    out = 0;
+  } else {
+    return false;
+  }
+  return true;
+}
+
+// Told on foobar2000's main thread when the theme's accent (true) or fonts (false) were read
+// again: the visualizers' copies hear of it on their own threads (vis_host.cpp). One listener.
+void set_layout_theme_listener(void (*told)(bool colours)) noexcept;
+
 class LayoutColours : public ui_element_instance_callback_receiver {
  public:
   // The theme's fonts, as foobar2000's own hosts give them: with none (the SDK's answer),
   // a visualizer draws no text - the built-in Spectrum's frequency and level labels.
   t_ui_font query_font_ex(const GUID& what) override { return layout_font(what); }
-  bool query_color(const GUID& what, t_ui_color& out) override {
-    if (what == ui_color_background) {
-      out = kLayoutPanel;
-    } else if (what == ui_color_text) {
-      out = kLayoutText;
-    } else if (what == ui_color_highlight) {
-      out = layout_accent();
-    } else if (what == ui_color_selection) {
-      out = kLayoutTrack;
-    } else {
-      return false;
-    }
-    return true;
-  }
+  bool query_color(const GUID& what, t_ui_color& out) override { return layout_color(what, out); }
 };
 
 }  // namespace foc
