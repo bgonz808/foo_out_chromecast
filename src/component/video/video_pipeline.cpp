@@ -307,7 +307,10 @@ class CoverWorker {
 
 class VideoPipeline::Worker {
  public:
-  explicit Worker(const Setup& setup) : setup_(setup), thread_([this] { run(); }) {
+  explicit Worker(const Setup& setup)
+      : setup_(setup),
+        draw_scale_(video::draw_scale_settings(setup.draw_adapt != DrawAdapt::Reluctant)),
+        thread_([this] { run(); }) {
     frame_ring_->expect(in_flight_for(kbps_set()));  // (measured from the first second on)
   }
   ~Worker() {
@@ -666,7 +669,7 @@ class VideoPipeline::Worker {
            "convert_us,share_refused,acquire_us,paint_us,end_draw_us,vp_us,presents,past_end,past_end_ms,"
            "before_start,reach_ms,reach_back_ms,given_up_late,given_up_gone,made_late,sound_pages,sound_lost,"
            "played,kept_time,without_video,held_unchanged,held_late,held_heavy,held_passed,new_pictures,"
-           "still_ms,held_paced,stride,ahead_ms,encoder_pace\n";
+           "still_ms,held_paced,stride,ahead_ms,encoder_pace,draw_us,encoder_us\n";
   }
 
   // What there is to route the picture over (core/video/route): the cards and their
@@ -1628,7 +1631,10 @@ class VideoPipeline::Worker {
   // our taking it (for the Visualizers page).
   void note_drawing(std::uint32_t asked_us, bool fresh) {
     if (setup_.stepped && fresh) {
-      timings_.draw.record(asked_us > picture_.read_micros ? asked_us - picture_.read_micros : asked_us);
+      const std::uint32_t drew = asked_us > picture_.read_micros ? asked_us - picture_.read_micros : asked_us;
+      timings_.draw.record(drew);
+      ++stage_second_.draws;
+      stage_second_.draw_us += drew;
     }
   }
 
@@ -1950,7 +1956,10 @@ class VideoPipeline::Worker {
     timings_.encode_give.record(steps.give_us);
     timings_.encode_give_kcycles.record(steps.give_kcycles);
     timings_.encode_take.record(steps.take_us);
-    timings_.encoder_time.record(steps.wait_us + steps.give_us + steps.take_us);
+    const std::uint32_t encoder_us = steps.wait_us + steps.give_us + steps.take_us;
+    timings_.encoder_time.record(encoder_us);
+    ++stage_second_.encodes;
+    stage_second_.encode_us += encoder_us;
   }
 
   // How far the stream time the new picture was drawn for is from the middle of frame
@@ -2003,6 +2012,8 @@ class VideoPipeline::Worker {
       timings_.between.record(between);
       if (!setup_.stepped) {
         timings_.draw.record(between);  // (live: its pace is all there is to see of its drawing)
+        ++stage_second_.draws;
+        stage_second_.draw_us += between;
       }
     }
     last_picture_at_ = arrived;
@@ -2137,7 +2148,8 @@ class VideoPipeline::Worker {
   // Whether its size follows how it keeps up (a test aid): with the layout (whose conversion
   // scales it up into its place), from its whole size.
   [[nodiscard]] bool adapting() const noexcept {
-    return composer_ != nullptr && setup_.draw_smaller && setup_.draw_eighths >= video::DrawScale::kWhole;
+    return composer_ != nullptr && setup_.draw_adapt != DrawAdapt::Off &&
+           setup_.draw_eighths >= video::DrawScale::kWhole;
   }
 
   // A picture of the visualizer's that can fill its place: its size, or - with the layout,
@@ -2171,16 +2183,17 @@ class VideoPipeline::Worker {
     if (!adapting()) {
       return;
     }
-    // Judged on the new pictures the device is shown - not the visualizer's own count: on
-    // demand it is asked only for what the encoder's stride lets through, and a visualizer
-    // that keeps the card busy holds the encoder up as well (2026-12-06, projectM) - and
-    // only where its pictures come on the card (what drawing smaller saves), never while
-    // a resize waits for its first picture.
+    // Judged on the visualizer's own drawing time (draw_scale.h's drawable): the pictures it
+    // could draw a second at its size - not those shown, which the encoder's stride limits too
+    // - and not at all in a second the encoder was the slower; only where its pictures come on
+    // the card (what drawing smaller saves), never while a resize waits for its first picture.
     const bool judged = !idle_ && !catching_up_ && seen_picture_ && streaming_seconds_ > kWarmSeconds &&
                         host_.state() == VisualiserHost::State::Running && awaited_.cx == 0 && shared > 0;
-    const std::uint32_t wanted = second_.frames;
+    // (The pictures wanted: its FPS target's share of the frames - a pegged 30 is not behind.)
+    const std::uint32_t wanted = second_.frames / std::max(forced_stride(), 1U);
+    const std::optional<std::uint32_t> can_draw = video::drawable(stage_second_, wanted);
     const std::optional<video::DrawScale::Change> change =
-        draw_scale_.second(std::min(second_.new_pictures, wanted), wanted, judged);
+        draw_scale_.second(can_draw.value_or(0), wanted, judged && can_draw.has_value());
     if (change) {
       resize_to(change->eighths, video::draw_scale_why(change->why), change->ratio, wanted);
     }
@@ -2207,7 +2220,7 @@ class VideoPipeline::Worker {
     status_.draw_drew_permille = drew;
     status_.draw_changed = resized_at_;
     trace::draw_scale(eighths, why, static_cast<std::uint32_t>(drawn_.cx), static_cast<std::uint32_t>(drawn_.cy), drew);
-    VideoBoard::instance().add_event(std::format("Picture: the visualizer draws at {}x{} ({} of 8 each way): {}, {} of {} new a second",
+    VideoBoard::instance().add_event(std::format("Picture: the visualizer draws at {}x{} ({} of 8 each way): {}, drawing {} a second of {}",
                                                  drawn_.cx, drawn_.cy, eighths, why, std::lround(ratio * wanted), wanted));
   }
 
@@ -2773,7 +2786,8 @@ class VideoPipeline::Worker {
       if (second_.ahead_ms != trace::kNotPlaying) {
         *seconds_file_ << second_.ahead_ms;
       }
-      *seconds_file_ << ',' << second_.encoder_pace << '\n';
+      *seconds_file_ << ',' << second_.encoder_pace << ','
+                     << stage_second_.draw_mean_us() << ',' << stage_second_.encode_mean_us() << '\n';
       seconds_file_->flush();
       compose_longest_ = CastComposer::Timing{};
       vp_longest_us_ = 0;
@@ -2791,6 +2805,7 @@ class VideoPipeline::Worker {
     status_.catch_up_total += second_.catch_up;
     watch_ceiling();
     tend_draw_scale();
+    stage_second_ = {};
     if (++seconds_published_ % kRotateEverySeconds == 0) {
       status_.stats.rotate();
       timings_.age_taken.rotate();
@@ -2891,6 +2906,7 @@ class VideoPipeline::Worker {
   SIZE drawn_{};   // the size it draws at: its place, or smaller (draw_scale_)
   SIZE drawn_before_{};             // the size before the last resize
   SIZE awaited_{};                  // a resize's size whose first picture has not come (cx 0: none)
+  video::StageSecond stage_second_;  // this second's drawing and hand-overs (tend_draw_scale)
   Clock::time_point resized_at_;    // when it was resized last
   Clock::time_point nudged_at_;     // when its window was last painted again for it
   std::uint32_t shared_taken_ = 0;  // pictures taken on the card this second
@@ -3068,6 +3084,20 @@ class VideoPipeline::Worker {
   std::thread thread_;  // last: it uses everything above
 };
 
+namespace {
+
+// How a visualizer's size follows how it keeps up, from the picture's format (its Render Auto,
+// its FPS target, Prefer): not at all; eagerly (its FPS kept, or pegged); or reluctantly.
+VideoPipeline::DrawAdapt draw_adapt_of(const settings::PictureFormat& format) {
+  if (!format.draw_smaller) {
+    return VideoPipeline::DrawAdapt::Off;
+  }
+  return format.prefer_fps || format.draw_fps != 0 ? VideoPipeline::DrawAdapt::Eager
+                                                   : VideoPipeline::DrawAdapt::Reluctant;
+}
+
+}  // namespace
+
 VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings::PictureFormat& format) {
   constexpr std::int64_t kHourSeconds = 3600;
   video::RateControl rate = video::RateControl::ConstantBitrate;
@@ -3092,7 +3122,7 @@ VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings:
       .zero_copy = format.zero_copy,
       .layout = format.layout,
       .key_at_cover = format.key_at_cover,
-      .draw_smaller = format.draw_smaller,
+      .draw_adapt = draw_adapt_of(format),
       .draw_eighths = format.draw_eighths,
       .draw_budget_kpx = format.draw_budget_kpx,
       .resize_test_at = static_cast<std::uint32_t>(std::clamp<std::int64_t>(

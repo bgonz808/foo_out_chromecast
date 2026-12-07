@@ -114,6 +114,9 @@ struct PictureFormat {
   bool draw_smaller = false;
   PictureRate rate = PictureRate::Constant;
   PictureSpeed speed = PictureSpeed::Faster;
+  // Falling behind with its size Auto: its FPS kept (the size gives way at once), or its
+  // resolution (the size only far behind). Set where a stream begins (visualizers::apply_to).
+  bool prefer_fps = true;
   std::uint32_t quality = 0;           // 1-100, for PictureRate::Quality
   std::uint32_t keyframe_seconds = 0;  // a keyframe at least this often
   std::uint32_t references = 0;        // frames a frame may refer to; 0: the encoder's choice

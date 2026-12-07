@@ -41,6 +41,11 @@ void save_choices(const GUID& element, const Choices& choices);
 // The picture's format for a stream of `element`: its speed, size and FPS target folded in.
 void apply_to(const GUID& element, settings::PictureFormat& format);
 
+// When a visualizer falls behind and both its size and FPS are Auto: its FPS kept (the size
+// gives way first) - the default - or its resolution (the FPS first).
+[[nodiscard]] bool prefer_fps();
+void set_prefer_fps(bool fps);
+
 // Whether `element` is disabled for the cast.
 [[nodiscard]] bool disabled(const GUID& element);
 

@@ -18,6 +18,7 @@ namespace foc::visualizers {
 namespace {
 
 constexpr const char* kPrefix = "foo_out_chromecast.visualizer.";
+constexpr const char* kPreferFpsKey = "foo_out_chromecast.picture_prefer_fps";
 
 std::string key_of(const GUID& element, std::string_view what) {
   return std::string(kPrefix) + pfc::print_guid(element).c_str() + "." + std::string(what);
@@ -91,7 +92,7 @@ std::string component_of(const GUID& element) {
 }
 
 Choices defaults_for(std::string_view component) noexcept {
-  return Choices{.speed = video::default_speed(component), .size = video::VisualizerSize::Whole};
+  return Choices{.speed = video::default_speed(component), .size = video::VisualizerSize::Auto};
 }
 
 Choices choices_for(const GUID& element, std::string_view component) {
@@ -142,6 +143,16 @@ void apply_to(const GUID& element, settings::PictureFormat& format) {
   format.speed = speed_of(choices.speed, format.speed);
   format.draw_budget_kpx = video::budget_kilopixels(choices.size);
   format.draw_fps = choices.fps_target;
+  format.draw_smaller = choices.size == video::VisualizerSize::Auto;
+  format.prefer_fps = prefer_fps();
+}
+
+bool prefer_fps() {
+  return fb2k::configStore::get()->getConfigBool(kPreferFpsKey, true);
+}
+
+void set_prefer_fps(bool fps) {
+  fb2k::configStore::get()->setConfigBool(kPreferFpsKey, fps);
 }
 
 bool disabled(const GUID& element) {

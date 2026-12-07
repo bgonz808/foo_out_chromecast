@@ -24,10 +24,12 @@
 namespace foc::video {
 
 enum class VisualizerSpeed : std::uint8_t { AsCodec, Faster, Balanced, Better };
-enum class VisualizerSize : std::uint8_t { Whole, Within1440p, Within1080p, Within720p };
+// Auto: the size follows how it keeps up (draw_scale.h); the others are pegged. (Auto last: the
+// numbers kept before it came stay what they were.)
+enum class VisualizerSize : std::uint8_t { Whole, Within1440p, Within1080p, Within720p, Auto };
 
 inline constexpr std::size_t kVisualizerSpeeds = 4;
-inline constexpr std::size_t kVisualizerSizes = 4;
+inline constexpr std::size_t kVisualizerSizes = 5;
 
 // The components (their DLL's name, lower case, without ".dll") Faster by default.
 inline constexpr std::array<std::string_view, 2> kFasterByDefault{"foo_vis_projectm", "foo_vis_milk2"};
@@ -47,6 +49,7 @@ inline constexpr std::array<std::string_view, 2> kFasterByDefault{"foo_vis_proje
     case VisualizerSize::Within720p:
       return k720pKilopixels;
     case VisualizerSize::Whole:
+    case VisualizerSize::Auto:
       break;
   }
   return 0;

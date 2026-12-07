@@ -29,7 +29,8 @@ FOC_TEST(a_size_is_drawn_within_its_pictures_pixels) {
   FOC_CHECK(budget_kilopixels(VisualizerSize::Within720p) == foc::video::k720pKilopixels);
   FOC_CHECK(foc::video::valid_speed(0) && foc::video::valid_speed(3) && !foc::video::valid_speed(4) &&
             !foc::video::valid_speed(-1));
-  FOC_CHECK(foc::video::valid_size(3) && !foc::video::valid_size(4));
+  FOC_CHECK(foc::video::valid_size(4) && !foc::video::valid_size(5));
+  FOC_CHECK(budget_kilopixels(VisualizerSize::Auto) == 0);  // (Auto starts whole)
 }
 
 }  // namespace

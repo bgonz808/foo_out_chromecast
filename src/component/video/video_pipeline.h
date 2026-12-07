@@ -34,6 +34,13 @@ namespace foc {
 
 class VideoPipeline {
  public:
+  // How a visualizer's size follows how it keeps up (core/video/host/draw_scale.h).
+  enum class DrawAdapt : std::uint8_t {
+    Off,       // its size kept (pegged)
+    Eager,     // its FPS kept: the size gives way at once
+    Reluctant  // its resolution kept: the size gives way only far behind, for long
+  };
+
   struct Setup {
     GUID visualiser{};
     std::uint32_t width = 0;  // both even
@@ -67,9 +74,9 @@ class VideoPipeline {
     // A keyframe where a new cover shows in the layout (not within 2 s of another): the
     // frame is coded nearly as one anyway; the interval is counted from it.
     bool key_at_cover = true;
-    // (A test aid, with draw_eighths below: the size following how it keeps up. Kept with the
-    // flags: no padding.)
-    bool draw_smaller = false;
+    // The size following how it keeps up (the Visualizers page's Auto, and its Prefer). (Kept
+    // with the flags: no padding.)
+    DrawAdapt draw_adapt = DrawAdapt::Off;
     // The visualizer drawn at this many eighths of its place each way (8: whole), scaled up
     // into it - with the layout, whose conversion scales; and (a test aid) its size
     // following how it keeps up from there (core/video/host/draw_scale.h).

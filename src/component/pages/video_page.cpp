@@ -103,7 +103,7 @@ void draw_drawn_size(Canvas& canvas, const VideoStatus& status) {
   constexpr std::uint32_t kPerMille = 1000;
   const auto since = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() -
                                                                       status.draw_changed);
-  canvas.text(say("Visualizer drawn at {}x{} ({} %){}: {} ({} % of frames), {} s ago (Codec > Draw size)",
+  canvas.text(say("Visualizer drawn at {}x{} ({} %){}: {} (drawing {} % of frames), {} s ago (Render > Visualizers)",
                   status.drawn_width, status.drawn_height, percent,
                   status.draw_eighths < video::DrawScale::kWhole ? ", scaled up" : "", status.draw_why,
                   status.draw_drew_permille * kPercent / kPerMille, since.count()),

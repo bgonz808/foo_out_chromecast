@@ -14,9 +14,11 @@
 // visualizer's drawing again: rare). A shrink that did not make it faster - a visualizer
 // that draws at its own pace, or waits on the processor - is undone, and not tried again.
 //
-// Pure: the pipeline tells it each second's new pictures (those the device is shown: what
-// the visualizer drew and the encoder took - a visualizer that keeps the card busy holds
-// the encoder up too) and the frames made; it says what to draw at.
+// Pure: the pipeline tells it each second the pictures the visualizer could draw at its
+// size, from its own drawing time (drawable, below), and the pictures wanted; it says what to
+// draw at. (Until 2026-12-07 the pictures shown: those the encoder's stride lets through too,
+// so a slow encoder made the visualizer draw smaller for nothing - measured: projectM's heavy
+// preset at half size 18 new a second, whole 17-20.)
 #pragma once
 
 #include <algorithm>
@@ -233,6 +235,56 @@ struct DrawnSize {
     return whole < 2 ? std::uint32_t{2} : whole;
   };
   return DrawnSize{.width = even(static_cast<double>(width) * side), .height = even(static_cast<double>(height) * side)};
+}
+
+// A second of the visualizer's drawing (on demand: the ask to its picture; live: between its
+// pictures) and of the encoder's hand-overs: how many, and their microseconds in all.
+struct StageSecond {
+  std::uint32_t draws = 0;
+  std::uint32_t draw_us = 0;
+  std::uint32_t encodes = 0;
+  std::uint32_t encode_us = 0;
+
+  // Their means (0: none).
+  [[nodiscard]] constexpr std::uint32_t draw_mean_us() const noexcept { return draws > 0 ? draw_us / draws : 0; }
+  [[nodiscard]] constexpr std::uint32_t encode_mean_us() const noexcept {
+    return encodes > 0 ? encode_us / encodes : 0;
+  }
+};
+
+// What a second says about the visualizer's size (the user, 2026-12-07: "the encoder effort
+// was the signal we get without even needing to toggle the canvas resolution"): the pictures
+// a second it could draw at this size, from its own mean drawing time, up to those `wanted`.
+// Nothing when nothing was drawn, or when it fell short with the encoder the slower of the two:
+// drawing smaller would not make the stream faster (the encoder's stride and effort answer
+// that).
+[[nodiscard]] constexpr std::optional<std::uint32_t> drawable(const StageSecond& second,
+                                                               std::uint32_t wanted) noexcept {
+  if (second.draws == 0 || wanted == 0) {
+    return std::nullopt;
+  }
+  constexpr std::uint32_t kMicrosPerSecond = 1'000'000;
+  const std::uint32_t draw_mean = std::max(second.draw_mean_us(), 1U);
+  const std::uint32_t can = std::min(kMicrosPerSecond / draw_mean, wanted);
+  if (can < wanted && second.encode_mean_us() > draw_mean) {
+    return std::nullopt;
+  }
+  return can;
+}
+
+// How eagerly a visualizer's size gives way (the Visualizers page's Prefer, 2026-12-07): its FPS
+// kept - the size gives way at once (the defaults: three seconds under 85 %); its resolution kept
+// - only when it has fallen far behind (under half the pictures wanted) for ten seconds.
+[[nodiscard]] inline DrawScale::Settings draw_scale_settings(bool keep_fps) noexcept {
+  if (keep_fps) {
+    return DrawScale::Settings{};
+  }
+  constexpr std::uint32_t kLongBehind = 10;
+  constexpr double kFarBehind = 0.5;
+  DrawScale::Settings settings;
+  settings.behind_seconds = kLongBehind;
+  settings.enough = kFarBehind;
+  return settings;
 }
 
 // A side of `place` pixels drawn at `eighths`: even (NV12's colour is per 2 x 2), at least 2.
