@@ -329,6 +329,20 @@ class Story {
     return listeners_;
   }
 
+  // Now-playing cover listeners the copy registered with us (StandInCover).
+  void add_cover_listener(now_playing_album_art_notify* listener) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    cover_listeners_.push_back(listener);
+  }
+  void remove_cover_listener(now_playing_album_art_notify* listener) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    std::erase(cover_listeners_, listener);
+  }
+  [[nodiscard]] std::vector<now_playing_album_art_notify*> cover_listeners() const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return cover_listeners_;
+  }
+
   // "Call me back on the main thread": kept until the copy's thread comes round.
   void queue_callback(service_ptr_t<main_thread_callback> callback) FOC_EXCLUDES(mutex_) {
     HANDLE waker = nullptr;
@@ -367,6 +381,7 @@ class Story {
   Clock::time_point position_set_ FOC_GUARDED_BY(mutex_) = Clock::now();
   metadb_handle_ptr track_ FOC_GUARDED_BY(mutex_);
   std::vector<play_callback*> listeners_ FOC_GUARDED_BY(mutex_);
+  std::vector<now_playing_album_art_notify*> cover_listeners_ FOC_GUARDED_BY(mutex_);
   HANDLE waker_ FOC_GUARDED_BY(mutex_) = nullptr;
   std::vector<service_ptr_t<main_thread_callback>> callbacks_ FOC_GUARDED_BY(mutex_);
   std::atomic<bool> mono_{false};
@@ -495,6 +510,101 @@ class StandInPlayCallbacks : public play_callback_manager_v2 {
  private:
   Story* story_;
 };
+
+// The now-playing cover as foobar2000 loaded it, for every copy: followed once, on
+// foobar2000's main thread (CoverFollows, below), and handed to each copy's listeners on
+// the copy's own thread. The real service is main-thread only - MilkDrop 2's window,
+// closing on the copy's thread, unregistered from it and foobar2000 bug-checked
+// (2026-12-05, 12-06, and twice 12-07: Apply with its size changed restarted the stream).
+class NowPlayingCover {
+ public:
+  static NowPlayingCover& instance() {
+    static NowPlayingCover cover;
+    return cover;
+  }
+  [[nodiscard]] album_art_data::ptr get() const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return cover_;
+  }
+  // A new cover (foobar2000's main thread): each copy is told on its own thread.
+  void set(album_art_data::ptr cover) FOC_EXCLUDES(mutex_);
+  void follow(Story* story) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    stories_.push_back(story);
+  }
+  void unfollow(Story* story) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    std::erase(stories_, story);
+  }
+
+ private:
+  mutable Mutex mutex_;
+  album_art_data::ptr cover_ FOC_GUARDED_BY(mutex_);
+  std::vector<Story*> stories_ FOC_GUARDED_BY(mutex_);
+};
+
+// Run on a copy's thread (its "main thread"): the cover now, to the copy's listeners.
+class TellCover : public main_thread_callback {
+ public:
+  explicit TellCover(Story* story FOC_LIFETIMEBOUND) : story_(story) {}
+  void callback_run() override {
+    const album_art_data::ptr cover = NowPlayingCover::instance().get();
+    for (now_playing_album_art_notify* listener : story_->cover_listeners()) {
+      listener->on_album_art(cover);
+    }
+  }
+
+ private:
+  Story* story_;
+};
+
+void NowPlayingCover::set(album_art_data::ptr cover) {
+  const MutexLock lock(mutex_);
+  cover_ = std::move(cover);
+  for (Story* story : stories_) {
+    story->queue_callback(fb2k::service_new<TellCover>(story));
+  }
+}
+
+// The now-playing cover, for the copy: registering and unregistering stay with us.
+class StandInCover : public now_playing_album_art_notify_manager_v2 {
+ public:
+  explicit StandInCover(Story* story FOC_LIFETIMEBOUND) : story_(story) {}
+  void add(now_playing_album_art_notify* listener) override { story_->add_cover_listener(listener); }
+  void remove(now_playing_album_art_notify* listener) override { story_->remove_cover_listener(listener); }
+  album_art_data::ptr current() override { return NowPlayingCover::instance().get(); }
+  info_t current_v2() override {
+    info_t info;
+    info.data = NowPlayingCover::instance().get();
+    return info;
+  }
+
+ private:
+  Story* story_;
+};
+
+// foobar2000's own service, followed for the copies: from its start (its main thread) to its end.
+class CoverFollows : public initquit {
+ public:
+  void on_init() override {
+    if (now_playing_album_art_notify_manager::tryGet(manager_)) {
+      NowPlayingCover::instance().set(manager_->current());
+      listener_ = manager_->add([](album_art_data::ptr cover) { NowPlayingCover::instance().set(std::move(cover)); });
+    }
+  }
+  void on_quit() override {
+    if (manager_.is_valid() && listener_ != nullptr) {
+      manager_->remove(listener_);
+    }
+    listener_ = nullptr;
+    manager_.release();
+  }
+
+ private:
+  now_playing_album_art_notify_manager::ptr manager_;
+  now_playing_album_art_notify* listener_ = nullptr;
+};
+initquit_factory_t<CoverFollows> g_cover_follows;
 
 // Playback state: what our stream is doing - playing, at our clock.
 class StandInPlayback : public playback_control_v4 {
@@ -667,6 +777,7 @@ class HostApi : public foobar2000_api {
     dsp_ = fb2k::service_new<StandInDsp>();
     playlists_ = fb2k::service_new<StandInPlaylists>();
     callbacks_ = fb2k::service_new<StandInMainThreadCallbacks>(story);
+    cover_ = fb2k::service_new<StandInCover>(story);
     main_window_ = main_window;
     ui_control::ptr real_ui;
     if (ui_control::tryGet(real_ui)) {
@@ -796,6 +907,10 @@ class HostApi : public foobar2000_api {
     if (guid == main_thread_callback_manager::class_guid) {
       return callbacks_;
     }
+    if (guid == now_playing_album_art_notify_manager::class_guid ||
+        guid == now_playing_album_art_notify_manager_v2::class_guid) {
+      return cover_;
+    }
     if (guid == ui_control::class_guid && ui_.is_valid()) {
       return ui_;
     }
@@ -815,6 +930,7 @@ class HostApi : public foobar2000_api {
   service_ptr_t<service_base> dsp_;
   service_ptr_t<service_base> playlists_;
   service_ptr_t<service_base> callbacks_;
+  service_ptr_t<service_base> cover_;
   service_ptr_t<service_base> ui_;
   HWND main_window_ = nullptr;
 };
@@ -1017,9 +1133,13 @@ class LoadedCopy {
  public:
   explicit LoadedCopy(std::wstring original) : original_(std::move(original)) {
     story_.set_waker(wake_);
+    NowPlayingCover::instance().follow(&story_);
     thread_ = std::thread([this] { run(); });
   }
-  ~LoadedCopy() { quit(); }
+  ~LoadedCopy() {
+    NowPlayingCover::instance().unfollow(&story_);
+    quit();
+  }
   LoadedCopy(const LoadedCopy&) = delete;
   LoadedCopy& operator=(const LoadedCopy&) = delete;
   LoadedCopy(LoadedCopy&&) = delete;
