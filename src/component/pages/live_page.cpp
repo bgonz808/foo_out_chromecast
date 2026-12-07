@@ -238,6 +238,15 @@ void on_scroll_bar(HWND window, PageState& state, WPARAM request) {
   }
 }
 
+// A click (or a right click) at the place in `lparam`: the page answers it.
+void clicked(HWND window, const PageState& state, LPARAM lparam, bool right) {
+  SetFocus(window);
+  const POINT where{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)};
+  if (right ? state.page->context(where) : state.page->click(where)) {
+    edited(window, state);
+  }
+}
+
 LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
   PageState* state = state_of(window);
   switch (message) {
@@ -302,11 +311,9 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
       }
       break;
     case WM_LBUTTONDOWN:
+    case WM_RBUTTONUP:  // (a right click: the page's own menu there, if any - Visualizers' rows)
       if (state != nullptr) {
-        SetFocus(window);
-        if (state->page->click(POINT{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)})) {
-          edited(window, *state);
-        }
+        clicked(window, *state, lparam, message == WM_RBUTTONUP);
         return 0;
       }
       break;

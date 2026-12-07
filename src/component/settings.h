@@ -123,6 +123,13 @@ struct PictureFormat {
   // device at a time is to be found for, by trying
   // (foo_out_chromecast.picture_ceiling_kbps).
   std::uint32_t ceiling_kbps = 0;
+  // The visualizer drawn within this many thousand pixels (its size on the Visualizers page:
+  // core/video/host/visualizer_defaults.h); 0: its place. Not kept here: set per visualizer
+  // where a stream begins (visualizers::apply_to).
+  std::uint32_t draw_budget_kpx = 0;
+  // New pictures a second the visualizer is asked for (its FPS target there); 0: the frame
+  // rate. Set per visualizer where a stream begins, as the budget.
+  std::uint32_t draw_fps = 0;
   bool operator==(const PictureFormat&) const = default;
 };
 

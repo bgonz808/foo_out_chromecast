@@ -274,11 +274,7 @@ class CodecContent final : public PageContent {
            [](CodecContent& page, std::size_t index) { page.edited_.frames_per_second = settings::kPictureRates.at(index); });
     toggle(canvas, "Layout", "Cover, text and progress", edited_.layout);
     toggle(canvas, "Zero copy", "Keep pictures on the graphics card", edited_.zero_copy);
-    constexpr std::array<std::string_view, 3> kDrawSizes{"Whole", "3/4", "Half"};
-    static constexpr std::array<std::uint32_t, 3> kDrawEighths{8, 6, 4};
-    choice(canvas, "Draw size", kDrawSizes, index_of(kDrawEighths, edited_.draw_eighths),
-           [](CodecContent& page, std::size_t index) { page.edited_.draw_eighths = kDrawEighths.at(index); });
-    controls::note(canvas, "For a visualizer that falls behind: scaled up");
+    controls::note(canvas, "Render size and effort per visualizer: Render > Visualizers");
   }
 
   void bits(Canvas& canvas) {
@@ -309,7 +305,7 @@ class CodecContent final : public PageContent {
     constexpr std::array<std::string_view, 7> kKeyframes{"1 s", "2 s", "4 s", "8 s", "15 s", "30 s", "60 s"};
     constexpr std::array<std::string_view, 5> kReferences{"Auto", "1", "2", "3", "4"};
     canvas.heading("Encoder");
-    choice(canvas, "Speed", kSpeeds, static_cast<std::size_t>(edited_.speed),
+    choice(canvas, "Effort", kSpeeds, static_cast<std::size_t>(edited_.speed),
            [](CodecContent& page, std::size_t index) { page.edited_.speed = static_cast<PictureSpeed>(index); });
     choice(canvas, "Keyframe every", kKeyframes,
            index_of(settings::kKeyframeChoices, edited_.keyframe_seconds),

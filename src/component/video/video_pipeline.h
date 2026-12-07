@@ -67,11 +67,16 @@ class VideoPipeline {
     // A keyframe where a new cover shows in the layout (not within 2 s of another): the
     // frame is coded nearly as one anyway; the interval is counted from it.
     bool key_at_cover = true;
+    // (A test aid, with draw_eighths below: the size following how it keeps up. Kept with the
+    // flags: no padding.)
+    bool draw_smaller = false;
     // The visualizer drawn at this many eighths of its place each way (8: whole), scaled up
     // into it - with the layout, whose conversion scales; and (a test aid) its size
     // following how it keeps up from there (core/video/host/draw_scale.h).
     std::uint32_t draw_eighths = 8;
-    bool draw_smaller = false;
+    // Drawn within this many thousand pixels instead (the Visualizers page's size; 0: none):
+    // the same shape, never under half a side (draw_scale.h's drawn_within).
+    std::uint32_t draw_budget_kpx = 0;
     // A test aid (unlisted): drawn at half from this second of a stream, whole again 15 s
     // later - a resize at a set time, whatever the visualizer does; 0: none.
     std::uint32_t resize_test_at = 0;
@@ -83,6 +88,10 @@ class VideoPipeline {
     video::Codec codec = video::Codec::H264;
     // How the encoder spends its bits (the Codec page).
     video::RateControl rate_control = video::RateControl::ConstantBitrate;
+    // New pictures a second the visualizer is asked for (its FPS target on the Visualizers page;
+    // 0: the frame rate): on demand one frame in so many gets a new one, live it draws at it.
+    // (A byte, in the hole before the next four-byte member.)
+    std::uint8_t draw_fps = 0;
     std::uint32_t quality = 0;           // 0-100, for RateControl::Quality
     std::uint32_t effort = 0;            // quality against speed, 0-100
     std::uint32_t keyframe_seconds = 2;  // a keyframe at least this often

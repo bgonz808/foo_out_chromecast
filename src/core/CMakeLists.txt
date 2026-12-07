@@ -91,6 +91,8 @@ add_library(foc_core STATIC
   video/host/import_redirect.h
   video/host/draw_scale.h
   video/host/step_rules.h
+  video/host/visualizer_defaults.h
+  video/stats/visualizer_summary.h
   video/host/zip_names.h
   video/host/stepped_counter.h
   video/encode/level_limits.h

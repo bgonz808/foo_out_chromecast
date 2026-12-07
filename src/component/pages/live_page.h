@@ -49,6 +49,9 @@ class PageContent {
   [[nodiscard]] virtual std::optional<std::span<const Rows>> changed_rows() { return std::nullopt; }
   // A click at `where` (the window's coordinates). True if the page changed.
   virtual bool click(POINT /*where*/) { return false; }
+  // A right click at `where` (the window's coordinates): the page's menu there, if any. True if
+  // the page changed.
+  virtual bool context(POINT /*where*/) { return false; }
   // The wheel turned over `where` (notches, positive away from the user). True if it
   // changed a value; otherwise the page scrolls.
   virtual bool wheel(POINT /*where*/, int /*notches*/) { return false; }

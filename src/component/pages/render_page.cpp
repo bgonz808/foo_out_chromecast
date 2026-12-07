@@ -256,7 +256,7 @@ void draw_suggestions(Canvas& canvas, const VideoStatus& status) {
         status.encode_wait.percentile(kMedian) + status.encode_give.percentile(kMedian);
     if ((static_cast<std::uint64_t>(encoder) * kPercent) / frame >= kBusy) {
       canvas.text(
-          say("The encoder takes {} of each {} frame: a faster speed (Codec page), a smaller "
+          say("The encoder takes {} of each {} frame: less effort (Codec page, or per visualizer), a smaller "
                       "picture or fewer frames a second would give it room.",
                       ms(encoder), ms(frame)));
       any = true;

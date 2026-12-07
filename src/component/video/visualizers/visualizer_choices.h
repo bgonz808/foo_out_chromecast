@@ -1,0 +1,51 @@
+// What the cast does with each visualizer (the Visualizers page, Render > Visualizers), kept in
+// foobar2000's configuration per element: the size it is drawn at, and the encoder's speed
+// while it is cast. Nothing kept: its defaults (core/video/host/visualizer_defaults.h).
+// Taken where a stream begins (output_chromecast.cpp, begin_picture), never mid-stream: a
+// different speed or size is a different picture format, and so a new encoder.
+#pragma once
+
+#include <SDK/foobar2000.h>
+
+#include <optional>
+#include <string>
+#include <string_view>
+
+#include "component/settings.h"
+#include "core/video/host/visualizer_defaults.h"
+#include "core/video/stats/visualizer_summary.h"
+
+namespace foc::visualizers {
+
+struct Choices {
+  video::VisualizerSpeed speed = video::VisualizerSpeed::AsCodec;
+  video::VisualizerSize size = video::VisualizerSize::Whole;
+  std::uint32_t fps_target = 0;  // new pictures a second it is asked for; 0: the frame rate
+  bool disabled = false;         // never cast (its row dim; it cannot be chosen)
+  bool operator==(const Choices&) const = default;
+};
+
+// The component whose element this is: its DLL's name, lower case, without ".dll" - as the
+// crash guard keeps it (visualizer_guard.h). Empty if no installed component has it.
+[[nodiscard]] std::string component_of(const GUID& element);
+
+[[nodiscard]] Choices defaults_for(std::string_view component) noexcept;
+// As kept for the element, else its component's defaults.
+[[nodiscard]] Choices choices_for(const GUID& element, std::string_view component);
+// Kept for the element (a value equal to the default is kept too: the user chose it).
+void save_choices(const GUID& element, const Choices& choices);
+
+// The encoder's speed a visualizer's choice comes to, the Codec page's being `codec`.
+[[nodiscard]] settings::PictureSpeed speed_of(video::VisualizerSpeed speed, settings::PictureSpeed codec) noexcept;
+
+// The picture's format for a stream of `element`: its speed, size and FPS target folded in.
+void apply_to(const GUID& element, settings::PictureFormat& format);
+
+// Whether `element` is disabled for the cast.
+[[nodiscard]] bool disabled(const GUID& element);
+
+// Its last cast (saved by the pipeline: on foobar2000's main thread, from any thread), and read back.
+void save_summary(const GUID& element, const video::VisualizerSummary& summary);
+[[nodiscard]] std::optional<video::VisualizerSummary> last_summary(const GUID& element);
+
+}  // namespace foc::visualizers

@@ -39,6 +39,7 @@
 #include "core/video/package/av_muxer.h"
 #include "core/video/stream/video_frames.h"
 #include "host/copy_reads.h"
+#include "visualizers/visualizer_choices.h"
 #include "video_board.h"
 #include "video_pipeline.h"
 #include "video_settings.h"
@@ -448,7 +449,11 @@ void follow_track(VideoPipeline& pipeline, metadb_handle_ptr& playing) {
 // cast simulator runs.
 std::unique_ptr<VideoPipeline> make_pipeline(const GUID& visualiser, const settings::PictureFormat& format,
                                              bool write_seconds) {
-  VideoPipeline::Setup setup = VideoPipeline::from(visualiser, format);
+  // The visualizer's own choices folded in, as a cast's are (output_chromecast.cpp,
+  // begin_picture): its encoder effort, size and FPS target (the Visualizers page).
+  settings::PictureFormat applied = format;
+  visualizers::apply_to(visualiser, applied);
+  VideoPipeline::Setup setup = VideoPipeline::from(visualiser, applied);
   setup.write_seconds = write_seconds;
   setup.stepped = setup.stepped || fb2k::configStore::get()->getConfigInt(kSteppedKey, 0) != 0;
   set_gl_interop(fb2k::configStore::get()->getConfigInt(kGlReadbackKey, 0) == 0);

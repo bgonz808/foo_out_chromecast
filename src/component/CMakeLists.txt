@@ -31,6 +31,8 @@ add_library(foo_out_chromecast SHARED
   video/copy_graphics.h
   video/host/copy_reads.cpp
   video/host/copy_reads.h
+  video/visualizers/visualizer_choices.cpp
+  video/visualizers/visualizer_choices.h
   video/host/stand_in_playlists.h
   video/layout_colours.cpp
   video/picture_test.cpp
@@ -49,6 +51,7 @@ add_library(foo_out_chromecast SHARED
   video/layout_colours.h
   pages/chromecast_page.cpp
   pages/codec_page.cpp
+  pages/visualizers_page.cpp
   pages/controls.h
   pages/live_page.cpp
   pages/live_page.h

@@ -59,6 +59,7 @@
 #include "core/video/package/fmp4.h"
 #include "core/video/stream/frame_timing.h"
 #include "core/video/stream/stride_steps.h"
+#include "visualizers/visualizer_choices.h"
 #include "core/video/stream/frames_in_flight.h"
 #include "core/video/stream/picture_clock.h"
 #include "core/video/stream/picture_pace.h"
@@ -602,6 +603,7 @@ class VideoPipeline::Worker {
     status_.age_taken = timings_.age_taken.digest();
     status_.age_encoded = timings_.age_encoded.digest();
     status_.sync = timings_.sync.digest();
+    status_.summary = summary_now();
     if (active_.frames != nullptr) {
       status_.age_sent = active_.frames->sent_ages().digest();
     }
@@ -841,15 +843,21 @@ class VideoPipeline::Worker {
     holdings::set(holdings::Part::Visualizer, holdings::State::SettingUp, status_.visualiser);
     const life_stages::Timed timed(Part::Host, Way::SetUp);
     host_started_ = Clock::now();
-    // (Smaller only where the layout scales it up.)
-    drawn_ = drawn_at(composer_ != nullptr
-                          ? std::clamp(setup_.draw_eighths, video::DrawScale::kLeast, video::DrawScale::kWhole)
-                          : video::DrawScale::kWhole);
+    // (Smaller only where the layout scales it up: within a pixel budget, or at eighths.)
+    if (composer_ != nullptr && setup_.draw_budget_kpx != 0) {
+      const video::DrawnSize within = video::drawn_within(static_cast<std::uint32_t>(hosted_.cx),
+                                                          static_cast<std::uint32_t>(hosted_.cy), setup_.draw_budget_kpx);
+      drawn_ = SIZE{.cx = static_cast<LONG>(within.width), .cy = static_cast<LONG>(within.height)};
+    } else {
+      drawn_ = drawn_at(composer_ != nullptr
+                            ? std::clamp(setup_.draw_eighths, video::DrawScale::kLeast, video::DrawScale::kWhole)
+                            : video::DrawScale::kWhole);
+    }
     status_.drawn_width = static_cast<std::uint32_t>(drawn_.cx);
     status_.drawn_height = static_cast<std::uint32_t>(drawn_.cy);
     status_.draw_eighths = static_cast<std::uint32_t>(drawn_.cx) * video::DrawScale::kWhole /
                            static_cast<std::uint32_t>(std::max(hosted_.cx, 1L));
-    host_.start(setup_.visualiser, drawn_.cx, drawn_.cy, static_cast<int>(setup_.frames_per_second));
+    host_.start(setup_.visualiser, drawn_.cx, drawn_.cy, static_cast<int>(target_fps()));
   }
 
   // The encoder is running: said in the log, the trace, the status and the events.
@@ -951,6 +959,7 @@ class VideoPipeline::Worker {
       visualiser = "(not installed)";
     }
     status_.visualiser = visualiser.c_str();
+    status_.visualiser_id = setup_.visualiser;
     status_.width = setup_.width;
     status_.height = setup_.height;
     status_.frames_per_second = setup_.frames_per_second;
@@ -1055,8 +1064,7 @@ class VideoPipeline::Worker {
     }
     feed_ = nullptr;
     feed.reset();
-    note_kept_time(true);
-    tell_steps();
+    tell_work_end();
     if (encoder_started) {
       holdings::set(holdings::Part::Encoder, holdings::State::LettingGo);
     }
@@ -1207,6 +1215,9 @@ class VideoPipeline::Worker {
         // goes only if none comes: the ring lets an empty block go after its calm, and
         // everything goes when the pipeline rests (no stream for its wait).
         streamless_since_ = Clock::now();
+      }
+      if (active_.stream != 0) {
+        save_summary(false);  // (a stream ended: kept, unless it added little)
       }
       const bool follows_song = active_.stream != 0 && piece.stream != 0;
       active_ = Piece{.stream = piece.stream,
@@ -1568,8 +1579,79 @@ class VideoPipeline::Worker {
 
   // The frame's stride: the start's while it is on, else pace_stride's; and once a start
   // that used a stride of its own is over, it is told (once a stream).
+  // The new pictures a second the visualizer is asked for: its FPS target (the Visualizers
+  // page), or the frame rate.
+  [[nodiscard]] std::uint32_t target_fps() const noexcept {
+    return setup_.draw_fps != 0 && setup_.draw_fps < setup_.frames_per_second ? setup_.draw_fps
+                                                                             : setup_.frames_per_second;
+  }
+
+  // On demand, one frame in this many at least gets a new picture: the target's (60 a second
+  // at 30: 1 in 2).
+  [[nodiscard]] std::uint32_t forced_stride() const noexcept {
+    const std::uint32_t target = std::max(target_fps(), 1U);
+    return (setup_.frames_per_second + target - 1) / target;
+  }
+
+  // The visualizer's cast so far, with its per-frame marks as of now (a digest each: only
+  // when a page looks, or once when it is saved).
+  [[nodiscard]] video::VisualizerSummary summary_now() const {
+    video::VisualizerSummary summary = summary_;
+    summary.width = static_cast<std::uint32_t>(drawn_.cx);
+    summary.height = static_cast<std::uint32_t>(drawn_.cy);
+    summary.target_fps = target_fps();
+    summary.route = static_cast<std::uint32_t>(status_.graphics.route);
+    const auto marks_of = [](const video::StageTiming& timing) {
+      video::VisualizerSummary::Marks marks{};
+      const video::StageDigest digest = timing.digest();
+      std::ranges::copy(digest.marks, marks.begin());
+      return marks;
+    };
+    summary.draw = marks_of(timings_.draw);
+    summary.encoder = marks_of(timings_.encoder_time);
+    summary.frame = marks_of(timings_.frame);
+    return summary;
+  }
+
+  // Kept for the Visualizers page (the visualizer's last cast): when the pipeline ends, and
+  // when a stream ends if it added half a minute or more since the last save.
+  void save_summary(bool ending) {
+    constexpr std::uint32_t kWorthSaving = 30;
+    if (summary_.seconds == 0 || (!ending && summary_.seconds < summary_saved_seconds_ + kWorthSaving)) {
+      return;
+    }
+    summary_saved_seconds_ = summary_.seconds;
+    visualizers::save_summary(setup_.visualiser, summary_now());
+  }
+
+  // On demand: the visualizer's own drawing for this frame - the ask to its new picture, less
+  // our taking it (for the Visualizers page).
+  void note_drawing(std::uint32_t asked_us, bool fresh) {
+    if (setup_.stepped && fresh) {
+      timings_.draw.record(asked_us > picture_.read_micros ? asked_us - picture_.read_micros : asked_us);
+    }
+  }
+
+  // A second of the stream for the visualizer's summary: counted, with its new pictures, and
+  // whether it fell short of the target.
+  void count_summary_second() {
+    if (active_.stream == 0 || idle_ || second_.frames == 0) {
+      return;
+    }
+    ++summary_.seconds;
+    summary_.new_pictures += second_.new_pictures;
+    summary_.late_seconds += video::VisualizerSummary::late_second(second_.new_pictures, target_fps()) ? 1 : 0;
+  }
+
+  // At the end of the pipeline's work: what the stream came to, told and kept.
+  void tell_work_end() {
+    note_kept_time(true);
+    tell_steps();
+    save_summary(true);
+  }
+
   void choose_stride() {
-    stride_now_ = std::max(stride_steps_.stride(), start_stride());
+    stride_now_ = std::max({stride_steps_.stride(), start_stride(), forced_stride()});
     if (start_most_ > 1 && !start_on()) {
       constexpr double kMicrosPerSecond = 1e6;
       VideoBoard::instance().add_event(std::format(
@@ -1640,10 +1722,10 @@ class VideoPipeline::Worker {
   // up, loading) the frames after it wait a frame's time each, no more: the picture
   // repeats at the pace it would live, and does not run ahead of a visualizer that is
   // about to draw.
-  void step_host() {
+  std::uint32_t step_host() {
     constexpr std::chrono::milliseconds kPatience{100};
     if (!setup_.stepped) {
-      return;
+      return 0;
     }
     const Clock::time_point asked = Clock::now();
     const double time = timing().middle_of(frames_made_);
@@ -1660,8 +1742,10 @@ class VideoPipeline::Worker {
         steps_.answers ? kPatience
                        : std::chrono::duration_cast<std::chrono::milliseconds>(timing().frame_duration()));
     steps_.came += steps_.answers ? 1 : 0;
-    steps_.waited_us += micros_since(asked);
-    timings_.ask.record(micros_since(asked));
+    const std::uint32_t took = micros_since(asked);
+    steps_.waited_us += took;
+    timings_.ask.record(took);
+    return took;
   }
 
   // The picture to the encoder: converted on the card - there, or read back for an encoder
@@ -1770,8 +1854,9 @@ class VideoPipeline::Worker {
         continue;
       }
       const Clock::time_point picture_began = Clock::now();
-      step_host();
+      const std::uint32_t asked_us = step_host();
       const FramePicture shows = frame_picture();
+      note_drawing(asked_us, shows.fresh);
       const bool refresh = frames_made_ - last_encoded_ >= kRefreshFrames;
       // A keyframe by the policy's rules (keyframe_policy.h): a connection's, the schedule's
       // - every few seconds of the stream's time, however many pictures were held meanwhile
@@ -1787,6 +1872,7 @@ class VideoPipeline::Worker {
       if (!encode_frame(shows, until)) {
         return;
       }
+      timings_.frame.record(micros_since(picture_began));
       learn_pace(picture_began, until);
     }
   }
@@ -1864,6 +1950,7 @@ class VideoPipeline::Worker {
     timings_.encode_give.record(steps.give_us);
     timings_.encode_give_kcycles.record(steps.give_kcycles);
     timings_.encode_take.record(steps.take_us);
+    timings_.encoder_time.record(steps.wait_us + steps.give_us + steps.take_us);
   }
 
   // How far the stream time the new picture was drawn for is from the middle of frame
@@ -1911,8 +1998,12 @@ class VideoPipeline::Worker {
     second_.longest_read_us = std::max(second_.longest_read_us, picture_.read_micros);
     const Clock::time_point arrived = Clock::now();
     if (last_picture_at_ != Clock::time_point{}) {
-      timings_.between.record(static_cast<std::uint32_t>(
-          std::chrono::duration_cast<std::chrono::microseconds>(arrived - last_picture_at_).count()));
+      const auto between = static_cast<std::uint32_t>(
+          std::chrono::duration_cast<std::chrono::microseconds>(arrived - last_picture_at_).count());
+      timings_.between.record(between);
+      if (!setup_.stepped) {
+        timings_.draw.record(between);  // (live: its pace is all there is to see of its drawing)
+      }
     }
     last_picture_at_ = arrived;
     if (resumed_at_ != Clock::time_point{}) {
@@ -2722,6 +2813,7 @@ class VideoPipeline::Worker {
     if (VideoBoard::instance().watched()) {
       report();
     }
+    count_summary_second();
     second_ = trace::PictureSecond{};
     second_given_up_ = {};
   }
@@ -2868,7 +2960,9 @@ class VideoPipeline::Worker {
   std::uint32_t picture_cost_us_ = 0;  // a picture's cost at the encoder's pace (learn_pace; 0: not yet)
   int gpu_priority_ = 0;  // (the test switch gpu_priority)
   static constexpr std::uint64_t kNoFrame = UINT64_MAX;
+  video::VisualizerSummary summary_;  // the visualizer's cast so far (summary_now, save_summary)
   std::uint64_t ahead_frame_ = kNoFrame;  // the frame whose picture was asked for ahead
+  std::uint64_t summary_saved_seconds_ = 0;  // the summary's seconds when last saved (save_summary)
   std::uint64_t ahead_before_ = 0;        // the newest picture's number as it was asked
   bool host_failure_told_ = false;
   bool recording_sites_ = false;  // our allocations by call stack (record_sites)
@@ -2897,6 +2991,12 @@ class VideoPipeline::Worker {
     video::StageTiming encode_give;
     video::StageTiming encode_give_kcycles;
     video::StageTiming encode_take;
+    // Per frame, for the Visualizers page: the visualizer's own drawing (on demand: the ask to
+    // its picture, less our taking it; live: between its pictures), the encoder's time (waiting
+    // to be asked, giving, taking), the whole frame (the ask to the encoder having it).
+    video::StageTiming draw;
+    video::StageTiming encoder_time;
+    video::StageTiming frame;
     video::LatencyTiming age_taken;
     video::LatencyTiming age_encoded;
     video::SyncTiming sync;
@@ -2992,13 +3092,15 @@ VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings:
       .zero_copy = format.zero_copy,
       .layout = format.layout,
       .key_at_cover = format.key_at_cover,
-      .draw_eighths = format.draw_eighths,
       .draw_smaller = format.draw_smaller,
+      .draw_eighths = format.draw_eighths,
+      .draw_budget_kpx = format.draw_budget_kpx,
       .resize_test_at = static_cast<std::uint32_t>(std::clamp<std::int64_t>(
           fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.draw_resize_at", 0), 0, kHourSeconds)),
       .nudge_resized = fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.draw_nudge", 1) != 0,
       .codec = format.hevc ? video::Codec::Hevc : video::Codec::H264,
       .rate_control = rate,
+      .draw_fps = static_cast<std::uint8_t>(std::min<std::uint32_t>(format.draw_fps, UINT8_MAX)),
       .quality = format.quality,
       .effort = settings::effort_of(format.speed),
       .keyframe_seconds = format.keyframe_seconds,

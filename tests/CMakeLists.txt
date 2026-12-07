@@ -16,6 +16,8 @@ add_executable(foc_tests
   test_copy_names.cpp
   test_zip_names.cpp
   test_draw_scale.cpp
+  test_visualizer_defaults.cpp
+  test_visualizer_summary.cpp
   test_upscale_cost.cpp
   test_level_limits.cpp
   test_rate_guard.cpp

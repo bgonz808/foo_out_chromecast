@@ -21,6 +21,7 @@
 #include "core/video/encode/video_encoder.h"
 #include "core/video/stats/stage_timing.h"
 #include "core/video/stats/video_stats.h"
+#include "core/video/stats/visualizer_summary.h"
 #include "core/video/encode/rate_guard.h"
 #include "core/video/stream/video_frames.h"
 #include "video_settings.h"
@@ -55,6 +56,11 @@ struct VideoStatus {
   std::uint32_t draw_drew_permille = 0;
   std::string_view draw_why;
   std::chrono::steady_clock::time_point draw_changed;
+  // The visualizer being cast, and its cast so far as the Visualizers page shows it: per
+  // frame its drawing, the encoder's time, the whole frame (marks); per second the seconds,
+  // late seconds and new pictures (visualizer_summary.h).
+  GUID visualiser_id{};
+  video::VisualizerSummary summary;
 
   // Each second, for the last two minutes.
   PictureHistory frames;     // encoded

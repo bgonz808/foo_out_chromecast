@@ -49,6 +49,7 @@
 #include "video/video_board.h"
 #include "video/video_pipeline.h"
 #include "video/video_settings.h"
+#include "video/visualizers/visualizer_choices.h"
 
 namespace foc {
 namespace {
@@ -933,12 +934,16 @@ class OutputChromecast : public output_impl {
       why_not = "not sent: this device has no screen (it says so: sound alone)";
     } else if (visualiser == pfc::guid_null) {
       why_not = "not sent: no visualizer chosen (the built-in spectrum is the preview's own)";
+    } else if (visualizers::disabled(visualiser)) {
+      why_not = "not sent: this visualizer is disabled (Render > Visualizers)";
     } else if (format_.channels > kMostChannels) {
       why_not = "not sent: more than two channels";
     }
     // A pipeline that failed is never given another stream: it is replaced.
     // As kept, an "Auto" level made this device's (core/cast/device_levels.h).
     settings::PictureFormat format = settings::picture_format();
+    // The visualizer's own choices (the Visualizers page): its encoder speed and size.
+    visualizers::apply_to(visualiser, format);
     format.level = cast::level_to_tell(format.hevc, device_model_, format.level);
     if (format.ceiling_kbps == 0) {  // (none set: the level's, bounded by the device's own)
       format.ceiling_kbps = cast::device_ceiling_kbps(format.hevc, device_model_, format.width, format.height,

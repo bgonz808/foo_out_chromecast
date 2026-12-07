@@ -241,6 +241,33 @@ void keep(const fs::path& report, const std::string& component) {
   CopyFileW(dump.c_str(), (folder / (kept + L".dmp")).c_str(), FALSE);
 }
 
+// Our copies of crash reports (keep()) kept to the newest few - each with its minidump, tens of
+// MB at times: without a bound the folder only grows. foobar2000's own reports are its own:
+// never touched.
+void prune_kept() {
+  constexpr std::size_t kKept = 20;
+  const fs::path folder = our_folder() / L"crashes";
+  std::vector<std::pair<std::int64_t, fs::path>> reports;
+  WIN32_FIND_DATAW entry{};
+  HANDLE search = FindFirstFileW((folder / L"*.txt").c_str(), &entry);
+  for (bool more = search != INVALID_HANDLE_VALUE; more; more = FindNextFileW(search, &entry) != 0) {
+    reports.emplace_back(ticks(entry.ftLastWriteTime), folder / static_cast<const wchar_t*>(entry.cFileName));
+  }
+  if (search != INVALID_HANDLE_VALUE) {
+    FindClose(search);
+  }
+  if (reports.size() <= kKept) {
+    return;
+  }
+  std::ranges::sort(reports, [](const auto& one, const auto& other) { return one.first > other.first; });
+  for (auto report = reports.begin() + static_cast<std::ptrdiff_t>(kKept); report != reports.end(); ++report) {
+    fs::path dump = report->second;
+    dump.replace_extension(L".dmp");
+    DeleteFileW(report->second.c_str());
+    DeleteFileW(dump.c_str());
+  }
+}
+
 // A crash through a copy of `record`'s component, hosted at `settings`: counted - again at the
 // same settings and versions, or anew - kept, and told.
 void count_crash(const Record& record, const std::string& settings, const fs::path& report) {
@@ -257,15 +284,15 @@ void count_crash(const Record& record, const std::string& settings, const fs::pa
   const std::string where = settings.empty() ? std::string() : std::format(" at {}", settings);
   const std::string told =
       count >= kCrashesToHold
-          ? std::format("{} crashed foobar2000 again while hosted{} ({}); held{} for a day, or until the picture's "
-                        "switch is turned off and on",
+          ? std::format("{} crashed foobar2000 again while cast{} ({}); paused{} for a day, or until the picture "
+                        "is turned off and on",
                         record.component, where, name, where)
-          : std::format("{} crashed foobar2000 while hosted{} ({}); hosted as before - a second crash{} holds it "
-                        "there for a while",
+          : std::format("{} crashed foobar2000 while cast{} ({}); cast as before - a second crash{} pauses it "
+                        "there for a day",
                         record.component, where, name, where);
   log(LogLevel::Error, "{}. Report kept in {}", told, utf8((our_folder() / L"crashes").wstring()));
   VideoBoard::instance().add_event(
-      std::format("{}{}", count >= kCrashesToHold ? "Visualizer held: " : "Visualizer crash: ", told));
+      std::format("{}{}", count >= kCrashesToHold ? "Visualizer paused: " : "Visualizer crash: ", told));
 }
 
 // The crash reports written since the last look; a crash that ran through a copy blocks
@@ -303,6 +330,7 @@ void check_crashes() {
     }
   }
   prune_records();
+  prune_kept();
 }
 
 // The SDK's service classes and registration macros expand to code this project's
@@ -354,9 +382,56 @@ std::optional<std::string> blocked(const std::wstring& original, const std::stri
       seconds_now() - crashes.held_at >= kHoldSeconds) {
     return std::nullopt;  // never twice here, since updated, the switch turned, or a day on: another try
   }
-  return std::format("{} crashed foobar2000 twice hosted at {} ({}): held at that size for a day, or until the "
-                     "picture's switch is turned off and on. Any other size is tried.",
+  return std::format("{} crashed foobar2000 twice cast at {} ({}): paused at that size for a day, or until the "
+                     "picture is turned off and on. Any other size is tried.",
                      component, settings, crashes.report);
+}
+
+Marks marks_of(const std::string& component) {
+  const Crashes crashes = crashes_of(component);
+  if (crashes.count == 0) {
+    return {};
+  }
+  // (Held as blocked() would hold it - but for the DLL's own stamp, which only its file has:
+  // an updated visualizer shows held here until its next try.)
+  const bool held = crashes.count >= kCrashesToHold && crashes.version == FOC_VERSION_STRING &&
+                    crashes.turns == switch_turns() && seconds_now() - crashes.held_at < kHoldSeconds;
+  return Marks{.count = crashes.count,
+               .settings = crashes.settings,
+               .report = crashes.report,
+               .held = held,
+               .held_until = held ? crashes.held_at + kHoldSeconds : 0};
+}
+
+void forget_marks(const std::string& component) {
+  fb2k::configStore::get()->setConfigString((std::string(kBlockedPrefix) + component).c_str(), "");
+}
+
+std::vector<PastCrash> past_crashes(std::size_t most) {
+  // Kept as "<component>-<report>.txt" (keep()).
+  std::vector<PastCrash> found;
+  const fs::path folder = our_folder() / L"crashes";
+  WIN32_FIND_DATAW entry{};
+  HANDLE search = FindFirstFileW((folder / L"*.txt").c_str(), &entry);
+  for (bool more = search != INVALID_HANDLE_VALUE; more; more = FindNextFileW(search, &entry) != 0) {
+    const std::string name = utf8(fs::path(static_cast<const wchar_t*>(entry.cFileName)).stem().wstring());
+    const std::size_t dash = name.rfind("-failure_");
+    found.push_back(PastCrash{.written = ticks(entry.ftLastWriteTime),
+                              .component = dash == std::string::npos ? std::string() : name.substr(0, dash),
+                              .report = dash == std::string::npos ? name : name.substr(dash + 1)});
+  }
+  if (search != INVALID_HANDLE_VALUE) {
+    FindClose(search);
+  }
+  std::ranges::sort(found, [](const PastCrash& one, const PastCrash& other) { return one.written > other.written; });
+  if (found.size() > most) {
+    found.resize(most);
+  }
+  return found;
+}
+
+std::wstring crashes_folder() {
+  return (our_folder() / L"crashes").wstring();
 }
 
 }  // namespace foc::visualizer_guard

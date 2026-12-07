@@ -163,7 +163,8 @@ FOC_TEST(stage_timing_digest_says_what_the_timing_says_in_a_few_hundred_bytes) {
     FOC_CHECK(shown.marks.at(index) >= shown.marks.at(index - 1));
   }
   FOC_CHECK(shown.percentile(0.52) == shown.percentile(0.5));
-  FOC_CHECK(shown.percentile(0.97) == shown.percentile(0.99));
+  FOC_CHECK(shown.percentile(0.98) == shown.percentile(0.99));
+  FOC_CHECK(shown.percentile(0.94) == shown.percentile(0.95));  // (p95: a mark of its own)
   FOC_CHECK(shown.percentile(-1.0) == shown.percentile(0.0) && shown.percentile(7.0) == shown.percentile(1.0));
 
   // A single value: every mark is it.

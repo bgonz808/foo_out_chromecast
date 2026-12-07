@@ -73,8 +73,9 @@ template <typename Scale>
 struct TimingDigestOf {
   using ScaleType = Scale;
   using Counts = RollingCounts<Scale>::Counts;
-  // The marks' fractions of the recent values: the smallest, the median, p90, p99, the largest.
-  static constexpr std::array<double, 5> kFractions{0.0, 0.5, 0.9, 0.99, 1.0};
+  // The marks' fractions of the recent values: the smallest, the median, p90, p95, p99, the
+  // largest (p95: the Visualizers page's choice of mark).
+  static constexpr std::array<double, 6> kFractions{0.0, 0.5, 0.9, 0.95, 0.99, 1.0};
 
   Counts window{};
   Counts recent{};
@@ -88,7 +89,7 @@ struct TimingDigestOf {
   [[nodiscard]] std::uint32_t smallest() const noexcept { return window_smallest; }
   [[nodiscard]] std::uint32_t largest() const noexcept { return window_largest; }
   [[nodiscard]] std::size_t kept() const noexcept { return values; }
-  // One of the five marks: the one whose fraction is nearest `fraction` (0, 0.5, 0.9,
+  // One of the marks: the one whose fraction is nearest `fraction` (0, 0.5, 0.9, 0.95,
   // 0.99 and 1 are their own).
   [[nodiscard]] std::uint32_t percentile(double fraction) const noexcept {
     std::size_t nearest = 0;
