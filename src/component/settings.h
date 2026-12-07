@@ -104,6 +104,7 @@ struct PictureFormat {
   bool zero_copy = true;  // kept on the graphics card where it can be
   bool layout = true;     // cover, text and progress around the visualizer
   bool hevc = false;      // HEVC instead of H.264 (a device that plays it)
+  bool key_at_cover = true;  // a keyframe where a new cover shows (the interval counted from it)
   PictureRate rate = PictureRate::Constant;
   PictureSpeed speed = PictureSpeed::Faster;
   std::uint32_t quality = 0;           // 1-100, for PictureRate::Quality
@@ -124,7 +125,10 @@ inline constexpr std::uint32_t kLeastPictureKbps = 1000;
 inline constexpr std::uint32_t kMostPictureKbps = 40000;
 inline constexpr std::uint32_t kLeastQuality = 1;
 inline constexpr std::uint32_t kMostQuality = 100;
-inline constexpr std::array<std::uint32_t, 4> kKeyframeChoices{1, 2, 4, 8};
+// (15-60 s since 0.0.99: a connection that starts part-way, or loses frames, gets a
+// keyframe at once whatever the interval; 8 s costs ~5 % of a simple picture's bitrate,
+// 60 s ~0.7 % - measured at 2160p, 2026-12-06.)
+inline constexpr std::array<std::uint32_t, 7> kKeyframeChoices{1, 2, 4, 8, 15, 30, 60};
 inline constexpr std::uint32_t kMostReferences = 4;
 
 [[nodiscard]] PictureFormat picture_format();          // as kept

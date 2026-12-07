@@ -38,9 +38,9 @@ std::string_view reason_name(KeyframeReason reason) {
     case KeyframeReason::TrackChange:
       return "track change";
     case KeyframeReason::PictureChange:
-      return "picture change";
+      return "new cover";
     case KeyframeReason::Resume:
-      return "resume";
+      return "connection asked";
     case KeyframeReason::Fragment:
       return "fragment";
     case KeyframeReason::Encoder:

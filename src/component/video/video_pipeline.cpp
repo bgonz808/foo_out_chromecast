@@ -301,7 +301,7 @@ class CoverWorker {
 class VideoPipeline::Worker {
  public:
   explicit Worker(const Setup& setup) : setup_(setup), thread_([this] { run(); }) {
-    frame_ring_->expect(in_flight_for(setup_.kbps));  // (measured from the first second on)
+    frame_ring_->expect(in_flight_for(kbps_set()));  // (measured from the first second on)
   }
   ~Worker() {
     {
@@ -332,8 +332,7 @@ class VideoPipeline::Worker {
           setup_.width, setup_.height, setup_.frames_per_second,
           static_cast<std::size_t>(timing().frames_in(kQueuedSeconds)), codec_.load());
       frames->seed_parameters(parameters_);
-      frames->expect_bytes_per_second(std::size_t{setup_.kbps} *
-                                      kBytesPerKilobit);  // (measured, once a second)
+      frames->expect_bytes_per_second(std::size_t{kbps_set()} * kBytesPerKilobit);  // (measured, once a second)
       written_ = 0;
       writing_ = Piece{.stream = ++streams_,
                        .frames = frames,
@@ -1212,6 +1211,7 @@ class VideoPipeline::Worker {
       last_encoded_ = 0;
       last_key_ = 0;
       key_wanted_ = true;
+      key_reason_ = video::KeyframeReason::Start;
       clock_.begin(seconds(Clock::now()), follows_song);
       host_.restart_clock(0.0);
       stream_began_ = Clock::now();
@@ -1779,8 +1779,12 @@ class VideoPipeline::Worker {
       // A keyframe every few seconds of the stream's time, however many pictures were
       // held meanwhile (the encoder counts only the pictures it is given).
       const std::uint64_t key_every = timing().frames_in(std::max<std::uint32_t>(setup_.keyframe_seconds, 1));
-      key_wanted_ =
-          key_wanted_ || frames_made_ - last_key_ >= key_every || active_.frames->take_keyframe_request();
+      if (active_.frames->take_keyframe_request()) {
+        want_key(video::KeyframeReason::Resume);  // a connection started part-way, or lost frames
+      }
+      if (frames_made_ - last_key_ >= key_every) {
+        want_key(video::KeyframeReason::Interval);
+      }
       if (!shows.changed && !key_wanted_ && !refresh) {
         hold(shows.heavy ? HoldWhy::Heavy : HoldWhy::Unchanged);
         continue;
@@ -1800,6 +1804,8 @@ class VideoPipeline::Worker {
     encoded_.clear();
     const bool key = std::exchange(key_wanted_, false);
     if (key) {
+      key_asked_at_ = number;
+      key_asked_why_ = key_reason_;
       // Counted from here, when it is asked for - not when the encoder gives it back a few
       // pictures later: until then every frame given asked for one again (4 keyframes in a
       // row at 2160p HEVC Better, 2 at Faster, every keyframe interval - until 0.0.92).
@@ -2120,6 +2126,24 @@ class VideoPipeline::Worker {
     }
     composer_->set_cover(cover);
     layout_changed_ = true;
+    // The largest change of picture we cause ourselves (a new track's text alone is small;
+    // the same cover, an album's next track, is no change): the frame showing it is coded
+    // nearly as a keyframe anyway, so it is made one - a clean start for the decoder, and
+    // the schedule counted from there. Not just after one (a stream's first cover comes a
+    // moment after its first keyframe: a second one there cost ~100 KB at 2160p).
+    constexpr std::uint32_t kNotWithinSeconds = 2;
+    if (setup_.key_at_cover && frames_made_ - last_key_ >= timing().frames_in(kNotWithinSeconds)) {
+      want_key(video::KeyframeReason::PictureChange);
+    }
+  }
+
+  // A keyframe for the next frame, and why (the Video page's keyframe list says); the
+  // first reason stands until it is given.
+  void want_key(video::KeyframeReason why) noexcept {
+    if (!key_wanted_) {
+      key_reason_ = why;
+    }
+    key_wanted_ = true;
   }
 
   // How long the thread may sleep: until the clock reaches the next frame's time (then it
@@ -2339,7 +2363,8 @@ class VideoPipeline::Worker {
       record.kind = video::FrameKind::Predicted;
     }
     if (frame.key) {
-      record.reason = frame.number == 0 ? video::KeyframeReason::Start : video::KeyframeReason::Interval;
+      // Why it was asked for - or not asked for at all: the encoder's own.
+      record.reason = frame.number == key_asked_at_ ? key_asked_why_ : video::KeyframeReason::Encoder;
     }
     record.bytes = static_cast<std::uint32_t>(frame.bytes.size());
     record.quantiser = frame.quantiser;
@@ -2416,6 +2441,14 @@ class VideoPipeline::Worker {
     }
   }
 
+  // The bitrate the encoder aims at, as set: constant and variable bitrate. By quality the
+  // setting is only a ceiling (the user's 25 Mbit/s made a 33.5 MB frame ring for a stream
+  // of ~3, held for the 10 minutes it remembers, 2026-12-06): 0 - nothing expected until a
+  // second is measured; the ring's first block grows to what comes, half again a step.
+  [[nodiscard]] std::uint32_t kbps_set() const noexcept {
+    return setup_.rate_control == video::RateControl::Quality ? 0 : setup_.kbps;
+  }
+
   // The bytes in flight for frames of `kbps`: kept for the queue's kQueuedSeconds, or the
   // device's lead if shorter (no frame is made further ahead), and a fragment being made.
   [[nodiscard]] std::size_t in_flight_for(std::uint32_t kbps) const noexcept {
@@ -2439,11 +2472,11 @@ class VideoPipeline::Worker {
     for (std::size_t ago = 0; ago < kRateSeconds; ++ago) {
       kbps = std::max(kbps, status_.stats.kbps_seconds_ago(ago));
     }
-    // (Before a second is measured: the bitrate set.)
-    frame_ring_->expect(in_flight_for(status_.stats.seconds() == 0 ? setup_.kbps : kbps));
+    // (Before a second is measured: the bitrate set - see kbps_set.)
+    frame_ring_->expect(in_flight_for(status_.stats.seconds() == 0 ? kbps_set() : kbps));
     // And what a fragment of the stream will need: the bitrate set, or what was made if more.
     if (active_.frames != nullptr) {
-      active_.frames->expect_bytes_per_second(std::size_t{std::max(kbps, setup_.kbps)} * kBytesPerKilobit);
+      active_.frames->expect_bytes_per_second(std::size_t{std::max(kbps, kbps_set())} * kBytesPerKilobit);
     }
     frame_ring_->tend();
     const ByteRing::Figures ring = frame_ring_->figures();
@@ -2679,10 +2712,13 @@ class VideoPipeline::Worker {
   std::uint64_t encoder_fed_ = 0;                // pictures given to the encoder, ever
   std::uint64_t last_encoded_ = 0;               // the last frame of that stream that was encoded
   std::uint64_t last_key_ = 0;                   // the last keyframe of that stream
+  std::uint64_t key_asked_at_ = 0;               // the frame the last keyframe was asked for
   std::unique_ptr<std::ofstream> seconds_file_;  // the test aid's figures, when asked for
   video::FramesInFlight in_flight_;              // pictures inside the encoder (see frames_in_flight.h)
   video::PictureClock clock_{setup_.frames_per_second};  // see picture_clock.h
   bool key_wanted_ = true;
+  video::KeyframeReason key_reason_ = video::KeyframeReason::Start;     // why key_wanted_
+  video::KeyframeReason key_asked_why_ = video::KeyframeReason::Start;  // why at key_asked_at_
   bool seen_picture_ = false;  // the visualizer's first picture has come
   std::uint8_t encode_place_ = video::route::kProcessor;  // where the encoder runs, in inventory_
   std::uint8_t card_place_ = video::route::kProcessor;    // the card the picture is made on, if any
@@ -2851,6 +2887,7 @@ VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings:
       .stepped = settings::picture_on_demand(),
       .zero_copy = format.zero_copy,
       .layout = format.layout,
+      .key_at_cover = format.key_at_cover,
       .codec = format.hevc ? video::Codec::Hevc : video::Codec::H264,
       .rate_control = rate,
       .quality = format.quality,

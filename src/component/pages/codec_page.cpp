@@ -296,7 +296,7 @@ class CodecContent final : public PageContent {
 
   void encoder(Canvas& canvas) {
     constexpr std::array<std::string_view, 3> kSpeeds{"Faster", "Balanced", "Better"};
-    constexpr std::array<std::string_view, 4> kKeyframes{"1 s", "2 s", "4 s", "8 s"};
+    constexpr std::array<std::string_view, 7> kKeyframes{"1 s", "2 s", "4 s", "8 s", "15 s", "30 s", "60 s"};
     constexpr std::array<std::string_view, 5> kReferences{"Auto", "1", "2", "3", "4"};
     canvas.heading("Encoder");
     choice(canvas, "Speed", kSpeeds, static_cast<std::size_t>(edited_.speed),
@@ -304,6 +304,7 @@ class CodecContent final : public PageContent {
     choice(canvas, "Keyframe every", kKeyframes,
            index_of(settings::kKeyframeChoices, edited_.keyframe_seconds),
            [](CodecContent& page, std::size_t index) { page.edited_.keyframe_seconds = settings::kKeyframeChoices.at(index); });
+    toggle(canvas, "At new cover", "A keyframe; the interval restarts", edited_.key_at_cover);
     choice(canvas, "References", kReferences, std::min<std::size_t>(edited_.references, kReferences.size()),
            [](CodecContent& page, std::size_t index) { page.edited_.references = static_cast<std::uint32_t>(index); });
     controls::note(canvas, "B-frames: none (frames go out in display order)");

@@ -2,6 +2,23 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.99
+
+- Keyframes every 15, 30 or 60 s can be chosen (the Codec page; 8 s at most before). A
+  connection that starts part-way or loses frames still gets one at once. Measured at
+  2160p (the Oscilloscope, quality 80): every 8 s costs ~5 % of the bitrate, every 60 s
+  ~0.7 %, the picture the same.
+- A keyframe where a new cover shows in the layout, and the interval counted from there
+  (the Codec page's "At new cover", on): that frame is coded nearly as a keyframe anyway -
+  a clean start for the decoder at each new album for about the same bits (a track change
+  at 2160p: 10.03 MB against 10.13). Not within 2 s of another keyframe.
+- The Video page's keyframe list says why each was made: start of a stream, interval, new
+  cover, connection asked, or the encoder's own (every one after the first was
+  "interval" before).
+- With rate control by quality, the encoded frames' ring and a fragment's buffer are sized
+  from the bitrate measured, not the one set (there only a ceiling): at 2160p with 25
+  Mbit/s set and ~3 used, the ring's block 34.3 -> 3.2 MB, our heap 35.9 -> 5.5 MB.
+
 ## 0.0.98
 
 - "Picture after a stop" is 30 s by default (none before): a start within it takes the

@@ -46,6 +46,9 @@ struct EncoderSettings {
   std::uint32_t effort = 0;
   std::uint32_t keyframe_seconds = 0;
   std::uint32_t references = 0;  // frames a frame may refer to; 0: the encoder's choice
+  // What the encoder does at a cut (Windows' eAVEncMPVSceneDetection): 1 an intra picture,
+  // 2 a new GOP, 3 a new GOP a decoder can start at; 0: not asked (the encoder's own).
+  std::uint32_t scene_detection = 0;
   // The most kbit/s the stream may carry, whatever the mode; 0: the ceiling of its level
   // (level_limits.h). A device may take less than its level allows, or its network may.
   std::uint32_t ceiling_kbps = 0;

@@ -11,7 +11,7 @@
 //
 // writes C:/scratch/ab.h264 and C:/scratch/ab.hevc. Optional: FOC_CODEC_AB_RATE (cbr,
 // vbr, or q and a quality 0-100: q70), FOC_CODEC_AB_SPEED (0-100), FOC_CODEC_AB_REFS,
-// FOC_CODEC_AB_KEYSEC (seconds between keyframes; 2).
+// FOC_CODEC_AB_KEYSEC (seconds between keyframes; 2), FOC_CODEC_AB_SCENE (1-3: what to do at a cut).
 #include <Windows.h>
 
 #include <algorithm>
@@ -51,6 +51,8 @@ struct Request {
   std::uint32_t speed = 50;
   std::uint32_t references = 0;
   std::uint32_t keyframe_seconds = 2;
+  std::uint32_t scene_detection = 0;
+  std::array<std::uint64_t, 8> keys_at{};  // pictures made keyframes besides the first (0: none)
 };
 
 // An environment variable's text; empty if it is not set.
@@ -80,6 +82,18 @@ void options(Request& wanted) {
   wanted.speed = number_in(environment("FOC_CODEC_AB_SPEED"), wanted.speed);
   wanted.references = number_in(environment("FOC_CODEC_AB_REFS"), 0);
   wanted.keyframe_seconds = std::max<std::uint32_t>(number_in(environment("FOC_CODEC_AB_KEYSEC"), 2), 1);
+  wanted.scene_detection = number_in(environment("FOC_CODEC_AB_SCENE"), 0);
+  // FOC_CODEC_AB_KEYAT=210,420: those pictures asked to be keyframes as well.
+  const std::string keys = environment("FOC_CODEC_AB_KEYAT");
+  std::string_view rest(keys);
+  for (std::uint64_t& key : wanted.keys_at) {
+    if (rest.empty()) {
+      break;
+    }
+    const std::size_t comma = rest.find(',');
+    key = number_in(rest.substr(0, comma), 0);
+    rest = comma == std::string_view::npos ? std::string_view() : rest.substr(comma + 1);
+  }
 }
 
 // "WIDTHxHEIGHTxFPSxKBPS:path"; nothing if FOC_CODEC_AB is not set or not in that form.
@@ -199,6 +213,7 @@ FOC_TEST(codec_ab_measured) {
     setup.settings.references = wanted.references;
     setup.settings.effort = wanted.speed;
     setup.settings.keyframe_seconds = wanted.keyframe_seconds;
+    setup.settings.scene_detection = wanted.scene_detection;
     setup.settings.low_latency = true;
     setup.codec = kCodecs.at(index);
     FOC_CHECK(sides.at(index).encoder.start(setup));
@@ -211,7 +226,8 @@ FOC_TEST(codec_ab_measured) {
   while (read_picture(input, picture)) {
     for (Side& side : sides) {
       const auto handing = std::chrono::steady_clock::now();
-      FOC_CHECK(side.encoder.encode(picture, pictures == 0, side.out));
+      const bool key = pictures == 0 || std::ranges::find(wanted.keys_at, pictures) != wanted.keys_at.end();
+      FOC_CHECK(side.encoder.encode(picture, key, side.out));
       side.encode_us += static_cast<std::uint64_t>(
           std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - handing)
               .count());

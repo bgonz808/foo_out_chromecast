@@ -91,6 +91,10 @@ constexpr GUID kAVEncVideoEncodeQP = {.Data1 = 0x2cb5696b,
                                      .Data2 = 0x23fb,
                                      .Data3 = 0x4ce1,
                                      .Data4 = {0xa0, 0xf9, 0xef, 0x5b, 0x90, 0xfd, 0x55, 0xca}};
+constexpr GUID kAVEncMPVSceneDetection = {.Data1 = 0x552799f1,
+                                          .Data2 = 0xdb4c,
+                                          .Data3 = 0x405b,
+                                          .Data4 = {0x8a, 0x3a, 0xc9, 0x3f, 0x2d, 0x06, 0x74, 0xdc}};
 constexpr GUID kAVEncVideoForceKeyFrame = {.Data1 = 0x398c1b98,
                                            .Data2 = 0x8353,
                                            .Data3 = 0x475a,
@@ -757,6 +761,9 @@ class VideoEncoder::Impl {
     apply("low latency", kAVLowLatencyMode, setup_.settings.low_latency ? 1U : 0U, true);
     if (setup_.settings.references > 0) {
       apply("reference frames", kAVEncVideoMaxNumRefFrame, setup_.settings.references);
+    }
+    if (setup_.settings.scene_detection > 0) {
+      apply("scene detection", kAVEncMPVSceneDetection, setup_.settings.scene_detection);
     }
     // Frames leave in the order pictures went in: the stream carries no reordering.
     apply("B-frames", kAVEncMPVDefaultBPictureCount, 0);

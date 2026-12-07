@@ -64,6 +64,9 @@ class VideoPipeline {
     // visualizer in its place; composed on the encoder's graphics card (so only with
     // zero copy and a hardware encoder). Off: the visualizer alone, full size.
     bool layout = true;
+    // A keyframe where a new cover shows in the layout (not within 2 s of another): the
+    // frame is coded nearly as one anyway; the interval is counted from it.
+    bool key_at_cover = true;
     // HEVC needs a device that decodes it (Chromecast Ultra, with Google TV, TVs with
     // Cast built in) and a hardware encoder; H.264 plays everywhere.
     video::Codec codec = video::Codec::H264;

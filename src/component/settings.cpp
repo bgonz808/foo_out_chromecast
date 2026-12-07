@@ -322,6 +322,7 @@ constexpr const char* kSpeed = "foo_out_chromecast.picture_speed";
 constexpr const char* kQuality = "foo_out_chromecast.picture_quality";
 constexpr const char* kKeyframeSeconds = "foo_out_chromecast.picture_keyframe_seconds";
 constexpr const char* kReferences = "foo_out_chromecast.picture_references";
+constexpr const char* kKeyAtCover = "foo_out_chromecast.picture_key_at_cover";
 constexpr const char* kCeilingKbps = "foo_out_chromecast.picture_ceiling_kbps";  // unlisted; 0: by level
 }  // namespace picture_keys
 
@@ -359,6 +360,7 @@ PictureFormat default_picture_format() {
                        .zero_copy = true,
                        .layout = true,
                        .hevc = false,
+                       .key_at_cover = true,
                        .rate = PictureRate::Constant,
                        .speed = PictureSpeed::Faster,
                        .quality = kQuality,
@@ -371,7 +373,7 @@ PictureFormat picture_format() {
   constexpr std::int64_t kHighestPicture = 2160;
   constexpr std::int64_t kSlowest = 24;
   constexpr std::int64_t kFastest = 60;
-  constexpr std::int64_t kMostKeyframeSeconds = 10;
+  constexpr std::int64_t kMostKeyframeSeconds = 60;
   const PictureFormat shipped = default_picture_format();
   auto& store = *fb2k::configStore::get();
   const auto number = [&store](const char* key, std::uint32_t otherwise, std::int64_t least,
@@ -387,6 +389,7 @@ PictureFormat picture_format() {
   format.zero_copy = store.getConfigBool(picture_keys::kZeroCopy, shipped.zero_copy);
   format.layout = store.getConfigBool(picture_keys::kLayout, shipped.layout);
   format.hevc = store.getConfigBool(picture_keys::kHevc, shipped.hevc);
+  format.key_at_cover = store.getConfigBool(picture_keys::kKeyAtCover, shipped.key_at_cover);
   format.rate =
       static_cast<PictureRate>(number(picture_keys::kRateControl, static_cast<std::uint32_t>(shipped.rate), 0,
                                       static_cast<std::int64_t>(PictureRate::Quality)));
@@ -410,6 +413,7 @@ void save_picture_format(const PictureFormat& format) {
   store.setConfigBool(picture_keys::kZeroCopy, format.zero_copy);
   store.setConfigBool(picture_keys::kLayout, format.layout);
   store.setConfigBool(picture_keys::kHevc, format.hevc);
+  store.setConfigBool(picture_keys::kKeyAtCover, format.key_at_cover);
   store.setConfigInt(picture_keys::kRateControl, static_cast<std::int64_t>(format.rate));
   store.setConfigInt(picture_keys::kSpeed, static_cast<std::int64_t>(format.speed));
   store.setConfigInt(picture_keys::kQuality, format.quality);
