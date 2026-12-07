@@ -26,6 +26,7 @@ add_executable(foc_tests
   test_frame_kind.cpp
   test_image_type.cpp
   test_json.cpp
+  test_json_view.cpp
   test_main.cpp
   test_pcm_stream.cpp
   test_stream_server.cpp

@@ -16,8 +16,9 @@
 #include "cast_message.h"
 #include "diagnostics/holdings.h"
 #include "json.h"
+#include "json/view.h"
+#include "json/writer.h"
 #include "log.h"
-#include "memory/stack_arena.h"
 #include "net.h"
 #include "sync.h"
 #include "thread_name.h"
@@ -70,7 +71,6 @@ constexpr DWORD kLoopTickMs = 250;
 constexpr auto kMaxIdleWait = 5000ms;
 // A received message's JSON tree: a media status (~1-2 KB of text) makes ~40 strings and
 // lists; a larger message takes the rest from the heap.
-constexpr std::size_t kMessageArenaBytes = 16384;
 // After losing the connection: how long to keep trying to get back, and how often.
 constexpr auto kReconnectBudget = 120s;
 constexpr DWORD kReconnectPauseMs = 1000;
@@ -707,32 +707,47 @@ class CastSession::Worker {
 
   // ------------------------------------------------------------------ sending
 
-  void send_json(std::string_view name_space, std::string_view destination, const json::Value& payload) {
+  // A message whose JSON is `payload` (often payload_ itself: written by a json::Writer).
+  // The message and its frame are kept from send to send: their room is had once.
+  void send_text(std::string_view name_space, std::string_view destination, std::string_view payload) {
     if (tls_.state() != TlsClient::State::Established) {
       return;
     }
-    CastMessage message;
-    message.source_id = kSenderId;
-    message.destination_id = destination;
-    message.name_space = name_space;
-    message.payload_utf8 = json::serialize(payload);
+    outgoing_.source_id = kSenderId;
+    outgoing_.destination_id = destination;
+    outgoing_.name_space = name_space;
+    outgoing_.payload_utf8 = payload;
     if (name_space != kNamespaceHeartbeat) {
-      log(LogLevel::Debug, "{} -> {} {}", endpoint_.host, destination, message.payload_utf8);
+      log(LogLevel::Debug, "{} -> {} {}", endpoint_.host, destination, outgoing_.payload_utf8);
     }
-    ByteBuffer frame;
-    if (!encode_cast_frame(message, frame)) {
+    frame_.clear();
+    if (!encode_cast_frame(outgoing_, frame_)) {
       log(LogLevel::Warning, "{}: dropped an oversized outgoing message", endpoint_.host);
       return;
     }
-    if (!tls_.send(frame, out_)) {
+    if (!tls_.send(frame_, out_)) {
       lost(tls_.error());
     }
   }
 
+  // The same for a message built as a tree (a load, a queue: now and then).
+  void send_json(std::string_view name_space, std::string_view destination, const json::Value& payload) {
+    payload_ = json::serialize(payload);
+    send_text(name_space, destination, payload_);
+  }
+
   [[nodiscard]] std::int64_t next_request_id() noexcept { return ++request_id_; }
 
+  // {"type": type} - the heartbeat's PING and PONG every few seconds, CONNECT, CLOSE.
   void send_simple(std::string_view name_space, std::string_view destination, std::string_view type) {
-    send_json(name_space, destination, json::ObjectBuilder().add("type", type).build());
+    json::Writer(payload_).open().add("type", type).close();
+    send_text(name_space, destination, payload_);
+  }
+
+  // {"type": type, "requestId": the next} - GET_STATUS, whenever the position is checked.
+  void send_request(std::string_view name_space, std::string_view destination, std::string_view type) {
+    json::Writer(payload_).open().add("type", type).add("requestId", next_request_id()).close();
+    send_text(name_space, destination, payload_);
   }
 
   void on_tls_established() {
@@ -743,8 +758,7 @@ class CastSession::Worker {
     if (rejoining_) {
       // Ask what is running before launching anything: if our receiver application
       // is still there, it is still playing, and must only be rejoined.
-      send_json(kNamespaceReceiver, kPlatformReceiverId,
-                json::ObjectBuilder().add("type", "GET_STATUS").add("requestId", next_request_id()).build());
+      send_request(kNamespaceReceiver, kPlatformReceiverId, "GET_STATUS");
       last_ping_ = Clock::now();
       return;
     }
@@ -786,12 +800,7 @@ class CastSession::Worker {
     const bool poll_with_ping = ping_due && now - last_status_poll_ >= poll_interval - kPingInterval;
     if (media_session_id_ && (poll_due || poll_with_ping)) {
       last_status_poll_ = now;
-      send_json(kNamespaceMedia, transport_id_,
-                json::ObjectBuilder()
-                    .add("type", "GET_STATUS")
-                    .add("mediaSessionId", *media_session_id_)
-                    .add("requestId", next_request_id())
-                    .build());
+      send_media_command("GET_STATUS", false);
     }
     if (awaiting_ack_ && now - load_sent_ > kLoadAckTimeout) {
       log(LogLevel::Error, "{}: the device did not acknowledge the stream", endpoint_.host);
@@ -839,22 +848,28 @@ class CastSession::Worker {
     if (desired.volume &&
         (!applied_volume_ || std::fabs(*applied_volume_ - *desired.volume) >= kVolumeEpsilon)) {
       applied_volume_ = desired.volume;
-      send_json(kNamespaceReceiver, kPlatformReceiverId,
-                json::ObjectBuilder()
-                    .add("type", "SET_VOLUME")
-                    .add("volume", json::ObjectBuilder().add("level", *desired.volume).build())
-                    .add("requestId", next_request_id())
-                    .build());
+      json::Writer(payload_)
+          .open()
+          .add("type", "SET_VOLUME")
+          .open("volume")
+          .add("level", *desired.volume)
+          .close()
+          .add("requestId", next_request_id())
+          .close();
+      send_text(kNamespaceReceiver, kPlatformReceiverId, payload_);
     }
 
     if (desired.muted && applied_muted_ != desired.muted) {
       applied_muted_ = desired.muted;
-      send_json(kNamespaceReceiver, kPlatformReceiverId,
-                json::ObjectBuilder()
-                    .add("type", "SET_VOLUME")
-                    .add("volume", json::ObjectBuilder().add("muted", *desired.muted).build())
-                    .add("requestId", next_request_id())
-                    .build());
+      json::Writer(payload_)
+          .open()
+          .add("type", "SET_VOLUME")
+          .open("volume")
+          .add("muted", *desired.muted)
+          .close()
+          .add("requestId", next_request_id())
+          .close();
+      send_text(kNamespaceReceiver, kPlatformReceiverId, payload_);
     }
 
     if (local_.phase != SessionPhase::Ready) {
@@ -946,16 +961,11 @@ class CastSession::Worker {
 
   // Learns which queue item id the device gave each stream we queued, from the item
   // list it includes in some status reports.
-  void map_queue_items(const json::Value& entry) {
-    const json::Value* items = entry.find("items");
-    const json::Array* list = items != nullptr ? items->as_array() : nullptr;
-    if (list == nullptr) {
-      return;
-    }
-    for (const json::Value& item : *list) {
-      const std::optional<std::int64_t> id = item.integer_at("itemId");
-      const json::Value* media = item.find("media");
-      const std::string_view content = media != nullptr ? media->string_at("contentId").value_or("") : "";
+  void map_queue_items(json::View entry) {
+    for (const json::View item : entry["items"].items()) {
+      const std::optional<std::int64_t> id = item["itemId"].integer();
+      json::Unescaped room;
+      const std::string_view content = item["media"]["contentId"].text(room).value_or("");
       if (!id || content.empty()) {
         continue;
       }
@@ -1068,19 +1078,23 @@ class CastSession::Worker {
     log(LogLevel::Info, "{}: updating on-screen metadata to \"{}\"", endpoint_.host, loaded.title);
   }
 
-  void send_media_command(std::string_view type) {
+  // A command for our media session (`noted`: in the record - a status poll is not).
+  void send_media_command(std::string_view type, bool noted = true) {
     if (!media_session_id_) {
       return;
     }
-    send_json(kNamespaceMedia, transport_id_,
-              json::ObjectBuilder()
-                  .add("type", type)
-                  .add("mediaSessionId", *media_session_id_)
-                  .add("requestId", next_request_id())
-                  .build());
-    // In the record (holdings.h): what the device was told, and when - a stop, a pause,
-    // a play are few, and a wrong one (a play before a stop) is heard.
-    holdings::note(holdings::Part::Session, std::format("{} sent", type));
+    json::Writer(payload_)
+        .open()
+        .add("type", type)
+        .add("mediaSessionId", *media_session_id_)
+        .add("requestId", next_request_id())
+        .close();
+    send_text(kNamespaceMedia, transport_id_, payload_);
+    if (noted) {
+      // In the record (holdings.h): what the device was told, and when - a stop, a pause,
+      // a play are few, and a wrong one (a play before a stop) is heard.
+      holdings::note(holdings::Part::Session, std::format("{} sent", type));
+    }
   }
 
   // Sends the newest requested load, unless the device is still working on the
@@ -1123,17 +1137,18 @@ class CastSession::Worker {
     if (message.binary) {
       return true;
     }
-    // The message's tree in an arena on this thread's stack: the device's statuses come
-    // several a second, each a tree of ~40 strings and lists (measured 2026-12-06: ~230
-    // allocations a second of the cast's ~280). Nothing of it is kept past this call.
-    StackArena<kMessageArenaBytes> arena;
-    const std::optional<json::Value> payload = json::parse(message.payload_utf8, arena.resource());
-    if (!payload) {
-      return true;  // not JSON; nothing we understand, harmless
+    // The message read in place (json/view.h): the device's statuses come several a second,
+    // and of each a few fields are read - no tree is made (a tree of ~40 strings in an arena
+    // on the stack until 0.0.100; on the heap, ~230 allocations a second of a cast's ~280
+    // before 0.0.96), nothing is allocated. Text that is not JSON reads as absent.
+    const json::View payload = json::View::of(message.payload_utf8);
+    if (!payload.whole()) {
+      return true;  // not JSON: nothing we understand, harmless
     }
-    const std::string_view type = payload->string_at("type").value_or("");
+    json::Unescaped type_room;
+    const std::string_view type = payload["type"].text(type_room).value_or("");
     if (type.empty()) {
-      return true;
+      return true;  // not JSON, or no type: nothing we understand, harmless
     }
     if (message.name_space == kNamespaceHeartbeat) {
       if (type == "PING") {
@@ -1147,10 +1162,10 @@ class CastSession::Worker {
       return type != "CLOSE" || on_close(message.source_id);
     }
     if (message.name_space == kNamespaceReceiver) {
-      return on_receiver_message(type, *payload);
+      return on_receiver_message(type, payload);
     }
     if (message.name_space == kNamespaceMedia && message.source_id == transport_id_) {
-      on_media_message(type, *payload);
+      on_media_message(type, payload);
     }
     return true;
   }
@@ -1165,52 +1180,51 @@ class CastSession::Worker {
     return true;
   }
 
-  [[nodiscard]] bool on_receiver_message(std::string_view type, const json::Value& payload) {
+  [[nodiscard]] bool on_receiver_message(std::string_view type, json::View payload) {
     if (type == "LAUNCH_ERROR") {
+      json::Unescaped reason;
       return fail(SessionFailure::Error, "the device could not start the receiver application (" +
-                                             std::string(payload.string_at("reason").value_or("unknown")) +
+                                             std::string(payload["reason"].text(reason).value_or("unknown")) +
                                              ")");
     }
     if (type != "RECEIVER_STATUS") {
       return true;
     }
-    const json::Value* status = payload.find("status");
-    if (status == nullptr) {
+    const json::View status = payload["status"];
+    if (status.absent()) {
       return true;
     }
-    if (const json::Value* volume = status->find("volume"); volume != nullptr) {
-      local_.volume_level = volume->number_at("level");
-      local_.volume_muted = volume->bool_at("muted");
+    if (const json::View volume = status["volume"]; !volume.absent()) {
+      local_.volume_level = volume["level"].number();
+      local_.volume_muted = volume["muted"].boolean();
     }
     // Whether the device is what its TV shows (it says so, if the TV tells it: HDMI-CEC).
     // A cast can make a TV switch to it; the start's notes say when that happened.
-    if (const std::optional<bool> active = status->bool_at("isActiveInput"); active && active != active_input_) {
+    if (const std::optional<bool> active = status["isActiveInput"].boolean(); active && active != active_input_) {
       active_input_ = active;
       log(LogLevel::Info, "{}: the device is {} its TV's active input", endpoint_.host, *active ? "now" : "not");
       start_timeline::note(*active ? "TV: switched to the device (it is the active input now)"
                                    : "TV: the device is not its active input");
     }
 
-    if (const std::optional<bool> standing_by = status->bool_at("isStandBy"); standing_by) {
+    if (const std::optional<bool> standing_by = status["isStandBy"].boolean(); standing_by) {
       standing_by_ = standing_by;
     }
 
-    const json::Value* ours = nullptr;
-    if (const json::Value* applications = status->find("applications"); applications != nullptr) {
-      if (const json::Array* list = applications->as_array(); list != nullptr) {
-        const auto found = std::ranges::find_if(*list, [this](const json::Value& application) {
-          return application.string_at("appId") == options_.app_id;
-        });
-        ours = found != list->end() ? &*found : nullptr;
+    std::optional<json::View> ours;
+    for (const json::View application : status["applications"].items()) {
+      if (application["appId"].is(options_.app_id)) {
+        ours = application;
+        break;
       }
     }
     return on_receiver_application(ours);
   }
 
-  // `application` is our receiver application's status entry, or nullptr if the
-  // device is not running it.
-  [[nodiscard]] bool on_receiver_application(const json::Value* application) {
-    if (application == nullptr) {
+  // `application` is our receiver application's status entry, or none if the device is
+  // not running it.
+  [[nodiscard]] bool on_receiver_application(const std::optional<json::View>& application) {
+    if (!application) {
       if (local_.phase == SessionPhase::Ready) {
         return fail(SessionFailure::Interrupted, "another application took over the device");
       }
@@ -1224,7 +1238,8 @@ class CastSession::Worker {
       }
       return true;  // still launching
     }
-    const std::string_view transport = application->string_at("transportId").value_or("");
+    json::Unescaped transport_room;
+    const std::string_view transport = (*application)["transportId"].text(transport_room).value_or("");
     if (transport.empty()) {
       return true;
     }
@@ -1234,7 +1249,8 @@ class CastSession::Worker {
                  : fail(SessionFailure::Interrupted, "the receiver application was restarted");
     }
     transport_id_ = transport;
-    app_session_id_ = application->string_at("sessionId").value_or("");
+    json::Unescaped session_room;
+    app_session_id_ = (*application)["sessionId"].text(session_room).value_or("");
     send_simple(kNamespaceConnection, transport_id_, "CONNECT");
     local_.phase = SessionPhase::Ready;
     ever_ready_ = true;
@@ -1243,8 +1259,7 @@ class CastSession::Worker {
       adopt_on_status_ = true;
       log(LogLevel::Info, "{}: reconnected after {} s; rejoining playback", endpoint_.host,
           lost_at_ ? std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - *lost_at_).count() : 0);
-      send_json(kNamespaceMedia, transport_id_,
-                json::ObjectBuilder().add("type", "GET_STATUS").add("requestId", next_request_id()).build());
+      send_request(kNamespaceMedia, transport_id_, "GET_STATUS");
     } else {
       log(LogLevel::Info, "{}: receiver application ready", endpoint_.host);
     }
@@ -1252,12 +1267,12 @@ class CastSession::Worker {
     return true;
   }
 
-  void on_media_message(std::string_view type, const json::Value& payload) {
+  void on_media_message(std::string_view type, json::View payload) {
     if (type == "MEDIA_STATUS") {
       on_media_status(payload);
       return;
     }
-    const bool about_current_load = awaiting_ack_ && payload.integer_at("requestId") == load_request_id_;
+    const bool about_current_load = awaiting_ack_ && payload["requestId"].integer() == load_request_id_;
     if (type == "LOAD_FAILED" && about_current_load) {
       awaiting_ack_ = false;
       if (deferred_load_) {
@@ -1279,15 +1294,14 @@ class CastSession::Worker {
     // LOAD_CANCELLED means a newer LOAD superseded this one: expected, nothing to do.
   }
 
-  void on_media_status(const json::Value& payload) {
-    const json::Value* status = payload.find("status");
-    const json::Array* entries = status != nullptr ? status->as_array() : nullptr;
-    if (entries == nullptr) {
+  void on_media_status(json::View payload) {
+    const json::View entries = payload["status"];
+    if (entries.kind() != json::View::Kind::Array) {
       return;
     }
-    const bool reply_to_load = awaiting_ack_ && payload.integer_at("requestId") == load_request_id_;
-    for (const json::Value& entry : *entries) {
-      const std::optional<std::int64_t> id = entry.integer_at("mediaSessionId");
+    const bool reply_to_load = awaiting_ack_ && payload["requestId"].integer() == load_request_id_;
+    for (const json::View entry : entries.items()) {
+      const std::optional<std::int64_t> id = entry["mediaSessionId"].integer();
       if (!id) {
         continue;
       }
@@ -1331,9 +1345,10 @@ class CastSession::Worker {
     }
   }
 
-  [[nodiscard]] bool is_loaded_stream(const json::Value& entry) const {
-    const json::Value* media = entry.find("media");
-    return loaded_ && media != nullptr && media->string_at("contentId").value_or("").ends_with(loaded_->path);
+  [[nodiscard]] bool is_loaded_stream(json::View entry) const {
+    json::Unescaped room;
+    const std::optional<std::string_view> content = entry["media"]["contentId"].text(room);
+    return loaded_ && content && content->ends_with(loaded_->path);
   }
 
   // Makes the stream that was loaded pending again, as if just requested.
@@ -1355,13 +1370,13 @@ class CastSession::Worker {
                   .build());
   }
 
-  void update_media(const json::Value& entry) {
+  void update_media(json::View entry) {
     map_queue_items(entry);
 
     // End of one queue item with another one lined up: the device reports the old
     // item as finished and names the item it is loading. That is a hand-over inside
     // the same media session, not the end of playback.
-    const std::optional<std::int64_t> loading = entry.integer_at("loadingItemId");
+    const std::optional<std::int64_t> loading = entry["loadingItemId"].integer();
     if (loading && loading != current_item_id_ && on_item_changed(*loading)) {
       current_item_id_ = loading;
       local_.media.player_state = PlayerState::Buffering;
@@ -1369,7 +1384,7 @@ class CastSession::Worker {
       return;
     }
 
-    const std::optional<std::int64_t> item = entry.integer_at("currentItemId");
+    const std::optional<std::int64_t> item = entry["currentItemId"].integer();
     if (item && current_item_id_ && *item != *current_item_id_) {
       (void)on_item_changed(*item);
     }
@@ -1378,11 +1393,13 @@ class CastSession::Worker {
     }
 
     MediaSnapshot& media = local_.media;
-    const std::string_view state_text = entry.string_at("playerState").value_or("");
+    json::Unescaped state_room;
+    const std::string_view state_text = entry["playerState"].text(state_room).value_or("");
     const PlayerState previous_state = media.player_state;
     const PlayerState reported = parse_player_state(state_text);
-    if (cast::ended_by_our_jump(jump_pending_, reported,
-                                parse_idle_reason(entry.string_at("idleReason").value_or("")))) {
+    json::Unescaped idle_room;
+    const IdleReason idle = parse_idle_reason(entry["idleReason"].text(idle_room).value_or(""));
+    if (cast::ended_by_our_jump(jump_pending_, reported, idle)) {
       // The item our play-now insert replaces has ended: the new one is on its way.
       log(LogLevel::Info, "{}: the queued stream takes over", endpoint_.host);
       media.player_state = PlayerState::Buffering;
@@ -1395,9 +1412,7 @@ class CastSession::Worker {
       played_current_ = true;
       recovering_ = false;
     }
-    if (cast::worth_recovering(played_current_, reported,
-                               parse_idle_reason(entry.string_at("idleReason").value_or("")),
-                               recent_recoveries())) {
+    if (cast::worth_recovering(played_current_, reported, idle, recent_recoveries())) {
       recover("the stream failed on the device while playing (the network changed or dropped?)");
       return;
     }
@@ -1405,13 +1420,13 @@ class CastSession::Worker {
     if (media.player_state != previous_state) {
       watch_closely();
     }
-    media.idle_reason = parse_idle_reason(entry.string_at("idleReason").value_or(""));
+    media.idle_reason = idle;
     // Each report is good to a few tens of milliseconds only (network timing, the
     // device's rounding). During steady playback, taking it at face value would
     // jerk the position on every report; move a fraction of the way instead, and
     // re-anchor outright only on a real disagreement or a change of state.
     const Clock::time_point now = Clock::now();
-    const std::optional<double> position = entry.number_at("currentTime");
+    const std::optional<double> position = entry["currentTime"].number();
     const double expected = media.position_at(now);
     const bool steady = previous_state == PlayerState::Playing && media.player_state == PlayerState::Playing;
     if (steady && (!position || std::fabs(*position - expected) < kPositionTolerance)) {
@@ -1436,9 +1451,7 @@ class CastSession::Worker {
     } else if (media.player_state == PlayerState::Buffering && previous_state == PlayerState::Playing) {
       start_timeline::stalled();
     }
-    if (const json::Value* info = entry.find("media"); info != nullptr) {
-      media.duration_seconds = info->number_at("duration").value_or(media.duration_seconds);
-    }
+    media.duration_seconds = entry["media"]["duration"].number().value_or(media.duration_seconds);
     if (media.player_state == PlayerState::Idle && media.idle_reason != IdleReason::None) {
       // Terminal: the device has discarded this media session.
       media_session_id_.reset();
@@ -1503,6 +1516,11 @@ class CastSession::Worker {
   std::vector<std::byte> plain_;
   ByteBuffer body_;
   CastMessage received_;
+  // The sending side's, kept the same way: a message's JSON (json::Writer writes into it),
+  // the message, its frame.
+  std::string payload_;
+  CastMessage outgoing_;
+  ByteBuffer frame_;
   std::vector<std::byte> receive_buffer_;  // what recv() fills (drain_socket)
   std::size_t out_sent_ = 0;
 

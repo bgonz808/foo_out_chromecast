@@ -198,34 +198,35 @@ bool decode_field(Reader& reader, CastMessage& message, Seen& seen) {
 }  // namespace
 
 bool encode_cast_frame(const CastMessage& message, ByteBuffer& out) {
-  ByteBuffer body;
-  body.reserve(message.source_id.size() + message.destination_id.size() + message.name_space.size() +
-               message.payload_utf8.size() + message.payload_binary.size() + 32);
-  put_varint_field(body, Field::ProtocolVersion, kProtocolVersionCastV2);
-  put_string_field(body, Field::SourceId, message.source_id);
-  put_string_field(body, Field::DestinationId, message.destination_id);
-  put_string_field(body, Field::Namespace, message.name_space);
-  put_varint_field(body, Field::PayloadType, message.binary ? kPayloadTypeBinary : kPayloadTypeString);
+  // The body is written straight after room for its length, which is filled in after: no
+  // buffer of its own (a frame kept from message to message then costs nothing a message).
+  constexpr std::size_t kFieldsRoom = 32;  // tags and lengths
+  const std::size_t start = out.size();
+  out.reserve(start + kCastFrameHeaderSize + message.source_id.size() + message.destination_id.size() +
+              message.name_space.size() + message.payload_utf8.size() + message.payload_binary.size() + kFieldsRoom);
+  out.resize(start + kCastFrameHeaderSize);
+  put_varint_field(out, Field::ProtocolVersion, kProtocolVersionCastV2);
+  put_string_field(out, Field::SourceId, message.source_id);
+  put_string_field(out, Field::DestinationId, message.destination_id);
+  put_string_field(out, Field::Namespace, message.name_space);
+  put_varint_field(out, Field::PayloadType, message.binary ? kPayloadTypeBinary : kPayloadTypeString);
   if (message.binary) {
-    put_bytes_field(body, Field::PayloadBinary, message.payload_binary);
+    put_bytes_field(out, Field::PayloadBinary, message.payload_binary);
   } else {
-    put_string_field(body, Field::PayloadUtf8, message.payload_utf8);
+    put_string_field(out, Field::PayloadUtf8, message.payload_utf8);
   }
-  if (body.size() > kMaxCastMessageSize) {
+  const std::size_t body = out.size() - start - kCastFrameHeaderSize;
+  if (body > kMaxCastMessageSize) {
+    out.resize(start);
     return false;
   }
-
-  const auto length = static_cast<std::uint32_t>(body.size());
+  const auto length = static_cast<std::uint32_t>(body);
   constexpr unsigned kBitsPerByte = 8;
   constexpr std::uint32_t kByteMask = 0xFF;
-  out.reserve(out.size() + kCastFrameHeaderSize + body.size());
-  for (unsigned shift = (kCastFrameHeaderSize - 1) * kBitsPerByte;; shift -= kBitsPerByte) {
-    out.push_back(static_cast<std::byte>((length >> shift) & kByteMask));
-    if (shift == 0) {
-      break;
-    }
+  for (std::size_t index = 0; index < kCastFrameHeaderSize; ++index) {
+    const auto shift = static_cast<unsigned>((kCastFrameHeaderSize - 1 - index) * kBitsPerByte);
+    out.at(start + index) = static_cast<std::byte>((length >> shift) & kByteMask);
   }
-  out.insert(out.end(), body.begin(), body.end());
   return true;
 }
 

@@ -16,6 +16,10 @@ add_library(foc_core STATIC
   image_type.h
   json.cpp
   json.h
+  json/view.cpp
+  json/view.h
+  json/writer.cpp
+  json/writer.h
   log.cpp
   log.h
   memory/buffer_pool.h

@@ -2,6 +2,24 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.100
+
+- The device's messages are read in place (core/json/view.h): a status is checked whole in
+  one pass, then the few fields wanted are found in its text - no tree, no arena, nothing
+  allocated, whatever its size (a status larger than the 16 KB arena went to the heap
+  before). A media status read: 5.5 -> 3.6 microseconds. Fuzzed with libFuzzer and
+  AddressSanitizer against the tree parser (tests/fuzz): the same values on every text the
+  parser takes, nothing read outside the text on any.
+- The frequent messages to the device (the heartbeat, status polls, volume, media commands)
+  are written straight into a kept buffer (core/json/writer.h: the same bytes as before),
+  and framed into a kept frame with no buffer of their own: no allocation a message. A real
+  cast to a TV at 2160p60, from 10 s in: 8 -> 3 allocations a second, none of them the
+  device's messages.
+- Scrolling a page while the PC is busy no longer shows the same heading stacked down the
+  window: the strip a scroll uncovers is painted at once, not after the next steps.
+- The Video page lists the recent keyframes by stream time, reason and size ("1:00
+  interval 236 KB"), not by frame number.
+
 ## 0.0.99
 
 - Keyframes every 15, 30 or 60 s can be chosen (the Codec page; 8 s at most before). A

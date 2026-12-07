@@ -122,7 +122,10 @@ void update_scroll_bar(HWND window, const PageState& state) {
 
 // Moves to `scroll`, kept within the content: what is on the screen is moved (by Windows,
 // a copy within the window) and only the strip that uncovers is painted - a step of the
-// wheel paints an eighth of the page, not all of it.
+// wheel paints an eighth of the page, not all of it. Painted at once: left to WM_PAINT,
+// which comes after every other message, a busy UI thread took several steps first, each
+// moving the strip not painted yet down with the rest - the page showed the same heading
+// stacked down the window until the paint came (the user's screenshot, 2026-12-06).
 void scroll_to(HWND window, PageState& state, int scroll) {
   const int most = std::max(state.content - visible_height(window), 0);
   const int wanted = std::clamp(scroll, 0, most);
@@ -131,6 +134,7 @@ void scroll_to(HWND window, PageState& state, int scroll) {
     state.scroll = wanted;
     update_scroll_bar(window, state);
     ScrollWindowEx(window, 0, by, nullptr, nullptr, nullptr, nullptr, SW_INVALIDATE);
+    UpdateWindow(window);
   }
 }
 

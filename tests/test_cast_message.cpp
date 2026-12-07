@@ -113,6 +113,29 @@ FOC_TEST(cast_message_rejects_malformed_bodies) {
   FOC_CHECK(!foc::decode_cast_message(bytes({0x0B})).has_value());  // group wire type
 }
 
+// Sent messages framed into one kept frame (as the session does, 0.0.100): the body goes
+// straight after its length, with no buffer of its own - once the frame has the room, a
+// message asks the heap for nothing - and reads back as sent, after what the frame held.
+FOC_TEST(cast_frame_encoded_into_a_kept_one_asks_the_heap_for_nothing) {
+  CastMessage sent = ping();
+  sent.destination_id = "transport-with-a-name-longer-than-small";
+  sent.payload_utf8 = std::string(300, 'x');
+  ByteBuffer frame;
+  FOC_CHECK(foc::encode_cast_frame(sent, frame));
+  const ByteBuffer first = frame;
+  const std::uint64_t before = foc::own_heap::figures().allocations;
+  for (int round = 0; round < 3; ++round) {
+    frame.clear();
+    FOC_CHECK(foc::encode_cast_frame(sent, frame));
+  }
+  FOC_CHECK_HEAP(foc::own_heap::figures().allocations - before == 0);
+  FOC_CHECK(frame == first);
+  ByteBuffer after = bytes({7, 7});
+  FOC_CHECK(foc::encode_cast_frame(sent, after));
+  FOC_CHECK(after.size() == 2 + first.size() && std::ranges::equal(std::span(after).subspan(2), first));
+  FOC_CHECK(foc::decode_cast_message(std::span(after).subspan(2 + foc::kCastFrameHeaderSize)) == sent);
+}
+
 FOC_TEST(cast_frame_rejects_oversized_message) {
   CastMessage big = ping();
   big.payload_utf8.assign(foc::kMaxCastMessageSize + 1, 'x');

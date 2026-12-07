@@ -301,6 +301,8 @@ class VideoStats {
 
   // The most recent keyframes, newest first: `ago` 0 is the latest. An entry with
   // reason None means there is no such keyframe.
+  [[nodiscard]] std::uint32_t frames_per_second() const noexcept { return frames_per_second_; }
+
   [[nodiscard]] KeyframeEntry keyframe_ago(std::size_t ago) const noexcept {
     if (ago >= kKeyframeLog || ago >= keyframe_count_) {
       return {};

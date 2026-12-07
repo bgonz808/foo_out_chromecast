@@ -435,15 +435,20 @@ void draw_output(Canvas& canvas, const VideoStatus& status) {
       "0", "0.5", "1", "2", "5", "10", "20", "30", "60", "120", "300"};
   canvas.heading("Keyframe interval over time (s), 10 s per column");
   canvas.heat_map(stats.keyframe_gaps_over_time(), kGaps);
+  // The last keyframes, newest first: when in the stream (m:ss), why, how large.
+  constexpr std::uint64_t kSecondsPerMinute = 60;
+  constexpr std::uint32_t kBytesPerKilobyte = 1024;
   Line recent;
   for (std::size_t ago = 0; ago < VideoStats::kKeyframeLog; ++ago) {
     const VideoStats::KeyframeEntry entry = stats.keyframe_ago(ago);
     if (entry.reason == KeyframeReason::None) {
       break;
     }
-    recent.append("{}{} {}", recent.empty() ? "" : "   ", entry.frame, reason_name(entry.reason));
+    const std::uint64_t second = entry.frame / stats.frames_per_second();
+    recent.append("{}{}:{:02} {} {} KB", recent.empty() ? "" : ",  ", second / kSecondsPerMinute,
+                  second % kSecondsPerMinute, reason_name(entry.reason), entry.bytes / kBytesPerKilobyte);
   }
-  canvas.text(say("recent keys: {}", recent.empty() ? std::string_view("-") : recent.view()), true);
+  canvas.text(say("Recent keyframes: {}", recent.empty() ? std::string_view("none yet") : recent.view()), true);
 }
 
 int draw(HDC dc, const RECT& client, const VideoStatus& status) {
