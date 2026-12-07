@@ -37,6 +37,9 @@ class DrawScale {
   static constexpr std::uint32_t kCalmSeconds = 30;
   static constexpr std::uint32_t kMostCalmSeconds = 8 * 60;
   static constexpr double kHelped = 1.2;
+  // A shrink after which the pictures shown rose less than this, and still short, did not
+  // help the stream (whatever it did for the drawing).
+  static constexpr double kStreamHelped = 1.1;
 
   struct Settings {
     std::uint32_t behind_seconds = 3;  // judged seconds in a row under `enough`
@@ -52,7 +55,8 @@ class DrawScale {
     Behind,    // fell behind: smaller
     Calm,      // kept up: a step larger
     BackDown,  // fell behind at the larger size just tried: back, and a longer calm
-    NoHelp     // smaller did not make it faster: whole again, and left there
+    NoHelp,    // smaller did not make it faster: whole again, and left there
+    Held       // smaller drew faster, but the stream did not follow (held after the drawing)
   };
   struct Change {
     std::uint32_t eighths = kWhole;
@@ -79,6 +83,11 @@ class DrawScale {
   // the second says nothing of its speed (idle, catching up, no stream, just started).
   // A change: draw at that size from now.
   [[nodiscard]] std::optional<Change> second(std::uint32_t drawn, std::uint32_t wanted, bool judged) noexcept {
+    return second(drawn, drawn, wanted, judged);
+  }
+  // The same, with the pictures the stream showed (`shown`): a shrink helped only if both rose.
+  [[nodiscard]] std::optional<Change> second(std::uint32_t drawn, std::uint32_t shown, std::uint32_t wanted,
+                                             bool judged) noexcept {
     if (!judged || wanted == 0) {
       return std::nullopt;
     }
@@ -90,18 +99,22 @@ class DrawScale {
       given_up_ = false;  // (a while on: another try)
     }
     const double ratio = static_cast<double>(drawn) / static_cast<double>(wanted);
+    const double shown_ratio = static_cast<double>(shown) / static_cast<double>(wanted);
     if (checking_) {
-      return check(ratio);
+      return check(ratio, shown_ratio);
     }
     if (ratio < settings_.enough) {
       calm_ = 0;
       behind_sum_ += ratio;
+      shown_behind_sum_ += shown_ratio;
       if (++behind_ < settings_.behind_seconds) {
         return std::nullopt;
       }
       const double average = behind_sum_ / behind_;
+      const double shown_average = shown_behind_sum_ / behind_;
       behind_ = 0;
       behind_sum_ = 0.0;
+      shown_behind_sum_ = 0.0;
       if (tried_larger_) {  // the step just tried was too large
         tried_larger_ = false;
         calm_needed_ = std::min(calm_needed_ * 2, settings_.most_calm_seconds);
@@ -112,10 +125,12 @@ class DrawScale {
       }
       checking_ = true;
       shrunk_from_ratio_ = average;
+      shown_from_ratio_ = shown_average;
       return resize(fitting(average), Why::Behind, average);
     }
     behind_ = 0;
     behind_sum_ = 0.0;
+    shown_behind_sum_ = 0.0;
     if (++calm_ < calm_needed_) {
       return std::nullopt;
     }
@@ -140,19 +155,27 @@ class DrawScale {
     return std::clamp(eighths, kLeast, eighths_ - 1);
   }
 
-  // The seconds after a shrink: faster, or it did not help.
-  [[nodiscard]] std::optional<Change> check(double ratio) noexcept {
+  // The seconds after a shrink: faster, or it did not help - the drawing (NoHelp), or the
+  // stream for all the drawing's speed (Held).
+  [[nodiscard]] std::optional<Change> check(double ratio, double shown_ratio) noexcept {
     check_sum_ += ratio;
+    check_shown_sum_ += shown_ratio;
     if (++checked_ < settings_.behind_seconds) {
       return std::nullopt;
     }
     const double average = check_sum_ / checked_;
+    const double shown_average = check_shown_sum_ / checked_;
     checking_ = false;
     checked_ = 0;
     check_sum_ = 0.0;
+    check_shown_sum_ = 0.0;
     if (average < shrunk_from_ratio_ * settings_.helped && average < settings_.enough) {
       give_up();
       return resize(kWhole, Why::NoHelp, average);
+    }
+    if (shown_average < shown_from_ratio_ * kStreamHelped && shown_average < settings_.enough) {
+      give_up();
+      return resize(kWhole, Why::Held, shown_average);
     }
     return std::nullopt;  // (faster: from here as any other second)
   }
@@ -163,9 +186,11 @@ class DrawScale {
     checking_ = false;
     checked_ = 0;
     check_sum_ = 0.0;
+    check_shown_sum_ = 0.0;
     tried_larger_ = false;
     behind_ = 0;
     behind_sum_ = 0.0;
+    shown_behind_sum_ = 0.0;
   }
 
   [[nodiscard]] std::optional<Change> resize(std::uint32_t eighths, Why why, double ratio) noexcept {
@@ -187,6 +212,9 @@ class DrawScale {
   std::uint32_t checked_ = 0;
   double check_sum_ = 0.0;
   double shrunk_from_ratio_ = 0.0;
+  double shown_behind_sum_ = 0.0;  // the pictures shown, over the seconds behind (as behind_sum_)
+  double check_shown_sum_ = 0.0;
+  double shown_from_ratio_ = 0.0;  // of the pictures wanted shown, before the shrink
   bool given_up_ = false;
   std::uint32_t given_up_for_ = 0;  // judged seconds since it gave up
 };
@@ -200,6 +228,8 @@ class DrawScale {
       return "kept up";
     case DrawScale::Why::BackDown:
       return "fell behind larger";
+    case DrawScale::Why::Held:
+      return "drew faster, but the stream did not follow";
     case DrawScale::Why::NoHelp:
       return "smaller did not help";
   }

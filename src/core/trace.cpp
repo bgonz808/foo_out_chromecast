@@ -219,6 +219,14 @@ void draw_scale(std::uint32_t eighths, std::string_view why, std::uint32_t width
                     TraceLoggingUInt32(height, "Height"), TraceLoggingUInt32(drew_permille, "DrewPermille"));
 }
 
+void adapt(std::string_view knob, std::uint32_t from, std::uint32_t to, std::string_view why, std::uint32_t draw_us,
+           std::uint32_t encode_us, std::uint32_t new_pictures) noexcept {
+  TraceLoggingWrite(g_provider, "Adapt", TraceLoggingCountedUtf8String(knob.data(), length_of(knob), "Knob"),
+                    TraceLoggingUInt32(from, "From"), TraceLoggingUInt32(to, "To"),
+                    TraceLoggingCountedUtf8String(why.data(), length_of(why), "Why"), TraceLoggingUInt32(draw_us, "DrawUs"),
+                    TraceLoggingUInt32(encode_us, "EncodeUs"), TraceLoggingUInt32(new_pictures, "NewPictures"));
+}
+
 void frame_ring(std::string_view what, std::uint64_t before, std::uint64_t after, std::uint64_t in_flight,
                 std::uint64_t peak, std::uint64_t expected) noexcept {
   TraceLoggingWrite(g_provider, "FrameRing", TraceLoggingCountedUtf8String(what.data(), length_of(what), "What"),

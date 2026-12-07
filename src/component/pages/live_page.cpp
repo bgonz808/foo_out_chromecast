@@ -18,7 +18,7 @@ namespace {
 
 constexpr const wchar_t* kWindowClass = L"foo_out_chromecast.live_page";
 constexpr UINT_PTR kRefreshTimer = 1;
-constexpr UINT kRefreshMs = 1000;
+constexpr UINT kRefreshMs = PageContent::kTickMs;
 // One notch of the mouse wheel, or one click on a scroll arrow, moves this share of
 // the visible height.
 constexpr int kStepsPerPage = 8;
@@ -138,6 +138,7 @@ struct PageState {
   std::optional<std::uint64_t> painted;     // the page's version when last painted, if it has one
   BackBuffer back;                          // what paints go through
   PaintCost cost;                           // what its paints cost the UI thread
+  UINT tick_ms = kRefreshMs;                // its tick's interval now (refresh_ms)
   const char* name = "";                    // the page's (a literal)
 };
 
@@ -216,6 +217,17 @@ void on_tick(HWND window, const PageState* state) {
   }
   if (!state->painted.has_value() || state->page->version() != state->painted) {
     InvalidateRect(window, nullptr, FALSE);
+  }
+}
+
+// The tick's interval, as the page asks for it now (refresh_ms): changed only when it changes.
+void follow_tick(HWND window, PageState* state) {
+  if (state == nullptr) {
+    return;
+  }
+  if (const UINT wanted = state->page->refresh_ms(); wanted != state->tick_ms) {
+    state->tick_ms = wanted;
+    SetTimer(window, kRefreshTimer, wanted, nullptr);
   }
 }
 
@@ -358,6 +370,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
       return 0;
     case WM_TIMER:
       on_tick(window, state);
+      follow_tick(window, state);
       return 0;
     case WM_ERASEBKGND:
       return 1;  // paint() covers everything

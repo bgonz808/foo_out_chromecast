@@ -140,6 +140,13 @@ void picture_failed(std::string_view reason) noexcept;
 void draw_scale(std::uint32_t eighths, std::string_view why, std::uint32_t width, std::uint32_t height,
                 std::uint32_t drew_permille) noexcept;
 
+// Something adapted on purpose (the user, 2026-12-07: "how much modulation is happening and
+// when and why?"): which knob - "stride", "fps_step", later "qp", "effort" - from what to what,
+// why in words, and the measures that decided (the drawing's and the encoder's mean time a
+// picture, µs; the new pictures in the second before).
+void adapt(std::string_view knob, std::uint32_t from, std::uint32_t to, std::string_view why, std::uint32_t draw_us,
+           std::uint32_t encode_us, std::uint32_t new_pictures) noexcept;
+
 // A keyframe came out of the encoder: its frame in the stream, why (keyframe_policy.h's
 // words), its bytes and quantiser (0: not said), frames since the one before.
 void keyframe(std::uint64_t frame, std::string_view why, std::uint32_t bytes, std::uint32_t quantiser,

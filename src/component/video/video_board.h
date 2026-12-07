@@ -171,6 +171,15 @@ class VideoBoard {
   // (see watched()): a page that paints only on a change asks this every second.
   [[nodiscard]] std::uint64_t version() const noexcept;
 
+  // The cast visualizer's figures between the once-a-second reports: published several times
+  // a second, and only while a page reads them (live_wanted) - a row that follows them is
+  // painted alone, without the whole status copied each time.
+  void publish_live(const video::VisualizerSummary& summary) FOC_EXCLUDES(mutex_);
+  void live(video::VisualizerSummary& into) const FOC_EXCLUDES(mutex_);
+  // Changes with each publish_live (0: none yet). Asking is reading (live_wanted).
+  [[nodiscard]] std::uint64_t live_version() const noexcept;
+  [[nodiscard]] bool live_wanted() const noexcept;
+
   static constexpr std::size_t kMaxEvents = 16;
 
  private:
@@ -185,6 +194,9 @@ class VideoBoard {
   VideoStatus current_ FOC_GUARDED_BY(mutex_);
   std::atomic<std::uint64_t> version_{1};
   mutable std::atomic<std::uint64_t> looked_at_ms_{0};  // GetTickCount64 of the last look; 0: never
+  video::VisualizerSummary live_ FOC_GUARDED_BY(mutex_);
+  std::atomic<std::uint64_t> live_version_{0};
+  mutable std::atomic<std::uint64_t> live_read_ms_{0};  // GetTickCount64 of the last read of the live figures
 };
 
 }  // namespace foc

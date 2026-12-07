@@ -15,6 +15,7 @@ add_executable(foc_tests
   test_chart_geometry.cpp
   test_copy_names.cpp
   test_zip_names.cpp
+  test_draw_rate.cpp
   test_draw_scale.cpp
   test_visualizer_defaults.cpp
   test_visualizer_summary.cpp

@@ -47,6 +47,7 @@
 #include "core/video/encode/encoder_feed.h"
 #include "core/video/encode/frame_kind.h"
 #include "core/video/encode/keyframe_policy.h"
+#include "core/video/host/draw_rate.h"
 #include "core/video/host/draw_scale.h"
 #include "core/video/encode/level_limits.h"
 #include "core/video/encode/nv12.h"
@@ -1515,6 +1516,9 @@ class VideoPipeline::Worker {
     if (stride == before) {
       return;
     }
+    trace::adapt("stride", before, stride,
+                 why == video::StrideSteps::Why::Behind ? "the encoder fell behind" : "the encoder is quick again",
+                 stage_second_.draw_mean_us(), stage_second_.encode_mean_us(), second_.new_pictures);
     if (stride == 1) {
       VideoBoard::instance().add_event("Picture: every frame new again");
     } else if (why == video::StrideSteps::Why::Behind) {
@@ -1604,6 +1608,22 @@ class VideoPipeline::Worker {
 
   // The visualizer's cast so far, with its per-frame marks as of now (a digest each: only
   // when a page looks, or once when it is saved).
+  // While a page reads the cast visualizer's live figures (its row ~12 times a second): them,
+  // between the once-a-second reports - no more often than that, and not otherwise.
+  void publish_live() {
+    constexpr std::chrono::milliseconds kLiveEvery{83};
+    VideoBoard& board = VideoBoard::instance();
+    if (!board.live_wanted()) {
+      return;
+    }
+    const Clock::time_point now = Clock::now();
+    if (now - live_published_ < kLiveEvery) {
+      return;
+    }
+    live_published_ = now;
+    board.publish_live(summary_now());
+  }
+
   [[nodiscard]] video::VisualizerSummary summary_now() const {
     video::VisualizerSummary summary = summary_;
     summary.width = static_cast<std::uint32_t>(drawn_.cx);
@@ -1663,7 +1683,7 @@ class VideoPipeline::Worker {
   }
 
   void choose_stride() {
-    stride_now_ = std::max({stride_steps_.stride(), start_stride(), forced_stride()});
+    stride_now_ = std::max({stride_steps_.stride(), start_stride(), forced_stride(), draw_rate_.step()});
     if (start_most_ > 1 && !start_on()) {
       constexpr double kMicrosPerSecond = 1e6;
       VideoBoard::instance().add_event(std::format(
@@ -1891,6 +1911,7 @@ class VideoPipeline::Worker {
 
   // The next frame given to the encoder, showing `shows`. False if the encoder failed.
   [[nodiscard]] bool encode_frame(const FramePicture& shows, std::uint64_t until) {
+    publish_live();
     const std::uint64_t number = frames_made_++;
     ++second_.frames;
     second_.catch_up += catching_up_ ? 1 : 0;
@@ -2179,11 +2200,13 @@ class VideoPipeline::Worker {
     take_retune();
     streaming_seconds_ = active_.frames != nullptr ? streaming_seconds_ + 1 : 0;
     const std::uint32_t shared = std::exchange(shared_taken_, 0);
-    if (composer_ != nullptr && setup_.resize_test_at != 0) {  // (a test aid: at set times)
-      if (streaming_seconds_ == setup_.resize_test_at) {
-        resize_to(video::DrawScale::kLeast, "a test", 0.0, second_.frames);
-      } else if (streaming_seconds_ == setup_.resize_test_at + kTestSeconds) {
-        resize_to(video::DrawScale::kWhole, "a test", 0.0, second_.frames);
+    // (A test aid: from its time on, half each way and whole in turn, 15 s each - so a
+    // content's heavy stretches come at both sizes.)
+    if (composer_ != nullptr && setup_.resize_test_at != 0) {
+      if (streaming_seconds_ >= setup_.resize_test_at &&
+          (streaming_seconds_ - setup_.resize_test_at) % kTestSeconds == 0) {
+        const bool half = ((streaming_seconds_ - setup_.resize_test_at) / kTestSeconds) % 2 == 0;
+        resize_to(half ? video::DrawScale::kLeast : video::DrawScale::kWhole, "a test", 0.0, second_.frames);
       }
       return;
     }
@@ -2200,10 +2223,36 @@ class VideoPipeline::Worker {
     const std::uint32_t wanted = second_.frames / std::max(forced_stride(), 1U);
     const std::optional<std::uint32_t> can_draw = video::drawable(stage_second_, wanted);
     const std::optional<video::DrawScale::Change> change =
-        draw_scale_.second(can_draw.value_or(0), wanted, judged && can_draw.has_value());
+        draw_scale_.second(can_draw.value_or(0), std::min(second_.new_pictures, wanted), wanted,
+                           judged && can_draw.has_value());
     if (change) {
       resize_to(change->eighths, video::draw_scale_why(change->why), change->ratio, wanted);
     }
+  }
+
+  // Once a second: an even FPS for a visualizer slower than the cast's rate (draw_rate.h) - on
+  // demand, while its drawing (not the encoder) is the slower stage, and only where the size
+  // cannot give way instead: Prefer Resolution, the smallest size, a pegged Render.
+  void tend_draw_rate() {
+    constexpr double kMicrosPerMilli = 1000.0;
+    const double draw_us = stage_second_.draw_mean_us();
+    const bool drawing_slower = draw_us > 0.0 && draw_us >= stage_second_.encode_mean_us();
+    const bool size_cannot = setup_.draw_adapt != DrawAdapt::Eager || !adapting() ||
+                             draw_scale_.eighths() <= video::DrawScale::kLeast || draw_scale_.given_up();
+    const bool may = setup_.stepped && host_.state() == VisualiserHost::State::Running && drawing_slower && size_cannot;
+    const std::uint32_t before = draw_rate_.step();
+    const double frame_us = 1e6 / static_cast<double>(std::max<std::uint32_t>(setup_.frames_per_second, 1));
+    const std::uint32_t step = draw_rate_.second(draw_us, frame_us, may);
+    if (step == before) {
+      return;
+    }
+    const std::uint32_t rate = setup_.frames_per_second / step;
+    trace::adapt("fps_step", before, step, step > before ? "the visualizer draws slower than its rate" : "it draws in time again",
+                 static_cast<std::uint32_t>(draw_us), stage_second_.encode_mean_us(), second_.new_pictures);
+    VideoBoard::instance().add_event(
+        step == 1 ? std::string("Picture: the visualizer draws every frame again")
+                  : std::format("Picture: the visualizer at a steady {} a second (its drawing takes {:.1f} ms)", rate,
+                                draw_us / kMicrosPerMilli));
   }
 
   // A new size limit, FPS target or way of adapting, taken while it draws (the Visualizers
@@ -2849,6 +2898,7 @@ class VideoPipeline::Worker {
     status_.repeats_total += second_.repeats;
     status_.catch_up_total += second_.catch_up;
     watch_ceiling();
+    tend_draw_rate();
     tend_draw_scale();
     stage_second_ = {};
     if (++seconds_published_ % kRotateEverySeconds == 0) {
@@ -2957,6 +3007,7 @@ class VideoPipeline::Worker {
   std::uint32_t shared_taken_ = 0;  // pictures taken on the card this second
   std::uint32_t streaming_seconds_ = 0;  // seconds a stream has been running (tend_draw_scale)
   video::DrawScale draw_scale_;
+  video::DrawRate draw_rate_;  // an even FPS where the size cannot give way (tend_draw_rate)
   HostedFrame picture_;             // the visualiser's latest picture
   Clock::time_point stream_began_;  // the stream being written began (its clock from 0)
   Clock::time_point first_sound_;   // and its first sound came
@@ -3079,6 +3130,7 @@ class VideoPipeline::Worker {
   GivenUpCounts stream_given_up_;
   GivenUpCounts second_given_up_;
   Clock::time_point second_started_ = Clock::now();
+  Clock::time_point live_published_;  // when the live figures were last published (publish_live)
   Clock::time_point began_ = Clock::now();  // when the pipeline was made
   video::SendFigures last_sent_;            // the active stream's figures at the last publish
   std::uint64_t last_distinct_ = 0;

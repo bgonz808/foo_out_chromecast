@@ -51,6 +51,31 @@ bool VideoBoard::watched() const noexcept {
   return at != 0 && GetTickCount64() - at <= kStillLookingMs;
 }
 
+void VideoBoard::publish_live(const video::VisualizerSummary& summary) {
+  {
+    const MutexLock lock(mutex_);
+    live_ = summary;
+  }
+  live_version_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void VideoBoard::live(video::VisualizerSummary& into) const {
+  live_read_ms_.store(GetTickCount64(), std::memory_order_relaxed);
+  const MutexLock lock(mutex_);
+  into = live_;
+}
+
+std::uint64_t VideoBoard::live_version() const noexcept {
+  live_read_ms_.store(GetTickCount64(), std::memory_order_relaxed);
+  return live_version_.load(std::memory_order_relaxed);
+}
+
+bool VideoBoard::live_wanted() const noexcept {
+  constexpr std::uint64_t kStillReadingMs = 1000;
+  const std::uint64_t at = live_read_ms_.load(std::memory_order_relaxed);
+  return at != 0 && GetTickCount64() - at <= kStillReadingMs;
+}
+
 std::uint64_t VideoBoard::version() const noexcept {
   looked();
   return version_.load(std::memory_order_relaxed);

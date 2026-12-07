@@ -98,6 +98,35 @@ FOC_TEST(a_shrink_that_did_not_help_is_undone_and_not_tried_again) {
   FOC_CHECK(again && again->why == DrawScale::Why::Behind);
 }
 
+FOC_TEST(a_shrink_that_drew_faster_but_left_the_stream_as_slow_is_undone) {
+  // Behind at 30 of 60 (drawing and shown alike): smaller.
+  DrawScale scale;
+  std::optional<DrawScale::Change> change;
+  for (int second = 0; second < 3; ++second) {
+    change = scale.second(30, 30, kWanted, true);
+  }
+  FOC_CHECK(change && change->why == DrawScale::Why::Behind);
+  // Then it draws all 60 - but the stream still shows 30 (the encoder holds it): undone.
+  std::optional<DrawScale::Change> undone;
+  for (int second = 0; second < 2 + 3 && !undone; ++second) {
+    undone = scale.second(60, 30, kWanted, true);
+  }
+  FOC_CHECK(undone && undone->why == DrawScale::Why::Held && undone->eighths == DrawScale::kWhole);
+  FOC_CHECK(scale.given_up());
+}
+
+FOC_TEST(a_shrink_the_stream_followed_stays) {
+  DrawScale scale;
+  for (int second = 0; second < 3; ++second) {
+    (void)scale.second(30, 30, kWanted, true);
+  }
+  for (int second = 0; second < 2 + 3; ++second) {
+    const std::optional<DrawScale::Change> next = scale.second(60, 58, kWanted, true);
+    FOC_CHECK(!next);
+  }
+  FOC_CHECK(!scale.given_up() && scale.eighths() < DrawScale::kWhole);
+}
+
 FOC_TEST(a_size_the_visualizer_gave_no_picture_at_is_left_and_not_tried_for_a_while) {
   DrawScale scale;
   const std::optional<DrawScale::Change> shrunk = seconds(scale, 3, 7);

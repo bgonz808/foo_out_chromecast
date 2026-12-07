@@ -202,24 +202,62 @@ class VisualizersContent final : public PageContent {
   VisualizersContent& operator=(VisualizersContent&&) = delete;
 
   int draw(HDC dc, const RECT& area) override {
+    const Clock::time_point began = Clock::now();
+    // A part of the window only (the live row, or an uncovered strip): the rest - and the
+    // click targets, the rows' places - stay as the last whole painting left them.
+    RECT clip{};
+    GetClipBox(dc, &clip);
+    part_ = clip.top > std::max(area.top, 0L) || clip.bottom < area.bottom;
     open_combo_theme();
     const Theme theme = current_theme();
     fill(dc, area, theme.background);
     HGDIOBJ old_font = SelectObject(dc, theme.font);
     Canvas canvas(dc, area, theme);
-    VideoBoard::instance().snapshot(status_);
+    if (!part_) {
+      VideoBoard::instance().snapshot(status_);
+      hits_.clear();
+      row_tops_.clear();
+      painted_version_ = page_version();
+      area_top_ = static_cast<int>(area.top);
+      live_row_ = kNoRow;
+    }
+    live_painted_ = VideoBoard::instance().live_version();
+    VideoBoard::instance().live(live_);
     prepare_fonts(canvas);
-    hits_.clear();
-    row_tops_.clear();
     table(canvas);
     past(canvas);
     SelectObject(dc, old_font);
+    if (part_ && Clock::now() - began > kRowBudget) {
+      slow_until_ = Clock::now() + kSlowFor;  // (painting the row took too long: once a second a while)
+    }
     return canvas.height(area);
+  }
+
+  // The live row's tick: ~12 a second while a visualizer is cast and painting its row stays
+  // within its budget; otherwise once a second.
+  [[nodiscard]] unsigned refresh_ms() override {
+    constexpr unsigned kLiveMs = 83;
+    return live_row_ != kNoRow && Clock::now() >= slow_until_ ? kLiveMs : kTickMs;
+  }
+
+  // Between the board's changes: only the live row, when its figures moved.
+  [[nodiscard]] std::optional<std::span<const Rows>> changed_rows() override {
+    if (page_version() != painted_version_) {
+      return std::nullopt;  // more than the live row: the version decides (all of it)
+    }
+    if (live_row_ == kNoRow || live_row_ >= row_tops_.size() ||
+        VideoBoard::instance().live_version() == live_painted_) {
+      return std::span<const Rows>{};
+    }
+    const int top = row_tops_.at(live_row_) - area_top_;
+    live_rows_.front() = Rows{.top = top, .bottom = top + row_height_};
+    return std::span<const Rows>(live_rows_);
   }
 
   // Painted again when the board shows something new (the row being cast) or the page's own
   // figures changed (an edit, the mark, a Clear).
-  [[nodiscard]] std::optional<std::uint64_t> version() override {
+  [[nodiscard]] std::optional<std::uint64_t> version() override { return page_version(); }
+  [[nodiscard]] std::uint64_t page_version() const {
     constexpr unsigned kRevisionShift = 48;
     return VideoBoard::instance().version() ^ (revision_ << kRevisionShift);
   }
@@ -422,7 +460,7 @@ class VisualizersContent final : public PageContent {
   // The one being cast now: its summary live; else its last cast's; none if never cast.
   [[nodiscard]] const VisualizerSummary* summary_of(const Row& row FOC_LIFETIMEBOUND) const FOC_LIFETIMEBOUND {
     if (!status_.encoder.empty() && status_.visualiser_id == row.id) {
-      return &status_.summary;
+      return live_.seconds > 0 ? &live_ : &status_.summary;
     }
     return row.last ? &*row.last : nullptr;
   }
@@ -430,7 +468,7 @@ class VisualizersContent final : public PageContent {
   // New pictures a second: the one being cast, over its last half minute; the others, over
   // their last cast.
   [[nodiscard]] double achieved_fps(const VisualizerSummary& summary) const {
-    if (&summary != &status_.summary) {
+    if (&summary != &status_.summary && &summary != &live_) {
       return summary.achieved_fps();
     }
     const std::size_t seconds = std::min(status_.new_pictures.size(), kLiveSeconds);
@@ -621,7 +659,7 @@ class VisualizersContent final : public PageContent {
     const WideLine words(text);
     SetTextColor(dc, dim ? canvas.theme().dim : canvas.theme().text);
     draw_line(dc, words.data(), words.size(), room, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-    hits_.push_back(Hit{.place = place, .act = act, .index = index});
+    add_hit(Hit{.place = place, .act = act, .index = index});
   }
 
   // Windows' combo box face, `width` x `height` on `background`, with its button: drawn by the
@@ -788,7 +826,12 @@ class VisualizersContent final : public PageContent {
       return;
     }
     for (std::size_t index = 0; index < rows_.size(); ++index) {
-      row_tops_.push_back(canvas.top());
+      if (!part_) {
+        row_tops_.push_back(canvas.top());
+        if (!status_.encoder.empty() && rows_.at(index).id == status_.visualiser_id) {
+          live_row_ = index;
+        }
+      }
       if (canvas.shown(row_height_)) {
         row(canvas, index);
       }
@@ -820,7 +863,7 @@ class VisualizersContent final : public PageContent {
     const int size = GetSystemMetrics(SM_CXSMICON);
     const int icon_top = top + ((row_height_ - size) / 2);
     DrawIconEx(canvas.dc(), columns_.icon, icon_top, shown, size, size, 0, nullptr, DI_NORMAL);
-    hits_.push_back(Hit{.place = RECT{columns_.icon, icon_top, columns_.icon + size, icon_top + size},
+    add_hit(Hit{.place = RECT{columns_.icon, icon_top, columns_.icon + size, icon_top + size},
                         .act = [](VisualizersContent& page, std::size_t row, const RECT& place) {
                           page.row_menu(row, POINT{.x = place.left, .y = place.bottom});
                         },
@@ -852,7 +895,14 @@ class VisualizersContent final : public PageContent {
     }
     cell(canvas, columns_.name, columns_.render, top, visualizer.name, colour);
     if (!visualizer.edited.disabled) {
-      hits_.push_back(Hit{.place = place, .act = &choose, .index = index});
+      add_hit(Hit{.place = place, .act = &choose, .index = index});
+    }
+  }
+
+  // A click target, kept from a whole painting (a part painted leaves them as they were).
+  void add_hit(const Hit& hit) {
+    if (!part_) {
+      hits_.push_back(hit);
     }
   }
 
@@ -948,11 +998,11 @@ class VisualizersContent final : public PageContent {
     const int width = text_width(canvas.dc(), kShow) + canvas.line();
     const RECT place{canvas.right() - width, top, canvas.right(), top + row_height_};
     controls::pill(canvas, place, WideLine(kShow).view(), false, true);
-    hits_.push_back(Hit{.place = place,
-                        .act = [](VisualizersContent& /*page*/, std::size_t /*row*/, const RECT& /*place*/) {
-                          show_crash_folder();
-                        },
-                        .index = 0});
+    add_hit(Hit{.place = place,
+                .act = [](VisualizersContent& /*page*/, std::size_t /*row*/, const RECT& /*place*/) {
+                  show_crash_folder();
+                },
+                .index = 0});
     canvas.advance(row_height_ + kRowGap);
     if (past_.empty()) {
       canvas.text("none", true);
@@ -1061,6 +1111,18 @@ class VisualizersContent final : public PageContent {
   std::vector<Hit> hits_;
   std::vector<int> row_tops_;  // each row's top as last painted (a right click finds its row)
   VideoStatus status_;         // the board's, kept from one painting to the next (its room reused)
+  VisualizerSummary live_{};   // the cast visualizer's live figures (VideoBoard::live), kept
+  using Clock = std::chrono::steady_clock;
+  static constexpr std::size_t kNoRow = SIZE_MAX;
+  static constexpr std::chrono::milliseconds kRowBudget{4};  // painting the live row, at most
+  static constexpr std::chrono::seconds kSlowFor{30};          // then once a second, this long
+  std::array<Rows, 1> live_rows_{};                            // what changed_rows answers with
+  std::size_t live_row_ = kNoRow;  // the row being cast, as last painted whole
+  std::uint64_t painted_version_ = 0;  // page_version() at the last whole painting
+  std::uint64_t live_painted_ = 0;     // the live figures' version last painted
+  Clock::time_point slow_until_;       // until when the live row goes once a second
+  int area_top_ = 0;                   // the content's top at the last whole painting (rows: from it)
+  bool part_ = false;                  // this painting is of a part only
   Columns columns_;
   GUID use_kept_{};
   GUID use_edited_{};

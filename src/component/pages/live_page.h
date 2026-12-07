@@ -47,6 +47,10 @@ class PageContent {
     int bottom = 0;
   };
   [[nodiscard]] virtual std::optional<std::span<const Rows>> changed_rows() { return std::nullopt; }
+  // How often the page's tick comes, in ms (asked after each): a page with a row that moves
+  // faster than once a second may ask for more, while it shows one.
+  [[nodiscard]] virtual unsigned refresh_ms() { return kTickMs; }
+  static constexpr unsigned kTickMs = 1000;
   // A click at `where` (the window's coordinates). True if the page changed.
   virtual bool click(POINT /*where*/) { return false; }
   // A right click at `where` (the window's coordinates): the page's menu there, if any. True if
