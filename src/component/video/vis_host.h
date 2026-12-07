@@ -141,6 +141,10 @@ class VisualiserHost {
   // into it (core/video/host/draw_scale.h) - as if its window had been resized. Call from
   // the thread that calls start().
   void resize(int width, int height);
+  // Its window painted again now: a visualizer that draws in a chain of its own (projectM:
+  // each frame asks for the next) may need a reason to draw after a resize. Call from the
+  // thread that calls start().
+  void nudge();
 
   // When the next picture is wanted: the visualizer draws one picture for it, finished
   // by then (see set_picture_due). Any thread; cheap (nothing is woken).

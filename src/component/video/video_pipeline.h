@@ -72,6 +72,12 @@ class VideoPipeline {
     // following how it keeps up from there (core/video/host/draw_scale.h).
     std::uint32_t draw_eighths = 8;
     bool draw_smaller = false;
+    // A test aid (unlisted): drawn at half from this second of a stream, whole again 15 s
+    // later - a resize at a set time, whatever the visualizer does; 0: none.
+    std::uint32_t resize_test_at = 0;
+    // A resized visualizer's window painted again until its first picture at the new size
+    // (a test aid to turn it off: foo_out_chromecast.video.draw_nudge 0).
+    bool nudge_resized = true;
     // HEVC needs a device that decodes it (Chromecast Ultra, with Google TV, TVs with
     // Cast built in) and a hardware encoder; H.264 plays everywhere.
     video::Codec codec = video::Codec::H264;

@@ -1598,6 +1598,17 @@ class VisualiserHost::Session : public OnCopyThread,
     }
   }
 
+  // On the copy's thread: the element's window painted again (see VisualiserHost::nudge).
+  void nudge() {
+    try {
+      if (instance_.is_valid()) {
+        InvalidateRect(instance_->get_wnd(), nullptr, FALSE);
+      }
+    } catch (const std::exception&) {
+      instance_.detach();  // (as close() does: one that throws is let go without asking again)
+    }
+  }
+
   // window replaced meanwhile simply finds no sink.
   void set_due(Clock::time_point due) {
     if (HWND window = published_window_.load(); window != nullptr) {
@@ -2014,6 +2025,13 @@ void VisualiserHost::resize(int width, int height) {
     return;
   }
   session_->copy()->post([session = session_, width, height] { session->resize(width, height); });
+}
+
+void VisualiserHost::nudge() {
+  if (session_ == nullptr) {
+    return;
+  }
+  session_->copy()->post([session = session_] { session->nudge(); });
 }
 
 void VisualiserHost::set_idle(bool idle) {

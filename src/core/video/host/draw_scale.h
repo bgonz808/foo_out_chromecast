@@ -14,7 +14,9 @@
 // visualizer's drawing again: rare). A shrink that did not make it faster - a visualizer
 // that draws at its own pace, or waits on the processor - is undone, and not tried again.
 //
-// Pure: the pipeline tells it each second's pictures; it says what to draw at.
+// Pure: the pipeline tells it each second's new pictures (those the device is shown: what
+// the visualizer drew and the encoder took - a visualizer that keeps the card busy holds
+// the encoder up too) and the frames made; it says what to draw at.
 #pragma once
 
 #include <algorithm>
@@ -60,8 +62,16 @@ class DrawScale {
   explicit DrawScale(const Settings& settings) noexcept : settings_(settings), calm_needed_(settings.calm_seconds) {}
 
   [[nodiscard]] std::uint32_t eighths() const noexcept { return eighths_; }
-  // Whether it stopped trying (a shrink did not help).
+  // Whether it stopped trying for now (a shrink did not help, or was refused): for
+  // most_calm_seconds of judged seconds, then it tries again - never for good.
   [[nodiscard]] bool given_up() const noexcept { return given_up_; }
+
+  // The size it moved to could not be had (the visualizer gave no picture at it): back at
+  // `eighths`, and no more tries for a while.
+  void refused(std::uint32_t eighths) noexcept {
+    eighths_ = eighths;
+    give_up();
+  }
 
   // Once a second: the pictures the visualizer drew, of those wanted. `judged` false when
   // the second says nothing of its speed (idle, catching up, no stream, just started).
@@ -73,6 +83,9 @@ class DrawScale {
     if (settle_ > 0) {
       --settle_;
       return std::nullopt;
+    }
+    if (given_up_ && ++given_up_for_ >= settings_.most_calm_seconds) {
+      given_up_ = false;  // (a while on: another try)
     }
     const double ratio = static_cast<double>(drawn) / static_cast<double>(wanted);
     if (checking_) {
@@ -136,10 +149,21 @@ class DrawScale {
     checked_ = 0;
     check_sum_ = 0.0;
     if (average < shrunk_from_ratio_ * settings_.helped && average < settings_.enough) {
-      given_up_ = true;
+      give_up();
       return resize(kWhole, Why::NoHelp, average);
     }
     return std::nullopt;  // (faster: from here as any other second)
+  }
+
+  void give_up() noexcept {
+    given_up_ = true;
+    given_up_for_ = 0;
+    checking_ = false;
+    checked_ = 0;
+    check_sum_ = 0.0;
+    tried_larger_ = false;
+    behind_ = 0;
+    behind_sum_ = 0.0;
   }
 
   [[nodiscard]] std::optional<Change> resize(std::uint32_t eighths, Why why, double ratio) noexcept {
@@ -162,6 +186,7 @@ class DrawScale {
   double check_sum_ = 0.0;
   double shrunk_from_ratio_ = 0.0;
   bool given_up_ = false;
+  std::uint32_t given_up_for_ = 0;  // judged seconds since it gave up
 };
 
 // Why, in a word or two (the Video page, the trace).
@@ -177,6 +202,37 @@ class DrawScale {
       return "smaller did not help";
   }
   return "";
+}
+
+// Budgets in pixels, as the pictures of those sizes hold them (thousands): what a
+// visualizer's drawing costs goes with the pixels it draws, not with the picture's size -
+// the user, 2026-12-06: "normalized against a common metric like ~480p, 720p 1080p 1440p
+// 2160p in terms of burden, i.e. megapixels/area?".
+inline constexpr std::uint32_t k720pKilopixels = 922;    // 1280 x 720
+inline constexpr std::uint32_t k1080pKilopixels = 2074;  // 1920 x 1080
+inline constexpr std::uint32_t k1440pKilopixels = 3686;  // 2560 x 1440
+
+struct DrawnSize {
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  bool operator==(const DrawnSize&) const = default;
+};
+
+// The size a visualizer draws at in its place of `width` x `height` with at most `most`
+// thousand pixels (0: no budget): the place itself when it fits; else the same shape,
+// scaled down to the budget - never below half a side (the user: "its minimum be a factor
+// of the original size, same aspect ratio"); sides even (NV12's colour is per 2 x 2).
+[[nodiscard]] inline DrawnSize drawn_within(std::uint32_t width, std::uint32_t height, std::uint32_t most) noexcept {
+  constexpr double kPixelsPerKilopixel = 1000.0;
+  constexpr double kLeastSide = 0.5;
+  const double area = static_cast<double>(width) * static_cast<double>(height);
+  const double budget = static_cast<double>(most) * kPixelsPerKilopixel;
+  const double side = most == 0 || budget >= area ? 1.0 : std::max(std::sqrt(budget / area), kLeastSide);
+  const auto even = [](double length) {
+    const std::uint32_t whole = static_cast<std::uint32_t>(length) & ~std::uint32_t{1};
+    return whole < 2 ? std::uint32_t{2} : whole;
+  };
+  return DrawnSize{.width = even(static_cast<double>(width) * side), .height = even(static_cast<double>(height) * side)};
 }
 
 // A side of `place` pixels drawn at `eighths`: even (NV12's colour is per 2 x 2), at least 2.

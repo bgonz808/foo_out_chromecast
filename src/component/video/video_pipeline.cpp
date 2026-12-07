@@ -1898,8 +1898,15 @@ class VideoPipeline::Worker {
   // The visualizer's latest picture, if there is a new one of the size hosted: counted
   // and timed. True if it differs from the one before.
   [[nodiscard]] bool take_latest() {
+    tend_resize();
     if (!host_.latest(picture_.number, picture_) || !fits_place(picture_.width, picture_.height)) {
       return false;
+    }
+    shared_taken_ += picture_.shared ? 1 : 0;
+    if (awaited_.cx != 0 && picture_.width == awaited_.cx && picture_.height == awaited_.cy) {
+      VideoBoard::instance().add_event(std::format("Picture: the visualizer's first picture at {}x{}, {} ms after the resize",
+                                                   awaited_.cx, awaited_.cy, millis_since(resized_at_)));
+      awaited_ = {};
     }
     ++second_.pictures;
     if (!seen_picture_) {
@@ -2074,34 +2081,84 @@ class VideoPipeline::Worker {
   // draws: a stream running for a few seconds, in real time, not idle.
   void tend_draw_scale() {
     constexpr std::uint32_t kWarmSeconds = 5;
+    constexpr std::uint32_t kTestSeconds = 15;
     streaming_seconds_ = active_.frames != nullptr ? streaming_seconds_ + 1 : 0;
+    const std::uint32_t shared = std::exchange(shared_taken_, 0);
+    if (composer_ != nullptr && setup_.resize_test_at != 0) {  // (a test aid: at set times)
+      if (streaming_seconds_ == setup_.resize_test_at) {
+        resize_to(video::DrawScale::kLeast, "a test", 0.0, second_.frames);
+      } else if (streaming_seconds_ == setup_.resize_test_at + kTestSeconds) {
+        resize_to(video::DrawScale::kWhole, "a test", 0.0, second_.frames);
+      }
+      return;
+    }
     if (!adapting()) {
       return;
     }
+    // Judged on the new pictures the device is shown - not the visualizer's own count: on
+    // demand it is asked only for what the encoder's stride lets through, and a visualizer
+    // that keeps the card busy holds the encoder up as well (2026-12-06, projectM) - and
+    // only where its pictures come on the card (what drawing smaller saves), never while
+    // a resize waits for its first picture.
     const bool judged = !idle_ && !catching_up_ && seen_picture_ && streaming_seconds_ > kWarmSeconds &&
-                        host_.state() == VisualiserHost::State::Running;
+                        host_.state() == VisualiserHost::State::Running && awaited_.cx == 0 && shared > 0;
     const std::uint32_t wanted = second_.frames;
     const std::optional<video::DrawScale::Change> change =
-        draw_scale_.second(std::min(second_.distinct, wanted), wanted, judged);
-    if (!change) {
-      return;
+        draw_scale_.second(std::min(second_.new_pictures, wanted), wanted, judged);
+    if (change) {
+      resize_to(change->eighths, video::draw_scale_why(change->why), change->ratio, wanted);
     }
-    drawn_ = drawn_at(change->eighths);
+  }
+
+  // Draws at `eighths` of its place from now: the host resizes it, and its first picture at
+  // that size is waited for (tend_resize).
+  void resize_to(std::uint32_t eighths, std::string_view why, double ratio, std::uint32_t wanted) {
+    drawn_before_ = drawn_;
+    drawn_ = drawn_at(eighths);
     host_.resize(drawn_.cx, drawn_.cy);
+    if (setup_.nudge_resized) {
+      host_.nudge();
+    }
+    awaited_ = drawn_;
+    resized_at_ = Clock::now();
+    nudged_at_ = resized_at_;
     constexpr double kPerMille = 1000.0;
-    const auto drew = static_cast<std::uint32_t>(std::lround(change->ratio * kPerMille));
-    const std::string_view why = video::draw_scale_why(change->why);
-    status_.draw_eighths = change->eighths;
+    const auto drew = static_cast<std::uint32_t>(std::lround(ratio * kPerMille));
+    status_.draw_eighths = eighths;
     status_.drawn_width = static_cast<std::uint32_t>(drawn_.cx);
     status_.drawn_height = static_cast<std::uint32_t>(drawn_.cy);
     status_.draw_why = why;
     status_.draw_drew_permille = drew;
-    status_.draw_changed = Clock::now();
-    trace::draw_scale(change->eighths, why, static_cast<std::uint32_t>(drawn_.cx), static_cast<std::uint32_t>(drawn_.cy),
-                      drew);
-    VideoBoard::instance().add_event(std::format("Picture: the visualizer draws at {}x{} ({} of 8 each way): {}, {} of {} a second",
-                                                 drawn_.cx, drawn_.cy, change->eighths, why,
-                                                 std::lround(change->ratio * wanted), wanted));
+    status_.draw_changed = resized_at_;
+    trace::draw_scale(eighths, why, static_cast<std::uint32_t>(drawn_.cx), static_cast<std::uint32_t>(drawn_.cy), drew);
+    VideoBoard::instance().add_event(std::format("Picture: the visualizer draws at {}x{} ({} of 8 each way): {}, {} of {} new a second",
+                                                 drawn_.cx, drawn_.cy, eighths, why, std::lround(ratio * wanted), wanted));
+  }
+
+  // While a resized visualizer's first picture at its new size has not come: its window is
+  // painted again every quarter of a second (a visualizer that draws in a chain of its own
+  // may have lost it in the resize), and after 10 s it goes back to the size before.
+  void tend_resize() {
+    constexpr std::chrono::milliseconds kNudgeEvery{250};
+    constexpr std::chrono::seconds kGiveUpAfter{10};
+    if (awaited_.cx == 0) {
+      return;
+    }
+    const Clock::time_point now = Clock::now();
+    if (now - resized_at_ >= kGiveUpAfter) {
+      VideoBoard::instance().add_event(std::format("Picture: no picture at {}x{} in {} s: back to {}x{}", awaited_.cx,
+                                                   awaited_.cy, kGiveUpAfter.count(), drawn_before_.cx, drawn_before_.cy));
+      drawn_ = drawn_before_;
+      host_.resize(drawn_.cx, drawn_.cy);
+      draw_scale_.refused(static_cast<std::uint32_t>(drawn_.cx) * video::DrawScale::kWhole /
+                          static_cast<std::uint32_t>(std::max(hosted_.cx, 1L)));
+      awaited_ = {};
+      return;
+    }
+    if (setup_.nudge_resized && now - nudged_at_ >= kNudgeEvery) {
+      nudged_at_ = now;
+      host_.nudge();
+    }
   }
 
   // No sound for a while (stopped, paused, nothing cast yet): the visualizer idles and
@@ -2755,6 +2812,11 @@ class VideoPipeline::Worker {
   std::uint32_t vp_longest_us_ = 0;
   SIZE hosted_{};  // the visualizer's place (its whole size)
   SIZE drawn_{};   // the size it draws at: its place, or smaller (draw_scale_)
+  SIZE drawn_before_{};             // the size before the last resize
+  SIZE awaited_{};                  // a resize's size whose first picture has not come (cx 0: none)
+  Clock::time_point resized_at_;    // when it was resized last
+  Clock::time_point nudged_at_;     // when its window was last painted again for it
+  std::uint32_t shared_taken_ = 0;  // pictures taken on the card this second
   video::DrawScale draw_scale_;
   std::uint32_t streaming_seconds_ = 0;  // seconds a stream has been running (tend_draw_scale)
   HostedFrame picture_;             // the visualiser's latest picture
@@ -2925,6 +2987,7 @@ class VideoPipeline::Worker {
 };
 
 VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings::PictureFormat& format) {
+  constexpr std::int64_t kHourSeconds = 3600;
   video::RateControl rate = video::RateControl::ConstantBitrate;
   if (format.rate == settings::PictureRate::Variable) {
     rate = video::RateControl::VariableBitrate;
@@ -2949,6 +3012,9 @@ VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings:
       .key_at_cover = format.key_at_cover,
       .draw_eighths = format.draw_eighths,
       .draw_smaller = format.draw_smaller,
+      .resize_test_at = static_cast<std::uint32_t>(std::clamp<std::int64_t>(
+          fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.draw_resize_at", 0), 0, kHourSeconds)),
+      .nudge_resized = fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.draw_nudge", 1) != 0,
       .codec = format.hevc ? video::Codec::Hevc : video::Codec::H264,
       .rate_control = rate,
       .quality = format.quality,

@@ -87,8 +87,24 @@ FOC_TEST(a_shrink_that_did_not_help_is_undone_and_not_tried_again) {
   const std::optional<DrawScale::Change> undone = seconds(scale, 2 + 3, 30);
   FOC_CHECK(undone && undone->why == DrawScale::Why::NoHelp && undone->eighths == DrawScale::kWhole);
   FOC_CHECK(scale.given_up());
-  FOC_CHECK(!seconds(scale, 600, 30));
+  FOC_CHECK(!seconds(scale, 400, 30));
   FOC_CHECK(scale.eighths() == DrawScale::kWhole);
+  // Not for good (the user: "don't lock us out in perpetuity!"): after a while, another try
+  // (the first change to come; undone again later, for the same reason).
+  std::optional<DrawScale::Change> again;
+  for (int second = 0; second < 100 && !again; ++second) {
+    again = scale.second(30, kWanted, true);
+  }
+  FOC_CHECK(again && again->why == DrawScale::Why::Behind);
+}
+
+FOC_TEST(a_size_the_visualizer_gave_no_picture_at_is_left_and_not_tried_for_a_while) {
+  DrawScale scale;
+  const std::optional<DrawScale::Change> shrunk = seconds(scale, 3, 7);
+  FOC_CHECK(shrunk && shrunk->eighths == DrawScale::kLeast);
+  scale.refused(DrawScale::kWhole);
+  FOC_CHECK(scale.eighths() == DrawScale::kWhole && scale.given_up());
+  FOC_CHECK(!seconds(scale, 300, 7));
 }
 
 FOC_TEST(a_shrink_that_helped_but_not_enough_goes_on_down) {
@@ -99,6 +115,22 @@ FOC_TEST(a_shrink_that_helped_but_not_enough_goes_on_down) {
   const std::optional<DrawScale::Change> next = seconds(scale, 2 + 3 + 3, 50);
   FOC_CHECK(next && next->why == DrawScale::Why::Behind && next->eighths == 5);
   FOC_CHECK(!scale.given_up());
+}
+
+FOC_TEST(a_pixel_budget_keeps_the_shape_and_never_goes_below_half_a_side) {
+  using foc::video::drawn_within;
+  using foc::video::DrawnSize;
+  // 2160p's place (3600 x 1280, 4.6 Mpx) within 1080p's pixels (2.07 Mpx): about two
+  // thirds of a side, the shape kept.
+  const DrawnSize at_1080p = drawn_within(3600, 1280, foc::video::k1080pKilopixels);
+  FOC_CHECK(at_1080p.width == 2414 && at_1080p.height == 858);
+  FOC_CHECK(static_cast<double>(at_1080p.width) * at_1080p.height <= 2'074'000.0);
+  // Within 720p's (0.92 Mpx): a third of a side would do it - half is the least.
+  FOC_CHECK((drawn_within(3600, 1280, foc::video::k720pKilopixels) == DrawnSize{.width = 1800, .height = 640}));
+  // 1440p's place (2400 x 853, 2.05 Mpx) fits 1080p's budget: drawn whole (sides even).
+  FOC_CHECK((drawn_within(2400, 853, foc::video::k1080pKilopixels) == DrawnSize{.width = 2400, .height = 852}));
+  // No budget: whole.
+  FOC_CHECK((drawn_within(3600, 1280, 0) == DrawnSize{.width = 3600, .height = 1280}));
 }
 
 FOC_TEST(a_drawn_side_is_even_and_never_nothing) {
