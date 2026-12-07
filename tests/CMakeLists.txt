@@ -14,6 +14,7 @@ add_executable(foc_tests
   test_life_stages.cpp
   test_chart_geometry.cpp
   test_copy_names.cpp
+  test_zip_names.cpp
   test_draw_scale.cpp
   test_upscale_cost.cpp
   test_level_limits.cpp
@@ -23,6 +24,7 @@ add_executable(foc_tests
   test_frames_in_flight.cpp
   test_picture_clock.cpp
   test_picture_pace.cpp
+  test_stride_steps.cpp
   test_frame_timing.cpp
   test_waste.cpp
   test_frame_kind.cpp

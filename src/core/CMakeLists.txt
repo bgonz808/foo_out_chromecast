@@ -91,6 +91,7 @@ add_library(foc_core STATIC
   video/host/import_redirect.h
   video/host/draw_scale.h
   video/host/step_rules.h
+  video/host/zip_names.h
   video/host/stepped_counter.h
   video/encode/level_limits.h
   video/encode/rate_guard.h
@@ -114,6 +115,7 @@ add_library(foc_core STATIC
   video/stream/frames_in_flight.h
   video/stream/picture_clock.cpp
   video/stream/picture_clock.h
+  video/stream/stride_steps.h
   video/stream/video_frames.cpp
   video/stream/video_frames.h)
 

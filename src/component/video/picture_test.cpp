@@ -38,6 +38,7 @@
 #include "core/video/gpu/canvas_card.h"
 #include "core/video/package/av_muxer.h"
 #include "core/video/stream/video_frames.h"
+#include "host/copy_reads.h"
 #include "video_board.h"
 #include "video_pipeline.h"
 #include "video_settings.h"
@@ -72,6 +73,8 @@ constexpr const char* kGlReadbackKey = "foo_out_chromecast.video.picture_test_gl
 constexpr const char* kCanvasInMemoryKey = "foo_out_chromecast.video.picture_test_canvas_in_memory";
 // A test aid: a GDI canvas's whole-window sideways scrolls moved like any other, not rolled.
 constexpr const char* kNoRollKey = "foo_out_chromecast.video.picture_test_no_roll";
+// On: each preset the visualizer reads is an event - which preset drew when (copy_reads.h).
+constexpr const char* kNoteReadsKey = "foo_out_chromecast.video.picture_test_note_reads";
 constexpr std::chrono::milliseconds kTick{20};
 // A FOC_ALLOC_SITES build counts our allocations by call stack from this far into the test
 // (past the set-up), until its end (own_heap.h).
@@ -452,6 +455,7 @@ std::unique_ptr<VideoPipeline> make_pipeline(const GUID& visualiser, const setti
   set_gl_direct(fb2k::configStore::get()->getConfigInt(kGlDirectKey, 0) != 0);
   set_canvas_on_card(fb2k::configStore::get()->getConfigInt(kCanvasInMemoryKey, 0) == 0);
   CanvasCard::set_rolling(fb2k::configStore::get()->getConfigInt(kNoRollKey, 0) == 0);
+  set_note_reads(fb2k::configStore::get()->getConfigInt(kNoteReadsKey, 0) != 0);
   return std::make_unique<VideoPipeline>(setup);
 }
 

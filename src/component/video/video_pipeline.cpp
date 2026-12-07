@@ -58,6 +58,7 @@
 #include "core/video/route/route_plan.h"
 #include "core/video/package/fmp4.h"
 #include "core/video/stream/frame_timing.h"
+#include "core/video/stream/stride_steps.h"
 #include "core/video/stream/frames_in_flight.h"
 #include "core/video/stream/picture_clock.h"
 #include "core/video/stream/picture_pace.h"
@@ -1445,14 +1446,12 @@ class VideoPipeline::Worker {
     return true;
   }
 
-  // Once a second, frames on demand: while the encoder cannot keep up, one frame in stride_
-  // gets a new picture and the others are held - evenly, so the picture moves at a steady
-  // lower rate (at 60 a second: 1 in 2 is 30, 1 in 3 is 20, 1 in 4 is 15, 1 in 5 is 12)
-  // instead of in bursts between long stills (measured with keep_time alone under load: 10
-  // new pictures a second, stills of 750-900 ms). Raised while the picture falls behind -
-  // towards what the encoder took this second, at most doubling a second; lowered a step
-  // after a calm, the calm needed doubling (to a minute) when a lower step fell behind again
-  // within 10 s.
+  // Once a second, frames on demand: while the encoder cannot keep up, one frame in the
+  // stride gets a new picture and the others are held - evenly, so the picture moves at a
+  // steady lower rate instead of in bursts between long stills (measured with keep_time
+  // alone under load: 10 new pictures a second, stills of 750-900 ms). The rules - raised
+  // while the picture falls behind, lowered after calms, halved once the encoder is quick
+  // again - are stride_steps.h's.
   // (Measured against the device's need, as keep_time: falling behind is the picture
   // within kCushionMs of it while more could be made - not waiting for its sound - or
   // kMostBehindSeconds behind the sound, or a quarter of the second's frames held busy;
@@ -1471,7 +1470,7 @@ class VideoPipeline::Worker {
       return;
     }
     // (Every frame: a quarter of them held busy - not a moment's few; paced: any.)
-    const std::uint32_t busy_limit = stride_ == 1 ? setup_.frames_per_second / kBusyShare : 1;
+    const std::uint32_t busy_limit = stride_steps_.stride() == 1 ? setup_.frames_per_second / kBusyShare : 1;
     const bool far_behind = second_.behind_ms >= kMostBehindSeconds * kMillisPerSecond;
     // (frames_ready reads the copy's clock figures under its lock: once a second here.)
     const bool as_far_as_sound = frames_made_ + static_cast<std::uint64_t>(frames_in_ms(kCushionMs)) >= frames_ready();
@@ -1483,41 +1482,27 @@ class VideoPipeline::Worker {
   }
 
   void step_stride(bool falling_behind, bool calm) {
-    constexpr std::uint32_t kMostStride = 12;  // (5 a second at 60)
-    constexpr std::uint32_t kFirstCalm = 3;
-    constexpr std::uint32_t kMostCalm = 60;
-    constexpr std::chrono::seconds kSoon{10};
-    const std::uint32_t before = stride_;
-    const Clock::time_point now = Clock::now();
-    if (falling_behind) {
-      const std::uint32_t encoded = second_.frames - second_.repeats;
-      const std::uint32_t needed = (setup_.frames_per_second + std::max(encoded, 1U) - 1) / std::max(encoded, 1U);
-      if (stride_lowered_ && now - *stride_lowered_ < kSoon) {
-        stride_calm_needed_ = std::min(stride_calm_needed_ * 2, kMostCalm);
-      }
-      stride_lowered_.reset();
-      // (At most twice the stride at a time: a slow second - the encoder's first pictures -
-      // overstates what is needed.)
-      stride_ = std::min({std::max(stride_ + 1, needed), stride_ * 2, kMostStride});
-      stride_calm_ = 0;
-    } else if (stride_ > 1 && calm && ++stride_calm_ >= stride_calm_needed_) {
-      --stride_;
-      stride_calm_ = 0;
-      stride_lowered_ = now;
-    } else if (!calm) {
-      stride_calm_ = 0;
+    const std::uint32_t before = stride_steps_.stride();
+    const video::StrideSteps::Why why =
+        stride_steps_.second(video::StrideSteps::Second{.falling_behind = falling_behind,
+                                                        .calm = calm,
+                                                        .frames_per_second = setup_.frames_per_second,
+                                                        .encoded = second_.frames - second_.repeats,
+                                                        .longest_call_us = second_.longest_encode_us});
+    const std::uint32_t stride = stride_steps_.stride();
+    second_.stride = stride;
+    status_.stride = stride;
+    if (stride == before) {
+      return;
     }
-    if (stride_ == 1 && before == 1 && calm && ++stride_calm_ >= kMostCalm) {
-      stride_calm_needed_ = kFirstCalm;  // a calm minute at every frame: forgiven
-      stride_calm_ = 0;
-    }
-    second_.stride = stride_;
-    status_.stride = stride_;
-    if (stride_ != before && (stride_ > before || stride_ == 1)) {
-      VideoBoard::instance().add_event(
-          stride_ == 1 ? std::string("Picture: every frame new again")
-                       : std::format("Picture: 1 frame in {} new ({}/s): what the encoder keeps up with",
-                                     stride_, setup_.frames_per_second / stride_));
+    if (stride == 1) {
+      VideoBoard::instance().add_event("Picture: every frame new again");
+    } else if (why == video::StrideSteps::Why::Behind) {
+      VideoBoard::instance().add_event(std::format(
+          "Picture: 1 frame in {} new ({}/s): what the encoder keeps up with", stride, setup_.frames_per_second / stride));
+    } else if (why == video::StrideSteps::Why::CauseGone) {
+      VideoBoard::instance().add_event(std::format("Picture: 1 frame in {} new ({}/s): the encoder is quick again",
+                                                   stride, setup_.frames_per_second / stride));
     }
   }
 
@@ -1584,7 +1569,7 @@ class VideoPipeline::Worker {
   // The frame's stride: the start's while it is on, else pace_stride's; and once a start
   // that used a stride of its own is over, it is told (once a stream).
   void choose_stride() {
-    stride_now_ = std::max(stride_, start_stride());
+    stride_now_ = std::max(stride_steps_.stride(), start_stride());
     if (start_most_ > 1 && !start_on()) {
       constexpr double kMicrosPerSecond = 1e6;
       VideoBoard::instance().add_event(std::format(
@@ -2875,15 +2860,12 @@ class VideoPipeline::Worker {
   KeptTime kept_time_;
   std::uint64_t last_new_ = UINT64_MAX;  // the last frame that changed what the device shows (none yet)
   Clock::time_point tapped_at_;          // (tap_picture)
-  std::optional<Clock::time_point> stride_lowered_;  // (pace_stride)
-  // (Eight 4-byte members together, for the x86 layout.)
-  std::uint32_t stride_ = 1;       // pace_stride's
+  // (Fourteen 4-byte members together - the stride's nine - for the x86 layout.)
+  video::StrideSteps stride_steps_;  // (pace_stride)
   std::uint32_t stride_now_ = 1;   // in use: the start's or pace_stride's (choose_stride)
   std::uint32_t start_most_ = 0;   // the start's stride at its most, this stream (start_stride; 0: none)
   std::uint32_t start_paced_ = 0;  // frames held for it
   std::uint32_t picture_cost_us_ = 0;  // a picture's cost at the encoder's pace (learn_pace; 0: not yet)
-  std::uint32_t stride_calm_ = 0;      // calm seconds in a row
-  std::uint32_t stride_calm_needed_ = 3;
   int gpu_priority_ = 0;  // (the test switch gpu_priority)
   static constexpr std::uint64_t kNoFrame = UINT64_MAX;
   std::uint64_t ahead_frame_ = kNoFrame;  // the frame whose picture was asked for ahead

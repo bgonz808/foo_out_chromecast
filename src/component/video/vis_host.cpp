@@ -35,6 +35,7 @@
 #include "core/video/host/audio_window.h"
 #include "core/video/host/step_rules.h"
 #include "core/video/stream/frame_timing.h"
+#include "host/copy_reads.h"
 #include "host/stand_in_playlists.h"
 #include "layout_colours.h"
 #include "pacing/copy_time.h"
@@ -1094,6 +1095,7 @@ class LoadedCopy {
       ShowWindow(main_window_, SW_SHOWNOACTIVATE);
     }
     watch_copy_graphics(module, main_window_);
+    watch_copy_reads(module);
     clock_.store(watch_copy_time(module));
     // The entry every component exports.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
