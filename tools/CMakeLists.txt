@@ -12,7 +12,7 @@ foc_reproducible_pdb(cast_probe)
 # program is, and marked for the discrete card (the export NVIDIA's and AMD's drivers read).
 foreach(probe encoder_probe encoder_probe_discrete)
   add_executable(${probe} encoder_probe.cpp)
-  target_link_libraries(${probe} PRIVATE foc_core mfplat mfuuid ole32)
+  target_link_libraries(${probe} PRIVATE foc_core mfplat mfuuid ole32 winmm)
   target_compile_definitions(${probe} PRIVATE WIN32_LEAN_AND_MEAN)
   foc_first_party(${probe})
   foc_harden(${probe})
