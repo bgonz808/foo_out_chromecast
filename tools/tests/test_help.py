@@ -17,6 +17,7 @@ WITH_HELP = [
     ("soak/alloc_sites.py", "usage: python -I tools/soak/alloc_sites.py <alloc-sites.txt>"),
     ("flac_verify.py", "usage: flac_verify.py <foc_flac.exe> <work-dir> <tracks>"),
     ("gen_d2d_target_proxy.py", "usage: gen_stand_in.py <d2d1.h> <out.inc>"),
+    ("soak/winreads.py", "Windows read directly (ctypes)"),
 ]
 # Parts of foc_perf.py with no command line of their own: run, they do nothing.
 MODULES = ["soak/perf_gate.py", "soak/leak_summary.py", "soak/by_component.py"]

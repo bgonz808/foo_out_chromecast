@@ -10,6 +10,7 @@ from pathlib import Path
 
 import foc_perf
 import pytest
+import winreads
 from perf_gate import State
 
 DEVICE = "00112233445566778899aabbccddeeff"
@@ -223,17 +224,16 @@ def test_sandbox_unset(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_sandbox_found(sandbox_folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    asked: list[tuple[str, tuple[object, ...]]] = []
+    asked: list[str] = []
 
-    def ps(script: str, *arguments: object) -> str:
-        asked.append((script, arguments))
-        return "gone"
+    def find(like: str) -> None:
+        asked.append(like)
 
-    monkeypatch.setattr(foc_perf, "ps", ps)
+    monkeypatch.setattr(winreads, "find", find)
     sandbox = foc_perf.Sandbox("foc-test")
     assert sandbox.like == "*fb2k-sandbox*"
     assert sandbox.missing() == []
-    assert asked == [("procstat.ps1", ("-Like", "*fb2k-sandbox*"))]
+    assert asked == ["*fb2k-sandbox*"]
     assert sandbox.ours == (
         sandbox_folder
         / "profile"
@@ -319,11 +319,12 @@ def test_sample(sandbox_folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     clock = iter([100.0, 108.0])
 
     def ps(script: str, *arguments: object) -> str:
-        if script == "procfacts.ps1":
-            return next(counters) if "-Counters" in arguments else "module a.dll\nmodule b.dll"
-        return {"threads.ps1": READOUT, "procstat.ps1": "100.0 300 900 40 50 30 200 10"}[script]
+        return {"threads.ps1": READOUT}[script]
 
     monkeypatch.setattr(foc_perf, "ps", ps)
+    monkeypatch.setattr(winreads, "procfacts_counters", lambda like: next(counters))
+    monkeypatch.setattr(winreads, "procfacts", lambda like: "module a.dll\nmodule b.dll")
+    monkeypatch.setattr(winreads, "procstat", lambda like: "100.0 300 900 40 50 30 200 10")
     # (foc_perf's own clock only: pytest's is left alone)
     monkeypatch.setattr(foc_perf, "time", types.SimpleNamespace(time=lambda: next(clock)))
     out, table = io.StringIO(), io.StringIO()

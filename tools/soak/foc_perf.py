@@ -94,8 +94,9 @@ any process.
     FOC_SANDBOX  the portable foobar2000 (profile/ with our component installed)
     FOC_TRACK    a track longer than the run (three minutes; a matrix cell: its casts)
 
-Python runs the player and the clock and reckons; PowerShell reads Windows (the .ps1
-files beside this: threads, handles, counters, the hidden desktop). Nothing may build
+Python runs the player and the clock and reckons; it reads Windows directly (winreads.py:
+process figures, handles, modules, the hidden desktop - no process started per read), and
+through the .ps1 files beside this for threads, start-up and faults. Nothing may build
 or measure beside a run. The sandbox is a minimal player - few components, a small
 library - so that what ours adds shows; a player with much configured is read in place
 with "threads".
@@ -125,6 +126,7 @@ sys.path.insert(
 import by_component  # noqa: E402
 import leak_summary  # noqa: E402
 import perf_gate  # noqa: E402
+import winreads  # noqa: E402
 from perf_gate import State  # noqa: E402
 
 type StrPath = str | os.PathLike[str]
@@ -251,6 +253,7 @@ class Sandbox:
         self.like = f"*{self.folder.name}*" if self.folder else "*"
         self.parked: Path | None = None
         self.extra: dict[str, int] = {}
+        self.hidden: winreads.HiddenDesktop | None = None
 
     @property
     def home(self) -> Path:
@@ -306,38 +309,23 @@ class Sandbox:
         return wants
 
     def running(self) -> bool:
-        return ps("procstat.ps1", "-Like", self.like) != "gone"
+        return winreads.find(self.like) is not None
+
+    def desk(self) -> winreads.HiddenDesktop:
+        """The hidden desktop, opened once and kept while this run lasts (a desktop lives while a
+        handle to it is open; the player started on it holds one too)."""
+        if self.hidden is None:
+            self.hidden = winreads.HiddenDesktop(self.desktop)
+        return self.hidden
 
     def hold(self, seconds: float) -> None:
-        """Keeps the desktop open that long (so that it cannot vanish under the player)."""
-        subprocess.Popen(  # nosec B603 B607  # PowerShell, an argument list, no shell
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                str(HERE / "desk.ps1"),
-                "-Desktop",
-                self.desktop,
-                "-Hold",
-                str(int(seconds)),
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        """Keeps the desktop open (so that it cannot vanish under the player): for the rest of
+        this run, which is at least the `seconds` asked."""
+        self.desk()
 
     def tell(self, arguments: str) -> None:
         """Starts the player, or hands a running one a command line."""
-        ps(
-            "desk.ps1",
-            "-Desktop",
-            self.desktop,
-            "-Exe",
-            self.home / "foobar2000.exe",
-            "-Arguments",
-            arguments,
-        )
+        self.desk().start(self.home / "foobar2000.exe", arguments)
 
     def play(self) -> None:
         self.tell(f'"{self.track}"')
@@ -350,38 +338,15 @@ class Sandbox:
         threads, say) shows here instead of being hidden by the kill. Says how it went."""
         self.tell("/exit")
         started = time.time()
-        query = (
-            "@(Get-Process foobar2000 -ErrorAction SilentlyContinue"
-            f" | Where-Object {{ $_.Path -like '{self.like}' }}).Count"
-        )
         while time.time() - started < most_s:
-            # (B603/B607: PowerShell, an argument list, no shell; the command text holds only
-            # the sandbox folder's name, FOC_SANDBOX.)
-            done = subprocess.run(  # nosec B603 B607
-                ["powershell.exe", "-NoProfile", "-Command", query],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            alive = done.stdout.strip()
-            if alive == "0":
+            if winreads.find(self.like) is None:
                 print(f"sandbox exited in {time.time() - started:.1f} s")
                 break
             time.sleep(0.25)
         else:
             print(f"sandbox did not exit in {most_s} s: killed")
-        subprocess.run(  # nosec B603 B607  # as above
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-Command",
-                "Get-Process foobar2000 -ErrorAction SilentlyContinue"
-                f" | Where-Object {{ $_.Path -like '{self.like}' }}"
-                " | Stop-Process -Force",
-            ],
-            capture_output=True,
-            check=False,
-        )
+        if self.folder is not None:  # (terminate refuses a pattern that names no folder)
+            winreads.terminate(self.like)
         self.clear_extra()
 
     def install(self, dll: StrPath | None) -> None:
@@ -543,8 +508,8 @@ class Sandbox:
         config.close()
 
     def held(self) -> str:
-        """procstat.ps1's line, or "gone"."""
-        return ps("procstat.ps1", "-Like", self.like)
+        """winreads.procstat's line, or "gone"."""
+        return winreads.procstat(self.like)
 
     def kinds(self) -> dict[str, int]:
         """{kind: count} of its handles."""
@@ -552,14 +517,14 @@ class Sandbox:
             kind: int(count)
             for kind, count in (
                 line.split()
-                for line in ps("handles.ps1", "-Like", self.like).splitlines()
+                for line in winreads.handles(self.like).splitlines()
                 if len(line.split()) == 2
             )
         }
 
     def facts(self) -> list[str]:
         """Its modules and its threads' names, as lines."""
-        return ps("procfacts.ps1", "-Like", self.like).splitlines()
+        return winreads.procfacts(self.like).splitlines()
 
 
 def kinds_changed(before: Mapping[str, int], after: Mapping[str, int]) -> str:
@@ -621,7 +586,7 @@ def sample(
 ) -> None:
     """One state's line: the threads' switches and cycles over 8 s (by component), the
     processor and the page faults over the same time, and what the process holds."""
-    before = ps("procfacts.ps1", "-Like", sandbox.like, "-Counters").split()
+    before = winreads.procfacts_counters(sandbox.like).split()
     if len(before) != 3:
         out.write(f"{label} | {state} | not running\n")
         return
@@ -629,7 +594,7 @@ def sample(
     threads = by_component.read(
         ps("threads.ps1", "-ProcessId", before[0], "-Seconds", 8, "-Top", 2000).splitlines()
     )
-    after = ps("procfacts.ps1", "-Like", sandbox.like, "-Counters").split()
+    after = winreads.procfacts_counters(sandbox.like).split()
     seconds = time.time() - began
     if len(after) != 3:
         out.write(f"{label} | {state} | gone meanwhile\n")
@@ -646,7 +611,7 @@ def sample(
         "ours_switches_s": sum(figure["switches"] for figure in ours),
         "ours_cycles_m_s": sum(figure["cycles"] for figure in ours),
     }
-    # (Not strict: procstat.ps1 answers the eight, or "gone" if the process went meanwhile.)
+    # (Not strict: procstat answers the eight, or "gone" if the process went meanwhile.)
     for name, text in zip(HELD, sandbox.held().split(), strict=False):
         figures[name] = float(text)
     top = sorted(owners.items(), key=lambda item: -item[1]["cycles"])[:4]
@@ -949,7 +914,7 @@ HELD = [
 
 
 class Look(TypedDict):
-    """The soak's last look at the sandbox: when, and procfacts.ps1's counters (or None)."""
+    """The soak's last look at the sandbox: when, and winreads' counters (or None)."""
 
     at: float
     counters: list[str] | None
@@ -1016,7 +981,7 @@ def soak(arguments: argparse.Namespace) -> int:
     playlist.write_text("#EXTM3U\n" + "".join(f"{path}\n" for path in chosen), encoding="utf-8")
     saved = {name: os.environ.get(name) for name in ("TEMP", "TMP")}
     saved_events = EVENTS
-    os.environ["TEMP"] = os.environ["TMP"] = str(temp)  # (the sandbox inherits it: desk.ps1)
+    os.environ["TEMP"] = os.environ["TMP"] = str(temp)  # (the sandbox inherits it)
     EVENTS = temp / "foo_out_chromecast-events.txt"
     label = "soak:" + hashlib.sha256(Path(arguments.dll).read_bytes()).hexdigest()[:12]
     sandbox.install(arguments.dll)
@@ -1051,7 +1016,7 @@ def soak(arguments: argparse.Namespace) -> int:
 
             def record(skip: int, began: float) -> None:
                 held = sandbox.held().split()
-                counters = ps("procfacts.ps1", "-Like", sandbox.like, "-Counters").split()
+                counters = winreads.procfacts_counters(sandbox.like).split()
                 now = time.time()
                 faults, cpu = "", ""
                 if len(counters) == 3 and last["counters"] and counters[0] == last["counters"][0]:
@@ -1171,7 +1136,7 @@ def umdh_environment(dll: StrPath) -> dict[str, str]:
 def umdh_snapshot(sandbox: Sandbox, path: Path, dll: StrPath) -> Path | None:
     """The sandbox's heap allocations by call stack (it must collect them: dev-setup.cmd).
     The path, or None."""
-    facts = ps("procfacts.ps1", "-Like", sandbox.like, "-Counters").split()
+    facts = winreads.procfacts_counters(sandbox.like).split()
     if len(facts) != 3:
         return None
     done = subprocess.run(  # nosec B603  # UMDH by its full path, an argument list, no shell
