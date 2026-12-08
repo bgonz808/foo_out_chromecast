@@ -17,7 +17,9 @@
 #include <string>
 #include <utility>
 
+#include "component/video/layout/flat_style.h"
 #include "component/video/layout_colours.h"
+#include "core/video/layout/band_grid.h"
 #include "core/timing/life_stages.h"
 
 namespace foc {
@@ -35,23 +37,28 @@ constexpr GUID kFactory1Id = {0xbb12d362, 0xdaee, 0x4b9a, {0xaa, 0x1d, 0x14, 0xb
 
 }  // namespace
 
-SIZE CastComposer::visualiser_size(std::uint32_t width, std::uint32_t height) {
+SIZE CastComposer::visualiser_size(std::uint32_t width, std::uint32_t height,
+                                   video::layout::Arrangement arrangement) {
   static_cast<void>(width);  // 16:9: the height says the scale
   const float scale = static_cast<float>(height) / layout::kCanvasHeight;
-  const D2D1_RECT_F area = layout::kVisualiserArea;
-  return SIZE{.cx = std::lround((area.right - area.left) * scale),
-              .cy = std::lround((area.bottom - area.top) * scale)};
+  const video::layout::Box area = video::layout::visualiser_area(arrangement);
+  return SIZE{.cx = std::lround(area.width() * scale), .cy = std::lround(area.height() * scale)};
 }
 
 POINT CastComposer::visualiser_origin() const noexcept {
-  return POINT{.x = std::lround(layout::kVisualiserArea.left * scale_),
-               .y = std::lround(layout::kVisualiserArea.top * scale_)};
+  return POINT{.x = std::lround(area_.left * scale_), .y = std::lround(area_.top * scale_)};
 }
 
-CastComposer::CastComposer(ID3D11Device& device, std::uint32_t width, std::uint32_t height)
+CastComposer::CastComposer(ID3D11Device& device, std::uint32_t width, std::uint32_t height,
+                           const layout::LayoutChoice& choice)
     : device_(&device),
       scale_(static_cast<float>(height) / layout::kCanvasHeight),
-      place_(visualiser_size(width, height)) {
+      place_(visualiser_size(width, height, choice.arrangement)) {
+  const video::layout::Box area = video::layout::visualiser_area(choice.arrangement);
+  area_ = D2D1::RectF(area.left, area.top, area.right, area.bottom);
+  if (choice.layout_c()) {
+    layout_c_ = std::make_unique<layout::LayoutC>(choice, std::make_unique<layout::FlatStyle>());
+  }
   ComPtr<IDXGIDevice> dxgi;
   ComPtr<ID2D1Device> drawing;
   const D2D1_FACTORY_OPTIONS options{.debugLevel = D2D1_DEBUG_LEVEL_NONE};
@@ -90,7 +97,7 @@ CastComposer::CastComposer(ID3D11Device& device, std::uint32_t width, std::uint3
   }
   context_->SetTarget(target_.Get());
   context_->SetDpi(kPlainDpi, kPlainDpi);
-  if (!painter_.prepare_text()) {
+  if (layout_c_ != nullptr ? !layout_c_->prepare_text() : !painter_.prepare_text()) {
     target_.Reset();
     (void)fail("The cast picture's text could not be set up.");
   }
@@ -102,9 +109,34 @@ bool CastComposer::fail(std::string why) {
 }
 
 void CastComposer::set_cover(const layout::CoverPixels& cover) {
-  if (context_ != nullptr) {
+  if (context_ == nullptr) {
+    return;
+  }
+  if (layout_c_ != nullptr) {
+    layout_c_->set_cover(*context_.Get(), cover);
+  } else {
     painter_.set_cover(*context_.Get(), cover);
+  }
+  whole_ = true;
+}
+
+void CastComposer::set_litany(const video::layout::Litany& litany) {
+  if (layout_c_ != nullptr) {
+    layout_c_->set_litany(litany);
     whole_ = true;
+  }
+}
+
+void CastComposer::set_band(const layout::BandPlan& plan) {
+  if (layout_c_ != nullptr && context_ != nullptr) {
+    layout_c_->set_band(*context_.Get(), plan);
+    whole_ = true;
+  }
+}
+
+void CastComposer::let_go_unused(std::chrono::steady_clock::time_point now) noexcept {
+  if (layout_c_ != nullptr) {
+    layout_c_->let_go_unused(now);
   }
 }
 
@@ -218,6 +250,27 @@ void CastComposer::take_new(const HostedFrame& picture) {
   }
 }
 
+int CastComposer::bar_pixels(const layout::NowPlaying& now) const noexcept {
+  return layout_c_ != nullptr ? layout_c_->bar_pixels(now, scale_) : layout::Painter::bar_pixels(now, scale_);
+}
+
+void CastComposer::paint_whole(const layout::NowPlaying& now, const std::function<void(D2D1_RECT_F)>& visualiser) {
+  if (layout_c_ != nullptr) {
+    layout_c_->paint(*context_.Get(), now, visualiser);
+  } else {
+    painter_.paint(*context_.Get(), now, visualiser, true);
+  }
+}
+
+void CastComposer::paint_part(layout::Painter::Part part, const layout::NowPlaying& now,
+                              const std::function<void(D2D1_RECT_F)>& visualiser) {
+  if (layout_c_ != nullptr) {
+    layout_c_->paint_part(*context_.Get(), scale_, part, now, visualiser);
+  } else {
+    painter_.paint_part(*context_.Get(), scale_, part, now, visualiser);
+  }
+}
+
 ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const HostedFrame& picture) {
   if (!ready()) {
     return nullptr;
@@ -249,7 +302,7 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
   // once per change, the visualizer's place per picture, the times per second, the bar
   // when its filled part grows by a pixel.
   const std::uint32_t accent = as_rgb(layout_accent());
-  const int bar = layout::Painter::bar_pixels(now, scale_);
+  const int bar = bar_pixels(now);
   const bool whole =
       whole_ || now.lines != drawn_lines_ || now.playing != drawn_playing_ || accent != drawn_accent_;
   const bool times = now.elapsed != drawn_elapsed_ || now.total != drawn_total_;
@@ -264,16 +317,16 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
   context_->BeginDraw();
   context_->SetTransform(D2D1::Matrix3x2F::Scale(scale_, scale_));
   if (whole) {
-    painter_.paint(*context_.Get(), now, visualiser, true);
+    paint_whole(now, visualiser);
   } else {
     if (new_visual && !fold) {
-      painter_.paint_part(*context_.Get(), scale_, layout::Painter::Part::Visualiser, now, visualiser);
+      paint_part(layout::Painter::Part::Visualiser, now, visualiser);
     }
     if (times) {
-      painter_.paint_part(*context_.Get(), scale_, layout::Painter::Part::Times, now, visualiser);
+      paint_part(layout::Painter::Part::Times, now, visualiser);
     }
     if (bar_moved) {
-      painter_.paint_part(*context_.Get(), scale_, layout::Painter::Part::Bar, now, visualiser);
+      paint_part(layout::Painter::Part::Bar, now, visualiser);
     }
   }
   whole_ = false;
