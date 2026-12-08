@@ -260,6 +260,10 @@ FOC_TEST(case_inlay_panels_and_text_fit) {
   other.tracks[0] = L"1  Noise";
   other.track_count = 1;
   FOC_CHECK(release_text_key(one) != release_text_key(other) && release_text_key(one) != 0);
+  // Its discs too (its case's thickness follows them).
+  foc::video::layout::ReleaseText boxed = one;
+  boxed.discs = 6;
+  FOC_CHECK(release_text_key(boxed) != release_text_key(one));
 }
 
 FOC_TEST(scrim_outline_rounds_both_ways) {

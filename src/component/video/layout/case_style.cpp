@@ -20,9 +20,11 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <utility>
 
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/case_motion.h"
+#include "core/video/layout/case_thickness.h"
 #include "core/video/layout/case_view.h"
 #include "core/video/layout/inlay.h"
 #include "core/video/layout/jewel_case.h"
@@ -41,7 +43,6 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 using video::layout::Box;
-using video::layout::CaseFrame;
 using video::layout::CasePose;
 
 // The case's look as numbers.
@@ -139,25 +140,29 @@ std::uint32_t steps_for(const video::layout::CaseShape& shape, float side) noexc
 
 CaseStyle::CaseStyle(ID3D11Device& device, const CaseLook& look, const video::layout::BandGeometry& geometry,
                      float scale, bool fill)
-    : look_(look), slots_(geometry.slots), fill_(fill), device_(&device) {
-  shape_.thickness = static_cast<float>(look.thickness) / kTenths;
+    : look_(look),
+      reach_(video::layout::motion_reach(look.liveliness)),
+      slots_(geometry.slots),
+      fill_(fill),
+      device_(&device) {
+  // Each thickness's measures: the setting's, and a step more for each pair of discs past two.
+  for (std::uint32_t steps = 0; steps < forms_.size(); ++steps) {
+    forms_.at(steps).shape.thickness =
+        static_cast<float>(video::layout::case_thickness(look.thickness, steps)) / kTenths;
+  }
   const float tilt = static_cast<float>(look.tilt) * video::layout::kRadiansPerDegree;
-  const CasePose reach = video::layout::motion_reach(look.liveliness);
-  const auto place_for = [this, &reach](const Box& slot, const CasePose& rest) {
-    const CaseFrame frame = video::layout::case_frame(shape_, slot);
-    return Placed{.frame = frame,
-                  .tile = video::layout::case_tile(shape_, frame, rest, reach),
-                  .slot = slot,
-                  .rest = rest};
+  // (A case's frame asks only its width: the same for every thickness.)
+  const video::layout::CaseShape& shape = forms_.front().shape;
+  const auto spot_for = [&shape](const Box& slot, const CasePose& rest) {
+    return Spot{.frame = video::layout::case_frame(shape, slot), .slot = slot, .rest = rest};
   };
   for (std::uint32_t at = 0; at < std::min(slots_, video::layout::kMostSlots); ++at) {
-    history_places_.at(at) =
-        place_for(scaled(geometry.history.at(at), scale), video::layout::rest_pose(tilt, false));
-    next_places_.at(at) =
-        place_for(scaled(geometry.next.at(at), scale), video::layout::rest_pose(tilt, true));
+    history_spots_.at(at) =
+        spot_for(scaled(geometry.history.at(at), scale), video::layout::rest_pose(tilt, false));
+    next_spots_.at(at) = spot_for(scaled(geometry.next.at(at), scale), video::layout::rest_pose(tilt, true));
   }
   grid_side_ = geometry.cell * scale;
-  current_place_ = place_for(scaled(geometry.cover, scale), video::layout::rest_pose(tilt, false));
+  current_spot_ = spot_for(scaled(geometry.cover, scale), video::layout::rest_pose(tilt, false));
   broken_ = !ready_pipeline();
 }
 
@@ -285,14 +290,14 @@ bool CaseStyle::ready_pipeline() {
          constants(sizeof(PlaceConstants), place_constants_);
 }
 
-bool CaseStyle::make_mesh(Mesh& mesh, float side) {
-  video::layout::CaseShape shape = shape_;
-  shape.corner_steps = steps_for(shape_, side);
-  if (mesh.vertices != nullptr && mesh.corner_steps == shape.corner_steps) {
+bool CaseStyle::make_mesh(const video::layout::CaseShape& shape, Mesh& mesh, float side) {
+  video::layout::CaseShape stepped = shape;
+  stepped.corner_steps = steps_for(shape, side);
+  if (mesh.vertices != nullptr && mesh.corner_steps == stepped.corner_steps) {
     return true;
   }
   video::layout::CaseMesh made;
-  video::layout::build_case(shape, made);
+  video::layout::build_case(stepped, made);
   D3D11_BUFFER_DESC description{};
   description.Usage = D3D11_USAGE_IMMUTABLE;
   description.BindFlags = D3D11_BIND_VERTEX_BUFFER;
@@ -312,12 +317,11 @@ bool CaseStyle::make_mesh(Mesh& mesh, float side) {
   }
   mesh.lid_first = made.lid_first;
   mesh.count = static_cast<std::uint32_t>(made.indices.size());
-  mesh.corner_steps = shape.corner_steps;
+  mesh.corner_steps = stepped.corner_steps;
   return true;
 }
 
-// The picture's texture (Direct2D's target), and what is made once for drawing into it: the
-// meshes and the tile, as large as the largest case's.
+// The picture's texture (Direct2D's target): a view of it to draw into.
 bool CaseStyle::ready_target(ID2D1DeviceContext& target) {
   ComPtr<ID2D1Image> image;
   target.GetTarget(image.GetAddressOf());
@@ -326,7 +330,7 @@ bool CaseStyle::ready_target(ID2D1DeviceContext& target) {
   if (image == nullptr || image.As(&bitmap) < 0 || bitmap->GetSurface(surface.GetAddressOf()) < 0) {
     return false;
   }
-  if (surface == output_surface_ && output_ != nullptr && tile_target_ != nullptr) {
+  if (surface == output_surface_ && output_ != nullptr) {
     return true;
   }
   ComPtr<ID3D11Texture2D> texture;
@@ -338,20 +342,59 @@ bool CaseStyle::ready_target(ID2D1DeviceContext& target) {
   texture->GetDesc(&described);
   output_width_ = static_cast<float>(described.Width);
   output_height_ = static_cast<float>(described.Height);
-  output_surface_ = surface;
-  if (!make_mesh(grid_mesh_, grid_side_) || !make_mesh(current_mesh_, current_place_.slot.width())) {
-    return false;
+  output_surface_ = std::move(surface);
+  return true;
+}
+
+// The cases of one thickness: each slot's tile worked out (once), the meshes made (again after
+// they were let go). None for the current while its cover fills the middle (drawn flat).
+bool CaseStyle::ready_form(Form& form) {
+  if (!form.placed) {
+    for (std::uint32_t at = 0; at < std::min(slots_, video::layout::kMostSlots); ++at) {
+      const Spot& before = history_spots_.at(at);
+      const Spot& after = next_spots_.at(at);
+      form.history_tiles.at(at) = video::layout::case_tile(form.shape, before.frame, before.rest, reach_);
+      form.next_tiles.at(at) = video::layout::case_tile(form.shape, after.frame, after.rest, reach_);
+    }
+    if (!fill_) {
+      form.current_tile =
+          video::layout::case_tile(form.shape, current_spot_.frame, current_spot_.rest, reach_);
+    }
+    form.placed = true;
   }
-  // The tile: the largest any case needs.
-  float widest = current_place_.tile.width();
-  float tallest = current_place_.tile.height();
-  for (std::uint32_t at = 0; at < std::min(slots_, video::layout::kMostSlots); ++at) {
-    widest = std::max({widest, history_places_.at(at).tile.width(), next_places_.at(at).tile.width()});
-    tallest = std::max({tallest, history_places_.at(at).tile.height(), next_places_.at(at).tile.height()});
+  return (slots_ == 0 || make_mesh(form.shape, form.grid_mesh, grid_side_)) &&
+         (fill_ || make_mesh(form.shape, form.current_mesh, current_spot_.slot.width()));
+}
+
+// The tile: as large as the largest case of the thicknesses shown needs - made again larger when
+// a thicker case comes, never smaller while the target lasts.
+bool CaseStyle::ready_tile(std::span<const bool> shown) {
+  float widest = 0.0F;
+  float tallest = 0.0F;
+  const auto hold = [&widest, &tallest](const Box& tile) {
+    widest = std::max(widest, tile.width());
+    tallest = std::max(tallest, tile.height());
+  };
+  const std::uint32_t slots = std::min(slots_, video::layout::kMostSlots);
+  for (std::size_t at = 0; at < forms_.size() && at < shown.size(); ++at) {
+    const Form& form = forms_.at(at);
+    if (!shown[at] || !form.placed) {
+      continue;
+    }
+    std::ranges::for_each(std::span(form.history_tiles).first(slots), hold);
+    std::ranges::for_each(std::span(form.next_tiles).first(slots), hold);
+    if (!fill_) {
+      hold(form.current_tile);
+    }
+  }
+  const UINT width = std::max<UINT>(static_cast<UINT>(widest), 1);
+  const UINT height = std::max<UINT>(static_cast<UINT>(tallest), 1);
+  if (tile_target_ != nullptr && width <= tile_width_ && height <= tile_height_) {
+    return true;
   }
   D3D11_TEXTURE2D_DESC tile{};
-  tile.Width = std::max<UINT>(static_cast<UINT>(widest), 1);
-  tile.Height = std::max<UINT>(static_cast<UINT>(tallest), 1);
+  tile.Width = std::max(width, tile_width_);
+  tile.Height = std::max(height, tile_height_);
   tile.MipLevels = 1;
   tile.ArraySize = 1;
   tile.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -370,8 +413,12 @@ bool CaseStyle::ready_target(ID2D1DeviceContext& target) {
       device_->CreateShaderResourceView(colour.Get(), nullptr, tile_view_.ReleaseAndGetAddressOf()) < 0 ||
       device_->CreateDepthStencilView(depths.Get(), nullptr, tile_depth_.ReleaseAndGetAddressOf()) < 0) {
     tile_target_.Reset();
+    tile_width_ = 0;
+    tile_height_ = 0;
     return false;
   }
+  tile_width_ = tile.Width;
+  tile_height_ = tile.Height;
   return true;
 }
 
@@ -386,8 +433,12 @@ void CaseStyle::forget_target() noexcept {
   tile_target_.Reset();
   tile_view_.Reset();
   tile_depth_.Reset();
-  grid_mesh_ = Mesh{};
-  current_mesh_ = Mesh{};
+  tile_width_ = 0;
+  tile_height_ = 0;
+  for (Form& form : forms_) {
+    form.grid_mesh = Mesh{};
+    form.current_mesh = Mesh{};
+  }
   flat_.forget_target();
 }
 
@@ -397,6 +448,11 @@ CaseStyle::Kept* CaseStyle::find(std::uint64_t key) noexcept {
   }
   const auto found = std::ranges::find(kept_, key, &Kept::key);
   return found != kept_.end() ? &*found : nullptr;
+}
+
+std::uint32_t CaseStyle::form_of(std::uint64_t key) noexcept {
+  const Kept* kept = find(key);
+  return kept != nullptr ? kept->form : 0;
 }
 
 // A cover's pixels as a texture with its smaller sizes (a turned case shows it smaller).
@@ -542,18 +598,18 @@ void CaseStyle::draw_inlay(ID2D1DeviceContext& target, const video::layout::Inla
   (void)target.EndDraw();
 }
 
-// A release's inlay as a texture with its smaller sizes: drawn with Direct2D into a texture of
-// its own, then copied into the one kept. Outside the picture's own drawing.
+// A release's inlay as a texture with its smaller sizes, for its case's `shape`: drawn with
+// Direct2D into a texture of its own, then copied into the one kept. Outside the picture's own
+// drawing.
 ComPtr<ID3D11ShaderResourceView> CaseStyle::inlay_texture(ID2D1DeviceContext& target,
                                                           const video::layout::ReleaseText& text,
-                                                          float side) {
+                                                          const video::layout::CaseShape& shape, float side) {
   constexpr float kPlainDpi = 96.0F;
   ComPtr<ID3D11ShaderResourceView> made;
   if (broken_ || !ready_text()) {
     return made;
   }
-  const video::layout::InlayLayout inlay =
-      video::layout::inlay_layout(shape_, side / shape_.width, kMostInlay);
+  const video::layout::InlayLayout inlay = video::layout::inlay_layout(shape, side / shape.width, kMostInlay);
   D3D11_TEXTURE2D_DESC description{};
   description.Width = inlay.width;
   description.Height = inlay.height;
@@ -616,7 +672,9 @@ void CaseStyle::set_current_text(ID2D1DeviceContext& target, const video::layout
     return;
   }
   current_text_key_ = key;
-  current_.inlay = inlay_texture(target, text, current_place_.slot.width());
+  // Its case as thick as its discs (drawn so from the next picture), its inlay laid out for it.
+  current_form_ = std::min(video::layout::disc_steps(text.discs), video::layout::kMostDiscSteps);
+  current_.inlay = inlay_texture(target, text, forms_.at(current_form_).shape, current_spot_.slot.width());
 }
 
 void CaseStyle::keep(ID2D1DeviceContext& target, std::uint64_t key, const CoverPixels& cover,
@@ -642,30 +700,35 @@ void CaseStyle::keep(ID2D1DeviceContext& target, std::uint64_t key, const CoverP
   if (place == nullptr) {
     return;  // (cannot be: there are more places than slots)
   }
+  // Its case as thick as its discs; its inlay laid out for that case.
+  const std::uint32_t form =
+      text != nullptr ? std::min(video::layout::disc_steps(text->discs), video::layout::kMostDiscSteps) : 0;
   *place =
       Kept{.textures = Textures{.cover = cover_texture(cover),
-                                .inlay = text != nullptr ? inlay_texture(target, *text, grid_side_) : nullptr,
+                                .inlay = text != nullptr
+                                             ? inlay_texture(target, *text, forms_.at(form).shape, grid_side_)
+                                             : nullptr,
                                 .crop = video::layout::fill_crop(
                                     Box{.left = 0.0F, .top = 0.0F, .right = 1.0F, .bottom = 1.0F},
                                     static_cast<float>(cover.width), static_cast<float>(cover.height))},
            .left_at = Clock::now(),
            .key = key,
+           .form = form,
            .shown = false};
 }
 
-void CaseStyle::draw_case(const Placed& placed, const Mesh& mesh, const Textures& textures,
-                          const CasePose& pose, float dim) {
+void CaseStyle::draw_case(const Spot& spot, const video::layout::CaseShape& shape, const Box& tile,
+                          const Mesh& mesh, const Textures& textures, const CasePose& pose, float dim) {
   ID3D11DeviceContext1& context = *context_.Get();
-  const video::layout::CaseMatrices matrices =
-      video::layout::case_matrices(shape_, placed.frame, pose, placed.tile);
+  const video::layout::CaseMatrices matrices = video::layout::case_matrices(shape, spot.frame, pose, tile);
   const float length = std::hypot(kTowardLight[0], kTowardLight[1], kTowardLight[2]);
   CaseConstants constants;
   constants.to_clip = matrices.to_clip;
   constants.to_view = matrices.to_view;
   constants.light = {kTowardLight[0] / length, kTowardLight[1] / length, kTowardLight[2] / length, kAmbient};
   constants.tint = kTint;
-  constants.finish = {static_cast<float>(look_.gloss) / kPercent, kShininess, shape_.rib_pitch,
-                      shape_.rib_depth};
+  constants.finish = {static_cast<float>(look_.gloss) / kPercent, kShininess, shape.rib_pitch,
+                      shape.rib_depth};
   constants.print_crop = {textures.crop.left, textures.crop.top, textures.crop.width(),
                           textures.crop.height()};
   constants.look = {dim, textures.cover != nullptr ? 1.0F : 0.0F, textures.inlay != nullptr ? 1.0F : 0.0F,
@@ -674,7 +737,6 @@ void CaseStyle::draw_case(const Placed& placed, const Mesh& mesh, const Textures
   write(context, *case_constants_.Get(), constants);
 
   // Into the tile: cleared, the case's solid parts, then its clear lid over them.
-  const Box& tile = placed.tile;
   const D3D11_VIEWPORT in_tile{.TopLeftX = 0.0F,
                                .TopLeftY = 0.0F,
                                .Width = tile.width(),
@@ -726,8 +788,8 @@ void CaseStyle::draw_case(const Placed& placed, const Mesh& mesh, const Textures
   context.VSSetShader(place_vertex_.Get(), nullptr, 0);
   context.VSSetConstantBuffers(1, 1, place_constants_.GetAddressOf());
   context.PSSetConstantBuffers(1, 1, place_constants_.GetAddressOf());
-  const float side = placed.slot.width();
-  const Box bounds = video::layout::case_bounds(shape_, placed.frame, pose);
+  const float side = spot.slot.width();
+  const Box bounds = video::layout::case_bounds(shape, spot.frame, pose);
   const float soft = side * kShadowSoft;
   const float inset = side * kShadowInset;
   const Box shadow{.left = bounds.left + inset + (side * kShadowAcross),
@@ -758,17 +820,21 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
     flat_.draw(target, geometry, fill, history, next, seconds);
     return;
   }
-  // Which kept releases are in the band now; one that has just left it starts its wait.
-  const Clock::time_point now = Clock::now();
-  for (Kept& kept : kept_) {
-    const bool shown = kept.key != 0 && (std::ranges::find(history, kept.key) != history.end() ||
-                                         std::ranges::find(next, kept.key) != next.end());
-    if (kept.shown && !shown) {
-      kept.left_at = now;
-    }
-    kept.shown = shown;
-  }
+  const auto history_slots =
+      std::min<std::size_t>({history.size(), std::size_t{slots_}, history_spots_.size()});
+  const auto next_slots = std::min<std::size_t>({next.size(), std::size_t{slots_}, next_spots_.size()});
+  const bool current_case = !fill && !fill_;
+  const Shown shown = mark_shown(history.first(history_slots), next.first(next_slots), current_case);
   if (!ready_target(target)) {
+    return;
+  }
+  // Each thickness shown: its tiles and meshes (made once, or again after they were let go).
+  for (std::size_t at = 0; at < forms_.size(); ++at) {
+    if (shown.at(at) && !ready_form(forms_.at(at))) {
+      return;
+    }
+  }
+  if (!ready_tile(shown)) {
     return;
   }
   // What Direct2D was asked to draw so far (the backdrop) goes onto the card first.
@@ -778,27 +844,30 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
   lock_->Enter();
   ComPtr<ID3DDeviceContextState> before;
   context_->SwapDeviceContextState(state_.Get(), before.GetAddressOf());
-  const auto history_slots =
-      std::min<std::size_t>({history.size(), std::size_t{slots_}, history_places_.size()});
+  // Each case as thick as its release's discs (the setting's, where no release is kept).
   for (std::size_t at = 0; at < history_slots; ++at) {
     const Kept* kept = find(history[at]);
-    const Placed& placed = history_places_.at(at);
-    draw_case(placed, grid_mesh_, kept != nullptr ? kept->textures : empty,
-              video::layout::case_pose(placed.rest, liveliness, static_cast<std::uint32_t>(at), seconds),
+    const Form& form = forms_.at(kept != nullptr ? kept->form : 0);
+    const Spot& spot = history_spots_.at(at);
+    draw_case(spot, form.shape, form.history_tiles.at(at), form.grid_mesh,
+              kept != nullptr ? kept->textures : empty,
+              video::layout::case_pose(spot.rest, liveliness, static_cast<std::uint32_t>(at), seconds),
               kHistoryDim);
   }
-  const auto next_slots = std::min<std::size_t>({next.size(), std::size_t{slots_}, next_places_.size()});
   for (std::size_t at = 0; at < next_slots; ++at) {
     const Kept* kept = find(next[at]);
-    const Placed& placed = next_places_.at(at);
-    draw_case(placed, grid_mesh_, kept != nullptr ? kept->textures : empty,
-              video::layout::case_pose(placed.rest, liveliness,
+    const Form& form = forms_.at(kept != nullptr ? kept->form : 0);
+    const Spot& spot = next_spots_.at(at);
+    draw_case(spot, form.shape, form.next_tiles.at(at), form.grid_mesh,
+              kept != nullptr ? kept->textures : empty,
+              video::layout::case_pose(spot.rest, liveliness,
                                        video::layout::kMostSlots + static_cast<std::uint32_t>(at), seconds),
               kNextDim);
   }
-  if (!fill) {
-    draw_case(current_place_, current_mesh_, current_,
-              video::layout::case_pose(current_place_.rest, liveliness, kCurrentPhase, seconds), 0.0F);
+  if (current_case) {
+    const Form& form = forms_.at(current_form_);
+    draw_case(current_spot_, form.shape, form.current_tile, form.current_mesh, current_,
+              video::layout::case_pose(current_spot_.rest, liveliness, kCurrentPhase, seconds), 0.0F);
   }
   context_->SwapDeviceContextState(before.Get(), nullptr);
   lock_->Leave();
@@ -807,11 +876,51 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
   }
 }
 
+// Which kept releases, and which thicknesses, are in the band now; one that has just left it
+// starts its wait.
+CaseStyle::Shown CaseStyle::mark_shown(std::span<const std::uint64_t> history,
+                                       std::span<const std::uint64_t> next, bool current) {
+  const Clock::time_point now = Clock::now();
+  for (Kept& kept : kept_) {
+    const bool shown = kept.key != 0 && (std::ranges::find(history, kept.key) != history.end() ||
+                                         std::ranges::find(next, kept.key) != next.end());
+    if (kept.shown && !shown) {
+      kept.left_at = now;
+    }
+    kept.shown = shown;
+  }
+  Shown forms{};
+  for (const std::uint64_t key : history) {
+    forms.at(form_of(key)) = true;
+  }
+  for (const std::uint64_t key : next) {
+    forms.at(form_of(key)) = true;
+  }
+  if (current) {
+    forms.at(current_form_) = true;
+  }
+  for (std::size_t at = 0; at < forms_.size(); ++at) {
+    Form& form = forms_.at(at);
+    if (form.shown && !forms.at(at)) {
+      form.left_at = now;
+    }
+    form.shown = forms.at(at);
+  }
+  return forms;
+}
+
 void CaseStyle::let_go_unused(Clock::time_point before) noexcept {
   flat_.let_go_unused(before);
   for (Kept& kept : kept_) {
     if (kept.key != 0 && !kept.shown && kept.left_at < before) {
       kept = Kept{};
+    }
+  }
+  // A thickness no case has shown since `before`: its meshes (made again when one comes back).
+  for (Form& form : forms_) {
+    if (!form.shown && form.left_at < before) {
+      form.grid_mesh = Mesh{};
+      form.current_mesh = Mesh{};
     }
   }
 }

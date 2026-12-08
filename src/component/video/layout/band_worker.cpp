@@ -21,6 +21,7 @@
 #include "component/video/compose/layout_painter.h"
 #include "core/sync.h"
 #include "core/thread_name.h"
+#include "core/video/layout/case_thickness.h"
 #include "core/video/layout/inlay.h"
 #include "core/video/layout/litany.h"
 #include "core/video/layout/release_runs.h"
@@ -39,15 +40,22 @@ constexpr std::chrono::seconds kReadKept{60};
 constexpr std::chrono::seconds kLook{1};
 // A release by its text: album artist and album; none without an album.
 constexpr const char* kReleaseScript = "$if(%album%,%album artist%|%album%,)";
-// A jewel case's inlay (the 3D style): album artist, album, label, catalog number, a track's line.
-constexpr std::array<const char*, 5> kTextScripts{
-    "[%album artist%]", "[%album%]", "[$if2(%label%,%publisher%)]", "[$if2(%catalognumber%,%catalog%)]",
-    "[%tracknumber%  ]%title%"};
+// A jewel case's inlay (the 3D style): album artist, album, label, catalog number, a track's line;
+// and its thickness: a track's disc number (as tagged: "2", "02" or "2/6") and the total.
+constexpr std::array<const char*, 7> kTextScripts{"[%album artist%]",
+                                                  "[%album%]",
+                                                  "[$if2(%label%,%publisher%)]",
+                                                  "[$if2(%catalognumber%,%catalog%)]",
+                                                  "[%tracknumber%  ]%title%",
+                                                  "[$if2($meta(discnumber),%discnumber%)]",
+                                                  "[$if2(%totaldiscs%,$meta(disctotal))]"};
 constexpr std::size_t kAlbumArtistScript = 0;
 constexpr std::size_t kAlbumScript = 1;
 constexpr std::size_t kLabelScript = 2;
 constexpr std::size_t kCatalogScript = 3;
 constexpr std::size_t kTrackScript = 4;
+constexpr std::size_t kDiscScript = 5;
+constexpr std::size_t kDiscsScript = 6;
 constexpr std::wstring_view kSpineJoin = L" - ";
 
 // `first` and `second` joined by `join` - or either alone.
@@ -339,11 +347,18 @@ std::shared_ptr<const video::layout::ReleaseText> BandWorker::release_text(std::
   format(first, kLabelScript, one);
   format(first, kCatalogScript, other);
   joined(one, video::layout::kSeparator, other, made->label);
-  for (std::size_t at = first; at < hood_.count && made->track_count < made->tracks.size(); ++at) {
+  // Its tracks: the first ones' lines; its discs, the most any of the run's tracks tells (a track
+  // on disc 3 means three, where the files carry no total).
+  for (std::size_t at = first; at < hood_.count; ++at) {
     if (at != first && !video::layout::same_release(keys_.at(at - 1), keys_.at(at))) {
       break;
     }
-    format(at, kTrackScript, made->tracks.at(made->track_count++));
+    if (made->track_count < made->tracks.size()) {
+      format(at, kTrackScript, made->tracks.at(made->track_count++));
+    }
+    format(at, kDiscScript, one);
+    format(at, kDiscsScript, other);
+    made->discs = std::max(made->discs, video::layout::discs_told(one, other));
   }
   return made;
 }

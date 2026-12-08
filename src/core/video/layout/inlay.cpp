@@ -36,6 +36,7 @@ std::uint64_t release_text_key(const ReleaseText& text) noexcept {
     key = (key * kPrime) ^ release_hash(text.tracks.at(at));
   }
   key = (key * kPrime) ^ text.track_count;
+  key = (key * kPrime) ^ text.discs;  // (a thicker case: drawn again)
   return key == 0 ? 1 : key;
 }
 

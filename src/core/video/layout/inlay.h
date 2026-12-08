@@ -24,10 +24,13 @@ struct ReleaseText {
   std::wstring label;  // label - catalog number (either alone)
   std::array<std::wstring, kInlayTracks> tracks;  // "3  Title", in order
   std::uint32_t track_count = 0;
+  // Its discs as its tracks' tags tell (case_thickness.h's discs_told, the most of them); 0: not
+  // known. Its case's thickness follows.
+  std::uint32_t discs = 0;
   friend bool operator==(const ReleaseText&, const ReleaseText&) = default;
 };
 
-// What tells one release's text from another's (FNV-1a over it all); never 0.
+// What tells one release's text from another's (FNV-1a over it all, its discs too); never 0.
 [[nodiscard]] std::uint64_t release_text_key(const ReleaseText& text) noexcept;
 
 // Where everything goes on the inlay's texture, in its pixels.

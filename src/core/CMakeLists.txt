@@ -114,6 +114,7 @@ add_library(foc_core STATIC
   video/layout/band_grid.h
   video/layout/case_light.h
   video/layout/case_motion.h
+  video/layout/case_thickness.h
   video/layout/case_view.cpp
   video/layout/case_view.h
   video/layout/contrast.cpp
