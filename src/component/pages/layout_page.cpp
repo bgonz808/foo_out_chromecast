@@ -2,7 +2,8 @@
 // classic layout, or layout C (C2: the text beside the current cover; C3: over it) with its
 // band: the grids of releases before and after, the current cover's place, the litany's lines.
 // The settings every style shares come first; then the 2D style's, then the 3D style's - covers
-// as jewel cases: their thickness, tilt, gloss and liveliness. Painted like the other pages
+// as jewel cases: their thickness (a multi-disc release's thicker: core/video/layout/
+// case_thickness.h), tilt, gloss and liveliness. Painted like the other pages
 // (controls.h); edits wait for Apply, which restarts a playing cast where it is.
 #include <SDK/foobar2000.h>
 
@@ -228,6 +229,9 @@ class LayoutContent final : public PageContent {
               edited.thickness = stepped(edited.thickness, direction, CaseLook::kThicknessStep,
                                          CaseLook::kLeastThickness, CaseLook::kMostThickness);
             });
+    if (cases) {
+      controls::note(canvas, "Multi-disc: 3-4 discs +8 mm, 5-6 +16, 7 or more +24");
+    }
     stepper(canvas, "Tilt", say("{}°", look.tilt), cases, [](LayoutContent& page, int direction) {
       CaseLook& edited = page.edited_.cases_look;
       edited.tilt = stepped(edited.tilt, direction, CaseLook::kTiltStep, 0, CaseLook::kMostTilt);

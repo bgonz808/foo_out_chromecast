@@ -96,7 +96,8 @@ class BandWorker {
   void key_tracks(std::size_t current);
   [[nodiscard]] Read& read(const metadb_handle_ptr& track) FOC_LIFETIMEBOUND;
   [[nodiscard]] SlotCover slot(std::size_t place, std::uint64_t key, IWICImagingFactory* imaging);
-  // The text of the release whose run holds the track at `place` (its first tracks' titles).
+  // The text of the release whose run holds the track at `place` (its first tracks' titles), and
+  // its discs (all the run's tracks').
   [[nodiscard]] std::shared_ptr<const video::layout::ReleaseText> release_text(std::size_t place);
   [[nodiscard]] bool handed(std::uint64_t key) FOC_EXCLUDES(mutex_);
   void let_go_reads(Clock::time_point now) noexcept;
@@ -115,8 +116,9 @@ class BandWorker {
   std::array<video::layout::ReleaseKey, kTimeline> keys_{};
   std::array<Read, kReads> reads_;
   titleformat_object::ptr release_script_;
-  // The inlay's: album artist, album, label, catalog number, a track's line.
-  std::array<titleformat_object::ptr, 5> text_scripts_;
+  // The inlay's: album artist, album, label, catalog number, a track's line; the case's
+  // thickness: a track's disc number and the total.
+  std::array<titleformat_object::ptr, 7> text_scripts_;
   BandPlan last_;  // as last published (keys only)
   std::uint32_t slots_ = 0;
   UINT side_ = 0;

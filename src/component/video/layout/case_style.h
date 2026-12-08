@@ -7,9 +7,12 @@
 //
 // Per release, made once on the picture's thread when the band hands it over: its cover as a
 // texture, and its back inlay - both spines and the back's blurred tracklist, drawn with Direct2D
-// (core/video/layout/inlay.h). Let go a while after the release leaves the band. The meshes, the
-// tile and the pipeline are made once. Drawing a frame makes nothing: the band's cases are drawn
-// again only when the picture is drawn whole - or every picture, when Liveliness moves them.
+// (core/video/layout/inlay.h) for its own case. Let go a while after the release leaves the band.
+// A case is as thick as its release's discs (core/video/layout/case_thickness.h: at most four
+// thicknesses): each thickness's meshes and tiles are made when a case of it is first drawn, its
+// meshes let go a while after none is shown. The tile is as large as the largest case drawn yet;
+// the pipeline is made once. Drawing a frame makes nothing: the band's cases are drawn again only
+// when the picture is drawn whole - or every picture, when Liveliness moves them.
 #pragma once
 
 #include <SDK/foobar2000.h>
@@ -30,6 +33,7 @@
 #include "component/video/layout/layout_choice.h"
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/case_motion.h"
+#include "core/video/layout/case_thickness.h"
 #include "core/video/layout/case_view.h"
 #include "core/video/layout/inlay.h"
 #include "core/video/layout/jewel_case.h"
@@ -66,13 +70,14 @@ class CaseStyle final : public CoverStyle {
     Textures textures;
     Clock::time_point left_at;  // when it last left the band (shown: while it is in it)
     std::uint64_t key = 0;
+    std::uint32_t form = 0;  // its case's thickness: forms_'s
     bool shown = false;
   };
-  // Where a case is seen - its frame, and the tile it is drawn in (pixels) - worked out once.
-  struct Placed {
+  // Where a slot's case is seen - its frame, the print's square (pixels), its pose at rest -
+  // worked out once, the same for every thickness.
+  struct Spot {
     video::layout::CaseFrame frame;
-    video::layout::Box tile;
-    video::layout::Box slot;  // the print's square (pixels)
+    video::layout::Box slot;
     video::layout::CasePose rest;
   };
   // A mesh on the card: one for the grids' cases, one for the current (finer: it is larger).
@@ -83,33 +88,60 @@ class CaseStyle final : public CoverStyle {
     std::uint32_t count = 0;
     std::uint32_t corner_steps = 0;
   };
+  // The cases of one thickness (a release's discs' steps): their measures, their meshes, and the
+  // tile each slot's case of it is drawn in (pixels). The tiles worked out and the meshes made
+  // when such a case is first drawn; the meshes let go a while after none is shown.
+  struct Form {
+    std::array<video::layout::Box, video::layout::kMostSlots> history_tiles{};
+    std::array<video::layout::Box, video::layout::kMostSlots> next_tiles{};
+    video::layout::Box current_tile;
+    video::layout::CaseShape shape;
+    Mesh grid_mesh;
+    Mesh current_mesh;          // (none while the current cover fills the middle: drawn flat)
+    Clock::time_point left_at;  // when its last case left the band
+    bool placed = false;        // the tiles worked out
+    bool shown = false;         // a case of it is in the band
+  };
   static constexpr std::size_t kKept = (2 * video::layout::kMostSlots) + 8;
+  // Per thickness (forms_): a case of it is in the band.
+  using Shown = std::array<bool, video::layout::kCaseThicknesses>;
 
   [[nodiscard]] bool ready_pipeline();
   [[nodiscard]] bool ready_target(ID2D1DeviceContext& target);
+  [[nodiscard]] bool ready_form(Form& form);
+  // The tile, at least as large as each case of the `shown` forms needs.
+  [[nodiscard]] bool ready_tile(std::span<const bool> shown);
   [[nodiscard]] bool ready_text();
-  [[nodiscard]] bool make_mesh(Mesh& mesh, float side);
+  [[nodiscard]] bool make_mesh(const video::layout::CaseShape& shape, Mesh& mesh, float side);
   [[nodiscard]] Kept* find(std::uint64_t key) noexcept;
+  // The form of the release kept under `key`; the setting's own for one not kept.
+  [[nodiscard]] std::uint32_t form_of(std::uint64_t key) noexcept;
   [[nodiscard]] Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> cover_texture(const CoverPixels& cover);
   [[nodiscard]] Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> inlay_texture(
-      ID2D1DeviceContext& target, const video::layout::ReleaseText& text, float side);
+      ID2D1DeviceContext& target, const video::layout::ReleaseText& text,
+      const video::layout::CaseShape& shape, float side);
   void draw_inlay(ID2D1DeviceContext& target, const video::layout::InlayLayout& inlay,
                   const video::layout::ReleaseText& text);
+  // The kept releases and the thicknesses in the band now (`current`: with the current's case).
+  [[nodiscard]] Shown mark_shown(std::span<const std::uint64_t> history, std::span<const std::uint64_t> next,
+                                 bool current);
   // One case: into the tile, then into the picture over its shadow.
-  void draw_case(const Placed& placed, const Mesh& mesh, const Textures& textures,
-                 const video::layout::CasePose& pose, float dim);
+  void draw_case(const Spot& spot, const video::layout::CaseShape& shape, const video::layout::Box& tile,
+                 const Mesh& mesh, const Textures& textures, const video::layout::CasePose& pose, float dim);
 
-  // Made at once: the measures and places.
-  video::layout::CaseShape shape_;
+  // Made at once: the places; each thickness's measures.
   CaseLook look_;
-  std::array<Placed, video::layout::kMostSlots> history_places_{};
-  std::array<Placed, video::layout::kMostSlots> next_places_{};
-  Placed current_place_{};
+  std::array<Spot, video::layout::kMostSlots> history_spots_{};
+  std::array<Spot, video::layout::kMostSlots> next_spots_{};
+  Spot current_spot_{};
+  video::layout::CasePose reach_;  // how far a case moves each way (Liveliness)
+  std::array<Form, video::layout::kCaseThicknesses> forms_;
   float grid_side_ = 0.0F;  // a grid slot's side, pixels
   std::uint32_t slots_ = 0;
+  std::uint32_t current_form_ = 0;  // the current release's case's thickness
   bool fill_ = false;
 
-  // The card's: the pipeline (once), the meshes and the tile (once per target), the textures.
+  // The card's: the pipeline (once), the tile (per target, grown for a thicker case), the textures.
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
   Microsoft::WRL::ComPtr<ID3D11DeviceContext1> context_;
   Microsoft::WRL::ComPtr<ID3DDeviceContextState> state_;  // ours, swapped in while drawing
@@ -130,8 +162,6 @@ class CaseStyle final : public CoverStyle {
   Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
   Microsoft::WRL::ComPtr<ID3D11Buffer> case_constants_;
   Microsoft::WRL::ComPtr<ID3D11Buffer> place_constants_;
-  Mesh grid_mesh_;
-  Mesh current_mesh_;
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> tile_target_;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> tile_view_;
   Microsoft::WRL::ComPtr<ID3D11DepthStencilView> tile_depth_;
@@ -146,6 +176,8 @@ class CaseStyle final : public CoverStyle {
   std::uint64_t current_text_key_ = 0;
   float output_width_ = 0.0F;
   float output_height_ = 0.0F;
+  UINT tile_width_ = 0;  // the tile's, as made
+  UINT tile_height_ = 0;
   std::uint32_t samples_ = 1;
   bool broken_ = false;  // the pipeline could not be made: the flat style draws instead
 };
