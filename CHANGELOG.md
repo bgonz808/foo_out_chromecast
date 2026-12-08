@@ -2,6 +2,57 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.105
+
+- Layout C (Render > Layout): the band below the visualizer shows the releases played before
+  (left) and coming next (right) around the current one - C2 with the cover beside the text,
+  C3 with the cover filling the middle and the text over it; the current cover blurred behind
+  it all. Columns (0-4), rows (1-3), the cover's place (left, middle, right, fill) and which
+  text lines show are settings; Classic stays the default and draws as before.
+- Two styles: flat covers (2D) or CD jewel cases (3D), made in code from their measures - the
+  ribs of their edges lit by the shader, both spines carrying album artist - album, label and
+  catalog number, a tracklist on the back. Thickness (the real 10.4 mm by default), Tilt,
+  Gloss and Liveliness (gentle motion; Off by default - under a calm visualizer it costs the
+  encoder 15-33 % more time and 0.6 Mbit/s (1080p) to 2.1 Mbit/s (2160p) more). A multi-disc
+  release gets a thicker case: +8 mm per two discs past the first two, up to +24 mm (from
+  %totaldiscs%, or the highest %discnumber% where that is missing).
+- The text keeps 5:1 contrast over any cover (one shaped backing per text column); a title too
+  wide for its column shrinks, then takes two lines.
+- Apply changes how the cast visualizer draws (size, FPS target, Prefer) without restarting the
+  stream; the effort, Disabled or another visualizer still restart it.
+- The Visualizers page: a double click casts a visualizer, the cast one is framed while another
+  is chosen, and its live figures refresh about 12 times a second.
+- Draw size: a smaller drawing is kept only if it made the drawing faster and the stream
+  followed. Where the drawing cannot shrink (Prefer Resolution, at its smallest, or a fixed
+  size), an even 30, 20 or 15 pictures a second instead of an uneven rate, back up after a
+  calm. Adapting decisions go to the trace (an Adapt ETW event).
+- A repeated track (repeat one, or a one-track playlist) starts its time again.
+- The built-in visualizers' copies no longer reach foobar2000's main-thread-only theme and
+  dialog services from their own threads.
+- The remembered devices are written to foobar2000's configuration only when they change -
+  not each time a device comes back online or is seen again.
+
+## 0.0.104
+
+- Casting MilkDrop 2 no longer takes foobar2000 down when Apply restarts the stream: its copy
+  reaches the now-playing cover through a stand-in on its own thread (foobar2000 checks that
+  call is made on its main thread).
+
+## 0.0.103
+
+Built for testing only (it never had a commit of its own); everything in it is also in 0.0.104.
+
+- Render > Visualizers: one row per visualizer - the cast's choice, its render size, encoder
+  effort and FPS target (Faster by default for projectM and MilkDrop 2), and its live and
+  last-cast figures (the size it drew at, new pictures a second, drawing, encoder and frame
+  times). Crash marks, and a right-click menu (details, clear, disable, reset).
+- Auto size and FPS target (the default), and "Falling behind, prefer FPS or Resolution". The
+  draw size is judged on the visualizer's own drawing time, not the pictures shown.
+- A resize waits for its first picture at the new size, and goes back after 10 s without one.
+  After a heavy stretch, the encoder's stride halves again once it is quick.
+- The settings pages paint cheaper (the Visualizers page from 40-49 ms to 9-11 ms) and allocate
+  nothing; each live page reports what its painting costs the UI thread.
+
 ## 0.0.102
 
 - Codec > Draw size: Whole, 3/4 or Half. A visualizer that falls behind at 2160p can draw
