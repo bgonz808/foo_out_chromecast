@@ -28,6 +28,8 @@
 #include "component/video/compose/cast_composer.h"
 #include "component/video/compose/cast_tap.h"
 #include "component/video/compose/layout_painter.h"
+#include "component/video/layout/layout_choice.h"
+#include "component/video/layout/layout_feed.h"
 #include "copy_graphics.h"
 #include "core/attributes.h"
 #include "core/diagnostics/holdings.h"
@@ -191,6 +193,7 @@ struct CoverDrop {
   layout::CoverPixels cover FOC_GUARDED_BY(mutex);
   bool ready FOC_GUARDED_BY(mutex) = false;
   bool same FOC_GUARDED_BY(mutex) = false;  // the cover shown already: the layout keeps it
+  bool ground FOC_GUARDED_BY(mutex) = false;  // layout C's look of it is made too (CoverGround)
 };
 
 // The layout's covers, made by one thread for the pipeline's life - COM set up and one imaging
@@ -279,9 +282,14 @@ class CoverWorker {
       bytes = nullptr;  // no cover, or it cannot be read: the layout shows none
     }
     const bool same = bytes != nullptr && bytes == shown;
+    bool ground = false;
+    {
+      const MutexLock lock(drop_->mutex);
+      ground = drop_->ground;
+    }
     layout::CoverPixels found;
     if (!same && bytes != nullptr && imaging != nullptr) {
-      layout::decode_cover(*imaging, bytes->bytes(), found);
+      layout::decode_cover(*imaging, bytes->bytes(), found, layout::kCoverSide, ground);
     }
     const MutexLock lock(drop_->mutex);
     if (drop_->generation != generation) {
@@ -469,6 +477,7 @@ class VideoPipeline::Worker {
       const life_stages::Timed timed(Part::Host, Way::LetGo);
       host_.stop();
     }
+    layout_feed_.reset();  // (its band worker's thread ends)
     if (composer_ != nullptr) {
       const life_stages::Timed timed(Part::Composer, Way::LetGo);
       composer_.reset();
@@ -1038,7 +1047,7 @@ class VideoPipeline::Worker {
         break;
       }
       apply_marks();
-      take_cover();
+      take_layout();
       for (Piece& piece : taken) {
         take(piece);
         sound_buffers_.give(std::move(piece.samples));  // its sound is the visualizer's now
@@ -2363,13 +2372,22 @@ class VideoPipeline::Worker {
       return;
     }
     const life_stages::Timed timed(Part::Composer, Way::SetUp);
-    composer_ = std::make_unique<CastComposer>(*device, setup_.width, setup_.height);
+    const layout::LayoutChoice choice = layout::layout_choice();
+    composer_ = std::make_unique<CastComposer>(*device, setup_.width, setup_.height, choice);
     if (!composer_->ready()) {
       log(LogLevel::Warning, "picture: the visualizer alone ({})", composer_->problem());
       composer_.reset();
       return;
     }
-    hosted_ = CastComposer::visualiser_size(setup_.width, setup_.height);
+    hosted_ = CastComposer::visualiser_size(setup_.width, setup_.height, choice.arrangement);
+    {
+      const MutexLock lock(cover_->mutex);
+      cover_->ground = choice.layout_c();
+    }
+    if (choice.layout_c()) {
+      layout_feed_ = std::make_unique<layout::LayoutFeed>(
+          choice, static_cast<float>(setup_.height) / video::layout::kCanvasHeight);
+    }
     // The conversion sets the visualizer's picture into the layout where it can (the 3D
     // engine converts): Direct2D then draws only the layout's own changes.
     const bool fold = on_card_->shades(DXGI_FORMAT_B8G8R8A8_UNORM);
@@ -2400,7 +2418,25 @@ class VideoPipeline::Worker {
     now_.second = -1;  // the times are written again
     now_.total_second = -1;
     layout_changed_ = true;
+    if (layout_feed_ != nullptr) {
+      layout_feed_->learn(track, *composer_);
+    }
     request_cover(track);
+  }
+
+  // What the layout's workers made since: the cover, and layout C's band.
+  void take_layout() {
+    take_cover();
+    take_band();
+  }
+
+  // Layout C's band, when its worker has a new one: to the composer, and the picture drawn
+  // again (a keyframe there, as for a new cover: the change is as large).
+  void take_band() {
+    if (layout_feed_ != nullptr && composer_ != nullptr && layout_feed_->take(*composer_)) {
+      layout_changed_ = true;
+      keys_.cover_changed(frames_made_);
+    }
   }
 
   // The track's front cover, made by the cover worker. The cover shown stays until the next
@@ -2790,6 +2826,9 @@ class VideoPipeline::Worker {
   void publish_second() {
     constexpr std::chrono::seconds kSitesFrom{10};
     second_started_ = Clock::now();
+    if (composer_ != nullptr) {
+      composer_->let_go_unused(second_started_);
+    }
     tend_frame_ring();
     if (setup_.record_sites && active_.stream != 0 && !recording_sites_ &&
         second_started_ - stream_heap_since_ >= kSitesFrom) {
@@ -2983,6 +3022,7 @@ class VideoPipeline::Worker {
   video::EncoderFeed* feed_ = nullptr;  // the encoder's thread, while there is one (work())
   // The layout's composer (Setup::layout; beside the other pointers for the x86 layout).
   std::unique_ptr<CastComposer> composer_;
+  std::unique_ptr<layout::LayoutFeed> layout_feed_;  // layout C's text and band (with composer_)
   video::route::Inventory inventory_;  // what the picture could be routed over (take_route_inventory)
   std::optional<video::RateGuard> guard_;  // quality mode: the stream kept under its ceiling (rate_guard.h)
   // The layout: what it shows, and the size the visualizer is hosted at.

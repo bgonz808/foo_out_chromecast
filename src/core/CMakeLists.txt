@@ -108,6 +108,14 @@ add_library(foc_core STATIC
   video/gpu/gpu_nv12.h
   video/gpu/shared_pictures.cpp
   video/gpu/shared_pictures.h
+  video/layout/backdrop.cpp
+  video/layout/backdrop.h
+  video/layout/band_grid.h
+  video/layout/contrast.cpp
+  video/layout/contrast.h
+  video/layout/litany.cpp
+  video/layout/litany.h
+  video/layout/release_runs.h
   video/route/inventory.cpp
   video/route/inventory.h
   video/route/route_plan.cpp

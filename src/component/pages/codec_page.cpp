@@ -273,6 +273,9 @@ class CodecContent final : public PageContent {
     choice(canvas, "Frames a second", kRates, index_of(settings::kPictureRates, edited_.frames_per_second),
            [](CodecContent& page, std::size_t index) { page.edited_.frames_per_second = settings::kPictureRates.at(index); });
     toggle(canvas, "Layout", "Cover, text and progress", edited_.layout);
+    if (edited_.layout) {
+      controls::note(canvas, "Which layout: Render > Layout");
+    }
     toggle(canvas, "Zero copy", "Keep pictures on the graphics card", edited_.zero_copy);
     controls::note(canvas, "Render size and effort per visualizer: Render > Visualizers");
   }

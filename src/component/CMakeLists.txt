@@ -34,6 +34,19 @@ add_library(foo_out_chromecast SHARED
   video/visualizers/visualizer_choices.cpp
   video/visualizers/visualizer_choices.h
   video/host/stand_in_playlists.h
+  video/layout/band_worker.cpp
+  video/layout/band_worker.h
+  video/layout/cover_style.h
+  video/layout/flat_style.cpp
+  video/layout/flat_style.h
+  video/layout/layout_c.cpp
+  video/layout/layout_c.h
+  video/layout/layout_choice.cpp
+  video/layout/layout_choice.h
+  video/layout/layout_feed.cpp
+  video/layout/layout_feed.h
+  video/layout/release_watch.cpp
+  video/layout/release_watch.h
   video/layout_colours.cpp
   video/picture_test.cpp
   video/capture/d2d_target_proxy.cpp
@@ -53,6 +66,7 @@ add_library(foo_out_chromecast SHARED
   pages/codec_page.cpp
   pages/visualizers_page.cpp
   pages/controls.h
+  pages/layout_page.cpp
   pages/live_page.cpp
   pages/live_page.h
   pages/page_ids.h

@@ -1,0 +1,85 @@
+#include "layout_feed.h"
+
+#include <SDK/foobar2000.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <string_view>
+
+#include "component/video/compose/layout_painter.h"
+#include "core/video/layout/band_grid.h"
+#include "core/video/layout/litany.h"
+
+namespace foc::layout {
+namespace {
+
+// The fields, as title-formatting scripts, in the order of video::layout::Field. Square brackets:
+// empty when the track has none.
+constexpr std::array<const char*, video::layout::kFields> kFieldScripts{"[%title%]",
+                                                                        "[%artist%]",
+                                                                        "[%album%]",
+                                                                        "[%date%]",
+                                                                        "[%album artist%]",
+                                                                        "[%tracknumber%]",
+                                                                        "[%totaltracks%]",
+                                                                        "[%discnumber%]",
+                                                                        "[%totaldiscs%]",
+                                                                        "[%genre%]",
+                                                                        "[$if2(%label%,%publisher%)]",
+                                                                        "[$if2(%catalognumber%,%catalog%)]",
+                                                                        "[%codec%]",
+                                                                        "[%__bitspersample%]",
+                                                                        "[%samplerate%]",
+                                                                        "[%bitrate%]",
+                                                                        "[%__channels%]"};
+
+// A slot's covers are decoded at its size in pixels, in steps of 16, at least 64.
+UINT cover_side(float cell, float scale) {
+  constexpr float kStep = 16.0F;
+  constexpr float kLeast = 64.0F;
+  return static_cast<UINT>(std::max(kLeast, std::ceil((cell * scale) / kStep) * kStep));
+}
+
+}  // namespace
+
+LayoutFeed::LayoutFeed(const LayoutChoice& choice, float scale)
+    : band_(video::layout::band_geometry(choice.shape()).slots,
+            cover_side(video::layout::band_geometry(choice.shape()).cell, scale)),
+      lines_(choice.lines) {
+  for (std::size_t index = 0; index < kFieldScripts.size(); ++index) {
+    titleformat_compiler::get()->compile_safe(scripts_.at(index), kFieldScripts.at(index));
+  }
+}
+
+void LayoutFeed::learn(const metadb_handle_ptr& track, CastComposer& composer) {
+  for (std::size_t index = 0; index < scripts_.size(); ++index) {
+    pfc::string8 text;
+    if (track.is_valid() && scripts_.at(index).is_valid()) {
+      track->format_title(nullptr, text, scripts_.at(index), nullptr);
+    }
+    fields_.at(index) = wide(std::string_view(text.c_str(), text.length()));
+  }
+  video::layout::assemble(fields_, lines_, litany_);
+  composer.set_litany(litany_);
+  band_.ask(track);
+}
+
+bool LayoutFeed::take(CastComposer& composer) {
+  if (!band_.take(plan_)) {
+    return false;
+  }
+  composer.set_band(plan_);
+  // On the card now: the pixels in memory go (the band worker keeps none either).
+  for (SlotCover& slot : plan_.history) {
+    slot.pixels.reset();
+  }
+  for (SlotCover& slot : plan_.next) {
+    slot.pixels.reset();
+  }
+  return true;
+}
+
+}  // namespace foc::layout

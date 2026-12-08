@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <string>
 #include <string_view>
@@ -65,6 +66,25 @@ void choices(Canvas& canvas, std::string_view name, std::span<const std::string_
     const int width = static_cast<int>(text_size(canvas.dc(), text.view()).cx) + (padding * 2);
     const RECT place{left, canvas.top(), left + width, canvas.top() + row_height(canvas)};
     pill(canvas, place, text.view(), index == chosen, enabled);
+    placed(index, place);
+    left += width + kGap;
+  }
+  canvas.advance(row_height(canvas) + kGap);
+}
+
+// Pills for `options` after the label, each a switch of its own: filled while its bit of `on`
+// is set. Each option's place is handed to `placed` (index, place) as it is drawn.
+template <typename Placed>
+void switches(Canvas& canvas, std::string_view name, std::span<const std::string_view> options, std::uint32_t on,
+              bool enabled, const Placed& placed) {
+  label(canvas, name, enabled);
+  const int padding = canvas.line() / 2;
+  int left = canvas.left() + (canvas.line() * kLabelLines);
+  for (std::size_t index = 0; index < options.size(); ++index) {
+    const WideLine text(options[index]);
+    const int width = static_cast<int>(text_size(canvas.dc(), text.view()).cx) + (padding * 2);
+    const RECT place{left, canvas.top(), left + width, canvas.top() + row_height(canvas)};
+    pill(canvas, place, text.view(), ((on >> index) & 1U) != 0, enabled);
     placed(index, place);
     left += width + kGap;
   }

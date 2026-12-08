@@ -136,8 +136,9 @@ void decode_cover(std::span<const std::byte> file, CoverPixels& out) {
   }
 }
 
-void decode_cover(IWICImagingFactory& imaging, std::span<const std::byte> file, CoverPixels& out) {
-  constexpr UINT kLongestSide = 512;
+void decode_cover(IWICImagingFactory& imaging, std::span<const std::byte> file, CoverPixels& out, UINT longest_side,
+                  bool ground) {
+  const UINT most = std::max(1U, longest_side);
   constexpr UINT kBytesPerPixel = 4;
   if (file.empty()) {
     return;
@@ -162,9 +163,9 @@ void decode_cover(IWICImagingFactory& imaging, std::span<const std::byte> file, 
         height > 0) {
       const UINT longest = std::max(width, height);
       const UINT scaled_width =
-          longest > kLongestSide ? std::max(1U, (width * kLongestSide) / longest) : width;
+          longest > most ? std::max(1U, (width * most) / longest) : width;
       const UINT scaled_height =
-          longest > kLongestSide ? std::max(1U, (height * kLongestSide) / longest) : height;
+          longest > most ? std::max(1U, (height * most) / longest) : height;
       std::vector<BYTE> pixels(static_cast<std::size_t>(scaled_width) * scaled_height * kBytesPerPixel);
       if (imaging.CreateBitmapScaler(&scaler) >= 0 &&
           scaler->Initialize(source.Get(), scaled_width, scaled_height, WICBitmapInterpolationModeFant) >=
@@ -177,6 +178,15 @@ void decode_cover(IWICImagingFactory& imaging, std::span<const std::byte> file, 
         out.pixels = std::move(pixels);
         out.width = scaled_width;
         out.height = scaled_height;
+        if (ground) {
+          auto made = std::make_shared<CoverGround>();
+          const std::span<const std::byte> decoded = std::as_bytes(std::span(out.pixels));
+          video::layout::make_backdrop(decoded, scaled_width, scaled_height, scaled_width * kBytesPerPixel,
+                                       made->backdrop);
+          video::layout::fill_bright_grid(decoded, scaled_width, scaled_height, scaled_width * kBytesPerPixel,
+                                          made->bright);
+          out.ground = std::move(made);
+        }
       }
     }
   }

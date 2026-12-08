@@ -1,5 +1,5 @@
 // The cast picture, composed on the encoder's graphics card: the layout (cover, text,
-// times, progress; layout_painter.h) drawn with Direct2D on the encoder's own device,
+// times, progress; the classic one in layout_painter.h, layout C in layout/layout_c.h) drawn with Direct2D on the encoder's own device,
 // and the visualizer's latest picture in its place - straight from the card when it
 // stayed there (zero copy), else uploaded once. The result is a BGRA texture of the
 // output's size, for the video processor to turn into the encoder's NV12.
@@ -15,10 +15,14 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
 #include "component/video/compose/layout_painter.h"
+#include "component/video/layout/band_worker.h"
+#include "component/video/layout/layout_c.h"
+#include "component/video/layout/layout_choice.h"
 #include "component/video/vis_host.h"
 #include "core/attributes.h"
 #include "core/video/gpu/shared_pictures.h"
@@ -27,8 +31,9 @@ namespace foc {
 
 class CastComposer {
  public:
-  // On `device` (the encoder's: video and BGRA support); pictures of `width` x `height`.
-  CastComposer(ID3D11Device& device, std::uint32_t width, std::uint32_t height);
+  // On `device` (the encoder's: video and BGRA support); pictures of `width` x `height`, laid
+  // out as `choice` says (Render > Layout).
+  CastComposer(ID3D11Device& device, std::uint32_t width, std::uint32_t height, const layout::LayoutChoice& choice);
   ~CastComposer();
   CastComposer(const CastComposer&) = delete;
   CastComposer& operator=(const CastComposer&) = delete;
@@ -41,9 +46,15 @@ class CastComposer {
 
   // The visualizer's place at an output of this size, in pixels (it is hosted at that size,
   // or smaller and scaled up into it: draw_scale.h).
-  [[nodiscard]] static SIZE visualiser_size(std::uint32_t width, std::uint32_t height);
+  [[nodiscard]] static SIZE visualiser_size(std::uint32_t width, std::uint32_t height,
+                                            video::layout::Arrangement arrangement);
 
   void set_cover(const layout::CoverPixels& cover);
+  // Layout C's (nothing in the classic layout): the track's text, and the releases around it.
+  void set_litany(const video::layout::Litany& litany);
+  void set_band(const layout::BandPlan& plan);
+  // Covers out of layout C's band for a while are let go (once a second).
+  void let_go_unused(std::chrono::steady_clock::time_point now) noexcept;
 
   // How long the last compose() took, by step (microseconds).
   struct Timing {
@@ -87,6 +98,11 @@ class CastComposer {
   [[nodiscard]] bool open(Opened& opened, std::size_t slot);
   void let_go() noexcept;
   [[nodiscard]] ID2D1Bitmap1* uploaded_bitmap(const HostedFrame& picture);
+  // The layout chosen: its bar's filled pixels; drawn whole or one part of it (inside BeginDraw).
+  [[nodiscard]] int bar_pixels(const layout::NowPlaying& now) const noexcept;
+  void paint_whole(const layout::NowPlaying& now, const std::function<void(D2D1_RECT_F)>& visualiser);
+  void paint_part(layout::Painter::Part part, const layout::NowPlaying& now,
+                  const std::function<void(D2D1_RECT_F)>& visualiser);
 
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
   Microsoft::WRL::ComPtr<ID2D1Factory1> factory_;
@@ -94,6 +110,8 @@ class CastComposer {
   Microsoft::WRL::ComPtr<ID3D11Texture2D> output_;
   Microsoft::WRL::ComPtr<ID2D1Bitmap1> target_;
   layout::Painter painter_;
+  std::unique_ptr<layout::LayoutC> layout_c_;  // layout C; none: the classic layout (painter_)
+  D2D1_RECT_F area_{};                         // the visualizer's place, in canvas units
   // The visualizer's pictures: those shared on the card (per ring and slot), and the one
   // uploaded from memory.
   std::shared_ptr<const video::SharedRing> ring_;

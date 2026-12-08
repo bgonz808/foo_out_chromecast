@@ -16,11 +16,14 @@ struct IWICImagingFactory;
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
 
 #include "core/attributes.h"
+#include "core/video/layout/backdrop.h"
+#include "core/video/layout/contrast.h"
 
 namespace foc::layout {
 
@@ -55,19 +58,32 @@ struct NowPlaying {
   bool paused = false;
 };
 
+// Layout C's look of a cover (layout/layout_c.h): the band's backdrop made from it, and where
+// its brightest pixels are (for the text's scrims). Made with the pixels, on their thread.
+struct CoverGround {
+  video::layout::Backdrop backdrop;
+  video::layout::BrightGrid bright;
+};
+
 // A cover, decoded and scaled down: 32-bit pixels, blue first, premultiplied.
 struct CoverPixels {
   std::vector<BYTE> pixels;
   UINT width = 0;
   UINT height = 0;
   std::uint64_t generation = 0;
+  std::shared_ptr<const CoverGround> ground;  // asked for (decode_cover's `ground`); else none
 };
+
+// A cover's longest side when decoded, unless asked otherwise.
+inline constexpr UINT kCoverSide = 512;
 
 // Decodes a picture file (the bytes of a JPEG, PNG, ...) and scales it so that its longer
 // side is at most 512 pixels. For a background thread.
 void decode_cover(std::span<const std::byte> file, CoverPixels& out);
-// The same with an imaging factory kept by the caller (made once on its thread: COM set up).
-void decode_cover(IWICImagingFactory& imaging, std::span<const std::byte> file, CoverPixels& out);
+// The same with an imaging factory kept by the caller (made once on its thread: COM set up),
+// at most `longest` pixels a side; with `ground`, layout C's look of it too.
+void decode_cover(IWICImagingFactory& imaging, std::span<const std::byte> file, CoverPixels& out,
+                  UINT longest = kCoverSide, bool ground = false);
 
 [[nodiscard]] std::wstring wide(std::string_view text);
 // "3:07", into `out` (its memory kept).
