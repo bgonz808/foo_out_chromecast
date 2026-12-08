@@ -2373,7 +2373,8 @@ class VideoPipeline::Worker {
       return;
     }
     const life_stages::Timed timed(Part::Composer, Way::SetUp);
-    const layout::LayoutChoice choice = layout::layout_choice();
+    // The stream's own snapshot: what made it fresh is what it draws.
+    const layout::LayoutChoice& choice = setup_.layout_choice;
     composer_ = std::make_unique<CastComposer>(*device, setup_.width, setup_.height, choice);
     if (!composer_->ready()) {
       log(LogLevel::Warning, "picture: the visualizer alone ({})", composer_->problem());
@@ -3281,7 +3282,8 @@ VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings:
       .keyframe_seconds = format.keyframe_seconds,
       .references = format.references,
       .level = format.level,
-      .ceiling_kbps = format.ceiling_kbps};
+      .ceiling_kbps = format.ceiling_kbps,
+      .layout_choice = format.layout_choice};
 }
 
 VideoPipeline::VideoPipeline(const Setup& setup) : worker_(std::make_shared<Worker>(setup)) {}

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <string>
 
+#include "component/video/layout/layout_choice.h"
 #include "core/timing/delays.h"
 
 namespace foc::settings {
@@ -133,6 +134,10 @@ struct PictureFormat {
   // New pictures a second the visualizer is asked for (its FPS target there); 0: the frame
   // rate. Set per visualizer where a stream begins, as the budget.
   std::uint32_t draw_fps = 0;
+  // The layout around the visualizer (Render > Layout), as read where the stream begins: part of
+  // the picture's format, so a change makes a fresh picture (Apply's restart in place keeps the
+  // running pipeline only while the format is the same).
+  ::foc::layout::LayoutChoice layout_choice{};
   bool operator==(const PictureFormat&) const = default;
 };
 

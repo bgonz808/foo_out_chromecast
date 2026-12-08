@@ -105,6 +105,8 @@ class VideoPipeline {
     std::uint32_t references = 0;        // 0: the encoder's choice
     std::uint32_t level = 0;             // level_idc to tell the stream; 0: the lowest it fits
     std::uint32_t ceiling_kbps = 0;      // the most the stream may carry; 0: its level's ceiling
+    // The layout around the visualizer, as the stream's format read it (Render > Layout).
+    layout::LayoutChoice layout_choice{};
   };
 
   // The setup for a visualizer and the picture's format as kept (settings.h).

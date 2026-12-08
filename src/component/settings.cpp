@@ -393,6 +393,7 @@ PictureFormat picture_format() {
   format.kbps = number(picture_keys::kKbps, shipped.kbps, kLeastPictureKbps, kMostPictureKbps);
   format.zero_copy = store.getConfigBool(picture_keys::kZeroCopy, shipped.zero_copy);
   format.layout = store.getConfigBool(picture_keys::kLayout, shipped.layout);
+  format.layout_choice = layout::layout_choice();
   format.hevc = store.getConfigBool(picture_keys::kHevc, shipped.hevc);
   format.key_at_cover = store.getConfigBool(picture_keys::kKeyAtCover, shipped.key_at_cover);
   constexpr std::int64_t kHalfEighths = 4;
