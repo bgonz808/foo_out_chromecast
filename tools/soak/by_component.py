@@ -2,10 +2,10 @@
 cost over the sampling window - context switches, cycles, user and kernel time a second.
 
 A part of foc_perf.py (its "threads", and every state's line of its "audit"). Reads
-threads.ps1's readout. A thread belongs to, in this order: the component its name
-says (ours name theirs "foo_out_chromecast: ..."); the module it started in, unless that
-is only the C runtime's or the system's thread start; its root - the frame nearest its
-start that is a component's (threads.ps1 walks the whole stack); the first module that
+thread_readout.py's readout (threads.ps1's text). A thread belongs to, in this order: the
+component its name says (ours name theirs "foo_out_chromecast: ..."); the module it started
+in, unless that is only the C runtime's or the system's thread start; its root - the frame
+nearest its start that is a component's (the readout walks the whole stack); the first module that
 is not the system's on the stack it waits in. What is left is "(thread pool, idle)" - a pool thread
 between two pieces of work, whose owner cannot be told from outside - or "(system)".
 A stack is one look at the end of the window: a pool thread counts for whoever it last

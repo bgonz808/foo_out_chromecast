@@ -1,4 +1,5 @@
-"""by_component: threads.ps1's readout, each thread placed with its component and summed."""
+"""by_component: a thread readout (threads.ps1's text), each thread placed with its component and
+summed."""
 
 import by_component
 import pytest

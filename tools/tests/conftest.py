@@ -5,6 +5,6 @@ import sys
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent.parent
-for folder in (TOOLS / "soak", TOOLS / "size"):
+for folder in (TOOLS, TOOLS / "soak", TOOLS / "size"):
     if str(folder) not in sys.path:
         sys.path.insert(0, str(folder))

@@ -70,7 +70,7 @@ any process.
             and how many land on a page that already faulted (memory given back and
             taken again). Windows' working-set watch - no administrator, but it stays
             on in that process: the sandbox only, never the player. A sample (it
-            misses most faults on fresh private memory; see faults.ps1).
+            misses most faults on fresh private memory; see fault_watch.py).
     verdict <table.tsv> [--baseline FILE] [--write-baseline FILE]
             A gate's table against a baseline, or kept as the next one.
     summary <matrix.tsv>
@@ -94,18 +94,21 @@ any process.
     FOC_SANDBOX  the portable foobar2000 (profile/ with our component installed)
     FOC_TRACK    a track longer than the run (three minutes; a matrix cell: its casts)
 
-Python runs the player and the clock and reckons; it reads Windows directly (winreads.py:
-process figures, handles, modules, the hidden desktop - no process started per read), and
-through the .ps1 files beside this for threads, start-up and faults. Nothing may build
-or measure beside a run. The sandbox is a minimal player - few components, a small
+Python runs the player and the clock and reckons; it reads Windows directly - no process
+started per read: winreads.py (process figures, handles, modules, the start-up, the hidden
+desktop, the power source), thread_readout.py (threads), fault_watch.py (page faults) - each
+checked against the PowerShell reader it replaced before that went. Nothing may build or measure
+beside a run. The sandbox is a minimal player - few components, a small
 library - so that what ours adds shows; a player with much configured is read in place
 with "threads".
 """
 
 import argparse
+import concurrent.futures
 import csv
 import datetime
 import hashlib
+import math
 import os
 import random
 import re
@@ -124,8 +127,10 @@ sys.path.insert(
     0, os.path.dirname(os.path.abspath(__file__))
 )  # (python -I leaves the script's folder out)
 import by_component  # noqa: E402
+import fault_watch  # noqa: E402
 import leak_summary  # noqa: E402
 import perf_gate  # noqa: E402
+import thread_readout  # noqa: E402
 import winreads  # noqa: E402
 from perf_gate import State  # noqa: E402
 
@@ -196,49 +201,12 @@ STAGE_LINES = re.compile(
 )
 
 
-def ps(script: str, *arguments: object) -> str:
-    """A PowerShell reader's output."""
-    done = subprocess.run(  # nosec B603 B607  # Windows' PowerShell, an argument list, no shell
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(HERE / script),
-            *[str(argument) for argument in arguments],
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return done.stdout.replace("\r", "").strip()
-
-
 def power() -> str:
     """What this computer runs on as a run begins - "mains" or "battery (63 %)": a laptop
     on battery is held back by Windows, and a run must say which it was (2026-12-01: a
     start's stalls differed between two days, the laptop had been plugged in between,
     and no run had written it down)."""
-    done = subprocess.run(  # nosec B603 B607  # PowerShell, a fixed command, no shell
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-Command",
-            "$b = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue"
-            " | Select-Object -First 1; "
-            "if ($b) { '' + $b.BatteryStatus + ' ' + $b.EstimatedChargeRemaining } else { 'none' }",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    asked = done.stdout.split()
-    if not asked or asked[0] == "none":
-        return "mains (no battery)"
-    if asked[0] == "1":  # discharging
-        return f"battery ({asked[1] if len(asked) > 1 else '?'} %)"
-    return "mains"
+    return winreads.power_source()
 
 
 class Sandbox:
@@ -592,7 +560,7 @@ def sample(
         return
     began = time.time()
     threads = by_component.read(
-        ps("threads.ps1", "-ProcessId", before[0], "-Seconds", 8, "-Top", 2000).splitlines()
+        thread_readout.readout(int(before[0]), seconds=8, top=2000).splitlines()
     )
     after = winreads.procfacts_counters(sandbox.like).split()
     seconds = time.time() - began
@@ -611,8 +579,11 @@ def sample(
         "ours_switches_s": sum(figure["switches"] for figure in ours),
         "ours_cycles_m_s": sum(figure["cycles"] for figure in ours),
     }
-    # (Not strict: procstat answers the eight, or "gone" if the process went meanwhile.)
-    for name, text in zip(HELD, sandbox.held().split(), strict=False):
+    held = sandbox.held().split()
+    if len(held) != len(HELD):  # ("gone": the player exited after the counters were read)
+        out.write(f"{label} | {state} | gone meanwhile\n")
+        return
+    for name, text in zip(HELD, held, strict=True):
         figures[name] = float(text)
     top = sorted(owners.items(), key=lambda item: -item[1]["cycles"])[:4]
     most = ", ".join(
@@ -685,26 +656,14 @@ def audit(
                 f"# {datetime.datetime.now():%Y-%m-%d %H:%M:%S} {label}"
                 f" visualizer {visualizer} on demand {stepped}\n"
             )
-            # The start: watched from before the player is launched until it has settled.
-            watching = subprocess.Popen(  # nosec B603 B607  # PowerShell, argument list, no shell
-                [
-                    "powershell.exe",
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    str(HERE / "startup.ps1"),
-                    "-Like",
-                    sandbox.like,
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-            )
-            sandbox.hold(AUDIT_SECONDS + 110)
-            time.sleep(2)
-            sandbox.tell("/hide")
-            start = watching.communicate()[0].split()
+            # The start: watched from before the player is launched until it has settled (a
+            # thread of this process: winreads.startup waits for the player to appear).
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as watcher:
+                watching = watcher.submit(winreads.startup, sandbox.like)
+                sandbox.hold(AUDIT_SECONDS + 110)
+                time.sleep(2)
+                sandbox.tell("/hide")
+                start = watching.result().split()
             if len(start) == 4:
                 out.write(
                     f"{label} | 0 start | settled after {start[0]} s | processor {start[1]} s | "
@@ -1226,18 +1185,37 @@ def delivered_at(notes: Iterable[tuple[int, str]], when: int) -> tuple[float, in
     return seconds, sent
 
 
+def set_keyframe(sandbox: Sandbox, seconds: int) -> None:
+    """The picture's keyframe interval in the sandbox's profile."""
+    config = sqlite3.connect(sandbox.home / "profile" / "config.sqlite")
+    with config:
+        config.execute(
+            "insert or replace into configInts(name,value) values(?,?)",
+            ("foo_out_chromecast.picture_keyframe_seconds", seconds),
+        )
+    config.close()
+
+
 def starts(arguments: argparse.Namespace) -> int:
+    if not arguments.keyframe_s:
+        return starts_in_a_row(arguments)
+    sandbox = Sandbox("foc-cast")
+    needs = sandbox.missing()
+    if needs:
+        print("\n".join("MISSING " + need for need in needs))
+        return 2
+    # --keyframe-s: set for the run, and back to 2 however it ends (a cast failing partway too).
+    set_keyframe(sandbox, arguments.keyframe_s)
+    try:
+        return starts_in_a_row(arguments)
+    finally:
+        set_keyframe(sandbox, 2)
+
+
+def starts_in_a_row(arguments: argparse.Namespace) -> int:
     out_path = Path(arguments.out)
     playing: list[int] = []
     stalled = 0
-    if arguments.keyframe_s:
-        config = sqlite3.connect(Path(os.environ["FOC_SANDBOX"]) / "profile" / "config.sqlite")
-        with config:
-            config.execute(
-                "insert or replace into configInts(name,value) values(?,?)",
-                ("foo_out_chromecast.picture_keyframe_seconds", arguments.keyframe_s),
-            )
-        config.close()
     for number in range(1, arguments.count + 1):
         one = Path(tempfile.mkdtemp()) / "start.txt"
         if cast(cast_arguments(arguments, one)) != 0:
@@ -1298,14 +1276,6 @@ def starts(arguments: argparse.Namespace) -> int:
             f"# {datetime.datetime.now():%Y-%m-%d %H:%M:%S} {verdict}"
             f"{' - REGRESSION' if bad else ''}\n"
         )
-    if arguments.keyframe_s:
-        config = sqlite3.connect(Path(os.environ["FOC_SANDBOX"]) / "profile" / "config.sqlite")
-        with config:
-            config.execute(
-                "insert or replace into configInts(name,value) values(?,?)",
-                ("foo_out_chromecast.picture_keyframe_seconds", 2),
-            )
-        config.close()
     return 1 if bad else 0
 
 
@@ -1376,20 +1346,17 @@ def fit(path: StrPath) -> int:
     )
     pictured = [row for row in rows if row["picture"] != "sound"]
     key: Literal["seconds", "bytes"]
-    for name, key, edges in (
-        ("seconds of both", "seconds", [0, 1.0, 1.5, 1.8, 2.0, 2.2, 2.5, 3.0, 99]),
-        ("megabytes", "bytes", [0, 1.0e6, 1.5e6, 2.0e6, 2.5e6, 3.0e6, 4.0e6, 1e12]),
+    for name, key, unit, edges in (
+        ("seconds of both", "seconds", 1.0, [0, 1.0, 1.5, 1.8, 2.0, 2.2, 2.5, 3.0, math.inf]),
+        ("megabytes", "bytes", 1e6, [0, 1.0e6, 1.5e6, 2.0e6, 2.5e6, 3.0e6, 4.0e6, math.inf]),
     ):
         print(f"  {name}:")
         # (Not strict: each edge with the next, so the second is one shorter.)
         for low, high in zip(edges, edges[1:], strict=False):
             inside = [row for row in pictured if low <= row[key] < high]
             if inside:
-                shown = (
-                    f"{low:.1f}-{high:.1f}"
-                    if key == "seconds"
-                    else f"{low / 1e6:.1f}-{high / 1e6:.1f}"
-                ).replace("-99.0", "+")
+                # (The top bin is open: "3.0+", "4.0+".)
+                shown = f"{low / unit:.1f}" + ("+" if high == math.inf else f"-{high / unit:.1f}")
                 print(
                     f"    {shown:<12} {len(inside):>3} starts,"
                     f" {sum(row['stalled'] for row in inside):>2} stalled"
@@ -1770,28 +1737,12 @@ def threads(arguments: argparse.Namespace) -> int:
     if not target.isdigit():
         sandbox = os.environ.get("FOC_SANDBOX")
         name = Path(sandbox).name if sandbox else "fb2k-helper"
-        choose = "-like" if target == "sandbox" else "-notlike"
-        # (B603/B607: PowerShell, an argument list, no shell; the command text holds only the
-        # sandbox folder's name, FOC_SANDBOX.)
-        done = subprocess.run(  # nosec B603 B607
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-Command",
-                "(Get-Process foobar2000 -ErrorAction SilentlyContinue"
-                f" | Where-Object {{ $_.Path {choose} '*{name}*' }}"
-                " | Select-Object -First 1).Id",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        found = done.stdout.strip()
+        found = winreads.matching(f"*{name}*", outside=target != "sandbox")
         if not found:
             print(f"no foobar2000 found ({target})")
             return 2
-        target = found
-    readout = ps("threads.ps1", "-ProcessId", target, "-Seconds", arguments.seconds, "-Top", 2000)
+        target = str(found[0].pid)
+    readout = thread_readout.readout(int(target), seconds=arguments.seconds, top=2000)
     print(by_component.table(by_component.read(readout.splitlines()), arguments.each))
     return 0
 
@@ -1968,27 +1919,11 @@ def route_cell(
     if cell["picture"]:
         sandbox.cast()
     time.sleep(12)
-    # (B603/B607: PowerShell, an argument list, no shell; the command text holds only the
-    # sandbox folder's name, FOC_SANDBOX.)
-    done = subprocess.run(  # nosec B603 B607
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-Command",
-            "(Get-Process foobar2000 -ErrorAction SilentlyContinue"
-            f" | Where-Object {{ $_.Path -like '{sandbox.like}' }}"
-            " | Select-Object -First 1).Id",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    pid = done.stdout.strip()
+    record = winreads.find(sandbox.like)
+    pid = str(record.pid) if record else ""
     threads_seen = (
-        by_component.read(
-            ps("threads.ps1", "-ProcessId", pid, "-Seconds", 10, "-Top", 2000).splitlines()
-        )
-        if pid
+        by_component.read(thread_readout.readout(int(pid), seconds=10, top=2000).splitlines())
+        if pid.isdigit()
         else []
     )
     owners = by_component.sums(threads_seen)
@@ -2160,17 +2095,9 @@ def routes(arguments: argparse.Namespace) -> int:
 
 
 def faults(arguments: argparse.Namespace) -> int:
-    """Who makes the sandbox's page faults (faults.ps1: the working-set watch - sandbox
-    only, it stays on in that process). PowerShell 7 if there is one: the readout is C#."""
-    shell = (
-        "pwsh.exe"
-        # (B603/B607: Windows' where.exe, a fixed argument list, no shell.)
-        if subprocess.run(  # nosec B603 B607
-            ["where", "pwsh.exe"], capture_output=True, check=False
-        ).returncode
-        == 0
-        else "powershell.exe"
-    )
+    """Who makes the sandbox's page faults (fault_watch: the working-set watch - sandbox
+    only, it stays on in that process). Microsoft's symbol server for Microsoft's modules
+    only; --pdb for ours."""
     symbols = (
         f"srv*{Path(os.environ.get('LOCALAPPDATA', '.')) / 'foc-symbols'}"
         "*https://msdl.microsoft.com/download/symbols"
@@ -2178,33 +2105,17 @@ def faults(arguments: argparse.Namespace) -> int:
     if arguments.pdb:
         symbols = f"{arguments.pdb};{symbols}"
     sandbox = Path(os.environ.get("FOC_SANDBOX", "fb2k-helper")).name
-    done = subprocess.run(  # nosec B603  # PowerShell, an argument list, no shell
-        [
-            shell,
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(HERE / "faults.ps1"),
-            "-Like",
+    print(
+        fault_watch.run(
             sandbox,
-            "-Delay",
-            str(arguments.delay),
-            "-Seconds",
-            str(arguments.seconds),
-            "-Top",
-            str(arguments.top),
-            "-Symbols",
-            symbols,
-            "-Every",
-            str(arguments.every),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
+            delay=arguments.delay,
+            seconds=arguments.seconds,
+            top=arguments.top,
+            symbols=symbols,
+            every=arguments.every,
+        ).strip()
     )
-    print((done.stdout + done.stderr).replace(chr(13), "").strip())
-    return done.returncode
+    return 0
 
 
 def main() -> int:

@@ -7,24 +7,30 @@ swaps `ps("procstat.ps1", "-Like", like)` for `procstat(like)`:
     procfacts(like)         "module <name>" and "thread <description>" lines, sorted - or "gone"
     procfacts_counters(like) one line: pid, page faults, CPU seconds - or "gone"
     handles(like)           "<Kind> <count>" lines (every kind named) - or "gone"
+    startup(like)           one line: seconds to settle after the launch, CPU seconds, page faults,
+                            modules - or "none" (startup.ps1)
     HiddenDesktop(name)     a desktop never shown; .start(exe, arguments) runs a program on it and
                             the desktop lives while the object is open (no holder process)
     terminate(like)         ends the matching foobar2000.exe (the last resort after /exit)
 
 `like` is PowerShell's -like pattern on the full path of foobar2000.exe (case-insensitive).
 Read-only, apart from HiddenDesktop (starts what it is asked to) and terminate - which refuses a
-pattern that names no folder, so that it can never reach a player other than the sandbox.
+pattern that names no folder, so that it can never reach a player other than the sandbox. Also the
+pieces thread_readout.py and fault_watch.py share: a process's modules with where each lies, a
+thread's description and start, an address as module+offset, and numbers as .NET printed them.
 
-    python -I winreads.py procstat|procfacts|counters|handles [--like PATTERN]
+    python -I winreads.py procstat|procfacts|counters|handles|startup [--like PATTERN]
 """
 
 import argparse
 import ctypes
 import ctypes.wintypes as wt
 import fnmatch
+import time
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Context, Decimal
 from pathlib import Path
 from types import TracebackType
 
@@ -49,7 +55,12 @@ GENERIC_ALL = 0x10000000
 SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX = 0x0001, 0x0002
 PDH_FMT_DOUBLE = 0x00000200
 PDH_MORE_DATA = 0x800007D2
+SYNCHRONIZE = 0x00100000
+WAIT_OBJECT_0 = 0
+THREAD_QUERY_SET_WIN32_START_ADDRESS = 9
 MB = 1 << 20
+# .NET's numbers are printed with this much room: a double's whole integer part fits.
+WIDE = Context(prec=400)
 
 
 class UNICODE_STRING(ctypes.Structure):
@@ -174,6 +185,14 @@ class PROCESS_INFORMATION(ctypes.Structure):
     ]
 
 
+class MODULEINFO(ctypes.Structure):
+    _fields_ = [
+        ("lpBaseOfDll", ctypes.c_void_p),
+        ("SizeOfImage", wt.DWORD),
+        ("EntryPoint", ctypes.c_void_p),
+    ]
+
+
 ntdll.NtQuerySystemInformation.argtypes = [
     ctypes.c_int,
     ctypes.c_void_p,
@@ -226,6 +245,30 @@ psapi.EnumProcessModulesEx.argtypes = [
     wt.DWORD,
 ]
 psapi.GetModuleBaseNameW.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.LPWSTR, wt.DWORD]
+psapi.GetModuleFileNameExW.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.LPWSTR, wt.DWORD]
+psapi.GetModuleInformation.argtypes = [
+    wt.HANDLE,
+    ctypes.c_void_p,
+    ctypes.POINTER(MODULEINFO),
+    wt.DWORD,
+]
+kernel32.GetProcessTimes.argtypes = [
+    wt.HANDLE,
+    ctypes.POINTER(ctypes.c_int64),
+    ctypes.POINTER(ctypes.c_int64),
+    ctypes.POINTER(ctypes.c_int64),
+    ctypes.POINTER(ctypes.c_int64),
+]
+kernel32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+kernel32.WaitForSingleObject.restype = wt.DWORD
+ntdll.NtQueryInformationThread.argtypes = [
+    wt.HANDLE,
+    ctypes.c_int,
+    ctypes.c_void_p,
+    wt.ULONG,
+    ctypes.POINTER(wt.ULONG),
+]
+ntdll.NtQueryInformationThread.restype = ctypes.c_long
 user32.GetGuiResources.argtypes = [wt.HANDLE, wt.DWORD]
 user32.GetGuiResources.restype = wt.DWORD
 user32.CreateDesktopW.argtypes = [
@@ -264,9 +307,26 @@ pdh.PdhCloseQuery.restype = wt.DWORD
 
 
 def fixed(value: float, digits: int) -> str:
-    """As .NET's "F<digits>" prints a number: a midpoint rounds away from zero (Python's own
-    format rounds it to even), so a line reads the same as the .ps1's did."""
-    return str(Decimal(repr(value)).quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP))
+    """As Windows PowerShell's .NET Framework prints a number with "F<digits>" (powershell.exe ran
+    the .ps1 readers, faults.ps1 aside): rounded to 15 significant digits first, then a midpoint
+    away from zero (Python's own format rounds the exact value, a midpoint to even), and a zero
+    without its sign. Checked against powershell.exe on 12,000 values (2026-12-07): the same."""
+    if value == 0:
+        return f"{0:.{digits}f}"
+    rounded = Decimal(f"{value:.14e}").quantize(
+        Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP, context=WIDE
+    )
+    return f"{abs(rounded) if rounded == 0 else rounded:f}"
+
+
+def fixed_core(value: float, digits: int) -> str:
+    """As PowerShell 7's .NET prints a number with "F<digits>" (faults.ps1 ran there when it could):
+    the exact value, a midpoint to even, and a negative that rounds to zero still "-0". Checked
+    against pwsh.exe (.NET 11) on 12,000 values (2026-12-07): the same."""
+    rounded = Decimal(value).quantize(
+        Decimal(1).scaleb(-digits), rounding=ROUND_HALF_EVEN, context=WIDE
+    )
+    return f"{rounded:f}"
 
 
 def query_system(info_class: int, size: int = 1 << 20) -> ctypes.Array[ctypes.c_char]:
@@ -349,15 +409,41 @@ def image_path(pid: int) -> str:
         kernel32.CloseHandle(process)
 
 
-def matching(like: str) -> list[ProcessRecord]:
-    """Every foobar2000.exe whose full path matches `like`, lowest pid first."""
+def matching(like: str, outside: bool = False) -> list[ProcessRecord]:
+    """Every foobar2000.exe whose full path matches `like` - or, `outside`, does not (the user's
+    own player, for read-only looks) - lowest pid first."""
     pattern = like.lower()
     return [
         record
         for record in sorted(processes(), key=lambda r: r.pid)
         if record.image.lower() == "foobar2000.exe"
-        and fnmatch.fnmatchcase(image_path(record.pid).lower(), pattern)
+        and fnmatch.fnmatchcase(image_path(record.pid).lower(), pattern) != outside
     ]
+
+
+class SYSTEM_POWER_STATUS(ctypes.Structure):
+    _fields_ = [
+        ("ACLineStatus", ctypes.c_ubyte),
+        ("BatteryFlag", ctypes.c_ubyte),
+        ("BatteryLifePercent", ctypes.c_ubyte),
+        ("SystemStatusFlag", ctypes.c_ubyte),
+        ("BatteryLifeTime", wt.DWORD),
+        ("BatteryFullLifeTime", wt.DWORD),
+    ]
+
+
+def power_source() -> str:
+    """What this computer runs on now - "mains", "mains (no battery)" or "battery (63 %)": a
+    laptop on battery is held back by Windows, and a run says which it was."""
+    status = SYSTEM_POWER_STATUS()
+    if not kernel32.GetSystemPowerStatus(ctypes.byref(status)):
+        return "unknown"
+    if status.BatteryFlag & 128:  # no system battery
+        return "mains (no battery)"
+    if status.ACLineStatus == 0:  # offline: on the battery
+        percent = status.BatteryLifePercent
+        return f"battery ({percent if percent != 255 else '?'} %)"
+    return "mains"
 
 
 def find(like: str) -> ProcessRecord | None:
@@ -467,15 +553,87 @@ def thread_description(tid: int) -> str:
     if not thread:
         return ""
     try:
-        text = ctypes.c_void_p()
-        if kernel32.GetThreadDescription(thread, ctypes.byref(text)) < 0 or not text.value:
-            return ""
-        try:
-            return ctypes.wstring_at(text.value)
-        finally:
-            kernel32.LocalFree(text)
+        return description_of(thread)
     finally:
         kernel32.CloseHandle(thread)
+
+
+def description_of(thread: int) -> str:
+    """An open thread's description ("" if it has none or it cannot be read)."""
+    text = ctypes.c_void_p()
+    if kernel32.GetThreadDescription(thread, ctypes.byref(text)) < 0 or not text.value:
+        return ""
+    try:
+        return ctypes.wstring_at(text.value)
+    finally:
+        kernel32.LocalFree(text)
+
+
+def start_of(thread: int) -> int | None:
+    """Where an open thread started (its Win32 start address), or None if it cannot be read."""
+    address = ctypes.c_void_p()
+    status = ntdll.NtQueryInformationThread(
+        thread,
+        THREAD_QUERY_SET_WIN32_START_ADDRESS,
+        ctypes.byref(address),
+        ctypes.sizeof(address),
+        None,
+    )
+    return int(address.value or 0) if status == 0 else None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ModuleSpan:
+    """A module loaded in a process: its file's name and path, where it lies and how long."""
+
+    name: str
+    path: str
+    base: int
+    size: int
+
+
+def module_spans(process: int, most: int) -> list[ModuleSpan]:
+    """An open process's modules in the system's order (at most `most`); empty if they cannot be
+    listed. A name, path or span that cannot be read is "" or 0, as the .ps1 readers had it."""
+    handles = (ctypes.c_void_p * most)()
+    needed = wt.DWORD(0)
+    if not psapi.EnumProcessModulesEx(
+        process, handles, ctypes.sizeof(handles), ctypes.byref(needed), LIST_MODULES_ALL
+    ):
+        return []
+    spans: list[ModuleSpan] = []
+    name = ctypes.create_unicode_buffer(260)
+    path = ctypes.create_unicode_buffer(1024)
+    for handle in handles[: min(most, needed.value // ctypes.sizeof(ctypes.c_void_p))]:
+        module = ctypes.c_void_p(handle)
+        name.value = path.value = ""
+        psapi.GetModuleBaseNameW(process, module, name, 260)
+        psapi.GetModuleFileNameExW(process, module, path, 1024)
+        info = MODULEINFO()
+        psapi.GetModuleInformation(process, module, ctypes.byref(info), ctypes.sizeof(info))
+        spans.append(
+            ModuleSpan(
+                name=name.value,
+                path=path.value,
+                base=int(info.lpBaseOfDll or 0),
+                size=int(info.SizeOfImage),
+            )
+        )
+    return spans
+
+
+def module_at(modules: Sequence[ModuleSpan], address: int) -> ModuleSpan | None:
+    """The first module that holds `address` (the .ps1 readers' order: the system's)."""
+    for module in modules:
+        if module.base <= address < module.base + module.size:
+            return module
+    return None
+
+
+def where(modules: Sequence[ModuleSpan], address: int) -> str:
+    """An address as module+0xoffset, or 0xaddress outside every module."""
+    module = module_at(modules, address)
+    return f"0x{address:x}" if module is None else f"{module.name}+0x{address - module.base:x}"
 
 
 def module_names(pid: int) -> list[str]:
@@ -556,6 +714,155 @@ def handles(like: str) -> str:
     return "\n".join(f"{name} {count}" for name, count in sorted(lines.items()))
 
 
+# ---- startup (startup.ps1)
+
+TICK_S = 1e-7  # a FILETIME tick in seconds, as .NET's TimeSpan has it
+FILETIME_OF_1970 = 116444736000000000
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Settled:
+    """Where a start settled: when (FILETIME ticks) and the processor time used by then (ms)."""
+
+    at: int
+    cpu_ms: float
+
+
+@dataclass(kw_only=True, slots=True)
+class Settling:
+    """startup's reckoning, a slice of `slice_ms` at a time: settled at the first slice of the
+    first second's worth of slices in a row that each use under `quiet` ms a second (startup.ps1:
+    a run of calm slices broken restarts it; the first calm slice is the time kept)."""
+
+    quiet: float
+    last_ms: float
+    slice_ms: int = 250
+    calm: int = 0
+    settled: Settled | None = None
+
+    @property
+    def needed(self) -> int:
+        return round(1000 / self.slice_ms)  # (PowerShell's [int]: rounded)
+
+    def add(self, at: int, cpu_ms: float) -> bool:
+        """A slice's end: when, and the processor time used by then. True: settled long enough."""
+        used = cpu_ms - self.last_ms
+        self.last_ms = cpu_ms
+        if used * self.needed < self.quiet:
+            self.calm += 1
+        else:
+            self.calm = 0
+            self.settled = None
+        if self.calm == 1:
+            self.settled = Settled(at=at, cpu_ms=cpu_ms)
+        return self.calm >= self.needed
+
+
+def startup_line(settled: Settled, started: int, page_faults: int, modules: int) -> str:
+    """startup.ps1's line: seconds from the process's start to where it settled, the processor
+    seconds used by then, page faults and modules (as .NET Framework printed them)."""
+    return (
+        f"{fixed((settled.at - started) * TICK_S, 2)} {fixed(settled.cpu_ms / 1000, 2)}"
+        f" {page_faults} {modules}"
+    )
+
+
+def now_ticks() -> int:
+    """Now as a FILETIME (Get-Date's clock, UTC)."""
+    return time.time_ns() // 100 + FILETIME_OF_1970
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ProcessTimes:
+    """When a process was created and the processor time it has used, in FILETIME ticks."""
+
+    created: int
+    cpu_used: int  # kernel + user
+
+
+def process_times(process: int) -> ProcessTimes | None:
+    """The process's times, or None if they cannot be read."""
+    created, exited, kernel, user = (ctypes.c_int64() for _ in range(4))
+    if not kernel32.GetProcessTimes(
+        process,
+        ctypes.byref(created),
+        ctypes.byref(exited),
+        ctypes.byref(kernel),
+        ctypes.byref(user),
+    ):
+        return None
+    return ProcessTimes(created=created.value, cpu_used=kernel.value + user.value)
+
+
+def modules_counted(process: int) -> int | None:
+    """How many modules .NET Framework's Process.Modules lists: those whose span, name and path all
+    read (one that cannot be is passed over, as one unloaded meanwhile is); None if none can be
+    listed (it throws)."""
+    handles = (ctypes.c_void_p * 4096)()
+    needed = wt.DWORD(0)
+    if not psapi.EnumProcessModulesEx(
+        process, handles, ctypes.sizeof(handles), ctypes.byref(needed), LIST_MODULES_ALL
+    ):
+        return None
+    name = ctypes.create_unicode_buffer(260)
+    path = ctypes.create_unicode_buffer(1024)
+    count = 0
+    for handle in handles[: min(4096, needed.value // ctypes.sizeof(ctypes.c_void_p))]:
+        module = ctypes.c_void_p(handle)
+        info = MODULEINFO()
+        if (
+            psapi.GetModuleInformation(process, module, ctypes.byref(info), ctypes.sizeof(info))
+            and psapi.GetModuleBaseNameW(process, module, name, 260)
+            and psapi.GetModuleFileNameExW(process, module, path, 1024)
+        ):
+            count += 1
+    return count
+
+
+def startup(like: str = "*fb2k-helper*", wait: float = 60, quiet: float = 15) -> str:
+    """How long the matching foobar2000 takes to start: from its process's own start until it has
+    settled - the first second in which it uses under `quiet` ms of processor time - and how much
+    processor time, how many page faults and how many modules that took. One line, "seconds
+    cpu_seconds page_faults modules"; "none" if it does not appear (or settle) within `wait`
+    seconds, or exits; "" if it went before its modules were counted (startup.ps1 printed nothing
+    then). Read-only; run right before the player is launched (it waits for it)."""
+    deadline = time.monotonic() + wait
+    record: ProcessRecord | None = None
+    while record is None and time.monotonic() < deadline:
+        record = find(like)
+        if record is None:
+            time.sleep(0.05)
+    if record is None:
+        return "none"
+    process = kernel32.OpenProcess(
+        PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE, False, record.pid
+    )
+    if not process:
+        return "none"
+    try:
+        times = process_times(process)
+        if times is None:
+            return "none"
+        started = times.created
+        settling = Settling(quiet=quiet, last_ms=times.cpu_used * 0.0001)  # (ms: x 1e-4)
+        while time.monotonic() < deadline:
+            time.sleep(settling.slice_ms / 1000)
+            times = process_times(process)
+            if kernel32.WaitForSingleObject(process, 0) == WAIT_OBJECT_0 or times is None:
+                return "none"
+            if settling.add(now_ticks(), times.cpu_used * 0.0001):
+                break
+        if settling.settled is None:
+            return "none"
+        found = next((r for r in processes() if r.pid == record.pid), None)
+        modules = modules_counted(process)
+        if found is None or modules is None:
+            return ""
+        return startup_line(settling.settled, started, found.page_faults, modules)
+    finally:
+        kernel32.CloseHandle(process)
+
+
 class HiddenDesktop:
     """A desktop that is never shown or composed (as the user's is while the screen is locked).
     It exists while this object is open; programs started on it keep it alive after that."""
@@ -618,7 +925,7 @@ class HiddenDesktop:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
-    parser.add_argument("what", choices=["procstat", "procfacts", "counters", "handles"])
+    parser.add_argument("what", choices=["procstat", "procfacts", "counters", "handles", "startup"])
     parser.add_argument("--like", default="*fb2k-helper*")
     arguments = parser.parse_args()
     readers = {
@@ -626,6 +933,7 @@ def main() -> None:
         "procfacts": procfacts,
         "counters": procfacts_counters,
         "handles": handles,
+        "startup": startup,
     }
     print(readers[arguments.what](arguments.like))
 

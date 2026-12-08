@@ -1,5 +1,5 @@
 """foc_perf: the parts that reckon, read or write a profile - never the player. Where a run
-would ask PowerShell, a stand-in answers; nothing is launched."""
+would read a process or ask PowerShell, a stand-in answers; nothing is launched."""
 
 import argparse
 import datetime
@@ -8,8 +8,10 @@ import sqlite3
 import types
 from pathlib import Path
 
+import fault_watch
 import foc_perf
 import pytest
+import thread_readout
 import winreads
 from perf_gate import State
 
@@ -112,7 +114,20 @@ def test_fit(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         "  megabytes:",
         "    1.5-2.0        1 starts,  1 stalled",
         "    2.0-2.5        1 starts,  0 stalled",
-        "    4.0-1000000.0   1 starts,  1 stalled",
+        "    4.0+           1 starts,  1 stalled",
+    ]
+
+
+def test_fit_open_top_bins(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    kept = tmp_path / "starts.txt"
+    kept.write_text("fit\t1080x60\t8000\t2\t2000\t900\t1500\t3.50\t5000000\t0\n", encoding="utf-8")
+    assert foc_perf.fit(kept) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[-4:] == [
+        "  seconds of both:",
+        "    3.0+           1 starts,  0 stalled",
+        "  megabytes:",
+        "    4.0+           1 starts,  0 stalled",
     ]
 
 
@@ -317,11 +332,13 @@ def test_sample(sandbox_folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """One state's line and its table rows, from the readers' answers (stood in for)."""
     counters = iter(["1234 1000 10.0", "1234 1080 10.4"])
     clock = iter([100.0, 108.0])
+    asked: list[tuple[int, int, int]] = []
 
-    def ps(script: str, *arguments: object) -> str:
-        return {"threads.ps1": READOUT}[script]
+    def readout(pid: int, seconds: int, top: int) -> str:
+        asked.append((pid, seconds, top))
+        return READOUT
 
-    monkeypatch.setattr(foc_perf, "ps", ps)
+    monkeypatch.setattr(thread_readout, "readout", readout)
     monkeypatch.setattr(winreads, "procfacts_counters", lambda like: next(counters))
     monkeypatch.setattr(winreads, "procfacts", lambda like: "module a.dll\nmodule b.dll")
     monkeypatch.setattr(winreads, "procstat", lambda like: "100.0 300 900 40 50 30 200 10")
@@ -344,10 +361,132 @@ def test_sample(sandbox_folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert "with:abc\tr1\t3 casting\tcard_shared_mb\t10.000" in rows
     assert rows[-1] == "with:abc\tr1\t3 casting\tby:(Media Foundation):cycles_m_s\t0.100"
     assert len(rows) == 16 + 2 * 2  # the figures, and two for each owner
+    assert asked == [(1234, 8, 2000)]
 
 
 def test_sample_not_running(sandbox_folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(foc_perf, "ps", lambda script, *arguments: "gone")
+    monkeypatch.setattr(winreads, "procfacts_counters", lambda like: "gone")
     out, table = io.StringIO(), io.StringIO()
     foc_perf.sample(foc_perf.Sandbox("foc-test"), "none", "r1", State.PLAYING, out, table)
     assert (out.getvalue(), table.getvalue()) == ("none | 2 playing | not running\n", "")
+
+
+def test_sample_gone_after_the_counters(
+    sandbox_folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The player exits after its counters were read twice: the sample says so, and the run goes
+    on (it was `float("gone")`: an exception that ended the run)."""
+    counters = iter(["1234 1000 10.0", "1234 1080 10.4"])
+    clock = iter([100.0, 108.0])
+    monkeypatch.setattr(thread_readout, "readout", lambda pid, seconds, top: READOUT)
+    monkeypatch.setattr(winreads, "procfacts_counters", lambda like: next(counters))
+    monkeypatch.setattr(foc_perf, "time", types.SimpleNamespace(time=lambda: next(clock)))
+    monkeypatch.setattr(winreads, "procfacts", lambda like: "gone")
+    monkeypatch.setattr(winreads, "procstat", lambda like: "gone")
+    out, table = io.StringIO(), io.StringIO()
+    foc_perf.sample(foc_perf.Sandbox("foc-test"), "none", "r1", State.PLAYING, out, table)
+    assert (out.getvalue(), table.getvalue()) == ("none | 2 playing | gone meanwhile\n", "")
+
+
+def starts_arguments(**more: object) -> argparse.Namespace:
+    values: dict[str, object] = {
+        "out": "starts.txt",
+        "dll": "x.dll",
+        "device": DEVICE,
+        "picture": "1080x60",
+        "kbps": 8000,
+        "visualizer": "sa",
+        "attenuate": 60,
+        "start_ms": None,
+        "autoplay": False,
+        "set": None,
+        "keyframe_s": 4,
+        "count": 3,
+        "most_stalls": 0,
+        "most_playing_ms": 3000,
+    }
+    values.update(more)
+    return argparse.Namespace(**values)
+
+
+def test_starts_keyframe_without_a_sandbox(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("FOC_SANDBOX", raising=False)
+    monkeypatch.delenv("FOC_TRACK", raising=False)
+    assert foc_perf.starts(starts_arguments()) == 2  # (it was a KeyError)
+    assert capsys.readouterr().out.splitlines() == [
+        "MISSING FOC_SANDBOX, a portable foobar2000: not set",
+        "MISSING FOC_TRACK, a long track: not set",
+    ]
+
+
+def keyframe(folder: Path) -> object:
+    return settings(folder).get("foo_out_chromecast.picture_keyframe_seconds")
+
+
+@pytest.mark.parametrize("failing", ["raises", "returns 2"])
+def test_starts_keyframe_put_back_when_a_cast_fails(
+    sandbox_folder: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failing: str
+) -> None:
+    monkeypatch.setattr(winreads, "find", lambda like: None)
+    monkeypatch.setattr("tempfile.mkdtemp", lambda: str(tmp_path))
+    seen: list[object] = []
+
+    def cast(arguments: argparse.Namespace) -> int:
+        seen.append(keyframe(sandbox_folder))
+        if failing == "raises":
+            raise RuntimeError("the cast failed partway")
+        return 2
+
+    monkeypatch.setattr(foc_perf, "cast", cast)
+    if failing == "raises":
+        with pytest.raises(RuntimeError, match="partway"):
+            foc_perf.starts(starts_arguments())
+    else:
+        assert foc_perf.starts(starts_arguments()) == 2
+    assert seen == [4]  # set for the run
+    assert keyframe(sandbox_folder) == 2  # and back
+
+
+def test_threads_of_a_pid(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    asked: list[tuple[int, int, int]] = []
+
+    def readout(pid: int, seconds: int, top: int) -> str:
+        asked.append((pid, seconds, top))
+        return READOUT
+
+    monkeypatch.setattr(thread_readout, "readout", readout)
+    assert foc_perf.threads(argparse.Namespace(process="4321", seconds=3, each=False)) == 0
+    assert asked == [(4321, 3, 2000)]
+    assert capsys.readouterr().out.splitlines()[1].startswith("foo_out_chromecast ")
+
+
+def test_faults_asks_the_watch(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    asked: list[tuple[object, ...]] = []
+
+    def run(like: str, *, delay: int, seconds: int, top: int, symbols: str, every: int) -> str:
+        asked.append((like, delay, seconds, top, symbols, every))
+        return "watched 16.0 s: ...\n"
+
+    monkeypatch.setattr(fault_watch, "run", run)
+    monkeypatch.setenv("FOC_SANDBOX", r"C:\dev\fb2k-probe")
+    monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\x\AppData\Local")
+    arguments = argparse.Namespace(delay=2, seconds=16, top=25, pdb=r"C:\build", every=5)
+    assert foc_perf.faults(arguments) == 0
+    assert capsys.readouterr().out == "watched 16.0 s: ...\n"
+    assert asked == [
+        (
+            "fb2k-probe",
+            2,
+            16,
+            25,
+            r"C:\build;srv*C:\Users\x\AppData\Local\foc-symbols"
+            "*https://msdl.microsoft.com/download/symbols",
+            5,
+        )
+    ]

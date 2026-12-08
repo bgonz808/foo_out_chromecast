@@ -58,11 +58,12 @@ def megapixels(height: int) -> float:
 
 def summary(paths: Iterable[StrPath]) -> int:
     """A summary for each pass: cells named with a prefix ("dgpu-base") are a pass of their own,
-    against their own "sound" cell."""
+    against their own "sound" cell. 1 if a pass had no "sound" cell (no baseline)."""
     rows = rows_of(paths)
     prefixes = sorted(
         {row["cell"][: -len("sound")] for row in rows if row["cell"].endswith("sound")}
     )
+    status = 0
     for prefix in prefixes or [""]:
         mine = [
             dict(row, cell=row["cell"][len(prefix) :])
@@ -71,9 +72,9 @@ def summary(paths: Iterable[StrPath]) -> int:
             and (prefix or not any(row["cell"].startswith(other) for other in prefixes if other))
         ]
         print(f"===== pass {prefix.rstrip('-') or '(none)'}")
-        summary_of(mine)
+        status = max(status, summary_of(mine))
         print()
-    return 0
+    return status
 
 
 def summary_of(rows: list[Row]) -> int:

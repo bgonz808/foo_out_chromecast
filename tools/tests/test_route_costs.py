@@ -93,6 +93,15 @@ def test_summary_of_without_sound(capsys: pytest.CaptureFixture[str]) -> None:
     assert capsys.readouterr().out == "no sound cell: no baseline\n"
 
 
+def test_summary_without_sound_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """No "sound" cell, no baseline: said, and the exit code says it too (it was 0)."""
+    results = tmp_path / "routes.tsv"
+    lines = ["# " + "\t".join(COLUMNS), "\t".join(row("base", 2600)[column] for column in COLUMNS)]
+    results.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert route_costs.summary([str(results)]) == 1
+    assert "no sound cell: no baseline" in capsys.readouterr().out
+
+
 def test_summary_by_pass(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     results = tmp_path / "routes.tsv"
     lines = ["# " + "\t".join(COLUMNS)]
