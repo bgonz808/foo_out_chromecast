@@ -36,6 +36,8 @@ add_library(foo_out_chromecast SHARED
   video/host/stand_in_playlists.h
   video/layout/band_worker.cpp
   video/layout/band_worker.h
+  video/layout/case_style.cpp
+  video/layout/case_style.h
   video/layout/cover_style.h
   video/layout/flat_style.cpp
   video/layout/flat_style.h
@@ -96,6 +98,34 @@ add_library(foo_out_chromecast SHARED
   "${FOC_GENERATED_DIR}/version.rc")
 
 target_include_directories(foo_out_chromecast PRIVATE "${FOC_GENERATED_DIR}")
+
+# Layout C's jewel cases' shaders (video/layout/case_shaders.hlsl), compiled as the NV12
+# conversion's are (src/core/CMakeLists.txt): with the pinned Windows SDK's fxc into headers of
+# bytecode beside theirs - nothing is compiled when the component runs. Shader model 4.
+set(FOC_CASE_FXC "${FOC_WINSDK_DIR}/bin/${FOC_WINSDK_VERSION}/x64/fxc.exe")
+set(FOC_CASE_SHADER_DIR "${CMAKE_BINARY_DIR}/shaders")
+set(FOC_CASE_HLSL "${CMAKE_CURRENT_SOURCE_DIR}/video/layout/case_shaders.hlsl")
+set(FOC_CASE_SHADERS)
+foreach(_shader "case_vs;vs_4_0;kCaseVertexShader" "case_ps;ps_4_0;kCasePixelShader" "lid_ps;ps_4_0;kLidShader"
+                "place_vs;vs_4_0;kPlaceShader" "tile4_ps;ps_4_0;kTile4Shader" "tile1_ps;ps_4_0;kTile1Shader"
+                "shadow_ps;ps_4_0;kShadowShader")
+  list(GET _shader 0 _entry)
+  list(GET _shader 1 _profile)
+  list(GET _shader 2 _name)
+  set(_out "${FOC_CASE_SHADER_DIR}/jewel_${_entry}.h")
+  add_custom_command(
+    OUTPUT "${_out}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${FOC_CASE_SHADER_DIR}"
+    COMMAND "${FOC_CASE_FXC}" /nologo /T ${_profile} /E ${_entry} /O3 /Qstrip_reflect /Qstrip_debug /Qstrip_priv
+            /Vn ${_name} /Fh "${_out}" "${FOC_CASE_HLSL}"
+    DEPENDS "${FOC_CASE_HLSL}"
+    COMMENT "fxc: jewel case ${_entry} shader"
+    VERBATIM)
+  list(APPEND FOC_CASE_SHADERS "${_out}")
+endforeach()
+target_sources(foo_out_chromecast PRIVATE ${FOC_CASE_SHADERS} "${FOC_CASE_HLSL}")
+set_source_files_properties("${FOC_CASE_HLSL}" PROPERTIES HEADER_FILE_ONLY TRUE)
+target_include_directories(foo_out_chromecast PRIVATE "${FOC_CASE_SHADER_DIR}")
 # d2d1, dwrite, windowscodecs: the preview is drawn with Direct2D, as the cast picture will be.
 target_link_libraries(foo_out_chromecast PRIVATE foc_core fb2k::client fb2k::sdk fb2k::pfc d2d1 dwrite windowscodecs dwmapi uxtheme d3d11 dxgi dxguid dcomp winmm)
 if(FOC_COMPILER_IS_CLANG_CL)

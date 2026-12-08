@@ -47,7 +47,7 @@ UINT cover_side(float cell, float scale) {
 
 LayoutFeed::LayoutFeed(const LayoutChoice& choice, float scale)
     : band_(video::layout::band_geometry(choice.shape()).slots,
-            cover_side(video::layout::band_geometry(choice.shape()).cell, scale)),
+            cover_side(video::layout::band_geometry(choice.shape()).cell, scale), choice.cases),
       lines_(choice.lines) {
   for (std::size_t index = 0; index < kFieldScripts.size(); ++index) {
     titleformat_compiler::get()->compile_safe(scripts_.at(index), kFieldScripts.at(index));
@@ -72,12 +72,15 @@ bool LayoutFeed::take(CastComposer& composer) {
     return false;
   }
   composer.set_band(plan_);
-  // On the card now: the pixels in memory go (the band worker keeps none either).
+  // On the card now: the pixels and text in memory go (the band worker keeps none either).
+  plan_.current.reset();
   for (SlotCover& slot : plan_.history) {
     slot.pixels.reset();
+    slot.text.reset();
   }
   for (SlotCover& slot : plan_.next) {
     slot.pixels.reset();
+    slot.text.reset();
   }
   return true;
 }

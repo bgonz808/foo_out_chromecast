@@ -17,6 +17,7 @@
 #include <string>
 #include <utility>
 
+#include "component/video/layout/case_style.h"
 #include "component/video/layout/flat_style.h"
 #include "component/video/layout_colours.h"
 #include "core/video/layout/band_grid.h"
@@ -57,7 +58,16 @@ CastComposer::CastComposer(ID3D11Device& device, std::uint32_t width, std::uint3
   const video::layout::Box area = video::layout::visualiser_area(choice.arrangement);
   area_ = D2D1::RectF(area.left, area.top, area.right, area.bottom);
   if (choice.layout_c()) {
-    layout_c_ = std::make_unique<layout::LayoutC>(choice, std::make_unique<layout::FlatStyle>());
+    // The covers flat (2D), or as jewel cases drawn on this same device (3D).
+    std::unique_ptr<layout::CoverStyle> style;
+    if (choice.cases) {
+      style = std::make_unique<layout::CaseStyle>(device, choice.cases_look,
+                                                  video::layout::band_geometry(choice.shape()), scale_,
+                                                  choice.place() == video::layout::CoverPlace::Fill);
+    } else {
+      style = std::make_unique<layout::FlatStyle>();
+    }
+    layout_c_ = std::make_unique<layout::LayoutC>(choice, std::move(style));
   }
   ComPtr<IDXGIDevice> dxgi;
   ComPtr<ID2D1Device> drawing;
@@ -250,6 +260,22 @@ void CastComposer::take_new(const HostedFrame& picture) {
   }
 }
 
+void CastComposer::paint_parts(const Changed& changed, const layout::NowPlaying& now,
+                               const std::function<void(D2D1_RECT_F)>& visualiser) {
+  if (changed.visualiser) {
+    paint_part(layout::Painter::Part::Visualiser, now, visualiser);
+  }
+  if (changed.times) {
+    paint_part(layout::Painter::Part::Times, now, visualiser);
+  }
+  if (changed.bar) {
+    paint_part(layout::Painter::Part::Bar, now, visualiser);
+  }
+  if (changed.band) {
+    paint_part(layout::Painter::Part::Band, now, visualiser);
+  }
+}
+
 int CastComposer::bar_pixels(const layout::NowPlaying& now) const noexcept {
   return layout_c_ != nullptr ? layout_c_->bar_pixels(now, scale_) : layout::Painter::bar_pixels(now, scale_);
 }
@@ -307,9 +333,10 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
       whole_ || now.lines != drawn_lines_ || now.playing != drawn_playing_ || accent != drawn_accent_;
   const bool times = now.elapsed != drawn_elapsed_ || now.total != drawn_total_;
   const bool bar_moved = bar != drawn_bar_;
+  const bool band = moving();  // (its covers move: drawn for every picture)
   drawn_visual_ = visual;
   drawn_number_ = taken_number_;
-  if (!whole && !times && !bar_moved && (fold || !new_visual)) {
+  if (!whole && !times && !bar_moved && !band && (fold || !new_visual)) {
     // Nothing of the layout changed: Direct2D is not asked to do anything.
     timing_ = Timing{.acquire_us = micros(started, acquired), .paint_us = 0, .end_draw_us = 0};
     return output_.Get();
@@ -319,15 +346,8 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
   if (whole) {
     paint_whole(now, visualiser);
   } else {
-    if (new_visual && !fold) {
-      paint_part(layout::Painter::Part::Visualiser, now, visualiser);
-    }
-    if (times) {
-      paint_part(layout::Painter::Part::Times, now, visualiser);
-    }
-    if (bar_moved) {
-      paint_part(layout::Painter::Part::Bar, now, visualiser);
-    }
+    paint_parts(Changed{.visualiser = new_visual && !fold, .times = times, .bar = bar_moved, .band = band},
+                now, visualiser);
   }
   whole_ = false;
   drawn_lines_ = now.lines;

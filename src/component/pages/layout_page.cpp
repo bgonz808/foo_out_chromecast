@@ -1,9 +1,9 @@
 // Preferences > Output > Chromecast > Render > Layout: how the cast picture is laid out - the
 // classic layout, or layout C (C2: the text beside the current cover; C3: over it) with its
 // band: the grids of releases before and after, the current cover's place, the litany's lines.
-// The settings every style shares come first; then the 2D style's (the one built), and the place
-// kept for the 3D style's (phase 2). Painted like the other pages (controls.h); edits wait for
-// Apply, which restarts a playing cast where it is.
+// The settings every style shares come first; then the 2D style's, then the 3D style's - covers
+// as jewel cases: their thickness, tilt, gloss and liveliness. Painted like the other pages
+// (controls.h); edits wait for Apply, which restarts a playing cast where it is.
 #include <SDK/foobar2000.h>
 
 #include <algorithm>
@@ -28,9 +28,11 @@
 namespace foc {
 namespace {
 
+using layout::CaseLook;
 using layout::LayoutChoice;
 using video::layout::Arrangement;
 using video::layout::CoverPlace;
+using video::layout::Liveliness;
 
 class LayoutContent final : public PageContent {
  public:
@@ -191,16 +193,60 @@ class LayoutContent final : public PageContent {
         });
   }
 
-  // The 2D style's own (phase 1): nothing to set yet.
+  // The 2D style's own: nothing to set yet.
   static void flat(Canvas& canvas) {
     canvas.heading("2D");
     canvas.text("Flat covers with a soft shadow; those played before dimmed", true);
   }
 
-  // Kept for the 3D style (phase 2, docs/video-backlog.md "Layout C's 3D style").
-  static void cases(Canvas& canvas) {
+  // A value of the cases' look stepped by `step` within its range.
+  static std::uint32_t stepped(std::uint32_t value, int direction, std::uint32_t step, std::uint32_t least,
+                               std::uint32_t most) {
+    const std::int64_t moved =
+        static_cast<std::int64_t>(value) + (static_cast<std::int64_t>(direction) * step);
+    return static_cast<std::uint32_t>(std::clamp<std::int64_t>(moved, least, most));
+  }
+
+  // The 3D style: covers as CD jewel cases, drawn on the encoder's graphics card.
+  void cases(Canvas& canvas) {
+    constexpr std::array<std::string_view, 2> kStyles{"2D", "3D"};
+    constexpr std::array<std::string_view, 3> kLiveliness{"Off", "Subtle", "Lively"};
+    constexpr std::uint32_t kTenths = 10;
     canvas.heading("3D");
-    canvas.text("Jewel cases (thickness, motion, gloss, the title's depth): not built yet", true);
+    const bool layout_c = edited_.layout_c();
+    choice(
+        canvas, "Style", kStyles, edited_.cases ? 1 : 0,
+        [](LayoutContent& page, std::size_t index) { page.edited_.cases = index == 1; }, layout_c);
+    if (layout_c) {
+      controls::note(canvas, edited_.cases ? "Covers as CD jewel cases, a spine showing" : "Flat covers");
+    }
+    const bool cases = layout_c && edited_.cases;
+    const CaseLook& look = edited_.cases_look;
+    stepper(canvas, "Thickness", say("{}.{} mm", look.thickness / kTenths, look.thickness % kTenths), cases,
+            [](LayoutContent& page, int direction) {
+              CaseLook& edited = page.edited_.cases_look;
+              edited.thickness = stepped(edited.thickness, direction, CaseLook::kThicknessStep,
+                                         CaseLook::kLeastThickness, CaseLook::kMostThickness);
+            });
+    stepper(canvas, "Tilt", say("{}°", look.tilt), cases, [](LayoutContent& page, int direction) {
+      CaseLook& edited = page.edited_.cases_look;
+      edited.tilt = stepped(edited.tilt, direction, CaseLook::kTiltStep, 0, CaseLook::kMostTilt);
+    });
+    stepper(canvas, "Gloss", say("{}%", look.gloss), cases, [](LayoutContent& page, int direction) {
+      CaseLook& edited = page.edited_.cases_look;
+      edited.gloss = stepped(edited.gloss, direction, CaseLook::kGlossStep, 0, 100);
+    });
+    choice(
+        canvas, "Liveliness", kLiveliness, static_cast<std::size_t>(look.liveliness),
+        [](LayoutContent& page, std::size_t index) {
+          page.edited_.cases_look.liveliness = static_cast<Liveliness>(index);
+        },
+        cases);
+    if (cases) {
+      controls::note(canvas, look.liveliness == Liveliness::Off
+                                 ? "Still; turned by the tilt"
+                                 : "The cases turn gently: the band is new in every picture");
+    }
   }
 
   std::vector<Hit> hits_;  // (its room kept from one painting to the next)

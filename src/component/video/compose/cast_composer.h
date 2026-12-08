@@ -55,6 +55,9 @@ class CastComposer {
   void set_band(const layout::BandPlan& plan);
   // Covers out of layout C's band for a while are let go (once a second).
   void let_go_unused(std::chrono::steady_clock::time_point now) noexcept;
+  // Layout C's covers move (the 3D style's Liveliness): every picture is a new one, its band
+  // drawn again.
+  [[nodiscard]] bool moving() const noexcept { return layout_c_ != nullptr && layout_c_->moving(); }
 
   // How long the last compose() took, by step (microseconds).
   struct Timing {
@@ -103,6 +106,15 @@ class CastComposer {
   void paint_whole(const layout::NowPlaying& now, const std::function<void(D2D1_RECT_F)>& visualiser);
   void paint_part(layout::Painter::Part part, const layout::NowPlaying& now,
                   const std::function<void(D2D1_RECT_F)>& visualiser);
+  // The parts that changed since the picture was drawn.
+  struct Changed {
+    bool visualiser = false;
+    bool times = false;
+    bool bar = false;
+    bool band = false;
+  };
+  void paint_parts(const Changed& changed, const layout::NowPlaying& now,
+                   const std::function<void(D2D1_RECT_F)>& visualiser);
 
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
   Microsoft::WRL::ComPtr<ID2D1Factory1> factory_;

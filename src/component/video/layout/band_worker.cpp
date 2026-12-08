@@ -14,11 +14,15 @@
 #include <exception>
 #include <memory>
 #include <span>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include "component/video/compose/layout_painter.h"
 #include "core/sync.h"
 #include "core/thread_name.h"
+#include "core/video/layout/inlay.h"
+#include "core/video/layout/litany.h"
 #include "core/video/layout/release_runs.h"
 
 namespace foc::layout {
@@ -35,6 +39,26 @@ constexpr std::chrono::seconds kReadKept{60};
 constexpr std::chrono::seconds kLook{1};
 // A release by its text: album artist and album; none without an album.
 constexpr const char* kReleaseScript = "$if(%album%,%album artist%|%album%,)";
+// A jewel case's inlay (the 3D style): album artist, album, label, catalog number, a track's line.
+constexpr std::array<const char*, 5> kTextScripts{
+    "[%album artist%]", "[%album%]", "[$if2(%label%,%publisher%)]", "[$if2(%catalognumber%,%catalog%)]",
+    "[%tracknumber%  ]%title%"};
+constexpr std::size_t kAlbumArtistScript = 0;
+constexpr std::size_t kAlbumScript = 1;
+constexpr std::size_t kLabelScript = 2;
+constexpr std::size_t kCatalogScript = 3;
+constexpr std::size_t kTrackScript = 4;
+constexpr std::wstring_view kSpineJoin = L" - ";
+
+// `first` and `second` joined by `join` - or either alone.
+void joined(const std::wstring& first, std::wstring_view join, const std::wstring& second,
+            std::wstring& out) {
+  out = first;
+  if (!first.empty() && !second.empty()) {
+    out += join;
+  }
+  out += second;
+}
 
 [[nodiscard]] bool same_keys(std::span<const SlotCover> one, std::span<const SlotCover> other) noexcept {
   return std::ranges::equal(one, other, {}, &SlotCover::key, &SlotCover::key);
@@ -49,8 +73,11 @@ bool BandPlan::same_slots(const BandPlan& other) const noexcept {
          same_keys(std::span(next).first(next_count), std::span(other.next).first(other.next_count));
 }
 
-BandWorker::BandWorker(std::uint32_t slots, UINT side)
-    : slots_(std::min(slots, video::layout::kMostSlots)), side_(side), thread_([this] { run(); }) {}
+BandWorker::BandWorker(std::uint32_t slots, UINT side, bool texts)
+    : slots_(std::min(slots, video::layout::kMostSlots)),
+      side_(side),
+      texts_(texts),
+      thread_([this] { run(); }) {}
 
 BandWorker::~BandWorker() {
   {
@@ -135,11 +162,7 @@ void BandWorker::run() {
         created != nullptr) {
       imaging.Attach(static_cast<IWICImagingFactory*>(created));
     }
-    try {
-      titleformat_compiler::get()->compile_safe(release_script_, kReleaseScript);
-    } catch (const std::exception&) {
-      release_script_.release();  // releases known by their covers alone
-    }
+    compile_scripts();
     metadb_handle_ptr track;
     for (;;) {
       bool asked = false;
@@ -178,6 +201,17 @@ void BandWorker::run() {
   }
   if (com >= 0) {
     CoUninitialize();
+  }
+}
+
+void BandWorker::compile_scripts() {
+  try {
+    titleformat_compiler::get()->compile_safe(release_script_, kReleaseScript);
+    for (std::size_t at = 0; texts_ && at < kTextScripts.size(); ++at) {
+      titleformat_compiler::get()->compile_safe(text_scripts_.at(at), kTextScripts.at(at));
+    }
+  } catch (const std::exception&) {
+    release_script_.release();  // releases known by their covers alone
   }
 }
 
@@ -280,11 +314,46 @@ void BandWorker::key_tracks(std::size_t current) {
   }
 }
 
-SlotCover BandWorker::slot(const metadb_handle_ptr& track, std::uint64_t key, IWICImagingFactory* imaging) {
-  SlotCover made{.pixels = nullptr, .key = key};
+std::shared_ptr<const video::layout::ReleaseText> BandWorker::release_text(std::size_t place) {
+  if (!texts_ || place >= hood_.count) {
+    return nullptr;
+  }
+  const auto format = [this](std::size_t at, std::size_t script, std::wstring& out) {
+    pfc::string8 text;
+    if (text_scripts_.at(script).is_valid()) {
+      hood_.tracks.at(at)->format_title(nullptr, text, text_scripts_.at(script), nullptr);
+    }
+    out = wide(std::string_view(text.c_str(), text.length()));
+  };
+  // The run: back to its first track, then its tracks in order.
+  std::size_t first = place;
+  while (first > 0 && video::layout::same_release(keys_.at(first - 1), keys_.at(first))) {
+    --first;
+  }
+  auto made = std::make_shared<video::layout::ReleaseText>();
+  std::wstring one;
+  std::wstring other;
+  format(first, kAlbumArtistScript, one);
+  format(first, kAlbumScript, other);
+  joined(one, kSpineJoin, other, made->spine);
+  format(first, kLabelScript, one);
+  format(first, kCatalogScript, other);
+  joined(one, video::layout::kSeparator, other, made->label);
+  for (std::size_t at = first; at < hood_.count && made->track_count < made->tracks.size(); ++at) {
+    if (at != first && !video::layout::same_release(keys_.at(at - 1), keys_.at(at))) {
+      break;
+    }
+    format(at, kTrackScript, made->tracks.at(made->track_count++));
+  }
+  return made;
+}
+
+SlotCover BandWorker::slot(std::size_t place, std::uint64_t key, IWICImagingFactory* imaging) {
+  SlotCover made{.pixels = nullptr, .text = nullptr, .key = key};
   if (key == 0 || imaging == nullptr || handed(key)) {
     return made;
   }
+  const metadb_handle_ptr& track = hood_.tracks.at(place);
   const Read& cover = read(track);
   if (cover.bytes.is_empty() || cover.key != key) {
     return made;
@@ -294,6 +363,7 @@ SlotCover BandWorker::slot(const metadb_handle_ptr& track, std::uint64_t key, IW
                *pixels, side_, false);
   if (!pixels->pixels.empty()) {
     made.pixels = std::move(pixels);
+    made.text = release_text(place);
   }
   return made;
 }
@@ -319,12 +389,14 @@ void BandWorker::plan(const metadb_handle_ptr& track, IWICImagingFactory* imagin
         } else if (key != 0 && ahead != std::span(made.next).first(made.next_count).end()) {
           slots.at(count++) = *ahead;
         } else {
-          slots.at(count++) = slot(hood_.tracks.at(place), key, imaging);
+          slots.at(count++) = slot(place, key, imaging);
         }
       }
     };
     fill(made.history, made.history_count, std::span(around.before).first(around.before_count));
     fill(made.next, made.next_count, std::span(around.after).first(around.after_count));
+    made.current = release_text(current);
+    made.current_key = made.current != nullptr ? video::layout::release_text_key(*made.current) : 0;
   }
   for (Read& read : reads_) {
     read.bytes.release();  // the files' bytes only while a plan is made
@@ -332,15 +404,18 @@ void BandWorker::plan(const metadb_handle_ptr& track, IWICImagingFactory* imagin
   const auto has_pixels = [](const SlotCover& slot) { return slot.pixels != nullptr; };
   const bool new_pixels =
       std::ranges::any_of(made.history, has_pixels) || std::ranges::any_of(made.next, has_pixels);
-  if (made.same_slots(last_) && !new_pixels) {
+  if (made.same_slots(last_) && made.current_key == last_.current_key && !new_pixels) {
     return;  // nothing the picture does not show already
   }
   last_ = made;
+  last_.current.reset();
   for (SlotCover& slot : last_.history) {
     slot.pixels.reset();
+    slot.text.reset();
   }
   for (SlotCover& slot : last_.next) {
     slot.pixels.reset();
+    slot.text.reset();
   }
   const MutexLock lock(mutex_);
   ready_ = std::move(made);

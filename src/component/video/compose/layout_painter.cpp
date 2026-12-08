@@ -357,6 +357,9 @@ int Painter::bar_pixels(const NowPlaying& now, float scale) noexcept {
 
 void Painter::paint_part(ID2D1RenderTarget& canvas, float scale, Part part, const NowPlaying& now,
                          const std::function<void(D2D1_RECT_F)>& visualiser) {
+  if (part == Part::Band) {
+    return;  // (layout C's)
+  }
   D2D1_RECT_F place = kVisualiserArea;
   std::uint32_t ground = kBackground;
   if (part == Part::Times) {
@@ -382,6 +385,8 @@ void Painter::paint_part(ID2D1RenderTarget& canvas, float scale, Part part, cons
       break;
     case Part::Bar:
       plain_bar(canvas, now, as_rgb(layout_accent()));
+      break;
+    case Part::Band:
       break;
   }
   canvas.PopAxisAlignedClip();

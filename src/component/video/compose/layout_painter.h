@@ -52,6 +52,7 @@ struct NowPlaying {
   std::wstring total;
   double position = 0.0;
   double length = 0.0;
+  double clock = 0.0;     // the picture's own time (seconds): what moves with it moves by it
   int second = -1;        // the whole second `elapsed` was written for
   int total_second = -1;  // and `total`
   bool playing = false;
@@ -124,8 +125,8 @@ class Painter {
              const std::function<void(D2D1_RECT_F)>& visualiser, bool own_bar);
 
   // The parts that change while the rest stays: the visualizer's place, the times line,
-  // the plain progress bar.
-  enum class Part : std::uint8_t { Visualiser, Times, Bar };
+  // the plain progress bar; and layout C's band, while its covers move (none here).
+  enum class Part : std::uint8_t { Visualiser, Times, Bar, Band };
   // Redraws one part of a picture painted whole before (with the plain bar), on a
   // canvas whose units are `scale` pixels: only its place, widened to whole pixels, is
   // touched, and there the pixels come out as a whole paint would make them.
