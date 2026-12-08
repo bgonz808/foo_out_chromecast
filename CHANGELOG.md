@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.106
+
+- Layout changes take effect on Apply. In 0.0.105 Apply restarted the stream but kept the running
+  picture, so a new layout showed only after the visualizer was changed too; the layout is now
+  part of what makes a picture new, and the one restart Apply causes brings every change in.
+
 ## 0.0.105
 
 - Layout C (Render > Layout): the band below the visualizer shows the releases played before
