@@ -39,10 +39,12 @@ struct LayoutChoice {
   // cover filling the middle.
   video::layout::CoverPlace beside_place = video::layout::CoverPlace::Left;
   video::layout::CoverPlace over_place = video::layout::CoverPlace::Fill;
+  // The 3D style: covers as jewel cases; else flat (2D). (With the one-byte members: no padding,
+  // 32 bytes - a multiple of 8, so the structs that carry it pad nothing on x86 either.)
+  bool cases = false;
   std::uint32_t columns = 2;
   std::uint32_t rows = 2;
   std::uint32_t lines = video::layout::kAllLines;  // a mask of video::layout::Line
-  bool cases = false;                              // the 3D style: covers as jewel cases; else flat (2D)
   friend bool operator==(const LayoutChoice&, const LayoutChoice&) = default;
 
   [[nodiscard]] bool layout_c() const noexcept { return arrangement != video::layout::Arrangement::Classic; }
