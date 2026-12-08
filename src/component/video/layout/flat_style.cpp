@@ -82,7 +82,9 @@ void FlatStyle::set_current(ID2D1DeviceContext& target, const CoverPixels& cover
   }
 }
 
-void FlatStyle::keep(ID2D1DeviceContext& target, std::uint64_t key, const CoverPixels& cover) {
+void FlatStyle::keep(ID2D1DeviceContext& target, std::uint64_t key, const CoverPixels& cover,
+                     const video::layout::ReleaseText* text) {
+  static_cast<void>(text);  // (flat covers have no inlay)
   if (key == 0 || find(key) != nullptr) {
     return;
   }
@@ -146,7 +148,9 @@ void FlatStyle::slot(ID2D1DeviceContext& target, const Box& box, std::uint64_t k
 }
 
 void FlatStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeometry& geometry, bool fill,
-                     std::span<const std::uint64_t> history, std::span<const std::uint64_t> next) {
+                     std::span<const std::uint64_t> history, std::span<const std::uint64_t> next,
+                     double seconds) {
+  static_cast<void>(seconds);  // (still)
   if (!brush(target)) {
     return;
   }
@@ -168,7 +172,13 @@ void FlatStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
   for (std::size_t at = 0; at < next_slots; ++at) {
     slot(target, geometry.next.at(at), next[at], kNextDim);
   }
-  const Box& cover = geometry.cover;
+  draw_current(target, geometry.cover, fill);
+}
+
+void FlatStyle::draw_current(ID2D1DeviceContext& target, const Box& cover, bool fill) {
+  if (!brush(target)) {
+    return;
+  }
   if (fill) {
     if (current_brush_ == nullptr) {
       return;  // (no cover: the backdrop shows through)

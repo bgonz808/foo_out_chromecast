@@ -23,6 +23,7 @@
 #include "core/attributes.h"
 #include "core/sync.h"
 #include "core/video/layout/band_grid.h"
+#include "core/video/layout/inlay.h"
 #include "core/video/layout/release_runs.h"
 
 struct IWICImagingFactory;
@@ -32,12 +33,17 @@ namespace foc::layout {
 // A release in a slot.
 struct SlotCover {
   std::shared_ptr<const CoverPixels> pixels;  // its cover for the card; null: none, or handed already
-  std::uint64_t key = 0;                      // its cover's bytes' hash; 0: it has none
+  // Its text for a jewel case's inlay (the 3D style's; handed with the pixels); null: not asked for.
+  std::shared_ptr<const video::layout::ReleaseText> text;
+  std::uint64_t key = 0;  // its cover's bytes' hash; 0: it has none
 };
 
 struct BandPlan {
   std::array<SlotCover, video::layout::kMostSlots> history;  // nearest first
   std::array<SlotCover, video::layout::kMostSlots> next;
+  // The playing release's text (the 3D style's); null: not asked for, or not known.
+  std::shared_ptr<const video::layout::ReleaseText> current;
+  std::uint64_t current_key = 0;  // its release_text_key
   std::uint32_t history_count = 0;
   std::uint32_t next_count = 0;
   // The same releases in the same slots (whatever pixels go with them).
@@ -48,8 +54,9 @@ class BandWorker {
  public:
   using Clock = std::chrono::steady_clock;
 
-  // `slots` a side; covers decoded at most `side` pixels a side.
-  BandWorker(std::uint32_t slots, UINT side);
+  // `slots` a side; covers decoded at most `side` pixels a side; with `texts`, each release's text
+  // for a jewel case's inlay too.
+  BandWorker(std::uint32_t slots, UINT side, bool texts);
   ~BandWorker();
   BandWorker(const BandWorker&) = delete;
   BandWorker& operator=(const BandWorker&) = delete;
@@ -80,6 +87,7 @@ class BandWorker {
   static constexpr std::size_t kTimeline = kMostPlayed + 1 + kMostComing;
 
   void run() FOC_EXCLUDES(mutex_);
+  void compile_scripts();  // (the worker's thread: it uses them)
   void plan(const metadb_handle_ptr& track, IWICImagingFactory* imaging) FOC_EXCLUDES(mutex_);
   // The track's place in the neighborhood: at or before foobar2000's (the picture lags it).
   [[nodiscard]] std::size_t find(const metadb_handle_ptr& track) const noexcept;
@@ -87,8 +95,9 @@ class BandWorker {
   // runs the slots may need.
   void key_tracks(std::size_t current);
   [[nodiscard]] Read& read(const metadb_handle_ptr& track) FOC_LIFETIMEBOUND;
-  [[nodiscard]] SlotCover slot(const metadb_handle_ptr& track, std::uint64_t key,
-                               IWICImagingFactory* imaging);
+  [[nodiscard]] SlotCover slot(std::size_t place, std::uint64_t key, IWICImagingFactory* imaging);
+  // The text of the release whose run holds the track at `place` (its first tracks' titles).
+  [[nodiscard]] std::shared_ptr<const video::layout::ReleaseText> release_text(std::size_t place);
   [[nodiscard]] bool handed(std::uint64_t key) FOC_EXCLUDES(mutex_);
   void let_go_reads(Clock::time_point now) noexcept;
 
@@ -106,9 +115,12 @@ class BandWorker {
   std::array<video::layout::ReleaseKey, kTimeline> keys_{};
   std::array<Read, kReads> reads_;
   titleformat_object::ptr release_script_;
+  // The inlay's: album artist, album, label, catalog number, a track's line.
+  std::array<titleformat_object::ptr, 5> text_scripts_;
   BandPlan last_;  // as last published (keys only)
   std::uint32_t slots_ = 0;
   UINT side_ = 0;
+  bool texts_ = false;
   std::thread thread_;  // last: it uses everything above
 };
 

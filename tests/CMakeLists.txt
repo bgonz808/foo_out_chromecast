@@ -16,7 +16,9 @@ add_executable(foc_tests
   test_copy_names.cpp
   test_zip_names.cpp
   test_band_grid.cpp
+  test_case_view.cpp
   test_contrast.cpp
+  test_jewel_case.cpp
   test_litany.cpp
   test_release_runs.cpp
   test_remembered.cpp

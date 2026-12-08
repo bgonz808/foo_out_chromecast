@@ -24,10 +24,15 @@ class FlatStyle final : public CoverStyle {
  public:
   void forget_target() noexcept override;
   void set_current(ID2D1DeviceContext& target, const CoverPixels& cover) override;
-  void keep(ID2D1DeviceContext& target, std::uint64_t key, const CoverPixels& cover) override;
+  void keep(ID2D1DeviceContext& target, std::uint64_t key, const CoverPixels& cover,
+            const video::layout::ReleaseText* text) override;
   void draw(ID2D1DeviceContext& target, const video::layout::BandGeometry& geometry, bool fill,
-            std::span<const std::uint64_t> history, std::span<const std::uint64_t> next) override;
+            std::span<const std::uint64_t> history, std::span<const std::uint64_t> next,
+            double seconds) override;
   void let_go_unused(Clock::time_point before) noexcept override;
+  // The current cover alone, in `box`: beside the text, or filling the middle (the 3D style's
+  // Fill draws it this way too).
+  void draw_current(ID2D1DeviceContext& target, const video::layout::Box& cover, bool fill);
 
  private:
   struct Kept {

@@ -1859,8 +1859,9 @@ class VideoPipeline::Worker {
     tell_position();
     FramePicture shows;
     shows.fresh = take_latest();
-    // The layout's own changes (the elapsed time's second) make a new picture too.
-    const bool would_change = refresh_times() || shows.fresh;
+    // The layout's own changes (the elapsed time's second; its band's covers, while they move)
+    // make a new picture too.
+    const bool would_change = refresh_times() || shows.fresh || (composer_ != nullptr && composer_->moving());
     shows.changed = kept_for_weight(would_change);
     shows.heavy = would_change && !shows.changed;
     if (shows.changed) {
@@ -2503,6 +2504,7 @@ class VideoPipeline::Worker {
     if (composer_ == nullptr) {
       return false;
     }
+    now_.clock = timing().seconds_of(frames_made_);  // (the stream's own: what moves in the layout)
     const bool changed =
         layout::set_times(now_, track_seconds(), track_length_) || std::exchange(layout_changed_, false);
     return changed;

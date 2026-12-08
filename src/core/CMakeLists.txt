@@ -112,11 +112,21 @@ add_library(foc_core STATIC
   video/layout/backdrop.cpp
   video/layout/backdrop.h
   video/layout/band_grid.h
+  video/layout/case_light.h
+  video/layout/case_motion.h
+  video/layout/case_view.cpp
+  video/layout/case_view.h
   video/layout/contrast.cpp
   video/layout/contrast.h
+  video/layout/inlay.cpp
+  video/layout/inlay.h
+  video/layout/jewel_case.cpp
+  video/layout/jewel_case.h
   video/layout/litany.cpp
   video/layout/litany.h
   video/layout/release_runs.h
+  video/layout/scrim_shape.cpp
+  video/layout/scrim_shape.h
   video/route/inventory.cpp
   video/route/inventory.h
   video/route/route_plan.cpp
