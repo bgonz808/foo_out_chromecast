@@ -153,6 +153,7 @@ class Command(StrEnum):
     FIT = "fit"
     THREADS = "threads"
     FAULTS = "faults"
+    TRACE_START = "trace-start"
     ROUTES = "routes"
     VERDICT = "verdict"
     SUMMARY = "summary"
@@ -2118,6 +2119,93 @@ def faults(arguments: argparse.Namespace) -> int:
     return 0
 
 
+# ---- trace-start
+
+
+def trace_paths() -> tuple[Path, Path] | None:
+    """fb2k-trace's request file and its task's output folder (from the environment), or None."""
+    local, data = os.environ.get("LOCALAPPDATA"), os.environ.get("ProgramData")
+    if not local or not data:
+        return None
+    return (
+        Path(local) / "foo_out_chromecast-dev" / "trace-request.txt",
+        Path(data) / "foo_out_chromecast-dev" / "trace" / "out",
+    )
+
+
+def trace_start(arguments: argparse.Namespace) -> int:
+    """The sandbox's whole start-up inside a cpu trace (fb2k-trace's task): the trace asked for
+    first; the player started the moment the recorder runs (the task's recording.txt - a task
+    installed before it existed: after 20 s); left to settle; asked to exit. `none` parks our
+    component (foobar2000 alone: the baseline); otherwise the sandbox runs as installed. Prints the
+    start's figures, the trace's result and the FbTrace command for it."""
+    sandbox = Sandbox("foc-trace-start")
+    needs = [need for need in sandbox.missing() if not need.startswith("FOC_TRACK")]
+    paths = trace_paths()
+    if paths is None:
+        needs.append("LOCALAPPDATA and ProgramData in the environment")
+    if arguments.plan:
+        return print_plan(
+            "A start-up trace would run once:",
+            arguments.seconds + 60,
+            needs,
+            [
+                f"a cpu trace of {arguments.seconds} s; the sandbox started inside it"
+                + ("; our component parked" if arguments.dll == "none" else "")
+            ],
+        )
+    if needs or paths is None:
+        print("\n".join("MISSING " + need for need in needs))
+        return 2
+    request, out = paths
+    latest, marker = out / "latest.txt", out / "recording.txt"
+    before = latest.read_text(encoding="utf-8", errors="replace") if latest.exists() else ""
+    if arguments.dll == "none":
+        sandbox.install(None)
+    try:
+        request.write_text(f"profile=cpu\nseconds={arguments.seconds}\n", encoding="ascii")
+        asked = time.time()
+        subprocess.run(  # nosec B603 B607  # Windows' schtasks, a fixed argument list, no shell
+            ["schtasks", "/run", "/tn", "foo_out_chromecast trace"], check=True, capture_output=True
+        )
+        while time.time() - asked < 20:
+            if marker.exists() and marker.stat().st_mtime >= asked:
+                print(f"recorder up after {time.time() - asked:.1f} s")
+                break
+            time.sleep(0.1)
+        else:
+            print(
+                "no recording.txt: the trace task predates it (record\\dev-setup.cmd as"
+                " administrator installs the new one); started after 20 s"
+            )
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as watcher:
+            watching = watcher.submit(winreads.startup, sandbox.like)
+            sandbox.hold(arguments.seconds)
+            sandbox.tell("/hide")
+            start = watching.result()
+        record = winreads.find(sandbox.like)
+        print(f"start: {start or 'not settled'} (seconds, processor s, page faults, modules)")
+        print(f"pid {record.pid if record else '?'}")
+        for _ in range(int(arguments.seconds) + 300):
+            now = latest.read_text(encoding="utf-8", errors="replace") if latest.exists() else ""
+            if now != before:
+                break
+            time.sleep(1)
+        else:
+            now = "(no result: the trace task did not report)"
+        print("trace:", now.strip())
+        found = re.search(r"(\d{8}-\d{6}-cpu\.etl)", now)
+        if found and record:
+            print(
+                f"then: FbTrace {out / found[1]} {record.pid} [our DLL's folder] --startup"
+                "  (and delete the trace once read)"
+            )
+        return 0 if found else 1
+    finally:
+        sandbox.stop()
+        sandbox.restore()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -2232,6 +2320,10 @@ def main() -> int:
     one.add_argument(
         "--every", type=int, default=0, help="also the busiest threads' faults every N seconds"
     )
+    one = commands.add_parser(Command.TRACE_START.value)
+    one.add_argument("dll", nargs="?", default="", help="none: our component parked")
+    one.add_argument("--seconds", type=int, default=40, help="the trace's length")
+    one.add_argument("--plan", action="store_true")
     one = commands.add_parser(Command.ROUTES.value)
     one.add_argument("dll")
     one.add_argument("results")
@@ -2295,6 +2387,8 @@ def main() -> int:
         return threads(arguments)
     if command is Command.FAULTS:
         return faults(arguments)
+    if command is Command.TRACE_START:
+        return trace_start(arguments)
     if command is Command.ROUTES:
         return routes(arguments)
     if command is Command.VERDICT:
