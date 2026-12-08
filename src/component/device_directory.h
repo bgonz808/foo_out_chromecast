@@ -40,13 +40,20 @@ class DeviceDirectory {
  private:
   DeviceDirectory() = default;
 
+  // When the remembered devices are written: on a change only if more than when they were seen
+  // changed (a device back online or sighted again is no reason to rewrite foobar2000's
+  // configuration); as the component stops, if anything at all differs from what is stored.
+  enum class Save : bool { IfChanged, AtStop };
+
   void on_devices_changed();
-  void save_remembered() const;
+  void save_remembered(Save when);
   void load_remembered();
 
   DeviceRegistry registry_;
   // Touched on the main thread only.
   std::vector<output_devices_notify*> notify_;
+  std::string saved_identity_;  // what is stored, without the seen times
+  std::string saved_text_;      // what is stored
   bool running_ = false;
 
   Mutex mutex_;

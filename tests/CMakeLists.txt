@@ -19,6 +19,7 @@ add_executable(foc_tests
   test_contrast.cpp
   test_litany.cpp
   test_release_runs.cpp
+  test_remembered.cpp
   test_draw_rate.cpp
   test_draw_scale.cpp
   test_visualizer_defaults.cpp

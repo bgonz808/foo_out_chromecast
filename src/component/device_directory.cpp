@@ -8,6 +8,7 @@
 #include <optional>
 #include <utility>
 
+#include "core/devices/remembered.h"
 #include "core/json.h"
 #include "settings.h"
 
@@ -78,7 +79,7 @@ void DeviceDirectory::stop() {
   }
   registry_.set_listener({});
   registry_.stop();
-  save_remembered();
+  save_remembered(Save::AtStop);
   notify_.clear();
 }
 
@@ -110,7 +111,7 @@ void DeviceDirectory::on_devices_changed() {
   if (!running_) {
     return;  // queued before shutdown, delivered after
   }
-  save_remembered();
+  save_remembered(Save::IfChanged);
   // A callback may unregister itself; iterate over a copy.
   const std::vector<output_devices_notify*> targets = notify_;
   for (output_devices_notify* notify : targets) {
@@ -120,27 +121,24 @@ void DeviceDirectory::on_devices_changed() {
   }
 }
 
-void DeviceDirectory::save_remembered() const {
-  json::Array entries;
-  for (const DeviceInfo& device : registry_.devices()) {
-    if (device.manual) {
-      continue;  // those live in the setting they were typed into
-    }
-    entries.push_back(json::ObjectBuilder()
-                          .add("id", device.id.to_hex())
-                          .add("name", device.name)
-                          .add("model", device.model)
-                          .add("host", device.host)
-                          .add("port", device.port)
-                          .add("seen", device.last_seen)
-                          .build());
+void DeviceDirectory::save_remembered(Save when) {
+  const std::vector<DeviceInfo> devices = registry_.devices();
+  std::string identity = remembered_text(devices, SeenTimes::Omitted);
+  if (when == Save::IfChanged && identity == saved_identity_) {
+    return;  // only when they were seen changed: kept until the component stops
   }
-  const std::string text = json::serialize(json::Value(std::move(entries)));
+  std::string text = remembered_text(devices, SeenTimes::Included);
+  if (text == saved_text_) {
+    return;
+  }
   fb2k::configStore::get()->setConfigString(kRememberedKey, text.c_str());
+  saved_identity_ = std::move(identity);
+  saved_text_ = std::move(text);
 }
 
 void DeviceDirectory::load_remembered() {
   const fb2k::stringRef stored = fb2k::configStore::get()->getConfigString(kRememberedKey);
+  saved_text_ = stored->c_str();
   const std::optional<json::Value> document = json::parse(stored->c_str());
   const json::Array* entries = document ? document->as_array() : nullptr;
   if (entries == nullptr) {
@@ -156,6 +154,7 @@ void DeviceDirectory::load_remembered() {
     }
   }
   registry_.add_remembered(devices);
+  saved_identity_ = remembered_text(registry_.devices(), SeenTimes::Omitted);
 }
 
 }  // namespace foc

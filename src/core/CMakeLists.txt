@@ -16,6 +16,7 @@ add_library(foc_core STATIC
   image_type.cpp
   image_type.h
   json.cpp
+  devices/remembered.cpp
   json.h
   json/view.cpp
   json/view.h
