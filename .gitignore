@@ -8,3 +8,10 @@ compile_commands.json
 .vscode/
 *.user
 __pycache__/
+
+# Python development tools (uv)
+.venv/
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+.coverage

@@ -1,0 +1,5 @@
+# bandit's settings for `bandit -r tools` (named by tools/tests/.bandit, which bandit finds under
+# its target). The tests are pytest's: an assert is their check, so B101 is passed over in the test
+# files only. Everything else - the tests included - is scanned as it would be without this file.
+[tool.bandit.assert_used]
+skips = ["*/tests/test_*.py"]

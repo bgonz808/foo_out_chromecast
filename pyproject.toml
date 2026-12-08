@@ -1,0 +1,34 @@
+# The repository's development tools in Python (never shipped, never built into the component):
+# the performance door (tools/soak/foc_perf.py) and its modules, soak and size analysis, the FLAC
+# check, a one-time code generator. A virtual uv project: nothing is packaged; `uv sync` makes the
+# environment with the checks below, `uv run python -I tools/...` runs a tool in it (every tool
+# is standard library only, so plain `python -I` works as well).
+[project]
+name = "foo-out-chromecast-tools"
+version = "0"
+description = "foo_out_chromecast's development tools (not shipped)"
+requires-python = ">=3.13"
+dependencies = []
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = ["ruff", "mypy", "bandit", "pytest", "pytest-cov", "pip-audit"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+include = ["tools/**/*.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+files = ["tools"]
+
+[tool.pytest.ini_options]
+testpaths = ["tools/tests"]
+addopts = "--cov=tools --cov-report=term-missing"

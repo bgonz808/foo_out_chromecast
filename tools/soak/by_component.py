@@ -11,43 +11,108 @@ between two pieces of work, whose owner cannot be told from outside - or "(syste
 A stack is one look at the end of the window: a pool thread counts for whoever it last
 worked for, so small figures there are rough.
 """
+
 import re
+from collections.abc import Iterable, Sequence
+from typing import TypedDict
 
 LINE = re.compile(
-    r"^\s*(?P<tid>\d+)\s+(?P<switches>[\d.]+)/s\s+(?P<cycles>[\d.]+) Mcyc/s user\s+(?P<user>[\d.]+) kernel\s+(?P<kernel>[\d.]+) ms/s"
-    r" pri\s+(?P<priority>-?\d+) \[(?P<name>[^\]]*)\] start (?P<start>\S+) \| waits in ?(?P<stack>.*?)(?: \| root ?(?P<root>\S*))?$")
+    r"^\s*(?P<tid>\d+)\s+(?P<switches>[\d.]+)/s\s+(?P<cycles>[\d.]+) Mcyc/s"
+    r" user\s+(?P<user>[\d.]+) kernel\s+(?P<kernel>[\d.]+) ms/s"
+    r" pri\s+(?P<priority>-?\d+) \[(?P<name>[^\]]*)\] start (?P<start>\S+)"
+    r" \| waits in ?(?P<stack>.*?)(?: \| root ?(?P<root>\S*))?$"
+)
+
+
+class Thread(TypedDict):
+    """A thread of a readout (read)."""
+
+    switches: float
+    cycles: float
+    user: float
+    kernel: float
+    tid: int
+    name: str
+    start: str
+    stack: str
+    owner: str
+
+
+class Figures(TypedDict):
+    """A component's threads, summed (sums)."""
+
+    threads: int
+    switches: float
+    cycles: float
+    user: float
+    kernel: float
+
 
 # Where a thread only begins or waits: says nothing of whose it is.
 SYSTEM = {
-    "ntdll.dll", "kernel32.dll", "kernelbase.dll", "ucrtbase.dll", "msvcrt.dll", "win32u.dll", "user32.dll",
-    "combase.dll", "rpcrt4.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "sechost.dll",
-    "gdi32.dll", "gdi32full.dll", "ole32.dll", "shcore.dll", "mswsock.dll", "ws2_32.dll", "advapi32.dll",
-    "crypt32.dll", "wow64.dll", "wow64cpu.dll", "wow64win.dll",
+    "ntdll.dll",
+    "kernel32.dll",
+    "kernelbase.dll",
+    "ucrtbase.dll",
+    "msvcrt.dll",
+    "win32u.dll",
+    "user32.dll",
+    "combase.dll",
+    "rpcrt4.dll",
+    "msvcp140.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "sechost.dll",
+    "gdi32.dll",
+    "gdi32full.dll",
+    "ole32.dll",
+    "shcore.dll",
+    "mswsock.dll",
+    "ws2_32.dll",
+    "advapi32.dll",
+    "crypt32.dll",
+    "wow64.dll",
+    "wow64cpu.dll",
+    "wow64win.dll",
 }
 # Modules that are one thing under several names.
 SAME = [
     (re.compile(r"^foc-vis-copy-.*\.dll$"), "foo_out_chromecast (a visualizer's copy)"),
     (re.compile(r"^foo_out_chromecast\.dll$"), "foo_out_chromecast"),
-    (re.compile(r"^(igd|igc|nvwgf|nvoglv|nvldumd|nvcuda|atidx|aticf|amdxx|amdxc).*\.dll$"), "(graphics driver)"),
-    (re.compile(r"^(d3d\d+|dxgi|d2d1|dwrite|dcomp|dwmapi|d3d10warp|opengl32|dxcore).*\.dll$"), "(Direct3D / graphics)"),
-    (re.compile(r"^(mf|mfplat|mfreadwrite|mfcore|rtworkq|mfx_|libmfx|msmpeg|mfh264|windows\.media).*"), "(Media Foundation)"),
+    (
+        re.compile(r"^(igd|igc|nvwgf|nvoglv|nvldumd|nvcuda|atidx|aticf|amdxx|amdxc).*\.dll$"),
+        "(graphics driver)",
+    ),
+    (
+        re.compile(r"^(d3d\d+|dxgi|d2d1|dwrite|dcomp|dwmapi|d3d10warp|opengl32|dxcore).*\.dll$"),
+        "(Direct3D / graphics)",
+    ),
+    (
+        re.compile(
+            r"^(mf|mfplat|mfreadwrite|mfcore|rtworkq|mfx_|libmfx|msmpeg|mfh264|windows\.media).*"
+        ),
+        "(Media Foundation)",
+    ),
     (re.compile(r"^(audioses|mmdevapi|avrt|audioeng|wdmaud).*\.dll$"), "(Windows audio)"),
-    (re.compile(r"^(dnsapi|mdnsnsp|winhttp|wininet|urlmon|iphlpapi|schannel|ncrypt).*\.dll$"), "(Windows network)"),
+    (
+        re.compile(r"^(dnsapi|mdnsnsp|winhttp|wininet|urlmon|iphlpapi|schannel|ncrypt).*\.dll$"),
+        "(Windows network)",
+    ),
 ]
 
 
-def module_of(where):
+def module_of(where: str) -> str:
     return where.split("+")[0].split("!")[0].lower()
 
 
-def named(module):
+def named(module: str) -> str:
     for pattern, name in SAME:
         if pattern.match(module):
             return name
     return module
 
 
-def owner_of(name, start, stack, root=""):
+def owner_of(name: str, start: str, stack: str, root: str = "") -> str:
     if name.startswith("foo_out_chromecast"):
         return "foo_out_chromecast"
     # A thread a component started itself is that component's, whatever it calls into
@@ -69,50 +134,77 @@ def owner_of(name, start, stack, root=""):
     return "(system)"
 
 
-def read(lines):
+def read(lines: Iterable[str]) -> list[Thread]:
     """[{owner, tid, switches, cycles, user, kernel, name, start, stack}] of a readout."""
-    threads = []
+    threads: list[Thread] = []
     for line in lines:
         found = LINE.match(line.rstrip("\r\n"))
         if not found:
             continue
-        thread = {key: float(found[key]) for key in ("switches", "cycles", "user", "kernel")}
-        thread.update(tid=int(found["tid"]), name=found["name"], start=found["start"], stack=found["stack"].strip())
-        thread["owner"] = owner_of(thread["name"], thread["start"], thread["stack"], found["root"] or "")
+        stack = found["stack"].strip()
+        thread: Thread = {
+            "switches": float(found["switches"]),
+            "cycles": float(found["cycles"]),
+            "user": float(found["user"]),
+            "kernel": float(found["kernel"]),
+            "tid": int(found["tid"]),
+            "name": found["name"],
+            "start": found["start"],
+            "stack": stack,
+            "owner": owner_of(found["name"], found["start"], stack, found["root"] or ""),
+        }
         threads.append(thread)
     return threads
 
 
-def sums(threads):
+def sums(threads: Iterable[Thread]) -> dict[str, Figures]:
     """{owner: {threads, switches, cycles, user, kernel}}."""
-    owners = {}
+    owners: dict[str, Figures] = {}
     for thread in threads:
-        owner = owners.setdefault(thread["owner"], {"threads": 0, "switches": 0.0, "cycles": 0.0, "user": 0.0, "kernel": 0.0})
+        owner = owners.setdefault(
+            thread["owner"],
+            {"threads": 0, "switches": 0.0, "cycles": 0.0, "user": 0.0, "kernel": 0.0},
+        )
         owner["threads"] += 1
         for key in ("switches", "cycles", "user", "kernel"):
             owner[key] += thread[key]
     return owners
 
 
-def is_ours(owner):
+def is_ours(owner: str) -> bool:
     return owner.startswith("foo_out_chromecast")
 
 
-def table(threads, every_thread=False):
+def table(threads: Sequence[Thread], every_thread: bool = False) -> str:
     owners = sums(threads)
-    out = [f"{'component':<52} {'threads':>7} {'switches/s':>11} {'Mcycles/s':>10} {'user ms/s':>10} {'kernel ms/s':>12}"]
-    for owner, figures in sorted(owners.items(), key=lambda item: (-item[1]["cycles"], -item[1]["switches"])):
-        out.append(f"{owner:<52} {figures['threads']:>7} {figures['switches']:>11.1f} {figures['cycles']:>10.2f} "
-                   f"{figures['user']:>10.1f} {figures['kernel']:>12.1f}")
+    out = [
+        f"{'component':<52} {'threads':>7} {'switches/s':>11} {'Mcycles/s':>10} "
+        f"{'user ms/s':>10} {'kernel ms/s':>12}"
+    ]
+    for owner, figures in sorted(
+        owners.items(), key=lambda item: (-item[1]["cycles"], -item[1]["switches"])
+    ):
+        out.append(
+            f"{owner:<52} {figures['threads']:>7} {figures['switches']:>11.1f} "
+            f"{figures['cycles']:>10.2f} {figures['user']:>10.1f} {figures['kernel']:>12.1f}"
+        )
         if every_thread:
-            for thread in sorted((t for t in threads if t["owner"] == owner), key=lambda t: -t["cycles"]):
+            for thread in sorted(
+                (t for t in threads if t["owner"] == owner), key=lambda t: -t["cycles"]
+            ):
                 if thread["switches"] < 0.05 and thread["cycles"] < 0.005:
                     continue
                 label = thread["name"] or thread["start"]
-                out.append(f"    {thread['tid']:>6} {label[:44]:<44} {thread['switches']:>9.1f} {thread['cycles']:>10.2f}"
-                           f"   waits in {thread['stack'][:90]}")
-    total = {key: sum(figures[key] for figures in owners.values()) for key in ("threads", "switches", "cycles", "user", "kernel")}
-    out.append(f"{'all':<52} {total['threads']:>7} {total['switches']:>11.1f} {total['cycles']:>10.2f} "
-               f"{total['user']:>10.1f} {total['kernel']:>12.1f}")
+                out.append(
+                    f"    {thread['tid']:>6} {label[:44]:<44} {thread['switches']:>9.1f} "
+                    f"{thread['cycles']:>10.2f}   waits in {thread['stack'][:90]}"
+                )
+    total = {
+        key: sum(figures[key] for figures in owners.values())
+        for key in ("threads", "switches", "cycles", "user", "kernel")
+    }
+    out.append(
+        f"{'all':<52} {total['threads']:>7} {total['switches']:>11.1f} {total['cycles']:>10.2f} "
+        f"{total['user']:>10.1f} {total['kernel']:>12.1f}"
+    )
     return "\n".join(out)
-

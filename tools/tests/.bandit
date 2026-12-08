@@ -1,0 +1,3 @@
+[bandit]
+# Found by `bandit -r tools` (run from the repository's root): see bandit.toml beside this.
+configfile = tools/tests/bandit.toml
