@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.109
+
+- Render > Layout > Covers: Size, Spacing across and Spacing down for the Timeline's covers before
+  and after. By default they are now larger and closer together (two rows: 11% larger), the middle
+  as wide as before.
+- A layout change while casting (Render > Layout, the preview's menu) is made inside the running
+  picture: no new stream, no moment of silence. Changes to the picture's size, codec or encoder
+  settings still start the stream again where it is.
+
 ## 0.0.108
 
 - Choosing another visualizer while casting (Render > Visualizers, or the preview's menu) no longer
