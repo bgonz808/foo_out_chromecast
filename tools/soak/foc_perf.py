@@ -126,13 +126,16 @@ from typing import IO, Literal, TypedDict, TypeGuard
 sys.path.insert(
     0, os.path.dirname(os.path.abspath(__file__))
 )  # (python -I leaves the script's folder out)
-import by_component  # noqa: E402
-import fault_watch  # noqa: E402
 import leak_summary  # noqa: E402
 import perf_gate  # noqa: E402
-import thread_readout  # noqa: E402
-import winreads  # noqa: E402
+from fb2k_trace import by_component, fault_watch, thread_readout, winreads  # noqa: E402
 from perf_gate import State  # noqa: E402
+
+# This component is the one under scrutiny in fb2k-trace's thread attribution: its threads, its
+# DLL, and its visualizers' private copies.
+by_component.scrutinize(
+    "foo_out_chromecast", [(r"^foc-vis-copy-.*\.dll$", "foo_out_chromecast (a visualizer's copy)")]
+)
 
 type StrPath = str | os.PathLike[str]
 # The picture: (height, pictures a second, HEVC).

@@ -1,17 +1,23 @@
 # The repository's development tools in Python (never shipped, never built into the component):
 # the performance door (tools/soak/foc_perf.py) and its modules, soak and size analysis, the FLAC
 # check, a one-time code generator. A virtual uv project: nothing is packaged; `uv sync` makes the
-# environment with the checks below, `uv run python -I tools/...` runs a tool in it (every tool
-# is standard library only, so plain `python -I` works as well).
+# environment with the checks below, `uv run python -I tools/...` runs a tool in it. The tools are
+# standard library only, but foc_perf.py uses fb2k-trace's readers (beside this repository: see
+# [tool.uv.sources]), so it runs through `uv run`.
 [project]
 name = "foo-out-chromecast-tools"
 version = "0"
 description = "foo_out_chromecast's development tools (not shipped)"
 requires-python = ">=3.13"
-dependencies = []
+# The sandbox and process readers (winreads, the thread readout, the fault watch, symbols, the
+# thread attribution) are fb2k-trace's, checked out beside this repository.
+dependencies = ["fb2k-trace"]
 
 [tool.uv]
 package = false
+
+[tool.uv.sources]
+fb2k-trace = { path = "../fb2k-trace", editable = true }
 
 [dependency-groups]
 dev = ["ruff", "mypy", "bandit", "pytest", "pytest-cov", "pip-audit"]

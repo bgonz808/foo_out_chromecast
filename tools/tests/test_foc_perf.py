@@ -8,11 +8,9 @@ import sqlite3
 import types
 from pathlib import Path
 
-import fault_watch
 import foc_perf
 import pytest
-import thread_readout
-import winreads
+from fb2k_trace import fault_watch, thread_readout, winreads
 from perf_gate import State
 
 DEVICE = "00112233445566778899aabbccddeeff"
