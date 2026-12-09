@@ -113,6 +113,11 @@ regardless of where the source tree lives:
 
 PDBs for every architecture ship in `dist/foo_out_chromecast-<version>-symbols.zip`.
 
+## Performance and tracing
+
+Audits use fb2k-trace (a repository beside this one) and its skill; this component's answers to
+its contract - sandbox, runner, budgets, events, pitfalls - are in [tracing.md](tracing.md).
+
 ## Testing against a device
 
 `cast_probe` exercises the core without foobar2000:
