@@ -2,6 +2,21 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.107
+
+- The Chromecast preview shows exactly the cast's picture, for every layout: it is now made by
+  the cast's own composer, so the Timeline (Flat or Cases) shows on the PC as on the TV. It is
+  made on a thread of its own: foobar2000's UI thread does 15-200 times less work while the
+  preview is open (measured: 0.3-2.6 M cycles a second, from 14-216).
+- The preview follows the visualizer and the layout wherever they are changed - a double click
+  on Render > Visualizers, Apply on Render > Layout, its own menu. It used to read them once.
+- Honest names on Render > Layout: Now playing (was Classic) and Timeline (was C2 and C3, which
+  differed only in where the text sits: now a Text row, Beside or Over); covers Flat or Cases
+  (was 2D / 3D); Motion (was Liveliness). Settings made in 0.0.105-0.0.106 carry over.
+- The preview's right-click menu: titled sections (Layout, Text, Covers, Visualizer, Size,
+  Cast) with radio and check marks, the layout's main choices, and Layout settings… to open the
+  page.
+
 ## 0.0.106
 
 - Layout changes take effect on Apply. In 0.0.105 Apply restarted the stream but kept the running

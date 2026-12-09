@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.29)
 
 # Single source of truth for the component version (Semantic Versioning 2.0.0).
-project(foo_out_chromecast VERSION 0.0.106 LANGUAGES CXX RC)
+project(foo_out_chromecast VERSION 0.0.107 LANGUAGES CXX RC)
 
 # Compilers, by target architecture (always configure through CMakePresets.json;
 # cmake/toolchain.cmake explains the choice):
