@@ -86,7 +86,8 @@ inline constexpr float kCoverLead = 48.0F;           // the square from the midd
 inline constexpr float kTextGap = 36.0F;             // between the square and the text beside it
 inline constexpr float kTextInset = 40.0F;           // text over a cover, from its side
 inline constexpr float kTextEnd = 16.0F;             // the text's far end, from the middle's side
-// Today's layout (layout_painter.h): only its visualizer's place is asked here.
+// Today's layout (layout_painter.h): only its visualizer's place and its cover's side are asked here.
+inline constexpr float kClassicCover = 240.0F;
 inline constexpr Box kClassicVisualiser{.left = 60.0F, .top = 60.0F, .right = 1860.0F, .bottom = 700.0F};
 }  // namespace band
 
@@ -225,6 +226,26 @@ inline constexpr Box kClassicVisualiser{.left = 60.0F, .top = 60.0F, .right = 18
       break;
   }
   return geometry;
+}
+
+// The pixels the current cover is decoded at, its longer side: as large as the layout shows it at an
+// output `scale` pixels to a canvas unit (Now playing: its square; the Timeline: its box - at Fill,
+// the middle's width, the cover cut to it), at most kMostCoverPixels - the tallest picture's height:
+// nothing on a 2160p picture needs more (the user, 2026-12-09). (Never more than the art itself
+// either: the decoder does not enlarge.)
+inline constexpr std::uint32_t kMostCoverPixels = 2160;
+[[nodiscard]] constexpr std::uint32_t cover_pixels(const BandShape& shape, float scale) noexcept {
+  float side = band::kClassicCover;
+  if (shape.arrangement != Arrangement::Classic) {
+    const Box cover = band_geometry(shape).cover;
+    side = cover.width() > cover.height() ? cover.width() : cover.height();
+  }
+  const float pixels = (side * scale) + 0.999F;  // (up: never a pixel short)
+  if (!(pixels >= 1.0F)) {
+    return 1;
+  }
+  return pixels >= static_cast<float>(kMostCoverPixels) ? kMostCoverPixels
+                                                        : static_cast<std::uint32_t>(pixels);
 }
 
 }  // namespace foc::video::layout

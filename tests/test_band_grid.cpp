@@ -149,4 +149,27 @@ FOC_TEST(band_the_classic_visualiser_place_is_todays) {
   FOC_CHECK(near(over.left, 24.0F) && near(over.right, 1896.0F) && near(over.bottom, 640.0F));
 }
 
+FOC_TEST(band_the_current_cover_is_decoded_as_large_as_it_is_shown) {
+  using foc::video::layout::cover_pixels;
+  using foc::video::layout::kMostCoverPixels;
+  constexpr float kAt1080 = 1.0F;
+  constexpr float kAt2160 = 2.0F;
+  // Now playing: its 240-unit square.
+  const BandShape classic{.arrangement = Arrangement::Classic};
+  FOC_CHECK(cover_pixels(classic, kAt1080) == 240);
+  FOC_CHECK(cover_pixels(classic, kAt2160) == 480);
+  // The Timeline with its cover left of the text: its square, twice as many pixels at 2160p.
+  const BandShape beside{.arrangement = Arrangement::Beside, .place = CoverPlace::Left};
+  const std::uint32_t square = cover_pixels(beside, kAt1080);
+  FOC_CHECK(square > 240 && square < 400);
+  FOC_CHECK(cover_pixels(beside, kAt2160) >= (2 * square) - 1 && cover_pixels(beside, kAt2160) <= 2 * square);
+  // At Fill: the middle's width, wider than the square; at most kMostCoverPixels.
+  const BandShape fill{.arrangement = Arrangement::Over, .place = CoverPlace::Fill};
+  FOC_CHECK(cover_pixels(fill, kAt1080) > square);
+  FOC_CHECK(cover_pixels(fill, kAt2160) <= kMostCoverPixels);
+  constexpr float kHuge = 100.0F;
+  FOC_CHECK(cover_pixels(fill, kHuge) == kMostCoverPixels);
+  FOC_CHECK(cover_pixels(classic, 0.0F) == 1);
+}
+
 }  // namespace

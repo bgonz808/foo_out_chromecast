@@ -2262,6 +2262,8 @@ class VideoPipeline::Worker {
     {
       const MutexLock lock(cover_->mutex);
       cover_->ground = choice.layout_c();
+      cover_->side = video::layout::cover_pixels(
+          choice.shape(), static_cast<float>(setup_.height) / video::layout::kCanvasHeight);
     }
     if (choice.layout_c()) {
       layout_feed_ = std::make_unique<layout::LayoutFeed>(

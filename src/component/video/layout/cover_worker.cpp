@@ -5,13 +5,16 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 
+#include <chrono>
 #include <cstdint>
 #include <exception>
+#include <format>
 #include <memory>
 #include <utility>
 
 #include "component/cover_art.h"
 #include "component/video/layout/cover_store.h"
+#include "component/video/video_board.h"
 #include "core/sync.h"
 #include "core/thread_name.h"
 #include "core/video/layout/release_runs.h"
@@ -93,20 +96,25 @@ std::shared_ptr<const CoverBytes> CoverWorker::make(const metadb_handle_ptr& tra
   }
   const bool same = bytes != nullptr && bytes == shown;
   bool ground = false;
+  UINT side = CoverDrop::kUntoldSide;
   {
     const MutexLock lock(drop_->mutex);
     ground = drop_->ground;
+    side = drop_->side;
   }
   CoverPixels found;
   if (!same && bytes != nullptr && imaging != nullptr) {
     // Decoded lately, for this picture or another (cover_store.h): as it was, copied for the drop.
     const std::uint64_t key = video::layout::release_hash(bytes->bytes());
-    if (const std::shared_ptr<const CoverPixels> kept =
-            CoverStore::instance().pixels(key, kCoverSide, ground)) {
+    if (const std::shared_ptr<const CoverPixels> kept = CoverStore::instance().pixels(key, side, ground)) {
       found = *kept;
     } else {
-      decode_cover(*imaging, bytes->bytes(), found, kCoverSide, ground);
-      CoverStore::instance().keep_pixels(key, kCoverSide, ground, std::make_shared<const CoverPixels>(found));
+      const auto decoding = std::chrono::steady_clock::now();
+      decode_cover(*imaging, bytes->bytes(), found, side, ground);
+      VideoBoard::instance().add_event(std::format(
+          "Cover: decoded at {}x{} (at most {}) in {:.1f} ms", found.width, found.height, side,
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - decoding).count()));
+      CoverStore::instance().keep_pixels(key, side, ground, std::make_shared<const CoverPixels>(found));
     }
   }
   const MutexLock lock(drop_->mutex);

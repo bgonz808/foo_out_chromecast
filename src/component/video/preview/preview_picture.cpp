@@ -375,6 +375,8 @@ bool PreviewPicture::Work::build(SIZE size) {
   {
     const MutexLock lock(covers_->mutex);
     covers_->ground = choice.layout_c();
+    covers_->side = video::layout::cover_pixels(choice.shape(),
+                                                static_cast<float>(height) / video::layout::kCanvasHeight);
   }
   cover_worker_ = std::make_unique<layout::CoverWorker>(covers_);
   if (!make_chain(size)) {

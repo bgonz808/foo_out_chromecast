@@ -32,6 +32,10 @@ struct CoverDrop {
   std::uint64_t generation FOC_GUARDED_BY(mutex) = 0;
   CoverPixels cover FOC_GUARDED_BY(mutex);
   bool ready FOC_GUARDED_BY(mutex) = false;
+  // The decoded cover's longer side at most: as large as the layout shows it (cover_pixels).
+  // Unless told, 600 pixels (the user, 2026-12-08: "looks good enough").
+  UINT side FOC_GUARDED_BY(mutex) = kUntoldSide;
+  static constexpr UINT kUntoldSide = 600;
   bool same FOC_GUARDED_BY(mutex) = false;    // the cover shown already: the layout keeps it
   bool ground FOC_GUARDED_BY(mutex) = false;  // layout C's look of it is made too (CoverGround)
 };
