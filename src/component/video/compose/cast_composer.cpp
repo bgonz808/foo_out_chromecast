@@ -54,8 +54,8 @@ CastComposer::CastComposer(ID3D11Device& device, std::uint32_t width, std::uint3
                            const layout::LayoutChoice& choice)
     : device_(&device),
       scale_(static_cast<float>(height) / layout::kCanvasHeight),
-      place_(visualiser_size(width, height, choice.arrangement)) {
-  const video::layout::Box area = video::layout::visualiser_area(choice.arrangement);
+      place_(visualiser_size(width, height, choice.arrangement())) {
+  const video::layout::Box area = video::layout::visualiser_area(choice.arrangement());
   area_ = D2D1::RectF(area.left, area.top, area.right, area.bottom);
   if (choice.layout_c()) {
     // The covers flat (2D), or as jewel cases drawn on this same device (3D).
@@ -63,7 +63,7 @@ CastComposer::CastComposer(ID3D11Device& device, std::uint32_t width, std::uint3
     if (choice.cases) {
       style = std::make_unique<layout::CaseStyle>(device, choice.cases_look,
                                                   video::layout::band_geometry(choice.shape()), scale_,
-                                                  choice.place() == video::layout::CoverPlace::Fill);
+                                                  choice.place == video::layout::CoverPlace::Fill);
     } else {
       style = std::make_unique<layout::FlatStyle>();
     }

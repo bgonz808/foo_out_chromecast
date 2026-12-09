@@ -1,8 +1,9 @@
-// The cast picture's layout as chosen on Render > Layout: today's (Classic, the default) or
-// layout C - its arrangement (C2: the text beside the current cover; C3: over it), the band's
-// grids, the current cover's place, the litany's lines; and how the covers are drawn: flat (2D)
-// or as jewel cases (3D: their thickness, tilt, gloss and liveliness). Kept in foobar2000's
-// configuration store; read where a picture's composer is made (any thread).
+// The cast picture's layout as chosen on Render > Layout: Now playing (the default: the cover and
+// six lines under the visualizer) or the Timeline (layout C: the releases played before and to come
+// along the bottom, the current cover and its text in the middle) - its grids, the current cover's
+// place, the text beside it or over it, the lines; and how the covers are drawn: Flat or as Cases
+// (CD jewel cases: their thickness, tilt, gloss and motion). Kept in foobar2000's configuration
+// store; read where a picture's composer is made (any thread).
 #pragma once
 
 #include <cstdint>
@@ -13,7 +14,7 @@
 
 namespace foc::layout {
 
-// The jewel cases' own settings (the 3D style), with their ranges.
+// The jewel cases' own settings (the Cases style), with their ranges.
 struct CaseLook {
   static constexpr std::uint32_t kLeastThickness = 44;  // tenths of a millimetre
   static constexpr std::uint32_t kMostThickness = 304;
@@ -27,34 +28,42 @@ struct CaseLook {
   std::uint32_t thickness = kRealThickness;
   std::uint32_t tilt = kSlightTilt;
   std::uint32_t gloss = kSomeGloss;
-  // Off until the encoder's cost of a moving band is measured (docs/video-backlog.md).
+  // Motion. Off until the encoder's cost of a moving band is measured (docs/video-backlog.md).
   video::layout::Liveliness liveliness = video::layout::Liveliness::Off;
   friend bool operator==(const CaseLook&, const CaseLook&) = default;
 };
 
 struct LayoutChoice {
   CaseLook cases_look;
-  video::layout::Arrangement arrangement = video::layout::Arrangement::Classic;
-  // Each arrangement keeps its own place: C2 the mockup's cover left of the text, C3 the
-  // cover filling the middle.
-  video::layout::CoverPlace beside_place = video::layout::CoverPlace::Left;
-  video::layout::CoverPlace over_place = video::layout::CoverPlace::Fill;
-  // The 3D style: covers as jewel cases; else flat (2D). (With the one-byte members: no padding,
-  // 32 bytes - a multiple of 8, so the structs that carry it pad nothing on x86 either.)
+  bool timeline = false;   // the Timeline; else Now playing
+  bool text_over = false;  // the Timeline's text over the current cover; else beside it
+  // Where the current cover is in the Timeline's middle (Fill: the text over it whatever
+  // text_over says - core/video/layout/band_grid.h).
+  video::layout::CoverPlace place = video::layout::CoverPlace::Left;
+  // The covers as CD jewel cases; else flat. (With the one-byte members: no padding, 32 bytes - a
+  // multiple of 8, so the structs that carry it pad nothing on x86 either.)
   bool cases = false;
   std::uint32_t columns = 2;
   std::uint32_t rows = 2;
   std::uint32_t lines = video::layout::kAllLines;  // a mask of video::layout::Line
   friend bool operator==(const LayoutChoice&, const LayoutChoice&) = default;
 
-  [[nodiscard]] bool layout_c() const noexcept { return arrangement != video::layout::Arrangement::Classic; }
-  // The place of the arrangement chosen.
-  [[nodiscard]] video::layout::CoverPlace place() const noexcept {
-    return arrangement == video::layout::Arrangement::Over ? over_place : beside_place;
+  [[nodiscard]] bool layout_c() const noexcept { return timeline; }
+  // The geometry's arrangement (band_grid.h): Classic for Now playing; Beside or Over for the
+  // Timeline, as its text is.
+  [[nodiscard]] video::layout::Arrangement arrangement() const noexcept {
+    if (!timeline) {
+      return video::layout::Arrangement::Classic;
+    }
+    return text_over ? video::layout::Arrangement::Over : video::layout::Arrangement::Beside;
+  }
+  // The text over the cover: chosen, or the cover filling the middle.
+  [[nodiscard]] bool text_on_cover() const noexcept {
+    return text_over || place == video::layout::CoverPlace::Fill;
   }
   [[nodiscard]] video::layout::BandShape shape() const noexcept {
     return video::layout::BandShape{
-        .arrangement = arrangement, .place = place(), .columns = columns, .rows = rows};
+        .arrangement = arrangement(), .place = place, .columns = columns, .rows = rows};
   }
 };
 

@@ -16,9 +16,15 @@ namespace {
 using video::layout::Arrangement;
 using video::layout::CoverPlace;
 
+constexpr const char* kTimelineKey = "foo_out_chromecast.layout.timeline";
+constexpr const char* kTextOverKey = "foo_out_chromecast.layout.text_over";
+constexpr const char* kPlaceKey = "foo_out_chromecast.layout.cover_place";
+// As kept by 0.0.105 and 0.0.106 (C2, C3: an arrangement, each with its own place): read while
+// the keys above are not kept yet, deleted where they are saved.
 constexpr const char* kArrangementKey = "foo_out_chromecast.layout.arrangement";
 constexpr const char* kBesidePlaceKey = "foo_out_chromecast.layout.beside_place";
 constexpr const char* kOverPlaceKey = "foo_out_chromecast.layout.over_place";
+constexpr std::int64_t kNotKept = -1;
 constexpr const char* kColumnsKey = "foo_out_chromecast.layout.columns";
 constexpr const char* kRowsKey = "foo_out_chromecast.layout.rows";
 constexpr const char* kLinesKey = "foo_out_chromecast.layout.lines";
@@ -43,12 +49,21 @@ LayoutChoice layout_choice() {
   constexpr auto kLastArrangement = static_cast<std::int64_t>(Arrangement::Over);
   constexpr auto kLastPlace = static_cast<std::int64_t>(CoverPlace::Fill);
   LayoutChoice choice;
-  choice.arrangement = static_cast<Arrangement>(
-      kept(kArrangementKey, static_cast<std::int64_t>(fallback.arrangement), 0, kLastArrangement));
-  choice.beside_place = static_cast<CoverPlace>(
-      kept(kBesidePlaceKey, static_cast<std::int64_t>(fallback.beside_place), 0, kLastPlace));
-  choice.over_place = static_cast<CoverPlace>(
-      kept(kOverPlaceKey, static_cast<std::int64_t>(fallback.over_place), 0, kLastPlace));
+  if (fb2k::configStore::get()->getConfigInt(kTimelineKey, kNotKept) == kNotKept) {
+    // As kept before: C2 is the Timeline with its text beside the cover, C3 with its text over
+    // it; each kept its own place - the one chosen comes along.
+    const auto arrangement = static_cast<Arrangement>(kept(kArrangementKey, 0, 0, kLastArrangement));
+    choice.timeline = arrangement != Arrangement::Classic;
+    choice.text_over = arrangement == Arrangement::Over;
+    choice.place = static_cast<CoverPlace>(
+        choice.text_over ? kept(kOverPlaceKey, static_cast<std::int64_t>(CoverPlace::Fill), 0, kLastPlace)
+                         : kept(kBesidePlaceKey, static_cast<std::int64_t>(fallback.place), 0, kLastPlace));
+  } else {
+    choice.timeline = kept(kTimelineKey, 0, 0, 1) != 0;
+    choice.text_over = kept(kTextOverKey, fallback.text_over ? 1 : 0, 0, 1) != 0;
+    choice.place =
+        static_cast<CoverPlace>(kept(kPlaceKey, static_cast<std::int64_t>(fallback.place), 0, kLastPlace));
+  }
   choice.columns =
       static_cast<std::uint32_t>(kept(kColumnsKey, fallback.columns, 0, video::layout::kMostColumns));
   choice.rows = static_cast<std::uint32_t>(kept(kRowsKey, fallback.rows, 1, video::layout::kMostRows));
@@ -67,9 +82,12 @@ LayoutChoice layout_choice() {
 
 void save_layout_choice(const LayoutChoice& choice) {
   const auto store = fb2k::configStore::get();
-  store->setConfigInt(kArrangementKey, static_cast<std::int64_t>(choice.arrangement));
-  store->setConfigInt(kBesidePlaceKey, static_cast<std::int64_t>(choice.beside_place));
-  store->setConfigInt(kOverPlaceKey, static_cast<std::int64_t>(choice.over_place));
+  store->setConfigInt(kTimelineKey, choice.timeline ? 1 : 0);
+  store->setConfigInt(kTextOverKey, choice.text_over ? 1 : 0);
+  store->setConfigInt(kPlaceKey, static_cast<std::int64_t>(choice.place));
+  store->deleteConfigInt(kArrangementKey);
+  store->deleteConfigInt(kBesidePlaceKey);
+  store->deleteConfigInt(kOverPlaceKey);
   store->setConfigInt(kColumnsKey, choice.columns);
   store->setConfigInt(kRowsKey, choice.rows);
   store->setConfigInt(kLinesKey, choice.lines);

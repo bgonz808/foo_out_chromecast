@@ -28,9 +28,9 @@ struct Box {
 
 // The cast picture's layout: today's (the cover beside six lines under the visualizer), or C.
 enum class Arrangement : std::uint8_t {
-  Classic,
-  Beside,  // C2: the text beside the current cover
-  Over     // C3: the text over the current cover
+  Classic,  // Now playing (the user-facing names: Render > Layout)
+  Beside,   // C2: the Timeline, its text beside the current cover
+  Over      // C3: the Timeline, its text over the current cover
 };
 // Where the current cover is in the band's middle.
 enum class CoverPlace : std::uint8_t { Left, Middle, Right, Fill };

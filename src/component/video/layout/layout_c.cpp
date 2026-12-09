@@ -97,8 +97,8 @@ LayoutC::LayoutC(const LayoutChoice& choice, std::unique_ptr<CoverStyle> style)
       geometry_(video::layout::band_geometry(choice.shape())),
       backdrop_crop_(video::layout::fill_crop(geometry_.band, 1.0F, 1.0F)),
       cover_crop_(video::layout::fill_crop(geometry_.cover, 1.0F, 1.0F)),
-      fill_(choice.place() == video::layout::CoverPlace::Fill),
-      over_(choice.arrangement == video::layout::Arrangement::Over || fill_) {}
+      fill_(choice.place == video::layout::CoverPlace::Fill),
+      over_(choice.text_on_cover()) {}
 
 bool LayoutC::prepare_text() {
   if (text_factory_ != nullptr) {

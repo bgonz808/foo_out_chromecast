@@ -2381,7 +2381,7 @@ class VideoPipeline::Worker {
       composer_.reset();
       return;
     }
-    hosted_ = CastComposer::visualiser_size(setup_.width, setup_.height, choice.arrangement);
+    hosted_ = CastComposer::visualiser_size(setup_.width, setup_.height, choice.arrangement());
     {
       const MutexLock lock(cover_->mutex);
       cover_->ground = choice.layout_c();

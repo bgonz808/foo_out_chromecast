@@ -1,10 +1,9 @@
-// Preferences > Output > Chromecast > Render > Layout: how the cast picture is laid out - the
-// classic layout, or layout C (C2: the text beside the current cover; C3: over it) with its
-// band: the grids of releases before and after, the current cover's place, the litany's lines.
-// The settings every style shares come first; then the 2D style's, then the 3D style's - covers
-// as jewel cases: their thickness (a multi-disc release's thicker: core/video/layout/
-// case_thickness.h), tilt, gloss and liveliness. Painted like the other pages
-// (controls.h); edits wait for Apply, which restarts a playing cast where it is.
+// Preferences > Output > Chromecast > Render > Layout: how the cast picture is laid out - Now
+// playing, or the Timeline (layout C): the grids of releases before and after, the current cover's
+// place, its text beside it or over it, the lines. Then the Timeline's covers: Flat, or Cases - CD
+// jewel cases: their thickness (a multi-disc release's thicker: core/video/layout/
+// case_thickness.h), tilt, gloss and motion. Painted like the other pages (controls.h); edits wait
+// for Apply, which restarts a playing cast where it is.
 #include <SDK/foobar2000.h>
 
 #include <algorithm>
@@ -31,7 +30,6 @@ namespace {
 
 using layout::CaseLook;
 using layout::LayoutChoice;
-using video::layout::Arrangement;
 using video::layout::CoverPlace;
 using video::layout::Liveliness;
 
@@ -46,8 +44,7 @@ class LayoutContent final : public PageContent {
     Canvas canvas(dc, area, theme);
     hits_.clear();
     common(canvas);
-    flat(canvas);
-    cases(canvas);
+    covers(canvas);
     canvas.advance(canvas.line() / 2);
     canvas.text("Apply restarts a playing cast where it is: a moment of silence.", true);
     SelectObject(dc, old_font);
@@ -127,77 +124,59 @@ class LayoutContent final : public PageContent {
     }
   }
 
-  // What every style shares: the arrangement, the band's grids, the cover's place, the lines.
+  // The layout, the Timeline's grids, the current cover's place, its text, the lines.
   void common(Canvas& canvas) {
-    constexpr std::array<std::string_view, 3> kArrangements{"Classic", "C2", "C3"};
+    constexpr std::array<std::string_view, 2> kLayouts{"Now playing", "Timeline"};
     constexpr std::array<std::string_view, 4> kPlaces{"Left", "Middle", "Right", "Fill"};
+    constexpr std::array<std::string_view, 2> kTexts{"Beside", "Over"};
     constexpr std::array<std::string_view, video::layout::kLines> kLines{"Title", "Artist", "Album",
                                                                          "Track", "Label",  "Badges"};
     canvas.heading("Common");
     choice(
-        canvas, "Layout", kArrangements, static_cast<std::size_t>(edited_.arrangement),
-        [](LayoutContent& page, std::size_t index) {
-          page.edited_.arrangement = static_cast<Arrangement>(index);
-        },
-        true);
-    switch (edited_.arrangement) {
-      case Arrangement::Classic:
-        controls::note(canvas, "The cover and six lines under the visualizer");
-        break;
-      case Arrangement::Beside:
-        controls::note(canvas, "The text beside the cover; releases before and after");
-        break;
-      case Arrangement::Over:
-        controls::note(canvas, "The text over the cover; releases before and after");
-        break;
-    }
-    const bool layout_c = edited_.layout_c();
-    stepper(canvas, "Columns", say("{}", edited_.columns), layout_c, [](LayoutContent& page, int direction) {
+        canvas, "Layout", kLayouts, edited_.timeline ? 1 : 0,
+        [](LayoutContent& page, std::size_t index) { page.edited_.timeline = index == 1; }, true);
+    controls::note(canvas, edited_.timeline
+                               ? "Releases before and after along the bottom, the current one between"
+                               : "The cover and six lines under the visualizer");
+    const bool timeline = edited_.timeline;
+    stepper(canvas, "Columns", say("{}", edited_.columns), timeline, [](LayoutContent& page, int direction) {
       const auto moved = static_cast<std::int64_t>(page.edited_.columns) + direction;
       page.edited_.columns =
           static_cast<std::uint32_t>(std::clamp<std::int64_t>(moved, 0, video::layout::kMostColumns));
     });
-    stepper(canvas, "Rows", say("{}", edited_.rows), layout_c, [](LayoutContent& page, int direction) {
+    stepper(canvas, "Rows", say("{}", edited_.rows), timeline, [](LayoutContent& page, int direction) {
       const auto moved = static_cast<std::int64_t>(page.edited_.rows) + direction;
       page.edited_.rows =
           static_cast<std::uint32_t>(std::clamp<std::int64_t>(moved, 1, video::layout::kMostRows));
     });
-    if (layout_c) {
+    if (timeline) {
       controls::note(canvas, say("{} before, {} after; 0 columns: none", edited_.columns * edited_.rows,
                                  edited_.columns * edited_.rows));
     }
     choice(
-        canvas, "Cover", kPlaces, static_cast<std::size_t>(edited_.place()),
-        [](LayoutContent& page, std::size_t index) {
-          const auto place = static_cast<CoverPlace>(index);
-          if (page.edited_.arrangement == Arrangement::Over) {
-            page.edited_.over_place = place;
-          } else {
-            page.edited_.beside_place = place;
-          }
-        },
-        layout_c);
-    if (layout_c && edited_.place() == CoverPlace::Middle && edited_.arrangement == Arrangement::Beside) {
-      controls::note(canvas, "Centered, the text on both sides");
-    } else if (layout_c && edited_.place() == CoverPlace::Fill) {
-      controls::note(canvas, "Fills the middle, the text over it");
+        canvas, "Cover", kPlaces, static_cast<std::size_t>(edited_.place),
+        [](LayoutContent& page, std::size_t index) { page.edited_.place = static_cast<CoverPlace>(index); },
+        timeline);
+    const bool fill = edited_.place == CoverPlace::Fill;
+    choice(
+        canvas, "Text", kTexts, edited_.text_on_cover() ? 1 : 0,
+        [](LayoutContent& page, std::size_t index) { page.edited_.text_over = index == 1; },
+        timeline && !fill);
+    if (timeline && fill) {
+      controls::note(canvas, "The cover fills the middle, the text over it");
+    } else if (timeline && edited_.place == CoverPlace::Middle && !edited_.text_over) {
+      controls::note(canvas, "The cover centered, the text on both sides");
     }
     controls::switches(
-        canvas, "Lines", kLines, edited_.lines, layout_c,
-        [this, layout_c](std::size_t index, const RECT& place) {
-          if (layout_c) {
+        canvas, "Lines", kLines, edited_.lines, timeline,
+        [this, timeline](std::size_t index, const RECT& place) {
+          if (timeline) {
             hits_.push_back(
                 Hit{.place = place,
                     .pick = [](LayoutContent& page, std::size_t line) { page.edited_.lines ^= 1U << line; },
                     .index = index});
           }
         });
-  }
-
-  // The 2D style's own: nothing to set yet.
-  static void flat(Canvas& canvas) {
-    canvas.heading("2D");
-    canvas.text("Flat covers with a soft shadow; those played before dimmed", true);
   }
 
   // A value of the cases' look stepped by `step` within its range.
@@ -208,20 +187,21 @@ class LayoutContent final : public PageContent {
     return static_cast<std::uint32_t>(std::clamp<std::int64_t>(moved, least, most));
   }
 
-  // The 3D style: covers as CD jewel cases, drawn on the encoder's graphics card.
-  void cases(Canvas& canvas) {
-    constexpr std::array<std::string_view, 2> kStyles{"2D", "3D"};
-    constexpr std::array<std::string_view, 3> kLiveliness{"Off", "Subtle", "Lively"};
+  // The Timeline's covers: Flat, or Cases - CD jewel cases, drawn on the encoder's graphics card.
+  void covers(Canvas& canvas) {
+    constexpr std::array<std::string_view, 2> kStyles{"Flat", "Cases"};
+    constexpr std::array<std::string_view, 3> kMotions{"Off", "Subtle", "Lively"};
     constexpr std::uint32_t kTenths = 10;
-    canvas.heading("3D");
-    const bool layout_c = edited_.layout_c();
+    canvas.heading("Covers");
+    const bool timeline = edited_.timeline;
     choice(
         canvas, "Style", kStyles, edited_.cases ? 1 : 0,
-        [](LayoutContent& page, std::size_t index) { page.edited_.cases = index == 1; }, layout_c);
-    if (layout_c) {
-      controls::note(canvas, edited_.cases ? "Covers as CD jewel cases, a spine showing" : "Flat covers");
+        [](LayoutContent& page, std::size_t index) { page.edited_.cases = index == 1; }, timeline);
+    if (timeline) {
+      controls::note(canvas, edited_.cases ? "CD jewel cases, a spine showing"
+                                           : "Flat covers with a soft shadow; those played before dimmed");
     }
-    const bool cases = layout_c && edited_.cases;
+    const bool cases = timeline && edited_.cases;
     const CaseLook& look = edited_.cases_look;
     stepper(canvas, "Thickness", say("{}.{} mm", look.thickness / kTenths, look.thickness % kTenths), cases,
             [](LayoutContent& page, int direction) {
@@ -241,7 +221,7 @@ class LayoutContent final : public PageContent {
       edited.gloss = stepped(edited.gloss, direction, CaseLook::kGlossStep, 0, 100);
     });
     choice(
-        canvas, "Liveliness", kLiveliness, static_cast<std::size_t>(look.liveliness),
+        canvas, "Motion", kMotions, static_cast<std::size_t>(look.liveliness),
         [](LayoutContent& page, std::size_t index) {
           page.edited_.cases_look.liveliness = static_cast<Liveliness>(index);
         },
