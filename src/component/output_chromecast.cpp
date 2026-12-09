@@ -37,14 +37,15 @@
 #include "core/sync.h"
 #include "core/timing/start_rules.h"
 #include "core/timing/start_timeline.h"
+#include "core/timing/track_starts.h"
 #include "core/trace.h"
 #include "cover_art.h"
 #include "device_directory.h"
 #include "device_volume.h"
 #include "session/session_keeper.h"
 #include "settings.h"
+#include "settings_scope.h"
 #include "status.h"
-#include "core/timing/track_starts.h"
 #include "video/compose/seek_watch.h"
 #include "video/picture_keeper.h"
 #include "video/video_board.h"
@@ -159,10 +160,8 @@ class LinkProfile {
   std::chrono::steady_clock::time_point rotated_ FOC_GUARDED_BY(mutex_) = std::chrono::steady_clock::now();
 };
 
-// Asks made through retune_picture_in_place (each output looks at the count on its own thread).
-std::atomic<std::uint64_t> g_retunes{0};
-// Asks made through switch_visualiser_in_place (each output looks on its own thread, as above).
-std::atomic<std::uint64_t> g_switches{0};
+// Asks made through picture_settings_changed (each output looks at the count on its own thread).
+std::atomic<std::uint64_t> g_changes{0};
 
 class OutputChromecast : public output_impl {
  public:
@@ -322,8 +321,7 @@ class OutputChromecast : public output_impl {
     }
     release_start_hold(false);
     watch_picture();
-    retune_picture();
-    switch_picture();
+    follow_settings();
     const MediaSnapshot& media = snapshot.media;
     retire_played_segments(media.load_id);
     const Segment* current = find_segment(media.load_id);
@@ -1225,8 +1223,7 @@ class OutputChromecast : public output_impl {
 
   bool paused_ = false;
   settings::PictureFormat picture_format_;  // the running pipeline's (see Advanced)
-  std::uint64_t retunes_seen_ = 0;          // retune_picture_in_place's count when last looked at
-  std::uint64_t switches_seen_ = 0;         // switch_visualiser_in_place's, likewise
+  std::uint64_t changes_seen_ = 0;          // picture_settings_changed's count when last looked at
   std::uint64_t frames_total_ = 0;          // sample frames written, all streams
   std::uint64_t track_from_frame_ = 0;      // frames_total_ where the playing track began (from a seek's place)
   bool picture_on_demand_ = false;          // and whether its frames are made on demand
@@ -1244,32 +1241,6 @@ class OutputChromecast : public output_impl {
   double track_seconds_ = 0.0;
   std::shared_ptr<CoverArtRequest> cover_art_;
 
-  // The Visualizers page changed only how the visualizer draws (retune_picture_in_place):
-  // the running picture takes it, and the stream goes on. Anything more waits for the new
-  // stream the page asks for then.
-  void retune_picture() {
-    const std::uint64_t asked = g_retunes.load();
-    if (asked == retunes_seen_) {
-      return;
-    }
-    retunes_seen_ = asked;
-    if (picture_ == nullptr) {
-      return;
-    }
-    settings::PictureFormat format = picture_format_;
-    visualizers::apply_to(picture_visualiser_, format);
-    settings::PictureFormat drawing_aside = format;
-    drawing_aside.draw_budget_kpx = picture_format_.draw_budget_kpx;
-    drawing_aside.draw_fps = picture_format_.draw_fps;
-    drawing_aside.draw_smaller = picture_format_.draw_smaller;
-    drawing_aside.prefer_fps = picture_format_.prefer_fps;
-    if (format == picture_format_ || !(drawing_aside == picture_format_)) {
-      return;
-    }
-    picture_->retune(format);
-    picture_format_ = format;
-  }
-
   // The picture's format for `visualiser` on this device: as kept, with the visualizer's own
   // choices (the Visualizers page: its encoder speed and size) and the device's level and ceiling.
   [[nodiscard]] settings::PictureFormat format_for(const GUID& visualiser) const {
@@ -1283,47 +1254,48 @@ class OutputChromecast : public output_impl {
     return format;
   }
 
-  // `one` and `other` the same but for how the visualizer draws (a retune's: its size limit, FPS
-  // target, Prefer).
-  [[nodiscard]] static bool same_but_drawing(settings::PictureFormat one,
-                                             const settings::PictureFormat& other) {
-    one.draw_budget_kpx = other.draw_budget_kpx;
-    one.draw_fps = other.draw_fps;
-    one.draw_smaller = other.draw_smaller;
-    one.prefer_fps = other.prefer_fps;
-    return one == other;
-  }
-
-  // Another visualizer chosen (switch_visualiser_in_place): the running picture swaps it in and
-  // the stream goes on - when nothing else about the picture changes with it (the encoder's
-  // settings, the format, frames on demand) and it may be sent (installed, not disabled, not failed
-  // here before). Otherwise a new stream decides, as before (asked of foobar2000's main thread).
-  void switch_picture() {
-    const std::uint64_t asked = g_switches.load();
-    if (asked == switches_seen_) {
+  // The picture's settings changed (picture_settings_changed): what it runs compared with what
+  // is kept, and the least that works done (settings_scope.h) - how the visualizer draws retuned,
+  // another visualizer swapped in, the layout made again in place - the stream going on. A new
+  // stream instead (asked of foobar2000's main thread) when the change needs one (the encoder's
+  // settings, the stream's size, rate, codec or route) or anything else forbids the lighter way:
+  // frames on demand turned, the picture failed or resting, a visualizer that may not be sent.
+  void follow_settings() {
+    const std::uint64_t asked = g_changes.load();
+    if (asked == changes_seen_) {
       return;
     }
-    switches_seen_ = asked;
+    changes_seen_ = asked;
     if (picture_ == nullptr || !picture_sent_) {
-      return;  // no picture running: the next stream takes the choice
+      return;  // no picture running: the next stream takes what is kept
     }
     const GUID visualiser = fb2k::configStore::get()->getConfigGUID(video_settings::kVisualiserKey);
-    if (visualiser == picture_visualiser_) {
-      return;
-    }
     const settings::PictureFormat format = format_for(visualiser);
-    const bool may = visualiser != pfc::guid_null && !visualizers::disabled(visualiser) &&
-                     !video_settings::picture_failed_on(device_key_, picture_named(visualiser, format)) &&
-                     !picture_->failed() && !picture_->resting() &&
-                     settings::picture_on_demand() == picture_on_demand_;
-    if (may && same_but_drawing(format, picture_format_)) {
-      picture_->switch_visualiser(visualiser, format);
-      picture_visualiser_ = visualiser;
-      picture_format_ = format;
-      note_picture_decision("sent: another visualizer in the same picture, the stream going on");
+    const settings::Scope scope = settings::picture_scope(picture_format_, format);
+    const bool other = visualiser != picture_visualiser_;
+    if (scope == settings::Scope::None && !other) {
       return;
     }
-    fb2k::inMainThread([] { restart_stream_in_place(); });
+    const bool sendable =
+        !other || (visualiser != pfc::guid_null && !visualizers::disabled(visualiser) &&
+                   !video_settings::picture_failed_on(device_key_, picture_named(visualiser, format)));
+    if (scope >= settings::Scope::Encoder || !sendable ||
+        settings::picture_on_demand() != picture_on_demand_ || picture_->failed() || picture_->resting()) {
+      fb2k::inMainThread([] { restart_stream_in_place(); });
+      return;
+    }
+    if (scope == settings::Scope::Composer) {
+      picture_->recompose(format);
+    }
+    if (other) {
+      picture_->switch_visualiser(visualiser, format);  // (its drawing settings with it)
+    } else if (scope != settings::Scope::None) {
+      picture_->retune(format);
+    }
+    picture_visualiser_ = visualiser;
+    picture_format_ = format;
+    note_picture_decision(other ? "sent: another visualizer in the same picture, the stream going on"
+                                : "sent: the picture's settings taken in place, the stream going on");
   }
 
   // When on_update() first saw that the device had been told about the current stream.
@@ -1338,12 +1310,8 @@ bool chromecast_output_selected() {
   return config.m_output == kOutputGuid;
 }
 
-void retune_picture_in_place() {
-  g_retunes.fetch_add(1);
-}
-
-void switch_visualiser_in_place() {
-  g_switches.fetch_add(1);
+void picture_settings_changed() {
+  g_changes.fetch_add(1);
 }
 
 void restart_stream_in_place() {

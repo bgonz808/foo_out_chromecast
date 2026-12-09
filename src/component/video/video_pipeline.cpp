@@ -310,6 +310,17 @@ class VideoPipeline::Worker {
     arrived_.notify_all();
   }
 
+  // Another layout (VideoPipeline::recompose), for take_recompose on the worker's thread, woken
+  // for it.
+  void recompose_to(const layout::LayoutChoice& choice) FOC_EXCLUDES(mutex_) {
+    {
+      const MutexLock lock(mutex_);
+      recompose_to_ = choice;
+      recompose_asked_ = true;
+    }
+    arrived_.notify_all();
+  }
+
   [[nodiscard]] bool failed() const noexcept { return failed_.load(); }
   [[nodiscard]] bool resting() const noexcept { return resting_.load(); }
 
@@ -748,6 +759,7 @@ class VideoPipeline::Worker {
       ring_maker_.emplace(*device);
       host_.share_on_card(card);
     }
+    layout_device_ = device;
     start_layout(device);
     start_visualiser();
   }
@@ -1027,7 +1039,7 @@ class VideoPipeline::Worker {
   // or resting: see rest_at).
   [[nodiscard]] bool next_work(std::vector<Piece>& taken) FOC_EXCLUDES(mutex_) {
     MutexLock lock(mutex_);
-    if (incoming_.empty() && !stopping_ && !encoder_spoke_ && !switch_asked_) {
+    if (incoming_.empty() && !stopping_ && !encoder_spoke_ && !switch_asked_ && !recompose_asked_) {
       // Until the next frame is due (or sound, a stream, a track arrives); idle: rarely;
       // with no stream and the visualizer idling there is nothing to do until the
       // pipeline is let go, and it is not woken before (a kept pipeline costs no cycle).
@@ -2170,7 +2182,61 @@ class VideoPipeline::Worker {
   // another visualizer.
   void take_asks() {
     take_layout();
+    take_recompose();  // (first: a visualizer swapped in starts at its new place's size)
     take_switch();
+  }
+
+  // The layout made again here and now (Render > Layout, or the preview's menu, while a cast
+  // plays): a new composer and band on the same card, the track's text, band and cover given to it
+  // again (the covers kept: cover_store.h), the visualizer resized where its place changed (Now
+  // playing and the Timeline place it differently). The stream, the encoder and the visualizer go
+  // on.
+  void take_recompose() FOC_EXCLUDES(mutex_) {
+    layout::LayoutChoice choice;
+    {
+      const MutexLock lock(mutex_);
+      if (!recompose_asked_) {
+        return;
+      }
+      recompose_asked_ = false;
+      choice = recompose_to_;
+    }
+    if (choice == setup_.layout_choice) {
+      return;
+    }
+    setup_.layout_choice = choice;
+    if (composer_ == nullptr || layout_device_ == nullptr) {
+      return;  // (no layout drawn: a picture made later takes it)
+    }
+    const Clock::time_point began = Clock::now();
+    const SIZE before = hosted_;
+    layout_feed_.reset();
+    {
+      const life_stages::Timed timed(Part::Composer, Way::LetGo);
+      composer_.reset();
+    }
+    start_layout(layout_device_);
+    {
+      const MutexLock lock(cover_->mutex);
+      cover_->again = true;  // the new composer has none: the cover shown is given again
+    }
+    learn_track(learned_);
+    keys_.cover_changed(frames_made_);  // (a change as large as a new cover: a keyframe there)
+    if ((hosted_.cx != before.cx || hosted_.cy != before.cy) &&
+        host_.state() == VisualiserHost::State::Running) {
+      SIZE wanted = hosted_;
+      if (setup_.draw_budget_kpx != 0) {
+        const video::DrawnSize within =
+            video::drawn_within(static_cast<std::uint32_t>(hosted_.cx),
+                                static_cast<std::uint32_t>(hosted_.cy), setup_.draw_budget_kpx);
+        wanted = SIZE{.cx = static_cast<LONG>(within.width), .cy = static_cast<LONG>(within.height)};
+      }
+      resize_size(wanted, "its place in the layout changed");
+    }
+    VideoBoard::instance().add_event(std::format(
+        "Picture: the layout made again in place in {:.0f} ms - the stream, encoder and visualizer kept{}",
+        std::chrono::duration<double, std::milli>(Clock::now() - began).count(),
+        composer_ == nullptr ? " (it could not be: the visualizer alone)" : ""));
   }
 
   // Another visualizer, here and now (the user, 2026-12-09: a visualizer change was a new stream
@@ -2366,6 +2432,7 @@ class VideoPipeline::Worker {
   // What the layout shows about the track: its text (the title-formatting scripts) and
   // length now, its cover once read.
   void learn_track(const metadb_handle_ptr& track) {
+    learned_ = track;
     if (composer_ == nullptr) {
       return;
     }
@@ -2957,9 +3024,11 @@ class VideoPipeline::Worker {
   std::deque<TrackMark> marks_;                            // taken, not yet applied (this thread only)
   std::uint64_t written_ FOC_GUARDED_BY(mutex_) = 0;       // sample frames written to writing_
   GUID switch_to_ FOC_GUARDED_BY(mutex_){};                // another visualizer asked for (switch_to)
+  layout::LayoutChoice recompose_to_ FOC_GUARDED_BY(mutex_);  // another layout asked for (recompose_to)
   bool stopping_ FOC_GUARDED_BY(mutex_) = false;
   bool encoder_spoke_ FOC_GUARDED_BY(mutex_) = false;  // its thread has frames to take (encoder_spoke)
   bool switch_asked_ FOC_GUARDED_BY(mutex_) = false;   // switch_to_ waits for take_switch
+  bool recompose_asked_ FOC_GUARDED_BY(mutex_) = false;  // recompose_to_ waits for take_recompose
   std::string problem_ FOC_GUARDED_BY(mutex_);
   std::atomic<bool> failed_{false};
   std::atomic<bool> resting_{false};  // see rest_at: the thread has ended
@@ -2989,6 +3058,8 @@ class VideoPipeline::Worker {
   // The layout's composer (Setup::layout; beside the other pointers for the x86 layout).
   std::unique_ptr<CastComposer> composer_;
   std::unique_ptr<layout::LayoutFeed> layout_feed_;  // layout C's text and band (with composer_)
+  ID3D11Device* layout_device_ = nullptr;  // the card the layout is composed on (the encoder's or ours)
+  metadb_handle_ptr learned_;              // the track the layout shows (learn_track)
   video::route::Inventory inventory_;  // what the picture could be routed over (take_route_inventory)
   std::optional<video::RateGuard> guard_;  // quality mode: the stream kept under its ceiling (rate_guard.h)
   // The layout: what it shows, and the size the visualizer is hosted at.
@@ -3272,6 +3343,10 @@ void VideoPipeline::set_lead(std::uint32_t lead_ms) {
 }
 void VideoPipeline::retune(const settings::PictureFormat& format) {
   worker_->retune(format.draw_budget_kpx, static_cast<std::uint8_t>(format.draw_fps), draw_adapt_of(format));
+}
+
+void VideoPipeline::recompose(const settings::PictureFormat& format) {
+  worker_->recompose_to(format.layout_choice);
 }
 
 void VideoPipeline::switch_visualiser(const GUID& visualiser, const settings::PictureFormat& format) {

@@ -49,14 +49,11 @@ namespace foc {
 // silence, then sound and picture again. Main thread only.
 void restart_stream_in_place();
 
-// Only how the visualizer draws changed (the Visualizers page: its Render, FPS target,
-// Prefer): the running picture takes the new values as it goes - no new stream. Any thread.
-void retune_picture_in_place();
-
-// Another visualizer chosen (the Visualizers page, the preview): a playing cast swaps it into its
-// running picture, the stream going on, where nothing else changes with it; else it starts its
-// stream again in place (restart_stream_in_place). Any thread.
-void switch_visualiser_in_place();
+// Settings of the cast picture changed (the Codec, Layout and Visualizers pages, the preview's
+// menu): a playing cast compares what it runs with what is kept and does the least that works -
+// the visualizer retuned or swapped, the layout made again in place, or a new stream
+// (settings_scope.h; output_chromecast.cpp: follow_settings). Any thread.
+void picture_settings_changed();
 }  // namespace foc
 
 namespace foc::video_settings {

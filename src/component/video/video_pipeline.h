@@ -141,6 +141,9 @@ class VideoPipeline {
   // drawing settings), the stream, encoder, card and layout going on. The caller decides it may
   // (nothing else about the picture changes with it).
   void switch_visualiser(const GUID& visualiser, const settings::PictureFormat& format);
+  // Another layout (`format`'s layout_choice) in this picture: its composer and band made again on
+  // the picture's thread, the stream, encoder and visualizer going on (settings_scope.h: Composer).
+  void recompose(const settings::PictureFormat& format);
 
   // True once the picture cannot be made (no visualiser, no encoder): the sound
   // should go on without it. problem() says why, in a sentence.

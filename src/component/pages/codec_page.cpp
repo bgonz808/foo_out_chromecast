@@ -138,11 +138,13 @@ class CodecContent final : public PageContent {
     kept_ = edited_;
     sound_kept_ = sound_edited_;
     send_kept_ = send_edited_;
-    // A running stream cannot take these over (the encoder is set up once, the sound's
-    // format with the stream): it is started again where it is, at once, instead of at the
-    // user's next seek.
-    if (sound_changed || send_changed || (picture_changed && send_edited_)) {
+    // The sound's format and the send switch come with a stream: it is started again where it is.
+    // The picture's settings: a playing cast does the least that works (settings_scope.h; most of
+    // this page's need a new stream, as the encoder is set up once).
+    if (sound_changed || send_changed) {
       restart_stream_in_place();
+    } else if (picture_changed && send_edited_) {
+      picture_settings_changed();
     }
   }
 

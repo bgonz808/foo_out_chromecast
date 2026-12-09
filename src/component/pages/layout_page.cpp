@@ -3,7 +3,7 @@
 // place, its text beside it or over it, the lines. Then the Timeline's covers: Flat, or Cases - CD
 // jewel cases: their thickness (a multi-disc release's thicker: core/video/layout/
 // case_thickness.h), tilt, gloss and motion. Painted like the other pages (controls.h); edits wait
-// for Apply, which restarts a playing cast where it is.
+// for Apply, which a playing cast takes in place.
 #include <SDK/foobar2000.h>
 
 #include <algorithm>
@@ -46,7 +46,7 @@ class LayoutContent final : public PageContent {
     common(canvas);
     covers(canvas);
     canvas.advance(canvas.line() / 2);
-    canvas.text("Apply restarts a playing cast where it is: a moment of silence.", true);
+    canvas.text("Apply changes a playing cast in place: no new stream.", true);
     SelectObject(dc, old_font);
     return canvas.height(area);
   }
@@ -83,10 +83,9 @@ class LayoutContent final : public PageContent {
     const bool changed = !(edited_ == kept_);
     layout::save_layout_choice(edited_);
     kept_ = edited_;
-    // The layout is set where a picture's composer is made: a playing cast takes it from a
-    // new stream, at once, where it is.
+    // A playing cast makes its layout again in place, the stream going on (settings_scope.h).
     if (changed && video_settings::send_picture()) {
-      restart_stream_in_place();
+      picture_settings_changed();
     }
   }
 

@@ -94,14 +94,16 @@ std::shared_ptr<const CoverBytes> CoverWorker::make(const metadb_handle_ptr& tra
   } catch (const std::exception&) {
     bytes = nullptr;  // no cover, or it cannot be read: the layout shows none
   }
-  const bool same = bytes != nullptr && bytes == shown;
   bool ground = false;
   UINT side = CoverDrop::kUntoldSide;
+  bool again = false;
   {
     const MutexLock lock(drop_->mutex);
     ground = drop_->ground;
     side = drop_->side;
+    again = std::exchange(drop_->again, false);
   }
+  const bool same = !again && bytes != nullptr && bytes == shown;
   CoverPixels found;
   if (!same && bytes != nullptr && imaging != nullptr) {
     // Decoded lately, for this picture or another (cover_store.h): as it was, copied for the drop.

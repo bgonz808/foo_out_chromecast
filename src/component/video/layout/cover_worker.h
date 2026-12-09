@@ -37,6 +37,7 @@ struct CoverDrop {
   UINT side FOC_GUARDED_BY(mutex) = kUntoldSide;
   static constexpr UINT kUntoldSide = 600;
   bool same FOC_GUARDED_BY(mutex) = false;    // the cover shown already: the layout keeps it
+  bool again FOC_GUARDED_BY(mutex) = false;   // given even if it is the one shown (a new composer)
   bool ground FOC_GUARDED_BY(mutex) = false;  // layout C's look of it is made too (CoverGround)
 };
 

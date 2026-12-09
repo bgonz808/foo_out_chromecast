@@ -314,12 +314,8 @@ class VisualizersContent final : public PageContent {
   }
 
   void apply() override {
-    // Its effort or Disabled: a new stream. Another visualizer: swapped into the running picture
-    // (where nothing else changes with it). How it draws (Render, its FPS target, Prefer): retuned
-    // as it goes.
-    const bool switched = use_edited_ != use_kept_;
-    bool restart = false;
-    bool retune = prefer_edited_ != prefer_kept_;
+    // A playing cast does the least that works (settings_scope.h): how it draws retuned, another
+    // visualizer swapped in, its effort or Disabled a new stream.
     if (prefer_edited_ != prefer_kept_) {
       visualizers::set_prefer_fps(prefer_edited_);
       prefer_kept_ = prefer_edited_;
@@ -333,11 +329,6 @@ class VisualizersContent final : public PageContent {
         continue;
       }
       visualizers::save_choices(row.id, row.edited);
-      if (row.id == use_edited_) {
-        const bool new_stream = row.edited.speed != row.kept.speed || row.edited.disabled != row.kept.disabled;
-        restart = restart || new_stream;
-        retune = retune || !new_stream;
-      }
       row.kept = row.edited;
     }
     if (use_edited_ != use_kept_) {
@@ -346,19 +337,8 @@ class VisualizersContent final : public PageContent {
     }
     read_crashes();
     ++revision_;
-    // Taken where a stream begins: a playing cast of the one in use starts again where it is.
-    if (!video_settings::send_picture()) {
-      return;
-    }
-    if (restart) {
-      restart_stream_in_place();
-      return;
-    }
-    if (switched) {
-      switch_visualiser_in_place();
-    }
-    if (retune) {
-      retune_picture_in_place();
+    if (video_settings::send_picture()) {
+      picture_settings_changed();
     }
   }
 

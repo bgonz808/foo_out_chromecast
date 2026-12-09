@@ -481,18 +481,18 @@ Preview* preview_of(HWND window) {
   return reinterpret_cast<Preview*>(GetWindowLongPtrW(window, GWLP_USERDATA));
 }
 
+// The picture's settings changed for a cast that sends it: the cast does the least that works
+// (settings_scope.h) - another visualizer swapped in, the layout made again in place.
+void switch_cast_visualiser(bool affects_cast) {
+  if (affects_cast) {
+    picture_settings_changed();
+  }
+}
+
 // A change that affects what is cast applies at once: if the Chromecast output is
 // playing, its stream is started again where it is (a seek to the same place), and
 // the new stream follows the new settings. A moment of silence, then sound - and
 // picture - again. Does nothing unless `affects_cast`.
-// Another visualizer for a cast that sends the picture: swapped into its running picture where
-// nothing else changes with it, else its stream started again (switch_visualiser_in_place).
-void switch_cast_visualiser(bool affects_cast) {
-  if (affects_cast) {
-    switch_visualiser_in_place();
-  }
-}
-
 void restart_cast_stream(bool affects_cast) {
   if (affects_cast) {
     restart_stream_in_place();
@@ -552,7 +552,7 @@ void change_layout(const layout::LayoutChoice& before, const layout::LayoutChoic
     return;
   }
   layout::save_layout_choice(after);
-  restart_cast_stream(video_settings::send_picture());
+  switch_cast_visualiser(video_settings::send_picture());
 }
 
 void show_menu(HWND window, Preview& preview, POINT at) {

@@ -84,6 +84,9 @@ constexpr const char* kRetuneKpxKey = "foo_out_chromecast.video.picture_test_ret
 // picture, as a visualizer chosen while casting is: no new stream.)
 constexpr const char* kSwitchAtKey = "foo_out_chromecast.video.picture_test_switch_at";
 constexpr const char* kSwitchToKey = "foo_out_chromecast.video.picture_test_switch_to";
+// (A test aid: so many seconds in, the layout turns - Now playing to the Timeline with Cases, or the
+// Timeline to Now playing - made again in the running picture, as Apply on Render > Layout is.)
+constexpr const char* kLayoutAtKey = "foo_out_chromecast.video.picture_test_layout_at";
 constexpr std::chrono::milliseconds kTick{20};
 // A FOC_ALLOC_SITES build counts our allocations by call stack from this far into the test
 // (past the set-up), until its end (own_heap.h).
@@ -485,6 +488,7 @@ class ChangesAt {
   ChangesAt()
       : retune_at_(fb2k::configStore::get()->getConfigInt(kRetuneAtKey, 0)),
         switch_at_(fb2k::configStore::get()->getConfigInt(kSwitchAtKey, 0)),
+        layout_at_(fb2k::configStore::get()->getConfigInt(kLayoutAtKey, 0)),
         switch_to_(fb2k::configStore::get()->getConfigGUID(kSwitchToKey)),
         retune_kpx_(static_cast<std::uint32_t>(fb2k::configStore::get()->getConfigInt(kRetuneKpxKey, 0))) {}
 
@@ -505,15 +509,26 @@ class ChangesAt {
       board.add_event("Picture test: another visualizer asked for, the stream going on");
       pipeline.switch_visualiser(switch_to_, format);
     }
+    if (!relaid_ && layout_at_.count() > 0 && since >= layout_at_) {
+      relaid_ = true;
+      settings::PictureFormat format = wanted;
+      visualizers::apply_to(visualiser, format);
+      format.layout_choice.timeline = !format.layout_choice.timeline;
+      format.layout_choice.cases = format.layout_choice.timeline;
+      board.add_event("Picture test: another layout asked for, the stream going on");
+      pipeline.recompose(format);
+    }
   }
 
  private:
   std::chrono::seconds retune_at_;
   std::chrono::seconds switch_at_;
+  std::chrono::seconds layout_at_;
   GUID switch_to_;
   std::uint32_t retune_kpx_;
   bool retuned_ = false;
   bool switched_ = false;
+  bool relaid_ = false;
 };
 
 void run_test(GUID visualiser, metadb_handle_ptr playing, int burst_on,
