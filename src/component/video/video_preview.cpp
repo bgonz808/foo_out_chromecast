@@ -53,6 +53,7 @@
 #include "component/pages/page_ids.h"
 #include "component/video/compose/layout_painter.h"
 #include "component/video/layout/layout_choice.h"
+#include "component/video/preview/ui_cost.h"
 #include "core/attributes.h"
 #include "layout_colours.h"
 #include "pacing/display_pacer.h"
@@ -85,6 +86,8 @@ constexpr std::chrono::seconds kCopyIdleAfter{3};
 
 // "Draw straight into the window", as opposed to a simulated resolution.
 constexpr int kFitWindow = 0;
+// (A test aid, unlisted: 1 tells the UI thread's cost every ten seconds - preview/ui_cost.h.)
+constexpr const char* kUiCostKey = "foo_out_chromecast.video.preview_ui_cost";
 
 // Shared with the background task that reads covers, so that a result arriving after
 // the window has gone, or after the track changed again, is simply dropped.
@@ -296,6 +299,8 @@ class Preview {
   Preview& operator=(const Preview&) = delete;
   Preview(Preview&&) = delete;
   Preview& operator=(Preview&&) = delete;
+
+  [[nodiscard]] preview::UiCost& ui_cost() noexcept FOC_LIFETIMEBOUND { return ui_cost_; }
 
   [[nodiscard]] int height() const noexcept { return height_; }
   void set_height(int height) noexcept {
@@ -778,6 +783,7 @@ class Preview {
                    DWRITE_TEXT_ALIGNMENT_TRAILING);
   }
 
+  preview::UiCost ui_cost_{fb2k::configStore::get()->getConfigInt(kUiCostKey, 0) != 0};
   std::shared_ptr<Shared> shared_;
   std::unique_ptr<DisplayPacer> pacer_;  // the pictures' moments
   std::array<titleformat_object::ptr, kScripts.size()> scripts_;
@@ -1016,6 +1022,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
   switch (message) {
     case kPictureMessage:
       if (preview != nullptr) {
+        const preview::UiCost::Timed timed(preview->ui_cost());
         preview->tick(window);
         UpdateWindow(window);  // painted now, just after the refresh, not later
       }
@@ -1030,6 +1037,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
       return 1;  // paint() covers everything
     case WM_PAINT:
       if (preview != nullptr) {
+        const preview::UiCost::Timed timed(preview->ui_cost());
         preview->paint(window);
         return 0;
       }

@@ -90,6 +90,7 @@ add_library(foo_out_chromecast SHARED
   video/video_pipeline.h
   video/preview_presenter.cpp
   video/preview_presenter.h
+  video/preview/ui_cost.h
   video/video_preview.cpp
   video/video_settings.h
   video/start_report.cpp
