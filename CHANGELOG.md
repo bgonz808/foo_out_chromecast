@@ -2,6 +2,19 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.108
+
+- Choosing another visualizer while casting (Render > Visualizers, or the preview's menu) no longer
+  starts the stream again: the new visualizer is swapped into the running picture - no moment of
+  silence, no re-buffering on the TV, no new encoder - unless something else about the picture
+  changes with it (its encoder effort, for one), when the stream starts again as before.
+- The Timeline's covers come back at once after a visualizer or layout change: covers already read
+  and decoded are kept for the whole session (bounded, and let go after two minutes unused) instead
+  of read and decoded again - with large covers, ~40 ms instead of ~290. The preview takes a new
+  track's band at once.
+- The current cover is decoded as large as the layout shows it (up to 2160 pixels): sharper when it
+  fills the middle at 2160p, smaller (and cheaper) where it is shown small.
+
 ## 0.0.107
 
 - The Chromecast preview shows exactly the cast's picture, for every layout: it is now made by
