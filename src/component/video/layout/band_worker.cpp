@@ -12,13 +12,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <format>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 
 #include "component/video/compose/layout_painter.h"
+#include "component/video/layout/cover_store.h"
+#include "component/video/video_board.h"
 #include "core/sync.h"
 #include "core/thread_name.h"
 #include "core/video/layout/case_thickness.h"
@@ -103,6 +107,7 @@ void BandWorker::ask(const metadb_handle_ptr& track) {
   {
     const MutexLock lock(mutex_);
     track_ = track;
+    asked_at_ = Clock::now();
     pending_ = true;
   }
   asked_.notify_one();
@@ -185,10 +190,12 @@ void BandWorker::run() {
         asked = std::exchange(pending_, false);
         if (asked) {
           track = track_;
+          plan_asked_at_ = asked_at_;
         }
       }
       if (asked || (track.is_valid() && neighborhood_version() != hood_.version)) {
         try {
+          cost_.asked = asked;
           plan(track, imaging.Get());
         } catch (const std::exception&) {
           // Stopped (quitting), or a track that cannot be read: the band stays as it was, and
@@ -199,6 +206,7 @@ void BandWorker::run() {
         }
       }
       let_go_reads(Clock::now());
+      CoverStore::instance().let_go_unused(Clock::now());
     }
     for (Read& read : reads_) {
       read = Read{};
@@ -259,20 +267,35 @@ BandWorker::Read& BandWorker::read(const metadb_handle_ptr& track) {
     }
   }
   *place = Read{.track = track, .bytes = {}, .used = now, .key = 0};
+  // Its file read lately, by this picture or another: which cover it has is known; its bytes are
+  // read again only to be decoded (slot).
+  if (const std::optional<std::uint64_t> remembered = CoverStore::instance().key(track)) {
+    place->key = *remembered;
+    return *place;
+  }
+  fetch(*place);
+  CoverStore::instance().keep_key(track, place->key);
+  return *place;
+}
+
+void BandWorker::fetch(Read& place) {
+  ++cost_.reads;
+  const Clock::time_point reading = Clock::now();
   try {
     const album_art_extractor_instance_v2::ptr extractor = album_art_manager_v2::get()->open(
-        pfc::list_single(track), pfc::list_single(album_art_ids::cover_front), abort_);
-    place->bytes = extractor->query(album_art_ids::cover_front, abort_);
+        pfc::list_single(place.track), pfc::list_single(album_art_ids::cover_front), abort_);
+    place.bytes = extractor->query(album_art_ids::cover_front, abort_);
   } catch (const exception_aborted&) {
     throw;
   } catch (const std::exception&) {
-    place->bytes.release();  // no cover: the release is known by its text
+    place.bytes.release();  // no cover: the release is known by its text
   }
-  if (place->bytes.is_valid() && place->bytes->size() > 0) {
-    place->key = video::layout::release_hash(
-        std::span(static_cast<const std::byte*>(place->bytes->data()), place->bytes->size()));
+  cost_.read_time += std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - reading);
+  place.key = 0;
+  if (place.bytes.is_valid() && place.bytes->size() > 0) {
+    place.key = video::layout::release_hash(
+        std::span(static_cast<const std::byte*>(place.bytes->data()), place.bytes->size()));
   }
-  return *place;
 }
 
 void BandWorker::key_tracks(std::size_t current) {
@@ -368,15 +391,29 @@ SlotCover BandWorker::slot(std::size_t place, std::uint64_t key, IWICImagingFact
   if (key == 0 || imaging == nullptr || handed(key)) {
     return made;
   }
+  // Decoded lately at this size, by this picture or another: as it was.
+  if (std::shared_ptr<const CoverPixels> kept = CoverStore::instance().pixels(key, side_, false)) {
+    ++cost_.kept;
+    made.pixels = std::move(kept);
+    made.text = release_text(place);
+    return made;
+  }
   const metadb_handle_ptr& track = hood_.tracks.at(place);
-  const Read& cover = read(track);
+  Read& cover = read(track);
+  if (cover.bytes.is_empty() && cover.key == key) {
+    fetch(cover);  // known by its key alone: its bytes now, to be decoded
+  }
   if (cover.bytes.is_empty() || cover.key != key) {
     return made;
   }
   auto pixels = std::make_shared<CoverPixels>();
+  ++cost_.decodes;
+  const Clock::time_point decoding = Clock::now();
   decode_cover(*imaging, std::span(static_cast<const std::byte*>(cover.bytes->data()), cover.bytes->size()),
                *pixels, side_, false);
+  cost_.decode_time += std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - decoding);
   if (!pixels->pixels.empty()) {
+    CoverStore::instance().keep_pixels(key, side_, false, pixels);
     made.pixels = std::move(pixels);
     made.text = release_text(place);
   }
@@ -385,6 +422,8 @@ SlotCover BandWorker::slot(std::size_t place, std::uint64_t key, IWICImagingFact
 
 void BandWorker::plan(const metadb_handle_ptr& track, IWICImagingFactory* imaging) {
   (void)latest_neighborhood(hood_.version, hood_);
+  cost_ = Cost{.asked = cost_.asked};
+  const Clock::time_point began = Clock::now();
   const std::size_t current = find(track);
   BandPlan made;
   if (current < hood_.count) {
@@ -422,6 +461,19 @@ void BandWorker::plan(const metadb_handle_ptr& track, IWICImagingFactory* imagin
   if (made.same_slots(last_) && made.current_key == last_.current_key && !new_pixels) {
     return;  // nothing the picture does not show already
   }
+  const auto ms = [](std::chrono::microseconds time) {
+    return std::chrono::duration<double, std::milli>(time).count();
+  };
+  const auto since = [](Clock::time_point from, Clock::time_point until) {
+    return std::chrono::duration_cast<std::chrono::microseconds>(until - from);
+  };
+  const std::string why = cost_.asked
+                              ? std::format("asked {:.0f} ms before", ms(since(plan_asked_at_, began)))
+                              : std::string("the tracks around changed");
+  VideoBoard::instance().add_event(std::format(
+      "Band: a plan in {:.1f} ms ({}): {} covers read ({:.1f} ms), {} decoded ({:.1f} ms), {} kept",
+      ms(since(began, Clock::now())), why, cost_.reads, ms(cost_.read_time), cost_.decodes,
+      ms(cost_.decode_time), cost_.kept));
   last_ = made;
   last_.current.reset();
   for (SlotCover& slot : last_.history) {

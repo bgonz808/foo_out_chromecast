@@ -7,6 +7,7 @@
 #include <SDK/foobar2000.h>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 
 #include "component/video/compose/cast_composer.h"
@@ -32,6 +33,10 @@ class LayoutFeed {
   video::layout::Litany litany_;
   BandPlan plan_;
   BandWorker band_;
+  // When a track was last learned, until its first band reached the composer (an event says how
+  // long that took).
+  std::chrono::steady_clock::time_point learned_at_;
+  bool told_ = true;
   std::uint32_t lines_ = video::layout::kAllLines;
 };
 

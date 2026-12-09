@@ -4,12 +4,16 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <string_view>
+#include <utility>
 
 #include "component/video/compose/layout_painter.h"
+#include "component/video/video_board.h"
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/litany.h"
 
@@ -64,6 +68,8 @@ void LayoutFeed::learn(const metadb_handle_ptr& track, CastComposer& composer) {
   }
   video::layout::assemble(fields_, lines_, litany_);
   composer.set_litany(litany_);
+  learned_at_ = std::chrono::steady_clock::now();
+  told_ = false;
   band_.ask(track);
 }
 
@@ -71,7 +77,17 @@ bool LayoutFeed::take(CastComposer& composer) {
   if (!band_.take(plan_)) {
     return false;
   }
+  const auto handing = std::chrono::steady_clock::now();
   composer.set_band(plan_);
+  if (!std::exchange(told_, true)) {
+    const auto now = std::chrono::steady_clock::now();
+    const auto ms = [](std::chrono::steady_clock::duration time) {
+      return std::chrono::duration<double, std::milli>(time).count();
+    };
+    VideoBoard::instance().add_event(
+        std::format("Band: on the card {:.0f} ms after its track ({:.1f} ms in the composer)",
+                    ms(now - learned_at_), ms(now - handing)));
+  }
   // On the card now: the pixels and text in memory go (the band worker keeps none either).
   plan_.current.reset();
   for (SlotCover& slot : plan_.history) {

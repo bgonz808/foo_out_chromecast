@@ -39,6 +39,8 @@ add_library(foo_out_chromecast SHARED
   video/layout/case_style.cpp
   video/layout/case_style.h
   video/layout/cover_style.h
+  video/layout/cover_store.cpp
+  video/layout/cover_store.h
   video/layout/cover_worker.cpp
   video/layout/cover_worker.h
   video/layout/flat_style.cpp

@@ -58,6 +58,8 @@ constexpr int kLayoutPicturesPerSecond = 4;
 constexpr std::chrono::milliseconds kCopyReadyBefore{4};
 // Still this long: the copy idles (no pictures asked of it).
 constexpr std::chrono::seconds kCopyIdleAfter{3};
+// After a new track, the full rate this long (its cover and band arrive within it).
+constexpr std::chrono::seconds kNewTrackQuick{1};
 // A new size (the window resized) is composed once it stayed this long; until then the picture
 // of the size before is shown, scaled to fit.
 constexpr std::chrono::milliseconds kSettle{200};
@@ -194,6 +196,7 @@ class PreviewPicture::Work {
   Clock::time_point failed_at_;
   Clock::time_point let_go_at_;
   Clock::time_point last_moved_;
+  Clock::time_point learned_at_;  // when learned_ was learned
   Clock::time_point last_shown_;
   std::chrono::nanoseconds period_{};
   double shown_position_ = 0.0;
@@ -445,6 +448,7 @@ void PreviewPicture::Work::picture(Clock::time_point started, bool moving) {
 // the cast's picture thread learns a track.
 void PreviewPicture::Work::learn(const metadb_handle_ptr& track) {
   learned_ = track;
+  learned_at_ = Clock::now();
   learned_once_ = true;
   now_.playing = track.is_valid();
   for (std::size_t index = 0; index < layout::kScripts.size(); ++index) {
@@ -653,7 +657,9 @@ void PreviewPicture::Work::pace(bool moving) {
   if (moving) {
     rate = place_moves || layout_moves ? setup_.pictures_per_second : kLayoutPicturesPerSecond;
   }
-  if (!same(wanted_, composed_) || rebuild_) {
+  // A new track: its cover and band are taken as they come, not at the next slow look (they
+  // waited up to 250 ms with a hosted window in the place, 2026-12-08).
+  if (!same(wanted_, composed_) || rebuild_ || now - learned_at_ < kNewTrackQuick) {
     rate = setup_.pictures_per_second;
   }
   pacer_->set_rate(rate);

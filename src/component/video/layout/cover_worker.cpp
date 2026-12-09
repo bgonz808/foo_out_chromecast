@@ -11,8 +11,10 @@
 #include <utility>
 
 #include "component/cover_art.h"
+#include "component/video/layout/cover_store.h"
 #include "core/sync.h"
 #include "core/thread_name.h"
+#include "core/video/layout/release_runs.h"
 
 namespace foc::layout {
 
@@ -97,7 +99,15 @@ std::shared_ptr<const CoverBytes> CoverWorker::make(const metadb_handle_ptr& tra
   }
   CoverPixels found;
   if (!same && bytes != nullptr && imaging != nullptr) {
-    decode_cover(*imaging, bytes->bytes(), found, kCoverSide, ground);
+    // Decoded lately, for this picture or another (cover_store.h): as it was, copied for the drop.
+    const std::uint64_t key = video::layout::release_hash(bytes->bytes());
+    if (const std::shared_ptr<const CoverPixels> kept =
+            CoverStore::instance().pixels(key, kCoverSide, ground)) {
+      found = *kept;
+    } else {
+      decode_cover(*imaging, bytes->bytes(), found, kCoverSide, ground);
+      CoverStore::instance().keep_pixels(key, kCoverSide, ground, std::make_shared<const CoverPixels>(found));
+    }
   }
   const MutexLock lock(drop_->mutex);
   if (drop_->generation != generation) {

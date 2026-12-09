@@ -95,6 +95,8 @@ class BandWorker {
   // runs the slots may need.
   void key_tracks(std::size_t current);
   [[nodiscard]] Read& read(const metadb_handle_ptr& track) FOC_LIFETIMEBOUND;
+  // The track's cover's bytes, from its file (and its key from them).
+  void fetch(Read& place);
   [[nodiscard]] SlotCover slot(std::size_t place, std::uint64_t key, IWICImagingFactory* imaging);
   // The text of the release whose run holds the track at `place` (its first tracks' titles), and
   // its discs (all the run's tracks').
@@ -105,6 +107,7 @@ class BandWorker {
   Mutex mutex_;
   CondVar asked_;
   metadb_handle_ptr track_ FOC_GUARDED_BY(mutex_);
+  Clock::time_point asked_at_ FOC_GUARDED_BY(mutex_);  // the last ask (the plan's event says how long ago)
   BandPlan ready_ FOC_GUARDED_BY(mutex_);
   std::array<Handed, kHanded> handed_ FOC_GUARDED_BY(mutex_){};
   bool pending_ FOC_GUARDED_BY(mutex_) = false;
@@ -120,6 +123,17 @@ class BandWorker {
   // thickness: a track's disc number and the total.
   std::array<titleformat_object::ptr, 7> text_scripts_;
   BandPlan last_;  // as last published (keys only)
+  // What the plan being made cost: told with it, as an event (plan()).
+  struct Cost {
+    std::chrono::microseconds read_time{};
+    std::chrono::microseconds decode_time{};
+    std::uint32_t reads = 0;    // covers read from their files
+    std::uint32_t decodes = 0;  // covers decoded
+    std::uint32_t kept = 0;     // covers decoded before, kept (cover_store.h)
+    bool asked = false;         // made for an ask (else for the neighborhood's change)
+  };
+  Clock::time_point plan_asked_at_;  // the worker's copy of asked_at_, for the plan being made
+  Cost cost_;
   std::uint32_t slots_ = 0;
   UINT side_ = 0;
   bool texts_ = false;
