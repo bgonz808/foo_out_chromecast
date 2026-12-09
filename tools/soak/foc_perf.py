@@ -2131,8 +2131,8 @@ def trace_paths() -> tuple[Path, Path] | None:
     if not local or not data:
         return None
     return (
-        Path(local) / "foo_out_chromecast-dev" / "trace-request.txt",
-        Path(data) / "foo_out_chromecast-dev" / "trace" / "out",
+        Path(local) / "fb2k-trace" / "trace-request.txt",
+        Path(data) / "fb2k-trace" / "trace" / "out",
     )
 
 
@@ -2169,7 +2169,7 @@ def trace_start(arguments: argparse.Namespace) -> int:
         request.write_text(f"profile=cpu\nseconds={arguments.seconds}\n", encoding="ascii")
         asked = time.time()
         subprocess.run(  # nosec B603 B607  # Windows' schtasks, a fixed argument list, no shell
-            ["schtasks", "/run", "/tn", "foo_out_chromecast trace"], check=True, capture_output=True
+            ["schtasks", "/run", "/tn", "\\foobar2000\\fb2k-trace"], check=True, capture_output=True
         )
         while time.time() - asked < 20:
             if marker.exists() and marker.stat().st_mtime >= asked:
