@@ -485,6 +485,14 @@ Preview* preview_of(HWND window) {
 // playing, its stream is started again where it is (a seek to the same place), and
 // the new stream follows the new settings. A moment of silence, then sound - and
 // picture - again. Does nothing unless `affects_cast`.
+// Another visualizer for a cast that sends the picture: swapped into its running picture where
+// nothing else changes with it, else its stream started again (switch_visualiser_in_place).
+void switch_cast_visualiser(bool affects_cast) {
+  if (affects_cast) {
+    switch_visualiser_in_place();
+  }
+}
+
 void restart_cast_stream(bool affects_cast) {
   if (affects_cast) {
     restart_stream_in_place();
@@ -610,10 +618,10 @@ void show_menu(HWND window, Preview& preview, POINT at) {
     ui_control::get()->show_preferences(pages::kLayoutPage);
   } else if (chosen > kFirstVisualiser && chosen - kFirstVisualiser - 1 < visualisers.size()) {
     preview.choose(visualisers.at(chosen - kFirstVisualiser - 1).id);
-    restart_cast_stream(was_sent);
+    switch_cast_visualiser(was_sent);
   } else if (chosen == kFirstVisualiser) {
     preview.choose(pfc::guid_null);
-    restart_cast_stream(was_sent);
+    switch_cast_visualiser(was_sent);
   } else if (chosen == kSendPicture) {
     video_settings::set_send_picture(!was_sent);
     restart_cast_stream(true);
@@ -646,7 +654,7 @@ void choose_next_visualizer(Preview& preview, bool previous) {
   const std::size_t next = previous ? (now + count - 1) % count : (now + 1) % count;
   const bool was_sent = video_settings::send_picture();
   preview.choose(next == 0 ? pfc::guid_null : visualisers.at(next - 1).id);
-  restart_cast_stream(was_sent);
+  switch_cast_visualiser(was_sent);
 }
 
 LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {

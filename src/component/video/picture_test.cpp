@@ -80,6 +80,10 @@ constexpr const char* kNoteReadsKey = "foo_out_chromecast.video.picture_test_not
 // Visualizers page's Apply does for a Render change: no new stream.)
 constexpr const char* kRetuneAtKey = "foo_out_chromecast.video.picture_test_retune_at";
 constexpr const char* kRetuneKpxKey = "foo_out_chromecast.video.picture_test_retune_kpx";
+// (A test aid: so many seconds in, another visualizer - this GUID - is swapped into the running
+// picture, as a visualizer chosen while casting is: no new stream.)
+constexpr const char* kSwitchAtKey = "foo_out_chromecast.video.picture_test_switch_at";
+constexpr const char* kSwitchToKey = "foo_out_chromecast.video.picture_test_switch_to";
 constexpr std::chrono::milliseconds kTick{20};
 // A FOC_ALLOC_SITES build counts our allocations by call stack from this far into the test
 // (past the set-up), until its end (own_heap.h).
@@ -474,6 +478,44 @@ bool in_pause(Clock::time_point started, std::chrono::seconds at, std::chrono::s
   return length.count() > 0 && into >= at && into < at + length;
 }
 
+// The test aids that change the running picture at a set second, as the pages do while a cast
+// plays: a retune (kRetuneAtKey), another visualizer (kSwitchAtKey). Each once.
+class ChangesAt {
+ public:
+  ChangesAt()
+      : retune_at_(fb2k::configStore::get()->getConfigInt(kRetuneAtKey, 0)),
+        switch_at_(fb2k::configStore::get()->getConfigInt(kSwitchAtKey, 0)),
+        switch_to_(fb2k::configStore::get()->getConfigGUID(kSwitchToKey)),
+        retune_kpx_(static_cast<std::uint32_t>(fb2k::configStore::get()->getConfigInt(kRetuneKpxKey, 0))) {}
+
+  void apply(VideoPipeline& pipeline, Clock::duration since, const settings::PictureFormat& wanted,
+             const GUID& visualiser, VideoBoard& board) {
+    if (!retuned_ && retune_at_.count() > 0 && since >= retune_at_) {
+      retuned_ = true;
+      settings::PictureFormat format = wanted;
+      visualizers::apply_to(visualiser, format);
+      format.draw_budget_kpx = retune_kpx_;
+      format.draw_smaller = false;
+      pipeline.retune(format);
+    }
+    if (!switched_ && switch_at_.count() > 0 && switch_to_ != pfc::guid_null && since >= switch_at_) {
+      switched_ = true;
+      settings::PictureFormat format = wanted;
+      visualizers::apply_to(switch_to_, format);
+      board.add_event("Picture test: another visualizer asked for, the stream going on");
+      pipeline.switch_visualiser(switch_to_, format);
+    }
+  }
+
+ private:
+  std::chrono::seconds retune_at_;
+  std::chrono::seconds switch_at_;
+  GUID switch_to_;
+  std::uint32_t retune_kpx_;
+  bool retuned_ = false;
+  bool switched_ = false;
+};
+
 void run_test(GUID visualiser, metadb_handle_ptr playing, int burst_on,
               settings::PictureFormat format_wanted) {
   name_this_thread(L"foo_out_chromecast: picture test");
@@ -511,9 +553,7 @@ void run_test(GUID visualiser, metadb_handle_ptr playing, int burst_on,
   const auto started = Clock::now();
   const std::chrono::seconds pause_at{fb2k::configStore::get()->getConfigInt(kTestPauseAtKey, 0)};
   const std::chrono::seconds pause_for{fb2k::configStore::get()->getConfigInt(kTestPauseSecondsKey, 0)};
-  const std::chrono::seconds retune_at{fb2k::configStore::get()->getConfigInt(kRetuneAtKey, 0)};
-  const auto retune_kpx = static_cast<std::uint32_t>(fb2k::configStore::get()->getConfigInt(kRetuneKpxKey, 0));
-  bool retuned = false;
+  ChangesAt changes;
   board.add_event("Picture test: started, " + std::to_string(length.count()) + " s");
   HeapWatch heap;
   const GraphicsFigures canvas_from = graphics_figures();
@@ -558,14 +598,7 @@ void run_test(GUID visualiser, metadb_handle_ptr playing, int burst_on,
         burst.pass(std::span<const audio_sample>(chunk.get_data(), chunk.get_used_size()), format.channels,
                    format.sample_rate, Clock::now());
     follow_track(*pipeline, playing);
-    if (!retuned && retune_at.count() > 0 && Clock::now() - started >= retune_at) {
-      retuned = true;
-      settings::PictureFormat retuned_format = format_wanted;
-      visualizers::apply_to(visualiser, retuned_format);
-      retuned_format.draw_budget_kpx = retune_kpx;
-      retuned_format.draw_smaller = false;
-      pipeline->retune(retuned_format);
-    }
+    changes.apply(*pipeline, Clock::now() - started, format_wanted, visualiser, board);
     // The device's position, as the output tells it (the picture gives up what it would
     // reach first) - begun as the output would let it.
     burst.note_made(static_cast<double>(frames->decided_through()) / std::max<std::uint32_t>(frames->frames_per_second(), 1),

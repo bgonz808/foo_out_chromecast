@@ -314,9 +314,11 @@ class VisualizersContent final : public PageContent {
   }
 
   void apply() override {
-    // Another visualizer, or its effort or Disabled: a new stream. How it draws (Render, its
-    // FPS target, Prefer): retuned as it goes.
-    bool restart = use_edited_ != use_kept_;
+    // Its effort or Disabled: a new stream. Another visualizer: swapped into the running picture
+    // (where nothing else changes with it). How it draws (Render, its FPS target, Prefer): retuned
+    // as it goes.
+    const bool switched = use_edited_ != use_kept_;
+    bool restart = false;
     bool retune = prefer_edited_ != prefer_kept_;
     if (prefer_edited_ != prefer_kept_) {
       visualizers::set_prefer_fps(prefer_edited_);
@@ -350,7 +352,12 @@ class VisualizersContent final : public PageContent {
     }
     if (restart) {
       restart_stream_in_place();
-    } else if (retune) {
+      return;
+    }
+    if (switched) {
+      switch_visualiser_in_place();
+    }
+    if (retune) {
       retune_picture_in_place();
     }
   }

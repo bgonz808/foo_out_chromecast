@@ -297,6 +297,19 @@ class VideoPipeline::Worker {
                   (std::uint64_t{static_cast<std::uint8_t>(adapt)} << kRetuneAdaptShift));
   }
 
+  // Another visualizer (VideoPipeline::switch_visualiser): its drawing settings as a retune, and
+  // itself for take_switch on the worker's thread, woken for it.
+  void switch_to(const GUID& visualiser, std::uint32_t budget_kpx, std::uint8_t fps, DrawAdapt adapt)
+      FOC_EXCLUDES(mutex_) {
+    retune(budget_kpx, fps, adapt);
+    {
+      const MutexLock lock(mutex_);
+      switch_to_ = visualiser;
+      switch_asked_ = true;
+    }
+    arrived_.notify_all();
+  }
+
   [[nodiscard]] bool failed() const noexcept { return failed_.load(); }
   [[nodiscard]] bool resting() const noexcept { return resting_.load(); }
 
@@ -736,6 +749,12 @@ class VideoPipeline::Worker {
       host_.share_on_card(card);
     }
     start_layout(device);
+    start_visualiser();
+  }
+
+  // The visualizer's host started at its place's size (or smaller, within its size limit), from
+  // start_host and from take_switch.
+  void start_visualiser() {
     holdings::set(holdings::Part::Visualizer, holdings::State::SettingUp, status_.visualiser);
     const life_stages::Timed timed(Part::Host, Way::SetUp);
     host_started_ = Clock::now();
@@ -924,7 +943,7 @@ class VideoPipeline::Worker {
         break;
       }
       apply_marks();
-      take_layout();
+      take_asks();
       for (Piece& piece : taken) {
         take(piece);
         sound_buffers_.give(std::move(piece.samples));  // its sound is the visualizer's now
@@ -1008,7 +1027,7 @@ class VideoPipeline::Worker {
   // or resting: see rest_at).
   [[nodiscard]] bool next_work(std::vector<Piece>& taken) FOC_EXCLUDES(mutex_) {
     MutexLock lock(mutex_);
-    if (incoming_.empty() && !stopping_ && !encoder_spoke_) {
+    if (incoming_.empty() && !stopping_ && !encoder_spoke_ && !switch_asked_) {
       // Until the next frame is due (or sound, a stream, a track arrives); idle: rarely;
       // with no stream and the visualizer idling there is nothing to do until the
       // pipeline is let go, and it is not woken before (a kept pipeline costs no cycle).
@@ -1903,6 +1922,11 @@ class VideoPipeline::Worker {
                                                    awaited_.cx, awaited_.cy, millis_since(resized_at_)));
       awaited_ = {};
     }
+    if (switched_at_) {
+      VideoBoard::instance().add_event(std::format("Picture: {}'s first picture {} ms after the switch",
+                                                   status_.visualiser, millis_since(*switched_at_)));
+      switched_at_.reset();
+    }
     ++second_.pictures;
     if (!seen_picture_) {
       seen_picture_ = true;
@@ -2140,6 +2164,64 @@ class VideoPipeline::Worker {
         step == 1 ? std::string("Picture: the visualizer draws every frame again")
                   : std::format("Picture: the visualizer at a steady {} a second (its drawing takes {:.1f} ms)", rate,
                                 draw_us / kMicrosPerMilli));
+  }
+
+  // What the output asked of the running picture since the last pass: the layout's text and band,
+  // another visualizer.
+  void take_asks() {
+    take_layout();
+    take_switch();
+  }
+
+  // Another visualizer, here and now (the user, 2026-12-09: a visualizer change was a new stream
+  // and a new picture - a moment of silence, the TV buffering again, an encoder started again in
+  // 344 ms): the old one's record kept and its host stopped, its figures started afresh, the new
+  // one's drawing settings taken, and it started in the same place. The stream, the encoder, the
+  // card, the layout and its covers go on.
+  void take_switch() FOC_EXCLUDES(mutex_) {
+    GUID visualiser{};
+    {
+      const MutexLock lock(mutex_);
+      if (!switch_asked_) {
+        return;
+      }
+      switch_asked_ = false;
+      visualiser = switch_to_;
+    }
+    if (visualiser == setup_.visualiser || failed_.load()) {
+      return;
+    }
+    const Clock::time_point began = Clock::now();
+    const std::string before = status_.visualiser;
+    save_summary(true);
+    {
+      const life_stages::Timed timed(Part::Host, Way::LetGo);
+      host_.stop();
+    }
+    setup_.visualiser = visualiser;
+    summary_ = video::VisualizerSummary{};
+    summary_saved_seconds_ = 0;
+    timings_.draw = video::StageTiming{};
+    timings_.encoder_time = video::StageTiming{};
+    timings_.frame = video::StageTiming{};
+    awaited_ = {};
+    pfc::string8 name;
+    if (!ui_element::g_get_name(name, visualiser)) {
+      name = "(not installed)";
+    }
+    status_.visualiser = name.c_str();
+    status_.visualiser_id = visualiser;
+    take_retune();  // its drawing settings (no host running: taken as values)
+    // A new host counts its pictures from the first: taken from there (latest asks for later ones).
+    picture_.number = 0;
+    switched_at_ = Clock::now();
+    start_visualiser();
+    if (idle_) {
+      host_.set_idle(true);
+    }
+    VideoBoard::instance().add_event(std::format(
+        "Picture: {} in place of {} in {:.0f} ms - the stream, encoder and layout kept", status_.visualiser,
+        before, std::chrono::duration<double, std::milli>(Clock::now() - began).count()));
   }
 
   // A new size limit, FPS target or way of adapting, taken while it draws (the Visualizers
@@ -2874,8 +2956,10 @@ class VideoPipeline::Worker {
   std::deque<TrackMark> marks_in_ FOC_GUARDED_BY(mutex_);  // named by the output, not yet taken
   std::deque<TrackMark> marks_;                            // taken, not yet applied (this thread only)
   std::uint64_t written_ FOC_GUARDED_BY(mutex_) = 0;       // sample frames written to writing_
+  GUID switch_to_ FOC_GUARDED_BY(mutex_){};                // another visualizer asked for (switch_to)
   bool stopping_ FOC_GUARDED_BY(mutex_) = false;
   bool encoder_spoke_ FOC_GUARDED_BY(mutex_) = false;  // its thread has frames to take (encoder_spoke)
+  bool switch_asked_ FOC_GUARDED_BY(mutex_) = false;   // switch_to_ waits for take_switch
   std::string problem_ FOC_GUARDED_BY(mutex_);
   std::atomic<bool> failed_{false};
   std::atomic<bool> resting_{false};  // see rest_at: the thread has ended
@@ -2963,6 +3047,7 @@ class VideoPipeline::Worker {
   bool first_frame_out_ = false;            // a stream's first frame has come out of the encoder
   Clock::time_point host_started_;          // the host was told to start
   std::optional<Clock::time_point> ending_;  // the thread took its last work
+  std::optional<Clock::time_point> switched_at_;  // another visualizer swapped in, its first picture awaited
   // Frames on demand: how many were asked for, how many pictures came in time, and the
   // time from each ask to its picture (or to giving up on it).
   struct Steps {
@@ -3187,6 +3272,11 @@ void VideoPipeline::set_lead(std::uint32_t lead_ms) {
 }
 void VideoPipeline::retune(const settings::PictureFormat& format) {
   worker_->retune(format.draw_budget_kpx, static_cast<std::uint8_t>(format.draw_fps), draw_adapt_of(format));
+}
+
+void VideoPipeline::switch_visualiser(const GUID& visualiser, const settings::PictureFormat& format) {
+  worker_->switch_to(visualiser, format.draw_budget_kpx, static_cast<std::uint8_t>(format.draw_fps),
+                     draw_adapt_of(format));
 }
 bool VideoPipeline::resting() const {
   return worker_->resting();

@@ -137,6 +137,10 @@ class VideoPipeline {
   // How the visualizer draws, from `format` (its size limit or Auto, FPS target, Prefer):
   // taken as it goes, within a second - the stream goes on.
   void retune(const settings::PictureFormat& format);
+  // Another visualizer in this picture: its host swapped on the picture's thread (with `format`'s
+  // drawing settings), the stream, encoder, card and layout going on. The caller decides it may
+  // (nothing else about the picture changes with it).
+  void switch_visualiser(const GUID& visualiser, const settings::PictureFormat& format);
 
   // True once the picture cannot be made (no visualiser, no encoder): the sound
   // should go on without it. problem() says why, in a sentence.

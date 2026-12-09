@@ -161,6 +161,8 @@ class LinkProfile {
 
 // Asks made through retune_picture_in_place (each output looks at the count on its own thread).
 std::atomic<std::uint64_t> g_retunes{0};
+// Asks made through switch_visualiser_in_place (each output looks on its own thread, as above).
+std::atomic<std::uint64_t> g_switches{0};
 
 class OutputChromecast : public output_impl {
  public:
@@ -321,6 +323,7 @@ class OutputChromecast : public output_impl {
     release_start_hold(false);
     watch_picture();
     retune_picture();
+    switch_picture();
     const MediaSnapshot& media = snapshot.media;
     retire_played_segments(media.load_id);
     const Segment* current = find_segment(media.load_id);
@@ -966,14 +969,7 @@ class OutputChromecast : public output_impl {
     }
     // A pipeline that failed is never given another stream: it is replaced.
     // As kept, an "Auto" level made this device's (core/cast/device_levels.h).
-    settings::PictureFormat format = settings::picture_format();
-    // The visualizer's own choices (the Visualizers page): its encoder speed and size.
-    visualizers::apply_to(visualiser, format);
-    format.level = cast::level_to_tell(format.hevc, device_model_, format.level);
-    if (format.ceiling_kbps == 0) {  // (none set: the level's, bounded by the device's own)
-      format.ceiling_kbps = cast::device_ceiling_kbps(format.hevc, device_model_, format.width, format.height,
-                                                      format.frames_per_second, format.level);
-    }
+    const settings::PictureFormat format = format_for(visualiser);
     if (why_not.empty() && video_settings::picture_failed_on(device_key_, picture_named(visualiser, format))) {
       why_not = "not sent: it failed on this device with this visualizer and format; choose another, or turn "
                 "the switch off and on, to retry";
@@ -1230,6 +1226,7 @@ class OutputChromecast : public output_impl {
   bool paused_ = false;
   settings::PictureFormat picture_format_;  // the running pipeline's (see Advanced)
   std::uint64_t retunes_seen_ = 0;          // retune_picture_in_place's count when last looked at
+  std::uint64_t switches_seen_ = 0;         // switch_visualiser_in_place's, likewise
   std::uint64_t frames_total_ = 0;          // sample frames written, all streams
   std::uint64_t track_from_frame_ = 0;      // frames_total_ where the playing track began (from a seek's place)
   bool picture_on_demand_ = false;          // and whether its frames are made on demand
@@ -1273,6 +1270,62 @@ class OutputChromecast : public output_impl {
     picture_format_ = format;
   }
 
+  // The picture's format for `visualiser` on this device: as kept, with the visualizer's own
+  // choices (the Visualizers page: its encoder speed and size) and the device's level and ceiling.
+  [[nodiscard]] settings::PictureFormat format_for(const GUID& visualiser) const {
+    settings::PictureFormat format = settings::picture_format();
+    visualizers::apply_to(visualiser, format);
+    format.level = cast::level_to_tell(format.hevc, device_model_, format.level);
+    if (format.ceiling_kbps == 0) {  // (none set: the level's, bounded by the device's own)
+      format.ceiling_kbps = cast::device_ceiling_kbps(format.hevc, device_model_, format.width, format.height,
+                                                      format.frames_per_second, format.level);
+    }
+    return format;
+  }
+
+  // `one` and `other` the same but for how the visualizer draws (a retune's: its size limit, FPS
+  // target, Prefer).
+  [[nodiscard]] static bool same_but_drawing(settings::PictureFormat one,
+                                             const settings::PictureFormat& other) {
+    one.draw_budget_kpx = other.draw_budget_kpx;
+    one.draw_fps = other.draw_fps;
+    one.draw_smaller = other.draw_smaller;
+    one.prefer_fps = other.prefer_fps;
+    return one == other;
+  }
+
+  // Another visualizer chosen (switch_visualiser_in_place): the running picture swaps it in and
+  // the stream goes on - when nothing else about the picture changes with it (the encoder's
+  // settings, the format, frames on demand) and it may be sent (installed, not disabled, not failed
+  // here before). Otherwise a new stream decides, as before (asked of foobar2000's main thread).
+  void switch_picture() {
+    const std::uint64_t asked = g_switches.load();
+    if (asked == switches_seen_) {
+      return;
+    }
+    switches_seen_ = asked;
+    if (picture_ == nullptr || !picture_sent_) {
+      return;  // no picture running: the next stream takes the choice
+    }
+    const GUID visualiser = fb2k::configStore::get()->getConfigGUID(video_settings::kVisualiserKey);
+    if (visualiser == picture_visualiser_) {
+      return;
+    }
+    const settings::PictureFormat format = format_for(visualiser);
+    const bool may = visualiser != pfc::guid_null && !visualizers::disabled(visualiser) &&
+                     !video_settings::picture_failed_on(device_key_, picture_named(visualiser, format)) &&
+                     !picture_->failed() && !picture_->resting() &&
+                     settings::picture_on_demand() == picture_on_demand_;
+    if (may && same_but_drawing(format, picture_format_)) {
+      picture_->switch_visualiser(visualiser, format);
+      picture_visualiser_ = visualiser;
+      picture_format_ = format;
+      note_picture_decision("sent: another visualizer in the same picture, the stream going on");
+      return;
+    }
+    fb2k::inMainThread([] { restart_stream_in_place(); });
+  }
+
   // When on_update() first saw that the device had been told about the current stream.
   std::optional<std::chrono::steady_clock::time_point> load_announced_;
 };
@@ -1287,6 +1340,10 @@ bool chromecast_output_selected() {
 
 void retune_picture_in_place() {
   g_retunes.fetch_add(1);
+}
+
+void switch_visualiser_in_place() {
+  g_switches.fetch_add(1);
 }
 
 void restart_stream_in_place() {

@@ -52,6 +52,11 @@ void restart_stream_in_place();
 // Only how the visualizer draws changed (the Visualizers page: its Render, FPS target,
 // Prefer): the running picture takes the new values as it goes - no new stream. Any thread.
 void retune_picture_in_place();
+
+// Another visualizer chosen (the Visualizers page, the preview): a playing cast swaps it into its
+// running picture, the stream going on, where nothing else changes with it; else it starts its
+// stream again in place (restart_stream_in_place). Any thread.
+void switch_visualiser_in_place();
 }  // namespace foc
 
 namespace foc::video_settings {
