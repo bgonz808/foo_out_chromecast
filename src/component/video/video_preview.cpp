@@ -50,7 +50,9 @@
 #include <utility>
 #include <vector>
 
+#include "component/pages/page_ids.h"
 #include "component/video/compose/layout_painter.h"
+#include "component/video/layout/layout_choice.h"
 #include "core/attributes.h"
 #include "layout_colours.h"
 #include "pacing/display_pacer.h"
@@ -845,7 +847,70 @@ void restart_cast_stream(bool affects_cast) {
   }
 }
 
+// The menu's sections (the user, 2026-12-08): fewer than this many choices are a titled section of
+// the menu itself, this many or more a submenu - no needless nesting.
+constexpr std::size_t kInlineBelow = 8;
+
+// A section's title: a row that cannot be chosen (Windows menus have no headings), after a
+// separator unless it is the first.
+void add_title(HMENU menu, const wchar_t* title) {
+  if (GetMenuItemCount(menu) > 0) {
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  }
+  AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, title);
+}
+
+// One of a section's choices: a dot (a radio mark) when it is the one chosen.
+void add_choice(HMENU menu, std::size_t id, const wchar_t* label, bool chosen, bool enabled) {
+  AppendMenuW(menu, MF_STRING | (enabled ? MF_ENABLED : MF_GRAYED), id, label);
+  if (chosen) {
+    const auto number = static_cast<UINT>(id);
+    CheckMenuRadioItem(menu, number, number, number, MF_BYCOMMAND);
+  }
+}
+
+// A switch: a check mark when on.
+void add_switch(HMENU menu, std::size_t id, const wchar_t* label, bool on) {
+  AppendMenuW(menu, MF_STRING | (on ? MF_CHECKED : MF_UNCHECKED), id, label);
+}
+
+// A section of `count` choices: titled in the menu itself, or (kInlineBelow or more) a submenu
+// under its title. Returns the menu its choices go in.
+HMENU add_section(HMENU menu FOC_LIFETIMEBOUND, const wchar_t* title, std::size_t count) {
+  if (count < kInlineBelow) {
+    add_title(menu, title);
+    return menu;
+  }
+  HMENU submenu = CreatePopupMenu();
+  if (submenu == nullptr) {
+    add_title(menu, title);
+    return menu;
+  }
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  // (The submenu goes with the menu: DestroyMenu destroys both.)
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(submenu), title);
+  return submenu;
+}
+
+// The layout as the menu changes it: kept, and a playing cast restarted where it is to take it
+// (as the Layout page's Apply does). Nothing if it is the same.
+void change_layout(const layout::LayoutChoice& before, const layout::LayoutChoice& after) {
+  if (after == before) {
+    return;
+  }
+  layout::save_layout_choice(after);
+  restart_cast_stream(video_settings::send_picture());
+}
+
 void show_menu(HWND window, Preview& preview, POINT at) {
+  constexpr std::size_t kNowPlaying = 80;
+  constexpr std::size_t kTimeline = 81;
+  constexpr std::size_t kTextBeside = 82;
+  constexpr std::size_t kTextOver = 83;
+  constexpr std::size_t kFlat = 84;
+  constexpr std::size_t kCases = 85;
+  constexpr std::size_t kLayoutSettings = 86;
   constexpr std::size_t kSendPicture = 98;
   constexpr std::size_t kAsCast = 99;
   constexpr std::size_t kFirstVisualiser = 100;  // menu numbers from here choose a visualiser
@@ -853,35 +918,52 @@ void show_menu(HWND window, Preview& preview, POINT at) {
   if (menu == nullptr) {
     return;
   }
+  const layout::LayoutChoice kept = layout::layout_choice();
+  const bool timeline = kept.timeline;
+  add_title(menu, L"Layout");
+  add_choice(menu, kNowPlaying, L"Now playing", !timeline, true);
+  add_choice(menu, kTimeline, L"Timeline", timeline, true);
+  add_title(menu, L"Text");
+  const bool fill = kept.place == video::layout::CoverPlace::Fill;  // (always over)
+  add_choice(menu, kTextBeside, L"Beside", !kept.text_on_cover(), timeline && !fill);
+  add_choice(menu, kTextOver, L"Over", kept.text_on_cover(), timeline && !fill);
+  add_title(menu, L"Covers");
+  add_choice(menu, kFlat, L"Flat", !kept.cases, timeline);
+  add_choice(menu, kCases, L"Cases", kept.cases, timeline);
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING, kLayoutSettings, L"Layout settings…");
+
+  const std::vector<ElementChoice> visualisers = list_visualisers();
+  HMENU section = add_section(menu, L"Visualizer", visualisers.size() + 1);
+  add_choice(section, kFirstVisualiser, L"Built-in spectrum", preview.chosen() == pfc::guid_null, true);
+  for (std::size_t index = 0; index < visualisers.size(); ++index) {
+    add_choice(section, kFirstVisualiser + 1 + index, visualisers.at(index).name.c_str(),
+               preview.chosen() == visualisers.at(index).id, true);
+  }
+  add_switch(menu, kAsCast, L"Draw the visualizer as the cast will (private copy)", preview.as_cast());
+
+  section = add_section(menu, L"Size", kSizes.size());
   for (std::size_t index = 0; index < kSizes.size(); ++index) {
     const SizeChoice& choice = kSizes.at(index);
-    UINT flags = MF_STRING;
-    if (!choice.available) {
-      flags |= MF_GRAYED;
-    }
-    if (choice.height == preview.height()) {
-      flags |= MF_CHECKED;
-    }
-    AppendMenuW(menu, flags, index + 1, choice.label);
+    add_choice(section, index + 1, choice.label, choice.height == preview.height(), choice.available);
   }
-  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING | (preview.as_cast() ? MF_CHECKED : MF_UNCHECKED), kAsCast,
-              L"Draw the visualizer as the cast will (private copy)");
-  AppendMenuW(menu, MF_STRING | (video_settings::send_picture() ? MF_CHECKED : MF_UNCHECKED), kSendPicture,
-              L"Send the visualizer's picture to the Chromecast");
-  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  const std::vector<ElementChoice> visualisers = list_visualisers();
-  AppendMenuW(menu, MF_STRING | (preview.chosen() == pfc::guid_null ? MF_CHECKED : MF_UNCHECKED),
-              kFirstVisualiser, L"Built-in spectrum");
-  for (std::size_t index = 0; index < visualisers.size(); ++index) {
-    AppendMenuW(menu, MF_STRING | (preview.chosen() == visualisers.at(index).id ? MF_CHECKED : MF_UNCHECKED),
-                kFirstVisualiser + 1 + index, visualisers.at(index).name.c_str());
-  }
+
+  add_title(menu, L"Cast");
+  add_switch(menu, kSendPicture, L"Send the visualizer's picture to the Chromecast",
+             video_settings::send_picture());
   const auto chosen = static_cast<std::size_t>(
       TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, window, nullptr));
   DestroyMenu(menu);
   const bool was_sent = video_settings::send_picture();
-  if (chosen > kFirstVisualiser && chosen - kFirstVisualiser - 1 < visualisers.size()) {
+  layout::LayoutChoice changed = kept;
+  if (chosen >= kNowPlaying && chosen <= kCases) {
+    changed.timeline = chosen == kTimeline || (chosen != kNowPlaying && changed.timeline);
+    changed.text_over = chosen == kTextOver || (chosen != kTextBeside && changed.text_over);
+    changed.cases = chosen == kCases || (chosen != kFlat && changed.cases);
+    change_layout(kept, changed);
+  } else if (chosen == kLayoutSettings) {
+    ui_control::get()->show_preferences(pages::kLayoutPage);
+  } else if (chosen > kFirstVisualiser && chosen - kFirstVisualiser - 1 < visualisers.size()) {
     preview.choose(visualisers.at(chosen - kFirstVisualiser - 1).id);
     restart_cast_stream(was_sent);
   } else if (chosen == kFirstVisualiser) {
