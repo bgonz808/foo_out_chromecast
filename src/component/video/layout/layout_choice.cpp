@@ -5,7 +5,9 @@
 #include <SDK/configStore.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <span>
 
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/litany.h"
@@ -33,12 +35,20 @@ constexpr const char* kThicknessKey = "foo_out_chromecast.layout.case_thickness"
 constexpr const char* kTiltKey = "foo_out_chromecast.layout.case_tilt";
 constexpr const char* kGlossKey = "foo_out_chromecast.layout.case_gloss";
 constexpr const char* kLivelinessKey = "foo_out_chromecast.layout.liveliness";
+// Every key save_layout_choice writes (layout_keys).
+constexpr std::array<const char*, 11> kKeys{kTimelineKey, kTextOverKey, kPlaceKey,     kColumnsKey,
+                                            kRowsKey,     kLinesKey,    kCasesKey,     kThicknessKey,
+                                            kTiltKey,     kGlossKey,    kLivelinessKey};
 
 std::int64_t kept(const char* key, std::int64_t fallback, std::int64_t least, std::int64_t most) {
   return std::clamp<std::int64_t>(fb2k::configStore::get()->getConfigInt(key, fallback), least, most);
 }
 
 }  // namespace
+
+std::span<const char* const> layout_keys() noexcept {
+  return kKeys;
+}
 
 LayoutChoice default_layout_choice() noexcept {
   return LayoutChoice{};

@@ -59,6 +59,28 @@ class CastComposer {
   // drawn again.
   [[nodiscard]] bool moving() const noexcept { return layout_c_ != nullptr && layout_c_->moving(); }
 
+  // Drawn in the visualizer's place over its picture, by the Chromecast preview (its stand-in
+  // spectrum, a note): the cast has none. Only inside the place given, in canvas units.
+  class Overlay {
+   public:
+    virtual ~Overlay() = default;
+    // It looks different since it was last drawn: the place is drawn again.
+    [[nodiscard]] virtual bool changed() noexcept = 0;
+    // `picture`: the visualizer's picture was drawn there first.
+    virtual void paint(ID2D1DeviceContext& context, D2D1_RECT_F area, bool picture) = 0;
+
+   protected:
+    Overlay() = default;
+    Overlay(const Overlay&) = default;
+    Overlay& operator=(const Overlay&) = default;
+    Overlay(Overlay&&) = default;
+    Overlay& operator=(Overlay&&) = default;
+  };
+  // Null: none. It must outlive this, or be set to null first.
+  void set_overlay(Overlay* overlay) noexcept { overlay_ = overlay; }
+  // The last compose() drew something (else the picture is as it was).
+  [[nodiscard]] bool drew() const noexcept { return drew_; }
+
   // How long the last compose() took, by step (microseconds).
   struct Timing {
     std::uint32_t acquire_us = 0;   // waiting for the visualizer's shared picture
@@ -135,8 +157,10 @@ class CastComposer {
   // the layout can be drawn again with it. Nothing is copied.
   Opened* held_ = nullptr;          // in opened_
   ID2D1Bitmap1* visual_ = nullptr;  // what goes in the visualizer's place (held_'s or uploaded_)
+  Overlay* overlay_ = nullptr;      // see set_overlay
   bool fold_ = false;               // see fold_visualiser
   bool folded_ = false;             // the last compose() left the visualizer out
+  bool drew_ = false;               // see drew()
   std::uint64_t taken_number_ = 0;  // the picture it shows
   std::string problem_;
   float scale_ = 1.0F;  // canvas units to pixels

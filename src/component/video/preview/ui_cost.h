@@ -18,6 +18,7 @@
 
 #include "component/video/video_board.h"
 #include "core/attributes.h"
+#include "core/diagnostics/own_heap.h"
 
 namespace foc::preview {
 
@@ -83,12 +84,19 @@ class UiCost {
     const std::uint64_t median = kept.empty() ? 0 : *middle;
     const std::uint64_t most = kept.empty() ? 0 : *std::ranges::max_element(kept);
     const double seconds = std::chrono::duration<double>(now - since_).count();
+    // Our code's allocations meanwhile, on every thread (own_heap.h: counted exactly), and the
+    // blocks held now - the preview's churn, while nothing else of ours runs.
+    const own_heap::Figures heap = own_heap::figures();
+    const std::uint64_t allocations = heap.allocations - allocations_;
+    allocations_ = heap.allocations;
     try {
       VideoBoard::instance().add_event(std::format(
-          "Preview: the UI thread, {:.1f} s: {} messages, median {:.1f} k cycles, most {:.1f} k, {:.2f} M cycles "
-          "a second",
+          "Preview: the UI thread, {:.1f} s: {} messages, median {:.1f} k cycles, most {:.1f} k, {:.2f} M "
+          "cycles "
+          "a second; our allocations {:.1f} a second, {} blocks held",
           seconds, count_, static_cast<double>(median) / kThousand, static_cast<double>(most) / kThousand,
-          static_cast<double>(total_) / (kThousand * kThousand) / seconds));
+          static_cast<double>(total_) / (kThousand * kThousand) / seconds,
+          static_cast<double>(allocations) / seconds, heap.blocks));
     } catch (const std::exception&) {
       since_ = now;  // (not told: the next period is)
     }
@@ -101,6 +109,7 @@ class UiCost {
   std::array<std::uint64_t, kMost> samples_{};
   Clock::time_point since_;
   std::uint64_t total_ = 0;
+  std::uint64_t allocations_ = own_heap::figures().allocations;
   std::size_t kept_ = 0;
   std::size_t count_ = 0;
   bool on_;

@@ -307,9 +307,11 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
         std::chrono::duration_cast<std::chrono::microseconds>(to - from).count());
   };
   const Clock::time_point started = Clock::now();
+  drew_ = false;
   take_new(picture);
   ID2D1Bitmap1* visual = visual_;
-  const bool new_visual = visual != drawn_visual_ || taken_number_ != drawn_number_;
+  const bool overlay_changed = overlay_ != nullptr && overlay_->changed();
+  const bool new_visual = visual != drawn_visual_ || taken_number_ != drawn_number_ || overlay_changed;
   // The shared picture held on the card is set in by the conversion, not drawn here.
   const bool fold = fold_ && visual != nullptr && held_ != nullptr && visual == held_->bitmap.Get();
   folded_ = fold;
@@ -322,6 +324,9 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
       context_->DrawBitmap(visual, area, 1.0F,
                            scaled ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC : D2D1_INTERPOLATION_MODE_LINEAR,
                            nullptr);
+    }
+    if (overlay_ != nullptr) {
+      overlay_->paint(*context_.Get(), area, visual != nullptr && !fold);
     }
   };
   // Only what changed is drawn again: the text, the cover and the colours are drawn
@@ -341,6 +346,7 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
     timing_ = Timing{.acquire_us = micros(started, acquired), .paint_us = 0, .end_draw_us = 0};
     return output_.Get();
   }
+  drew_ = true;
   context_->BeginDraw();
   context_->SetTransform(D2D1::Matrix3x2F::Scale(scale_, scale_));
   if (whole) {
