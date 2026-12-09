@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/case_motion.h"
@@ -70,5 +71,8 @@ struct LayoutChoice {
 [[nodiscard]] LayoutChoice layout_choice();  // as kept
 [[nodiscard]] LayoutChoice default_layout_choice() noexcept;
 void save_layout_choice(const LayoutChoice& choice);
+// The configuration keys the layout is kept under: to be told when it changes (configStore's
+// addNotify), wherever it was changed - Render > Layout, the preview's menu.
+[[nodiscard]] std::span<const char* const> layout_keys() noexcept;
 
 }  // namespace foc::layout

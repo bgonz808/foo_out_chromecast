@@ -1,47 +1,35 @@
-// "Chromecast preview": the picture that visualiser casting will send, drawn live in
+// "Chromecast preview": the picture that visualizer casting will send, drawn live in
 // a foobar2000 window - View > Visualizations > Chromecast preview, or as a panel in
 // a layout. It exists so that the layout can be designed and judged on the PC,
 // without a device, whatever the output device is.
 //
-// What it draws today: the layout (cover, the text lines, elapsed and total time, a
-// progress bar) from what foobar2000 is playing, with a simple spectrum standing in
-// for the visualiser. The text lines come from title-formatting scripts.
+// One drawing path (the user, 2026-12-08: the preview "never should have diverged"): the picture
+// is composed by the cast's own composer - Now playing or the Timeline, covers Flat or Cases, as
+// Render > Layout says - on a thread of its own (preview/preview_picture.h), and shown in the
+// window by DirectComposition. The text lines come from the cast's title-formatting scripts.
 //
-// It is built to cost as little as it can:
-//  - Normally the layout is drawn straight into the window, scaled to fit: no picture
-//    is kept anywhere. Only when a resolution is being simulated (right-click: 1080p,
-//    720p, 480p) is it drawn into a target of that size first.
-//  - A picture is drawn only when something in it changed: every tick while music is
-//    playing (the spectrum moves), otherwise only when the text, time or cover does.
-//  - While the window cannot be seen, nothing is drawn and the graphics objects are
-//    given back; they are made again when it is next shown.
-//  - The cover is read, decoded and scaled down on a background thread; only the
-//    small result is kept, on the graphics card.
-//  - The text is laid out once per change, not once per picture.
+// foobar2000's UI thread does little: a few times a second it reads what is playing and hands
+// it over, places the hosted visualizer's window, and paints the black around the picture when
+// the window's size changes. It never draws or waits for a picture. While the window cannot be
+// seen, the picture's thread and everything it holds on the graphics card are let go; they are
+// made again when it is next shown.
 //
-// Other components' elements can stand in the picture, as child windows: the
-// visualiser chosen from the right-click menu, and the waveform minibar as the
-// progress bar when it is installed. Each is an ordinary second instance of the
-// element, as if it had been added to a layout; its own right-click menu sets it up,
-// and those settings are kept for the cast to use. Without them (or if one fails to
-// start) the built-in spectrum and a plain bar are drawn.
+// The visualizer's place holds the visualizer chosen from the right-click menu: drawn as the cast
+// will (a private copy, its pictures composed in - or, while a cast of it runs, the cast's own),
+// or as an ordinary second instance in a child window over the place, as if it had been added to
+// a layout; its own right-click menu sets it up, and those settings are kept for the cast to use.
+// Without one (or if it fails to start) the built-in spectrum stands in.
 #include <SDK/foobar2000.h>
 
 #include <SDK/configStore.h>
 
-#include <d2d1.h>
-#include <d2d1helper.h>
-#include <dwrite.h>
-#include <wincodec.h>
-#include <wrl/client.h>
-
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <format>
 #include <memory>
 #include <optional>
 #include <span>
@@ -51,57 +39,38 @@
 #include <vector>
 
 #include "component/pages/page_ids.h"
+#include "component/video/compose/cast_composer.h"
 #include "component/video/compose/layout_painter.h"
 #include "component/video/layout/layout_choice.h"
+#include "component/video/preview/preview_picture.h"
+#include "component/video/preview/ui_cost.h"
 #include "core/attributes.h"
+#include "core/video/layout/band_grid.h"
 #include "layout_colours.h"
 #include "pacing/display_pacer.h"
-#include "preview_presenter.h"
-#include "video_board.h"
 #include "video_settings.h"
 #include "vis_host.h"
 
 namespace foc {
 namespace {
 
-using Microsoft::WRL::ComPtr;
-
 constexpr GUID kPreviewGuid = {0x3b1d9c64, 0x7a25, 0x4e8f, {0xa3, 0x16, 0x5c, 0x90, 0x2e, 0x47, 0xd1, 0x8b}};
 constexpr const wchar_t* kWindowClass = L"foo_out_chromecast.preview";
-// The pacer's message: paint the next picture now.
+// The pacer's message: look at what plays now.
 constexpr UINT kPictureMessage = WM_APP + 1;
-// A preview, not the stream: about 30 pictures a second (a whole number of the
-// display's refreshes apart); while nothing moves, two (enough to notice playback).
+// The picture's thread makes about 30 pictures a second while something moves (a whole number of
+// the display's refreshes apart).
 constexpr int kPicturesPerSecond = 30;
-constexpr int kStillPicturesPerSecond = 2;
-// The layout around a picture the presenter shows (its clock, its progress): this often.
-constexpr int kLayoutPicturesPerSecond = 4;
-// The text lines are re-read twice a second.
-constexpr std::chrono::milliseconds kTextEvery{500};
-// The copy's picture is wanted this long before the paint that shows it.
-constexpr std::chrono::milliseconds kCopyReadyBefore{4};
-// Nothing played for this long: the copy idles (as the cast's does after 3 s).
-constexpr std::chrono::seconds kCopyIdleAfter{3};
+// The UI thread looks at what plays this often while playing (the picture's thread runs the
+// elapsed time on in between), and twice a second otherwise (enough to notice playback).
+constexpr int kLooksPerSecond = 4;
+constexpr int kStillLooksPerSecond = 2;
 
-// "Draw straight into the window", as opposed to a simulated resolution.
+// "As the window fits it", as opposed to a simulated resolution.
 constexpr int kFitWindow = 0;
+// (A test aid, unlisted: 1 tells the UI thread's cost every ten seconds - preview/ui_cost.h.)
+constexpr const char* kUiCostKey = "foo_out_chromecast.video.preview_ui_cost";
 
-// Shared with the background task that reads covers, so that a result arriving after
-// the window has gone, or after the track changed again, is simply dropped.
-struct Shared {
-  HWND window = nullptr;
-  std::uint64_t generation = 0;
-  layout::CoverPixels cover;  // waiting to be handed to the graphics card; empty afterwards
-  bool cover_changed = false;
-};
-
-using layout::CoverPixels;
-using layout::kBarArea;
-using layout::kCanvasHeight;
-using layout::kCanvasWidth;
-using layout::kScripts;
-using layout::kVisualiserArea;
-using layout::NowPlaying;
 using layout::wide;
 using video_settings::kAsCastKey;
 using video_settings::kVisualiserKey;
@@ -135,24 +104,6 @@ std::vector<ElementChoice> list_visualisers() {
   return found;
 }
 
-// The element whose name contains `part` (lower case), whatever its kind. Null if none.
-GUID find_element_named(std::string_view part) {
-  service_enum_t<ui_element> all;
-  service_ptr_t<ui_element> element;
-  while (all.next(element)) {
-    pfc::string8 name;
-    element->get_name(name);
-    std::string lower(name.c_str(), name.length());
-    std::ranges::transform(lower, lower.begin(), [](char character) {
-      return (character >= 'A' && character <= 'Z') ? static_cast<char>(character - 'A' + 'a') : character;
-    });
-    if (lower.find(part) != std::string::npos) {
-      return element->get_guid();
-    }
-  }
-  return pfc::guid_null;
-}
-
 // Another component's element shown inside ours, as a child window.
 class Hosted {
  public:
@@ -167,8 +118,6 @@ class Hosted {
   Hosted& operator=(const Hosted&) = delete;
   Hosted(Hosted&&) = delete;
   Hosted& operator=(Hosted&&) = delete;
-
-  [[nodiscard]] bool open() const noexcept { return instance_.is_valid(); }
 
   // Makes an instance of the element as a child of `parent`, with the settings it
   // was last left with. False if it cannot be made.
@@ -276,32 +225,40 @@ class Hosted {
 
 class Preview {
  public:
-  explicit Preview(HWND window)
-      : shared_(std::make_shared<Shared>()),
-        pacer_(std::make_unique<DisplayPacer>(window, kPictureMessage, kPicturesPerSecond)) {
-    shared_->window = window;
-    for (std::size_t index = 0; index < kScripts.size(); ++index) {
-      titleformat_compiler::get()->compile_safe(scripts_.at(index), kScripts.at(index));
-    }
-    chosen_ = fb2k::configStore::get()->getConfigGUID(kVisualiserKey);
-    as_cast_ = fb2k::configStore::get()->getConfigBool(kAsCastKey, false);
+  explicit Preview(HWND window FOC_LIFETIMEBOUND)
+      : window_(window),
+        pacer_(std::make_unique<DisplayPacer>(window, kPictureMessage, kStillLooksPerSecond)),
+        choice_(layout::layout_choice()) {
+    const auto store = fb2k::configStore::get();
+    chosen_ = store->getConfigGUID(kVisualiserKey);
+    as_cast_ = store->getConfigBool(kAsCastKey, false);
     try {
       visualisation_manager::get()->create_stream(spectrum_, visualisation_manager::KStreamFlagNewFFT);
     } catch (const std::exception&) {
       spectrum_.release();
     }
+    // Told when the settings it shares with the cast change, wherever they were changed (Render >
+    // Visualizers, Render > Layout, this menu): followed at the next tick (the user, 2026-12-08:
+    // "Should have all been linked" - it read them once, when made). Only a flag is set here.
+    const std::span<const char* const> layout_keys = layout::layout_keys();
+    notes_.reserve(layout_keys.size() + 1);
+    notes_.push_back(store->addNotify(kVisualiserKey, [this] { visualiser_told_.store(true); }));
+    for (const char* key : layout_keys) {
+      notes_.push_back(store->addNotify(key, [this] { layout_told_.store(true); }));
+    }
   }
-  ~Preview() { shared_->window = nullptr; }
+  ~Preview() { restart_hosted(); }
   Preview(const Preview&) = delete;
   Preview& operator=(const Preview&) = delete;
   Preview(Preview&&) = delete;
   Preview& operator=(Preview&&) = delete;
 
+  [[nodiscard]] preview::UiCost& ui_cost() noexcept FOC_LIFETIMEBOUND { return ui_cost_; }
+
   [[nodiscard]] int height() const noexcept { return height_; }
-  void set_height(int height) noexcept {
+  void set_height(int height) {
     height_ = height;
-    picture_.Reset();
-    frame_.Reset();  // drawn at another size from now on
+    restart_hosted();  // composed at another size from now on (the copy drawing for it)
   }
 
   [[nodiscard]] GUID chosen() const noexcept { return chosen_; }
@@ -321,500 +278,187 @@ class Preview {
     restart_hosted();
   }
 
-  // One tick of the timer: re-read what is playing; ask for a picture if one is due.
+  // The layout as kept now (Render > Layout, or this menu): when it changed, the picture is made
+  // again for it - a new composer, as the cast makes one per stream.
+  void look_at_layout() {
+    const layout::LayoutChoice kept = layout::layout_choice();
+    if (kept != choice_) {
+      choice_ = kept;
+      restart_hosted();
+    }
+  }
+
+  // One tick of the timer: hand over what is playing; start the picture if it is not running.
   void tick(HWND window) {
     refresh_layout_accent();  // the theme may have changed
+    follow_settings();
     if (IsWindowVisible(window) == 0 || IsIconic(GetAncestor(window, GA_ROOT)) != 0) {
       // Nobody can see it: no work, and nothing held on the graphics card.
-      pacer_->set_rate(kStillPicturesPerSecond);
-      if (target_ != nullptr) {
-        discard_graphics();
-        factory_.Reset();
+      pacer_->set_rate(kStillLooksPerSecond);
+      if (hosted_tried_) {
         restart_hosted();
       }
       return;
     }
-    // Moving pictures while something plays; otherwise only a look now and then, and
-    // the copy idles (a picture every few seconds, no 1 ms timers) until it plays again.
-    const bool moving_now = now_.playing && !now_.paused;
-    if (presenter_ != nullptr && !presenter_->working()) {
-      presenter_.reset();  // DirectComposition could not be had: drawn here, as before
-      VideoBoard::instance().add_event("Preview: the presenter could not show pictures; drawn as before");
-    }
-    if (presenter_ != nullptr) {
-      // The presenter feeds the copy and shows its pictures on its own thread: here only
-      // what plays is looked at, and the layout around them repainted, a few times a second.
-      pacer_->set_rate(moving_now ? kLayoutPicturesPerSecond : kStillPicturesPerSecond);
-      host_elements(window);
-      const bool changed = refresh();
-      presenter_->set_playing(moving_now, now_.position);
-      if (moving_now || changed || shared_->cover_changed || target_ == nullptr) {
-        InvalidateRect(window, nullptr, FALSE);
-      }
-      return;
-    }
-    pacer_->set_rate(moving_now ? kPicturesPerSecond : kStillPicturesPerSecond);
-    if (moving_now) {
-      last_moved_ = std::chrono::steady_clock::now();
-    }
-    offline_.set_idle(!moving_now && std::chrono::steady_clock::now() - last_moved_ >= kCopyIdleAfter);
-    // The copy draws the picture for the paint after this one, finished just before it.
-    offline_.set_due(pacer_->following() - kCopyReadyBefore);
-    host_elements(window);
     if (const auto now = std::chrono::steady_clock::now(); now - settings_looked_at_ >= kLookAtSettingsEvery) {
       settings_looked_at_ = now;
       visualiser_.keep_changes();
     }
-    const bool changed = refresh();
-    const bool new_picture = feed_copy();
-    // Our own spectrum and bar move with the music; hosted elements draw themselves.
-    const bool ours_move = !(visualiser_.open() || offline_picture_ != nullptr) || !bar_.open();
-    const bool moving = now_.playing && !now_.paused && ours_move;
-    if (moving || changed || new_picture || shared_->cover_changed || target_ == nullptr) {
-      InvalidateRect(window, nullptr, FALSE);
-    }
+    host_elements(window);
+    const bool moving = hand_over();
+    pacer_->set_rate(moving ? kLooksPerSecond : kStillLooksPerSecond);
   }
 
+  // Only the black around the picture (its thread shows the picture), or why there is none.
   void paint(HWND window) {
+    constexpr COLORREF kDim = RGB(0x8A, 0x91, 0xA0);
+    constexpr int kInset = 16;
     PAINTSTRUCT state{};
-    BeginPaint(window, &state);
-    if (prepare(window)) {
-      RECT client{};
-      GetClientRect(window, &client);
-      // Fitted to the window, keeping 16:9; black bars take up any difference.
-      const auto width = static_cast<float>(client.right);
-      const auto height = static_cast<float>(client.bottom);
-      const float scale = std::min(width / kCanvasWidth, height / kCanvasHeight);
-      const float left = (width - (kCanvasWidth * scale)) / 2;
-      const float top = (height - (kCanvasHeight * scale)) / 2;
-      const auto in_window = [scale, left, top](const D2D1_RECT_F& area) {
-        return RECT{.left = std::lround(left + (area.left * scale)),
-                    .top = std::lround(top + (area.top * scale)),
-                    .right = std::lround(left + (area.right * scale)),
-                    .bottom = std::lround(top + (area.bottom * scale))};
-      };
-      visualiser_.place(in_window(kVisualiserArea));
-      if (presenter_ != nullptr) {
-        presenter_->place(in_window(kVisualiserArea));
-      }
-      bar_.place(in_window(kBarArea));
-      if (frame_ != nullptr) {
-        // A simulated resolution: the picture is drawn at that size first.
-        frame_->BeginDraw();
-        canvas_ = frame_.Get();
-        draw_frame();
-        (void)frame_->EndDraw();
-      }
-      target_->BeginDraw();
-      target_->Clear(D2D1::ColorF(0x000000));
-      if (frame_ != nullptr) {
-        target_->DrawBitmap(
-            picture_.Get(),
-            D2D1::RectF(left, top, left + (kCanvasWidth * scale), top + (kCanvasHeight * scale)), 1.0F,
-            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-      } else {
-        // Straight into the window: the canvas's units are scaled to fit.
-        target_->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) *
-                              D2D1::Matrix3x2F::Translation(left, top));
-        canvas_ = target_.Get();
-        draw_frame();
-        target_->SetTransform(D2D1::Matrix3x2F::Identity());
-      }
-      canvas_ = nullptr;
-      if (target_->EndDraw() == D2DERR_RECREATE_TARGET) {
-        discard_graphics();  // the graphics device went away: rebuilt at the next paint
-      }
+    HDC dc = BeginPaint(window, &state);
+    RECT client{};
+    GetClientRect(window, &client);
+    FillRect(dc, &client, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+    if (picture_ != nullptr && !picture_->working()) {
+      const std::wstring why = picture_->problem();
+      InflateRect(&client, -kInset, -kInset);
+      SetBkMode(dc, TRANSPARENT);
+      SetTextColor(dc, kDim);
+      SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+      DrawTextW(dc, why.c_str(), static_cast<int>(why.size()), &client,
+                DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
     }
     EndPaint(window, &state);
   }
 
   void resize(UINT width, UINT height) {
-    if (target_ != nullptr) {
-      (void)target_->Resize(D2D1::SizeU(width, height));
+    const SIZE client{.cx = static_cast<LONG>(width), .cy = static_cast<LONG>(height)};
+    if (picture_ != nullptr) {
+      picture_->set_client(client);
     }
+    place_children(client);
+    InvalidateRect(window_, nullptr, FALSE);
   }
 
  private:
-  // Starts the elements that stand in the picture: once each time the window comes
-  // into view. One that cannot be started leaves its place to our own drawing.
+  // What foobar2000 told of the shared settings since the last tick: the visualizer chosen, the
+  // layout. (Its own choices come back this way too, and change nothing.)
+  void follow_settings() {
+    if (visualiser_told_.exchange(false)) {
+      const GUID kept = fb2k::configStore::get()->getConfigGUID(kVisualiserKey);
+      if (kept != chosen_) {
+        chosen_ = kept;
+        restart_hosted();
+      }
+    }
+    if (layout_told_.exchange(false)) {
+      look_at_layout();
+    }
+  }
+
+  // Starts the picture, and the visualizer that stands in it: once each time the window comes
+  // into view. A visualizer that cannot be started leaves its place to the built-in spectrum.
   void host_elements(HWND window) {
     if (hosted_tried_) {
       return;
     }
     hosted_tried_ = true;
+    RECT area{};
+    GetClientRect(window, &area);
+    const SIZE client{.cx = area.right, .cy = area.bottom};
+    preview::PictureSetup setup{.choice = choice_,
+                                .stream = spectrum_,
+                                .problem = {},
+                                .copy = nullptr,
+                                .window = window,
+                                .client = client,
+                                .visualizer = chosen_,
+                                .height = height_,
+                                .pictures_per_second = kPicturesPerSecond,
+                                .place = preview::Place::StandIn};
     if (chosen_ != pfc::guid_null && as_cast_) {
-      constexpr float kHalf = 0.5F;
-      offline_.start(chosen_, static_cast<int>((kVisualiserArea.right - kVisualiserArea.left) + kHalf),
-                     static_cast<int>((kVisualiserArea.bottom - kVisualiserArea.top) + kHalf));
+      // Drawn as the cast will: at the size of its place in the picture.
+      const SIZE size = preview::picture_size(height_, client);
+      const SIZE place = CastComposer::visualiser_size(
+          static_cast<std::uint32_t>(size.cx), static_cast<std::uint32_t>(size.cy), choice_.arrangement());
+      offline_.start(chosen_, place.cx, place.cy);
       offline_.set_track(track_);
-      // Its pictures fed and shown from a thread of ours (DirectComposition): none of that
-      // a picture on the UI thread.
-      presenter_ = std::make_unique<PreviewPresenter>(window, offline_, spectrum_, kPicturesPerSecond, chosen_);
-    } else if (chosen_ != pfc::guid_null && !visualiser_.start(window, chosen_)) {
-      problem_ = L"The chosen visualizer could not be started: showing the built-in spectrum.";
+      setup.place = preview::Place::Copy;
+      setup.copy = &offline_;
+    } else if (chosen_ != pfc::guid_null) {
+      if (visualiser_.start(window, chosen_)) {
+        setup.place = preview::Place::Window;
+      } else {
+        setup.problem = L"The chosen visualizer could not be started: showing the built-in spectrum.";
+      }
     }
-    const GUID minibar = find_element_named("minibar");
-    if (minibar != pfc::guid_null) {
-      (void)bar_.start(window, minibar);
-    }
+    picture_ = std::make_unique<preview::PreviewPicture>(std::move(setup));
+    place_children(client);
     InvalidateRect(window, nullptr, FALSE);
   }
 
-  // Takes the hosted elements down; they are started again at the next tick.
+  // Takes the picture and the visualizer down; they are started again at the next tick.
   void restart_hosted() {
-    presenter_.reset();  // (before the copy it feeds and reads is stopped)
+    picture_.reset();  // (before the copy it feeds and reads is stopped)
     visualiser_.close();
-    bar_.close();
     offline_.stop();
-    offline_frame_ = HostedFrame{};
-    offline_picture_.Reset();
-    fed_until_ = -1.0;
     hosted_tried_ = false;
-    problem_.clear();
   }
 
-  // Gives the private copy the sound that has been played since last time, and takes
-  // its latest picture. True if there is a new picture to show.
-  bool feed_copy() {
-    constexpr double kLongestGap = 0.5;  // more than this unfed: start afresh
-    constexpr double kFirstStretch = 0.1;
-    if (offline_.state() == VisualiserHost::State::Idle) {
-      return false;
-    }
-    if (offline_.state() == VisualiserHost::State::Failed) {
-      const std::string why = offline_.problem();
-      const bool told = !problem_.empty();
-      problem_ = wide(why) + L" Showing the built-in spectrum.";
-      offline_picture_.Reset();
-      return !told;
-    }
-    double now = 0.0;
-    if (spectrum_.is_valid() && spectrum_->get_absolute_time(now)) {
-      if (fed_until_ < 0.0 || now < fed_until_ || now - fed_until_ > kLongestGap) {
-        fed_until_ = now - kFirstStretch;
-      }
-      if (now > fed_until_ && spectrum_->get_chunk_absolute(feed_chunk_, fed_until_, now - fed_until_) &&
-          feed_chunk_.get_sample_count() > 0) {
-        const std::size_t frames = feed_chunk_.get_sample_count();
-        const std::size_t channels = feed_chunk_.get_channel_count();
-        const audio_sample* samples = feed_chunk_.get_data();
-        feed_.resize(frames * channels);
-        for (std::size_t index = 0; index < feed_.size(); ++index) {
-          // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic): frames x channels samples
-          feed_.at(index) = static_cast<float>(samples[index]);
-        }
-        offline_.feed(feed_, feed_chunk_.get_srate(), static_cast<std::uint32_t>(channels), fed_until_);
-        offline_.set_position(now_.position);
-        fed_until_ += static_cast<double>(frames) / feed_chunk_.get_srate();
-      }
-    }
-    return offline_.latest(offline_frame_.number, offline_frame_);
-  }
-
-  // The private copy's latest picture, on the graphics card.
-  void take_copy_picture() {
-    constexpr std::uint32_t kBytesPerPixel = 4;
-    if (offline_frame_.number == 0 || offline_frame_.number == offline_shown_) {
-      return;
-    }
-    const D2D1_SIZE_U size =
-        D2D1::SizeU(static_cast<UINT32>(offline_frame_.width), static_cast<UINT32>(offline_frame_.height));
-    if (offline_picture_ != nullptr) {
-      const D2D1_SIZE_U held = offline_picture_->GetPixelSize();
-      if (held.width != size.width || held.height != size.height) {
-        offline_picture_.Reset();
-      }
-    }
-    if (offline_picture_ == nullptr &&
-        target_->CreateBitmap(
-            size,
-            D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)),
-            &offline_picture_) < 0) {
-      return;
-    }
-    (void)offline_picture_->CopyFromMemory(nullptr, offline_frame_.pixels.data(),
-                                           size.width * kBytesPerPixel);
-    offline_shown_ = offline_frame_.number;
-  }
-
-  // ---- what is playing
-
-  // Re-reads what is playing. True if anything the picture shows has changed.
-  bool refresh() {
+  // What is playing, to the picture's thread. True if it moves (playing, not paused).
+  bool hand_over() {
     const playback_control::ptr playback = playback_control::get();
-    bool changed = false;
-    const bool playing = playback->is_playing();
-    const bool paused = playing && playback->is_paused();
-    changed = playing != now_.playing || paused != now_.paused;
-    now_.playing = playing;
-    now_.paused = paused;
-    changed = layout::set_times(now_, playing ? playback->playback_get_position() : 0.0,
-                                playing ? playback->playback_get_length() : 0.0) ||
-              changed;
-    metadb_handle_ptr track;
-    if (!playback->get_now_playing(track)) {
-      track.release();
+    preview::Playing playing;
+    playing.playing = playback->is_playing();
+    playing.paused = playing.playing && playback->is_paused();
+    if (playing.playing) {
+      playing.position = playback->playback_get_position();
+      playing.length = playback->playback_get_length();
     }
-    const bool new_track = track != track_;
-    if (new_track) {
-      track_ = track;
+    if (!playback->get_now_playing(playing.track)) {
+      playing.track.release();
+    }
+    if (playing.track != track_) {
+      track_ = playing.track;
       offline_.set_track(track_);
-      request_cover();
-      changed = true;
     }
-    if (new_track || std::chrono::steady_clock::now() - text_read_ >= kTextEvery) {
-      text_read_ = std::chrono::steady_clock::now();
-      changed = refresh_lines(playback, playing) || changed;
+    if (picture_ != nullptr) {
+      picture_->set_playing(playing);
     }
-    return changed;
+    return playing.playing && !playing.paused;
   }
 
-  // Runs the scripts again. True if any line came out different.
-  bool refresh_lines(const playback_control::ptr& playback, bool playing) {
-    bool changed = false;
-    for (std::size_t index = 0; index < kScripts.size(); ++index) {
-      pfc::string8 text;
-      if (playing && scripts_.at(index).is_valid()) {
-        playback->playback_format_title(nullptr, text, scripts_.at(index), nullptr,
-                                        playback_control::display_level_all);
-      }
-      std::wstring line = wide(std::string_view(text.c_str(), text.length()));
-      if (line != now_.lines.at(index)) {
-        now_.lines.at(index) = std::move(line);
-        changed = true;
-      }
-    }
-    return changed;
+  // The hosted visualizer's window over its place in the picture, as the window fits it.
+  void place_children(SIZE client) {
+    const RECT picture = preview::fitted(client);
+    const video::layout::Box area = video::layout::visualiser_area(choice_.arrangement());
+    const float scale = static_cast<float>(picture.right - picture.left) / video::layout::kCanvasWidth;
+    visualiser_.place(RECT{.left = picture.left + std::lround(area.left * scale),
+                           .top = picture.top + std::lround(area.top * scale),
+                           .right = picture.left + std::lround(area.right * scale),
+                           .bottom = picture.top + std::lround(area.bottom * scale)});
   }
 
-  // Reads and decodes the track's front cover on a background thread: a cover on a
-  // slow drive, or a very large one, must not hold up the window.
-  void request_cover() {
-    const std::uint64_t generation = ++shared_->generation;
-    shared_->cover = CoverPixels{};
-    shared_->cover_changed = true;  // the old cover goes at the next picture
-    cover_lost_ = false;
-    if (track_.is_empty()) {
-      return;
-    }
-    fb2k::splitTask([shared = shared_, track = track_, generation] {
-      const auto found = std::make_shared<CoverPixels>();
-      found->generation = generation;
-      try {
-        const album_art_extractor_instance_v2::ptr extractor = album_art_manager_v2::get()->open(
-            pfc::list_single(track), pfc::list_single(album_art_ids::cover_front), fb2k::noAbort);
-        const album_art_data_ptr image = extractor->query(album_art_ids::cover_front, fb2k::noAbort);
-        if (image.is_valid() && image->size() > 0) {
-          layout::decode_cover(std::span(static_cast<const std::byte*>(image->data()), image->size()),
-                               *found);
-        }
-      } catch (const std::exception&) {
-        found->pixels.clear();  // no cover, or it cannot be read: the layout shows none
-      }
-      fb2k::inMainThread([shared, found] {
-        if (shared->window == nullptr || shared->generation != found->generation) {
-          return;  // the window has gone, or another track has started since
-        }
-        shared->cover = std::move(*found);
-        shared->cover_changed = true;
-      });
-    });
-  }
-
-  // ---- graphics
-
-  // Makes sure everything needed to draw exists. False if it cannot be made.
-  bool prepare(HWND window) {
-    if (factory_ == nullptr &&
-        D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.GetAddressOf()) < 0) {
-      return false;
-    }
-    if (target_ == nullptr) {
-      RECT client{};
-      GetClientRect(window, &client);
-      if (factory_->CreateHwndRenderTarget(
-              D2D1::RenderTargetProperties(),
-              D2D1::HwndRenderTargetProperties(
-                  window, D2D1::SizeU(static_cast<UINT32>(client.right), static_cast<UINT32>(client.bottom)),
-                  // Never wait for the display on foobar2000's main thread: the pacer
-                  // paints just after a refresh, and the compositor shows it at the next.
-                  D2D1_PRESENT_OPTIONS_IMMEDIATELY),
-              &target_) < 0) {
-        return false;
-      }
-      // One unit is one pixel: the window's size is given in pixels, and the picture
-      // has its own fixed size whatever the display's scaling.
-      constexpr float kUnscaled = 96.0F;
-      target_->SetDpi(kUnscaled, kUnscaled);
-      if (cover_lost_) {
-        request_cover();  // it went with the graphics objects: fetch it again
-      }
-    }
-    if (height_ != kFitWindow && frame_ == nullptr) {
-      // The picture's own target, at the size being simulated.
-      const auto height = static_cast<UINT32>(height_);
-      const auto width = static_cast<UINT32>((static_cast<float>(height_) * kCanvasWidth) / kCanvasHeight);
-      const D2D1_SIZE_F canvas = D2D1::SizeF(kCanvasWidth, kCanvasHeight);
-      const D2D1_SIZE_U pixels = D2D1::SizeU(width, height);
-      if (target_->CreateCompatibleRenderTarget(&canvas, &pixels, nullptr,
-                                                D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &frame_) < 0 ||
-          frame_->GetBitmap(&picture_) < 0) {
-        frame_.Reset();
-        return false;
-      }
-    }
-    return painter_.prepare_text();
-  }
-
-  // Gives back everything held on the graphics card.
-  void discard_graphics() {
-    cover_lost_ = cover_lost_ || painter_.has_cover();
-    painter_.forget_target();
-    picture_.Reset();
-    frame_.Reset();
-    offline_picture_.Reset();
-    offline_shown_ = 0;
-    target_.Reset();
-  }
-
-  // Hands a newly decoded cover to the graphics card and lets go of the pixels.
-  void take_cover() {
-    shared_->cover_changed = false;
-    painter_.set_cover(*target_.Get(), shared_->cover);
-    shared_->cover = CoverPixels{};
-  }
-
-  // The stand-in for the visualiser: a spectrum of what is playing.
-  void draw_spectrum(D2D1_RECT_F area) {
-    constexpr unsigned kFftSize = 2048;
-    constexpr std::size_t kBars = 64;
-    constexpr double kFloorDecibels = -72.0;
-    constexpr float kGap = 6.0F;
-    constexpr std::uint32_t kLow = 0x2F6FED;
-    constexpr std::uint32_t kHigh = 0x8FD3FF;
-    constexpr float kLoud = 0.5F;  // bars above half height are drawn brighter
-    double now = 0.0;
-    if (spectrum_.is_empty() || !spectrum_->get_absolute_time(now) ||
-        !spectrum_->get_spectrum_absolute(chunk_, now, kFftSize)) {
-      return;
-    }
-    const std::size_t channels = chunk_.get_channel_count();
-    const std::size_t bins = chunk_.get_sample_count();
-    if (channels == 0 || bins < kBars) {
-      return;
-    }
-    const audio_sample* data = chunk_.get_data();
-    const float bar_width =
-        ((area.right - area.left) - (kGap * static_cast<float>(kBars - 1))) / static_cast<float>(kBars);
-    for (std::size_t bar = 0; bar < kBars; ++bar) {
-      // Bars cover equal ratios of frequency, not equal numbers of bins.
-      const auto from =
-          static_cast<std::size_t>(std::pow(static_cast<double>(bins), static_cast<double>(bar) / kBars));
-      const auto until =
-          std::max(from + 1, static_cast<std::size_t>(
-                                 std::pow(static_cast<double>(bins), static_cast<double>(bar + 1) / kBars)));
-      double peak = 0.0;
-      for (std::size_t bin = from; bin < std::min(until, bins); ++bin) {
-        for (std::size_t channel = 0; channel < channels; ++channel) {
-          // bins x channels samples lie at `data`.
-          // A sample is a float on 32-bit builds and a double on 64-bit ones.
-          // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic,readability-redundant-casting)
-          const auto magnitude = static_cast<double>(std::abs(data[(bin * channels) + channel]));
-          peak = std::max(peak, magnitude);
-        }
-      }
-      constexpr double kDecibelsPerDecade = 20.0;
-      constexpr double kSmallest = 1e-9;
-      const double decibels = kDecibelsPerDecade * std::log10(std::max(peak, kSmallest));
-      const auto level =
-          static_cast<float>(std::clamp((decibels - kFloorDecibels) / -kFloorDecibels, 0.0, 1.0));
-      const float left = area.left + (static_cast<float>(bar) * (bar_width + kGap));
-      const float top = area.bottom - ((area.bottom - area.top) * level);
-      painter_.fill(*canvas_, D2D1::RectF(left, top, left + bar_width, area.bottom),
-                    level > kLoud ? kHigh : kLow);
-    }
-  }
-
-  // The whole picture, on the 1920x1080 canvas: the layout, with the visualiser (or
-  // the stand-in spectrum) in its place.
-  void draw_frame() {
-    constexpr std::uint32_t kDim = 0x8A91A0;
-    if (shared_->cover_changed) {
-      take_cover();
-    }
-    take_copy_picture();
-    painter_.paint(
-        *canvas_, now_,
-        [this](D2D1_RECT_F area) {
-          // A hosted visualiser covers its place (the presenter's visual, or the copy's
-          // picture drawn here); otherwise the spectrum stands in.
-          if (presenter_ != nullptr) {
-            return;
-          }
-          if (offline_picture_ != nullptr) {
-            canvas_->DrawBitmap(offline_picture_.Get(), area, 1.0F, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-          } else if (!visualiser_.open()) {
-            draw_spectrum(area);
-            painter_.label(*canvas_, layout::Painter::kProblemPlace, layout::Painter::kSmallest, problem_,
-                           area, kDim);
-          }
-        },
-        !bar_.open());
-    label_tapped();
-  }
-
-  // Showing the cast's own pictures (one instance): said above them, with how far ahead of
-  // the TV they are - they are made as the sound is handed over, before the TV plays it.
-  void label_tapped() {
-    constexpr std::uint32_t kDim = 0x8A91A0;
-    constexpr D2D1_RECT_F kAbove{.left = 60.0F, .top = 14.0F, .right = 1860.0F, .bottom = 56.0F};
-    const std::optional<double> ahead = presenter_ != nullptr ? presenter_->tapped_ahead() : std::nullopt;
-    if (!ahead) {
-      return;
-    }
-    const std::wstring text = *ahead < 0.0 ? std::wstring(L"The TV's picture")
-                                           : std::format(L"The TV's picture, {:.0f} s ahead", *ahead);
-    painter_.label(*canvas_, layout::Painter::kNotePlace, layout::Painter::kSmallest, text, kAbove, kDim,
-                   DWRITE_TEXT_ALIGNMENT_TRAILING);
-  }
-
-  std::shared_ptr<Shared> shared_;
-  std::unique_ptr<DisplayPacer> pacer_;  // the pictures' moments
-  std::array<titleformat_object::ptr, kScripts.size()> scripts_;
+  preview::UiCost ui_cost_{fb2k::configStore::get()->getConfigInt(kUiCostKey, 0) != 0};
+  HWND window_;
+  std::unique_ptr<DisplayPacer> pacer_;  // the looks' moments
+  layout::LayoutChoice choice_;          // the layout the picture is made for
   visualisation_stream::ptr spectrum_;
-  audio_chunk_impl chunk_;  // kept between pictures so that its memory is reused
   metadb_handle_ptr track_;
-  NowPlaying now_;
-  std::chrono::steady_clock::time_point text_read_;   // the text lines were last read
-  std::chrono::steady_clock::time_point last_moved_;  // something last played (unpaused)
   int height_ = kFitWindow;
   GUID chosen_{};  // the visualiser to host; null for the built-in spectrum
   Hosted visualiser_;
   static constexpr std::chrono::seconds kLookAtSettingsEvery{1};
   std::chrono::steady_clock::time_point settings_looked_at_;
-  Hosted bar_;                 // the waveform minibar, when installed
   bool hosted_tried_ = false;  // whether they have been started since the window came into view
-  std::wstring problem_;       // shown in the visualiser's place if it could not be started
-  // Drawing the visualiser as the cast will: by a private copy, fed by us.
+  // Drawing the visualiser as the cast will: by a private copy, fed by the picture's thread.
   bool as_cast_ = false;
   VisualiserHost offline_;
-  // Feeds the copy and shows its pictures, while the preview draws as the cast will
-  // (declared after the copy: let go before it).
-  std::unique_ptr<PreviewPresenter> presenter_;
-  HostedFrame offline_frame_;        // its latest picture
-  std::uint64_t offline_shown_ = 0;  // the number of the picture now on the graphics card
-  double fed_until_ = -1.0;          // the stream time up to which it has been given sound
-  audio_chunk_impl feed_chunk_;
-  std::vector<float> feed_;
-  bool cover_lost_ = false;  // the cover went with the graphics objects and must be fetched again
-
-  ComPtr<ID2D1Factory> factory_;
-  ComPtr<ID2D1HwndRenderTarget> target_;
-  ComPtr<ID2D1BitmapRenderTarget> frame_;  // only while a resolution is simulated
-  ComPtr<ID2D1Bitmap> picture_;            // what `frame_` draws into
-  ComPtr<ID2D1Bitmap> offline_picture_;
-  ID2D1RenderTarget* canvas_ = nullptr;  // what is being drawn into, during a paint
-  layout::Painter painter_;              // the layout, as the cast draws it
+  // The picture, made on its own thread (declared after the copy: let go before it).
+  std::unique_ptr<preview::PreviewPicture> picture_;
+  // Set when foobar2000 tells of a change (follow_settings).
+  std::atomic<bool> visualiser_told_{false};
+  std::atomic<bool> layout_told_{false};
+  std::vector<fb2k::objRef> notes_;  // the subscriptions (last: ended first, before what they set)
 };
 
 // What the right-click menu offers. The output is 1080p, so nothing larger can show
@@ -961,6 +605,7 @@ void show_menu(HWND window, Preview& preview, POINT at) {
     changed.text_over = chosen == kTextOver || (chosen != kTextBeside && changed.text_over);
     changed.cases = chosen == kCases || (chosen != kFlat && changed.cases);
     change_layout(kept, changed);
+    preview.look_at_layout();  // (at once; a change made elsewhere is told: follow_settings)
   } else if (chosen == kLayoutSettings) {
     ui_control::get()->show_preferences(pages::kLayoutPage);
   } else if (chosen > kFirstVisualiser && chosen - kFirstVisualiser - 1 < visualisers.size()) {
@@ -1016,6 +661,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
   switch (message) {
     case kPictureMessage:
       if (preview != nullptr) {
+        const preview::UiCost::Timed timed(preview->ui_cost());
         preview->tick(window);
         UpdateWindow(window);  // painted now, just after the refresh, not later
       }
@@ -1030,6 +676,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
       return 1;  // paint() covers everything
     case WM_PAINT:
       if (preview != nullptr) {
+        const preview::UiCost::Timed timed(preview->ui_cost());
         preview->paint(window);
         return 0;
       }

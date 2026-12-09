@@ -1,0 +1,752 @@
+#include "preview_picture.h"
+
+#include <SDK/foobar2000.h>
+
+#include <Windows.h>
+
+#include <d2d1helper.h>
+#include <d3d11.h>
+#include <dcomp.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "component/video/compose/cast_composer.h"
+#include "component/video/compose/cast_tap.h"
+#include "component/video/compose/layout_painter.h"
+#include "component/video/layout/cover_worker.h"
+#include "component/video/layout/layout_feed.h"
+#include "component/video/pacing/display_pacer.h"
+#include "component/video/preview/place_overlay.h"
+#include "component/video/video_board.h"
+#include "component/video/vis_host.h"
+#include "core/sync.h"
+#include "core/thread_name.h"
+#include "core/video/gpu/card_work.h"
+#include "core/video/layout/band_grid.h"
+#include "core/video/route/inventory.h"
+
+namespace foc::preview {
+
+using Microsoft::WRL::ComPtr;
+using Clock = PreviewPicture::Clock;
+
+namespace {
+
+// Nothing playing: this many pictures a second (enough to notice playback start).
+constexpr int kStillPicturesPerSecond = 2;
+// Playing, only the layout moving (a hosted window covers the visualizer's place): the bar and
+// the times, this often.
+constexpr int kLayoutPicturesPerSecond = 4;
+// The copy draws the picture for the next moment, finished this long before it.
+constexpr std::chrono::milliseconds kCopyReadyBefore{4};
+// Still this long: the copy idles (no pictures asked of it).
+constexpr std::chrono::seconds kCopyIdleAfter{3};
+// A new size (the window resized) is composed once it stayed this long; until then the picture
+// of the size before is shown, scaled to fit.
+constexpr std::chrono::milliseconds kSettle{200};
+// After a picture could not be composed or shown (the device lost, ...): made again at most this
+// often, and given up after this many tries in a row.
+constexpr std::chrono::seconds kRetryEvery{1};
+constexpr int kMostTries = 5;
+// Covers out of the Timeline's band a while are let go: looked at this often.
+constexpr std::chrono::seconds kLetGoEvery{1};
+// A picture's least height: a smaller window shows it scaled down.
+constexpr LONG kLeastHeight = 36;
+// A reading of the position this far behind the one shown is a seek: the bar follows it. Less:
+// the reading's own jitter, and the bar holds.
+constexpr double kSeekBack = 0.5;
+constexpr UINT kBuffers = 2;
+// IDCompositionDevice (dcomp.h names no IID constant for it).
+constexpr GUID kCompositionDevice = {
+    0xc37ea93a, 0xe7aa, 0x450d, {0xb1, 0x6f, 0x97, 0x46, 0xcb, 0x04, 0x07, 0xf3}};
+
+bool same(SIZE one, SIZE other) noexcept {
+  return one.cx == other.cx && one.cy == other.cy;
+}
+
+}  // namespace
+
+RECT fitted(SIZE client) noexcept {
+  using video::layout::kCanvasHeight;
+  using video::layout::kCanvasWidth;
+  const auto width = static_cast<float>(std::max(client.cx, LONG{0}));
+  const auto height = static_cast<float>(std::max(client.cy, LONG{0}));
+  const float scale = std::min(width / kCanvasWidth, height / kCanvasHeight);
+  const LONG left = std::lround((width - (kCanvasWidth * scale)) / 2.0F);
+  const LONG top = std::lround((height - (kCanvasHeight * scale)) / 2.0F);
+  return RECT{.left = left,
+              .top = top,
+              .right = left + std::lround(kCanvasWidth * scale),
+              .bottom = top + std::lround(kCanvasHeight * scale)};
+}
+
+SIZE picture_size(int height, SIZE client) noexcept {
+  using video::layout::kCanvasHeight;
+  using video::layout::kCanvasWidth;
+  if (height <= 0) {
+    const RECT place = fitted(client);
+    if (place.bottom - place.top >= kLeastHeight) {
+      return SIZE{.cx = place.right - place.left, .cy = place.bottom - place.top};  // pixel for pixel
+    }
+    height = kLeastHeight;
+  }
+  return SIZE{.cx = std::lround((static_cast<float>(height) * kCanvasWidth) / kCanvasHeight), .cy = height};
+}
+
+// Everything the picture's thread makes and uses: made there, and let go there.
+class PreviewPicture::Work {
+ public:
+  explicit Work(PreviewPicture& owner FOC_LIFETIMEBOUND)
+      : owner_(owner), setup_(owner.setup_), tick_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
+    for (std::size_t index = 0; index < layout::kScripts.size(); ++index) {
+      titleformat_compiler::get()->compile_safe(scripts_.at(index), layout::kScripts.at(index));
+    }
+    stand_in_ = setup_.place == Place::StandIn;
+    overlay_.set_spectrum(stand_in_);
+    overlay_.set_problem(setup_.problem);
+    if (tick_ != nullptr) {
+      pacer_ = std::make_unique<DisplayPacer>(tick_, kStillPicturesPerSecond);
+    }
+  }
+  ~Work() {
+    pacer_.reset();  // (it sets tick_)
+    let_go_graphics();
+    if (tick_ != nullptr) {
+      CloseHandle(tick_);
+    }
+  }
+  Work(const Work&) = delete;
+  Work& operator=(const Work&) = delete;
+  Work(Work&&) = delete;
+  Work& operator=(Work&&) = delete;
+
+  void run();
+
+ private:
+  [[nodiscard]] bool make_graphics();
+  void let_go_graphics() noexcept;
+  void let_go_picture() noexcept;
+  [[nodiscard]] bool build(SIZE size);
+  [[nodiscard]] bool make_chain(SIZE size);
+  void place();
+  void picture(Clock::time_point started, bool moving);
+  void learn(const metadb_handle_ptr& track);
+  void times(Clock::time_point now, bool moving);
+  void take_layout(Clock::time_point now);
+  void fill_place(bool moving);
+  void choose_source();
+  [[nodiscard]] bool take_picture();
+  void feed_copy();
+  [[nodiscard]] bool show(ID3D11Texture2D& picture);
+  void lost(std::string_view what);
+  void pace(bool moving);
+  void note_shown(bool moving);
+  [[nodiscard]] bool fail(std::wstring_view why);
+
+  PreviewPicture& owner_;
+  const PictureSetup& setup_;
+  HANDLE tick_ = nullptr;  // a picture's moment (the pacer sets it)
+  std::unique_ptr<DisplayPacer> pacer_;
+  Given given_;
+
+  // On the first card: the device, and the picture's visual on the window.
+  ComPtr<ID3D11Device> device_;
+  ComPtr<ID3D11DeviceContext> context_;
+  ComPtr<IDXGIFactory2> factory_;
+  ComPtr<IDCompositionDevice> composition_;
+  ComPtr<IDCompositionTarget> target_;
+  ComPtr<IDCompositionVisual> visual_;
+  ComPtr<IDXGISwapChain1> chain_;
+  // The cast's picture: its composer, the Timeline's text and band, the covers.
+  std::unique_ptr<CastComposer> composer_;
+  std::unique_ptr<layout::LayoutFeed> feed_;
+  std::shared_ptr<layout::CoverDrop> covers_;
+  std::unique_ptr<layout::CoverWorker> cover_worker_;
+  PlaceOverlay overlay_;
+  std::array<titleformat_object::ptr, layout::kScripts.size()> scripts_;
+  layout::NowPlaying now_;
+  metadb_handle_ptr learned_;  // the track the layout shows
+  HostedFrame frame_;          // the visualizer's latest picture (none yet: number 0)
+  audio_chunk_impl chunk_;     // the copy's sound, kept between feeds
+  std::vector<float> samples_;
+  RECT placed_{};  // where the visual is, in the window's pixels
+  SIZE composed_{};
+  SIZE wanted_{};  // the size for the window as it is now
+  SIZE placed_for_{};
+  Clock::time_point wanted_since_;
+  Clock::time_point failed_at_;
+  Clock::time_point let_go_at_;
+  Clock::time_point last_moved_;
+  Clock::time_point last_shown_;
+  std::chrono::nanoseconds period_{};
+  double shown_position_ = 0.0;
+  double fed_until_ = -1.0;
+  std::uint64_t cover_generation_ = 0;
+  std::uint64_t pictures_ = 0;  // the visualizer's pictures taken (their numbers for the composer)
+  std::uint64_t copy_shown_ = 0;
+  std::uint64_t tap_shown_ = 0;
+  // For the summary when it stops (the copy's pictures): pictures shown while moving, how many
+  // came a picture's time or more late, the longest gap between two, the moments without one.
+  std::uint64_t shown_ = 0;
+  std::uint64_t late_ = 0;
+  std::uint64_t missed_ = 0;
+  Clock::duration longest_{};
+  int tries_ = 0;              // failures in a row
+  bool learned_once_ = false;  // the layout was told a track since it was made
+  bool present_ = false;       // the picture is shown even if nothing was drawn (a new chain)
+  bool rebuild_ = false;       // the composer is made again at the next picture
+  bool stand_in_ = false;      // the built-in spectrum stands in
+  bool tapping_ = false;       // the cast's own pictures are shown
+};
+
+void PreviewPicture::Work::run() {
+  if (pacer_ == nullptr) {
+    (void)fail(L"The preview's timer could not be made.");
+    return;
+  }
+  const std::array<HANDLE, 3> waits{owner_.quit_, tick_, owner_.nudge_};
+  constexpr DWORD kQuit = WAIT_OBJECT_0;
+  period_ = std::chrono::nanoseconds(std::chrono::seconds(1)) / std::max(setup_.pictures_per_second, 1);
+  const Clock::time_point started = Clock::now();
+  bool moving = false;
+  while (!owner_.quitting_.load()) {
+    pace(moving);
+    if (WaitForMultipleObjects(static_cast<DWORD>(waits.size()), waits.data(), FALSE, INFINITE) == kQuit ||
+        owner_.quitting_.load()) {
+      break;
+    }
+    owner_.take(given_);
+    moving = given_.playing.playing && !given_.playing.paused;
+    if (device_ == nullptr) {
+      if (Clock::now() - failed_at_ < kRetryEvery) {
+        continue;
+      }
+      if (!make_graphics()) {
+        break;
+      }
+    }
+    picture(started, moving);
+    if (owner_.broken_.load()) {
+      break;
+    }
+  }
+  if (shown_ > 0) {
+    VideoBoard::instance().add_event(std::format(
+        "Preview: {} pictures shown while playing; {} a picture's time or more late; longest gap {} ms; "
+        "{} moments without a new picture from the copy",
+        shown_, late_, std::chrono::duration_cast<std::chrono::milliseconds>(longest_).count(), missed_));
+  }
+}
+
+bool PreviewPicture::Work::fail(std::wstring_view why) {
+  owner_.fail(std::wstring(why));
+  return false;
+}
+
+// The device on the first card (as the cast's own, when its encoder is not a card's), and a
+// visual on the window - behind its children (a hosted visualizer's window) - for the picture.
+bool PreviewPicture::Work::make_graphics() {
+  const std::optional<std::uint64_t> card = video::route::first_card();
+  if (!card) {
+    return fail(L"No graphics card was found for the preview.");
+  }
+  device_ = video::make_work_device(*card);
+  if (device_ == nullptr) {
+    return fail(L"The preview could not be started on the graphics card.");
+  }
+  device_->GetImmediateContext(context_.GetAddressOf());
+  ComPtr<IDXGIDevice> dxgi;
+  ComPtr<IDXGIAdapter> adapter;
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): untyped out pointers
+  if (device_.As(&dxgi) < 0 || dxgi->GetAdapter(&adapter) < 0 ||
+      adapter->GetParent(IID_IDXGIFactory2, reinterpret_cast<void**>(factory_.GetAddressOf())) < 0 ||
+      DCompositionCreateDevice(dxgi.Get(), kCompositionDevice,
+                               reinterpret_cast<void**>(composition_.GetAddressOf())) < 0 ||
+      composition_->CreateTargetForHwnd(setup_.window, FALSE, target_.GetAddressOf()) < 0 ||
+      composition_->CreateVisual(visual_.GetAddressOf()) < 0) {
+    let_go_graphics();
+    return fail(L"The preview's picture could not be shown in its window (DirectComposition).");
+  }
+  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+  visual_->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR);
+  if (target_->SetRoot(visual_.Get()) < 0 || composition_->Commit() < 0) {
+    let_go_graphics();
+    return fail(L"The preview's picture could not be shown in its window (DirectComposition).");
+  }
+  return true;
+}
+
+void PreviewPicture::Work::let_go_picture() noexcept {
+  overlay_.forget_target();
+  feed_.reset();  // (its band worker's thread ends)
+  composer_.reset();
+  cover_worker_.reset();  // (its thread ends)
+  covers_.reset();
+  composed_ = SIZE{};
+  learned_once_ = false;
+}
+
+void PreviewPicture::Work::let_go_graphics() noexcept {
+  let_go_picture();
+  if (target_ != nullptr) {
+    (void)target_->SetRoot(nullptr);
+    (void)composition_->Commit();
+  }
+  chain_.Reset();
+  visual_.Reset();
+  target_.Reset();
+  composition_.Reset();
+  factory_.Reset();
+  if (context_ != nullptr) {
+    context_->ClearState();
+    context_->Flush();
+  }
+  context_.Reset();
+  device_.Reset();
+  placed_ = RECT{};
+  placed_for_ = SIZE{};
+}
+
+// The swap chain the visual shows, `size` pixels: made, or its buffers made again at that size.
+bool PreviewPicture::Work::make_chain(SIZE size) {
+  const auto width = static_cast<UINT>(size.cx);
+  const auto height = static_cast<UINT>(size.cy);
+  if (chain_ != nullptr) {
+    return chain_->ResizeBuffers(kBuffers, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, 0) >= 0;
+  }
+  DXGI_SWAP_CHAIN_DESC1 description{};
+  description.Width = width;
+  description.Height = height;
+  description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  description.SampleDesc.Count = 1;
+  description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  description.BufferCount = kBuffers;
+  description.Scaling = DXGI_SCALING_STRETCH;
+  description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+  description.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+  if (factory_->CreateSwapChainForComposition(device_.Get(), &description, nullptr, chain_.GetAddressOf()) <
+          0 ||
+      visual_->SetContent(chain_.Get()) < 0) {
+    chain_.Reset();
+    return false;
+  }
+  return true;
+}
+
+// The cast's composer for pictures of `size`, laid out as chosen: as the cast makes one per
+// stream - with the Timeline's feed and a cover worker - and the chain at that size.
+bool PreviewPicture::Work::build(SIZE size) {
+  let_go_picture();
+  const auto width = static_cast<std::uint32_t>(size.cx);
+  const auto height = static_cast<std::uint32_t>(size.cy);
+  const layout::LayoutChoice& choice = setup_.choice;
+  composer_ = std::make_unique<CastComposer>(*device_.Get(), width, height, choice);
+  if (!composer_->ready()) {
+    const std::string why = composer_->problem();
+    composer_.reset();
+    return fail(layout::wide(why));
+  }
+  composer_->set_overlay(&overlay_);
+  if (choice.layout_c()) {
+    feed_ = std::make_unique<layout::LayoutFeed>(choice,
+                                                 static_cast<float>(height) / video::layout::kCanvasHeight);
+  }
+  covers_ = std::make_shared<layout::CoverDrop>();
+  {
+    const MutexLock lock(covers_->mutex);
+    covers_->ground = choice.layout_c();
+  }
+  cover_worker_ = std::make_unique<layout::CoverWorker>(covers_);
+  if (!make_chain(size)) {
+    let_go_picture();
+    return fail(L"The preview's picture could not be shown in its window (its swap chain).");
+  }
+  composed_ = size;
+  present_ = true;
+  rebuild_ = false;
+  placed_for_ = SIZE{};  // placed again for its size
+  return true;
+}
+
+// The visual over the picture's place in the window, the picture scaled to fill it (at the size
+// the window fits: pixel for pixel).
+void PreviewPicture::Work::place() {
+  const RECT area = fitted(given_.client);
+  if (chain_ == nullptr || composed_.cx <= 0 ||
+      (EqualRect(&area, &placed_) != FALSE && same(placed_for_, composed_))) {
+    return;
+  }
+  placed_ = area;
+  placed_for_ = composed_;
+  visual_->SetOffsetX(static_cast<float>(area.left));
+  visual_->SetOffsetY(static_cast<float>(area.top));
+  visual_->SetTransform(
+      D2D1::Matrix3x2F::Scale(static_cast<float>(area.right - area.left) / static_cast<float>(composed_.cx),
+                              static_cast<float>(area.bottom - area.top) / static_cast<float>(composed_.cy)));
+  (void)composition_->Commit();
+}
+
+void PreviewPicture::Work::picture(Clock::time_point started, bool moving) {
+  const Clock::time_point now = Clock::now();
+  if (given_.client.cx <= 0 || given_.client.cy <= 0) {
+    return;  // (not laid out yet)
+  }
+  const SIZE size = picture_size(setup_.height, given_.client);
+  if (!same(size, wanted_)) {
+    wanted_ = size;
+    wanted_since_ = now;
+  }
+  const bool make =
+      composer_ == nullptr || rebuild_ || (!same(wanted_, composed_) && now - wanted_since_ >= kSettle);
+  if (make && (now - failed_at_ < kRetryEvery || !build(wanted_))) {
+    return;
+  }
+  place();
+  if (!learned_once_ || given_.playing.track != learned_) {
+    learn(given_.playing.track);
+  }
+  times(now, moving);
+  now_.clock = std::chrono::duration<double>(now - started).count();
+  take_layout(now);
+  fill_place(moving);
+  if (rebuild_) {
+    return;
+  }
+  ID3D11Texture2D* made = composer_->compose(now_, frame_);
+  if (made == nullptr) {
+    lost("the picture could not be composed");
+    return;
+  }
+  if ((composer_->drew() || present_) && !show(*made)) {
+    lost("the picture could not be shown");
+    return;
+  }
+  tries_ = 0;
+}
+
+// A track begins (none: nothing playing): its text, the Timeline's band, its cover asked for - as
+// the cast's picture thread learns a track.
+void PreviewPicture::Work::learn(const metadb_handle_ptr& track) {
+  learned_ = track;
+  learned_once_ = true;
+  now_.playing = track.is_valid();
+  for (std::size_t index = 0; index < layout::kScripts.size(); ++index) {
+    pfc::string8 text;
+    if (track.is_valid() && scripts_.at(index).is_valid()) {
+      track->format_title(nullptr, text, scripts_.at(index), nullptr);
+    }
+    now_.lines.at(index) = layout::wide(std::string_view(text.c_str(), text.length()));
+  }
+  now_.second = -1;  // the times are written again
+  now_.total_second = -1;
+  shown_position_ = 0.0;
+  if (feed_ != nullptr) {
+    feed_->learn(track, *composer_);
+  }
+  {
+    const MutexLock lock(covers_->mutex);
+    cover_generation_ = ++covers_->generation;
+  }
+  cover_worker_->ask(track, cover_generation_);
+}
+
+// The elapsed time: as read on the UI thread a few times a second, run on since while playing.
+void PreviewPicture::Work::times(Clock::time_point now, bool moving) {
+  const double length = given_.playing.length;
+  double position = given_.playing.position;
+  if (moving) {
+    position += std::chrono::duration<double>(now - given_.read_at).count();
+  }
+  if (length > 0.0) {
+    position = std::min(position, length);
+  }
+  if (position < shown_position_ && shown_position_ - position < kSeekBack) {
+    position = shown_position_;
+  }
+  shown_position_ = position;
+  now_.paused = given_.playing.paused;
+  (void)layout::set_times(now_, given_.playing.playing ? position : 0.0,
+                          given_.playing.playing ? length : 0.0);
+}
+
+// What the layout's workers made since: the cover, the Timeline's band.
+void PreviewPicture::Work::take_layout(Clock::time_point now) {
+  layout::CoverPixels cover;
+  bool fresh = false;
+  {
+    const MutexLock lock(covers_->mutex);
+    if (std::exchange(covers_->ready, false) && !std::exchange(covers_->same, false)) {
+      cover = std::move(covers_->cover);
+      covers_->cover = layout::CoverPixels{};
+      fresh = true;
+    }
+  }
+  if (fresh) {
+    composer_->set_cover(cover);
+  }
+  if (feed_ != nullptr) {
+    (void)feed_->take(*composer_);
+  }
+  if (now - let_go_at_ >= kLetGoEvery) {
+    let_go_at_ = now;
+    composer_->let_go_unused(now);
+  }
+}
+
+// The visualizer's place: the copy's latest picture (or the cast's own), or the stand-in.
+void PreviewPicture::Work::fill_place(bool moving) {
+  if (setup_.place == Place::Copy && !stand_in_ && setup_.copy != nullptr) {
+    if (setup_.copy->state() == VisualiserHost::State::Failed) {
+      // The copy could not be started (or stopped working): the spectrum stands in, said why.
+      stand_in_ = true;
+      overlay_.set_spectrum(true);
+      overlay_.set_problem(layout::wide(setup_.copy->problem()) + L" Showing the built-in spectrum.");
+      overlay_.set_ahead(std::nullopt);
+      frame_ = HostedFrame{};
+      rebuild_ = true;  // (made again at once: the copy's last picture goes)
+      return;
+    }
+    choose_source();
+    if (take_picture()) {
+      note_shown(moving);
+    } else {
+      missed_ += moving ? 1 : 0;
+    }
+  }
+  if (stand_in_) {
+    overlay_.update(setup_.stream);
+  }
+}
+
+// One instance: while a cast of this visualizer runs, its own pictures (CastTap), the copy idle and
+// unfed meanwhile; otherwise the copy's, fed here.
+void PreviewPicture::Work::choose_source() {
+  const SIZE place = composer_->visualiser_place();
+  if (place.cx > 0 && place.cy > 0) {
+    CastTap::instance().want(CastTap::Wanted{.visualizer = setup_.visualizer,
+                                             .width = static_cast<std::uint32_t>(place.cx),
+                                             .height = static_cast<std::uint32_t>(place.cy)});
+  }
+  if (const bool tapping = CastTap::instance().live(); tapping != tapping_) {
+    tapping_ = tapping;
+    VideoBoard::instance().add_event(tapping
+                                         ? "Preview: the cast's own pictures (one instance; its copy idles)"
+                                         : "Preview: its own copy's pictures again (the cast's stopped)");
+  }
+  if (!tapping_) {
+    overlay_.set_ahead(std::nullopt);
+    // The copy draws the picture for the moment after this one, finished just before it.
+    setup_.copy->set_due(pacer_->following() - kCopyReadyBefore);
+    feed_copy();
+  }
+}
+
+// The newest picture from where they come now, if there is a new one.
+bool PreviewPicture::Work::take_picture() {
+  if (!tapping_) {
+    if (!setup_.copy->latest(copy_shown_, frame_)) {
+      return false;
+    }
+    copy_shown_ = frame_.number;
+  } else {
+    double ahead = 0.0;
+    if (!CastTap::instance().latest(tap_shown_, frame_, ahead)) {
+      return false;
+    }
+    tap_shown_ = frame_.number;
+    overlay_.set_ahead(ahead);
+  }
+  frame_.number = ++pictures_;  // (the two count apart: the composer sees one count)
+  return true;
+}
+
+void PreviewPicture::Work::feed_copy() {
+  constexpr double kLongestGap = 0.5;  // more than this unfed: start afresh
+  constexpr double kFirstStretch = 0.1;
+  double now = 0.0;
+  if (!setup_.stream.is_valid() || !setup_.stream->get_absolute_time(now)) {
+    return;
+  }
+  if (fed_until_ < 0.0 || now < fed_until_ || now - fed_until_ > kLongestGap) {
+    fed_until_ = now - kFirstStretch;
+  }
+  if (now <= fed_until_ || !setup_.stream->get_chunk_absolute(chunk_, fed_until_, now - fed_until_) ||
+      chunk_.get_sample_count() == 0) {
+    return;
+  }
+  const std::size_t frames = chunk_.get_sample_count();
+  const std::size_t channels = chunk_.get_channel_count();
+  const std::span<const audio_sample> samples(chunk_.get_data(), frames * channels);
+  samples_.resize(samples.size());
+  std::ranges::transform(samples, samples_.begin(),
+                         [](audio_sample sample) { return static_cast<float>(sample); });
+  setup_.copy->feed(samples_, chunk_.get_srate(), static_cast<std::uint32_t>(channels), fed_until_);
+  setup_.copy->set_position(given_.playing.position);
+  fed_until_ += static_cast<double>(frames) / chunk_.get_srate();
+}
+
+// The composed picture into the swap chain, and shown (the compositor scales it into place).
+bool PreviewPicture::Work::show(ID3D11Texture2D& picture) {
+  ComPtr<ID3D11Texture2D> buffer;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
+  if (chain_->GetBuffer(0, IID_ID3D11Texture2D, reinterpret_cast<void**>(buffer.GetAddressOf())) < 0) {
+    return false;
+  }
+  context_->CopyResource(buffer.Get(), &picture);
+  if (chain_->Present(0, 0) < 0) {
+    return false;
+  }
+  present_ = false;
+  return true;
+}
+
+// The picture could not be made or shown: everything made again a moment later - the device
+// too if it was lost - until that failed a few times in a row.
+void PreviewPicture::Work::lost(std::string_view what) {
+  const bool removed = device_ != nullptr && device_->GetDeviceRemovedReason() != S_OK;
+  failed_at_ = Clock::now();
+  if (++tries_ >= kMostTries) {
+    (void)fail(std::format(L"The preview's picture could not be made ({} times in a row).", kMostTries));
+    return;
+  }
+  VideoBoard::instance().add_event(
+      std::format("Preview: {}{}; made again", what, removed ? " (the graphics device was lost)" : ""));
+  if (removed) {
+    let_go_graphics();
+  } else {
+    let_go_picture();
+  }
+}
+
+// Before each wait: the pictures' rate, and whether the copy idles - showing the cast's own
+// pictures, or still for a while (nothing asked of it).
+void PreviewPicture::Work::pace(bool moving) {
+  const Clock::time_point now = Clock::now();
+  if (moving) {
+    last_moved_ = now;
+  }
+  if (setup_.place == Place::Copy && setup_.copy != nullptr && !stand_in_) {
+    setup_.copy->set_idle(tapping_ || (!moving && now - last_moved_ >= kCopyIdleAfter));
+  }
+  // Moving pictures in the visualizer's place: the full rate. Only the layout moving: a few
+  // (the bar, the times) - unless the Timeline's cases move. A new size waiting: soon.
+  const bool place_moves = setup_.place != Place::Window || stand_in_;
+  const bool layout_moves = composer_ != nullptr && composer_->moving();
+  int rate = kStillPicturesPerSecond;
+  if (moving) {
+    rate = place_moves || layout_moves ? setup_.pictures_per_second : kLayoutPicturesPerSecond;
+  }
+  if (!same(wanted_, composed_) || rebuild_) {
+    rate = setup_.pictures_per_second;
+  }
+  pacer_->set_rate(rate);
+}
+
+void PreviewPicture::Work::note_shown(bool moving) {
+  const Clock::time_point now = Clock::now();
+  if (moving && last_shown_ != Clock::time_point{}) {
+    const Clock::duration gap = now - last_shown_;
+    ++shown_;
+    late_ += gap >= period_ * 2 ? 1 : 0;
+    longest_ = std::max(longest_, gap);
+  }
+  last_shown_ = moving ? now : Clock::time_point{};
+}
+
+PreviewPicture::PreviewPicture(PictureSetup setup)
+    : setup_(std::move(setup)),
+      quit_(CreateEventW(nullptr, TRUE, FALSE, nullptr)),
+      nudge_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
+  {
+    const MutexLock lock(mutex_);
+    given_.client = setup_.client;
+  }
+  if (quit_ == nullptr || nudge_ == nullptr) {
+    fail(L"The preview's thread could not be started.");
+    return;
+  }
+  thread_ = std::thread([this] { run(); });
+}
+
+PreviewPicture::~PreviewPicture() {
+  quitting_.store(true);
+  if (quit_ != nullptr) {
+    SetEvent(quit_);
+  }
+  if (thread_.joinable()) {
+    thread_.join();
+  }
+  if (setup_.place == Place::Copy) {
+    CastTap::instance().unwant();
+  }
+  for (HANDLE handle : {nudge_, quit_}) {
+    if (handle != nullptr) {
+      CloseHandle(handle);
+    }
+  }
+}
+
+void PreviewPicture::run() {
+  name_this_thread(L"foo_out_chromecast: preview");
+  // Below the player's own threads, as the cast's picture threads are: the preview never takes
+  // a processor from the user interface.
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+  Work work(*this);  // (made, used and let go on this thread)
+  work.run();
+}
+
+void PreviewPicture::set_playing(const Playing& playing) {
+  const Clock::time_point now = Clock::now();
+  const MutexLock lock(mutex_);
+  given_.playing = playing;
+  given_.read_at = now;
+}
+
+void PreviewPicture::set_client(SIZE client) {
+  {
+    const MutexLock lock(mutex_);
+    if (same(client, given_.client)) {
+      return;
+    }
+    given_.client = client;
+  }
+  SetEvent(nudge_);  // placed again now, not at the next picture's moment
+}
+
+std::wstring PreviewPicture::problem() const {
+  const MutexLock lock(mutex_);
+  return problem_;
+}
+
+void PreviewPicture::take(Given& out) const {
+  const MutexLock lock(mutex_);
+  out = given_;
+}
+
+void PreviewPicture::fail(const std::wstring& why) {
+  {
+    const MutexLock lock(mutex_);
+    problem_ = why;
+  }
+  broken_.store(true);
+  InvalidateRect(setup_.window, nullptr, FALSE);  // the UI thread says why
+}
+
+}  // namespace foc::preview

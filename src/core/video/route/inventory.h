@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 
 #include "core/video/codec.h"
 #include "core/video/route/route_plan.h"
@@ -25,5 +26,10 @@ struct Taken {
 
 // Which of the inventory's cards has this id (video::card_id); kProcessor if none does.
 [[nodiscard]] std::uint8_t card_index(const Inventory& inventory, std::uint64_t card) noexcept;
+
+// The first card in Windows' order (the software renderer left out) - the inventory's card 0,
+// where the cast composes when its encoder is not a card's - listed alone, its encoders not
+// looked for. None if there is no card.
+[[nodiscard]] std::optional<std::uint64_t> first_card();
 
 }  // namespace foc::video::route

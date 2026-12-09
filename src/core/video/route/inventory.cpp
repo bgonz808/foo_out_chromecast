@@ -59,20 +59,11 @@ EncoderCards encoders_for(const Inventory& inventory, Codec codec, bool& listed)
   return *kept;
 }
 
-}  // namespace
-
-Taken take_inventory(Codec codec, std::uint32_t width, std::uint32_t height, std::uint32_t frames_per_second,
-                     bool layout) {
+// The graphics cards, in Windows' order (the software renderer left out), into `inventory`.
+void list_cards(Inventory& inventory) {
   // A card with little memory of its own shares the processor's (integrated: Intel's Iris
   // Xe says 128 MB; a discrete card, gigabytes).
   constexpr SIZE_T kOwnMemory = SIZE_T{512} * 1024 * 1024;
-  Taken taken;
-  Inventory& inventory = taken.inventory;
-  inventory.width = width;
-  inventory.height = height;
-  inventory.frames_per_second = frames_per_second;
-  inventory.layout = layout;
-  inventory.processors = std::max<DWORD>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS), 1);
   Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
   if (CreateDXGIFactory1(IID_IDXGIFactory1, reinterpret_cast<void**>(factory.GetAddressOf())) >= 0) {
@@ -90,6 +81,20 @@ Taken take_inventory(Codec codec, std::uint32_t width, std::uint32_t height, std
                                                         .shared_memory = description.DedicatedVideoMemory < kOwnMemory};
     }
   }
+}
+
+}  // namespace
+
+Taken take_inventory(Codec codec, std::uint32_t width, std::uint32_t height, std::uint32_t frames_per_second,
+                     bool layout) {
+  Taken taken;
+  Inventory& inventory = taken.inventory;
+  inventory.width = width;
+  inventory.height = height;
+  inventory.frames_per_second = frames_per_second;
+  inventory.layout = layout;
+  inventory.processors = std::max<DWORD>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS), 1);
+  list_cards(inventory);
   const EncoderCards encoders = encoders_for(inventory, codec, taken.encoders_listed);
   inventory.software_encoder = encoders.software;
   const auto listed = std::span(encoders.cards).first(encoders.count);
@@ -106,6 +111,12 @@ std::uint8_t card_index(const Inventory& inventory, std::uint64_t card) noexcept
     }
   }
   return kProcessor;
+}
+
+std::optional<std::uint64_t> first_card() {
+  Inventory inventory;
+  list_cards(inventory);
+  return inventory.card_count > 0 ? std::optional(inventory.cards.at(0).id) : std::nullopt;
 }
 
 }  // namespace foc::video::route

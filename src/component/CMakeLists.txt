@@ -39,6 +39,8 @@ add_library(foo_out_chromecast SHARED
   video/layout/case_style.cpp
   video/layout/case_style.h
   video/layout/cover_style.h
+  video/layout/cover_worker.cpp
+  video/layout/cover_worker.h
   video/layout/flat_style.cpp
   video/layout/flat_style.h
   video/layout/layout_c.cpp
@@ -88,8 +90,11 @@ add_library(foo_out_chromecast SHARED
   video/picture_keeper.h
   video/video_pipeline.cpp
   video/video_pipeline.h
-  video/preview_presenter.cpp
-  video/preview_presenter.h
+  video/preview/place_overlay.cpp
+  video/preview/place_overlay.h
+  video/preview/preview_picture.cpp
+  video/preview/preview_picture.h
+  video/preview/ui_cost.h
   video/video_preview.cpp
   video/video_settings.h
   video/start_report.cpp

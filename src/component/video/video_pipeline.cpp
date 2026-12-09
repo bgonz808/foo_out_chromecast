@@ -28,6 +28,7 @@
 #include "component/video/compose/cast_composer.h"
 #include "component/video/compose/cast_tap.h"
 #include "component/video/compose/layout_painter.h"
+#include "component/video/layout/cover_worker.h"
 #include "component/video/layout/layout_choice.h"
 #include "component/video/layout/layout_feed.h"
 #include "copy_graphics.h"
@@ -49,28 +50,28 @@
 #include "core/video/encode/encoder_feed.h"
 #include "core/video/encode/frame_kind.h"
 #include "core/video/encode/keyframe_policy.h"
-#include "core/video/host/draw_rate.h"
-#include "core/video/host/draw_scale.h"
 #include "core/video/encode/level_limits.h"
 #include "core/video/encode/nv12.h"
 #include "core/video/encode/rate_guard.h"
 #include "core/video/encode/video_encoder.h"
 #include "core/video/gpu/card_work.h"
 #include "core/video/gpu/gpu_nv12.h"
+#include "core/video/host/draw_rate.h"
+#include "core/video/host/draw_scale.h"
+#include "core/video/package/fmp4.h"
 #include "core/video/route/inventory.h"
 #include "core/video/route/route_plan.h"
-#include "core/video/package/fmp4.h"
 #include "core/video/stream/frame_timing.h"
-#include "core/video/stream/stride_steps.h"
-#include "visualizers/visualizer_choices.h"
 #include "core/video/stream/frames_in_flight.h"
 #include "core/video/stream/picture_clock.h"
 #include "core/video/stream/picture_pace.h"
+#include "core/video/stream/stride_steps.h"
 #include "core/video/stream/video_frames.h"
 #include "picture_keeper.h"
 #include "video_board.h"
 #include "video_settings.h"
 #include "vis_host.h"
+#include "visualizers/visualizer_choices.h"
 
 namespace foc {
 namespace {
@@ -110,6 +111,8 @@ std::chrono::microseconds time_since(Clock::time_point start) noexcept {
   return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start);
 }
 
+using layout::CoverDrop;
+using layout::CoverWorker;
 using life_stages::Part;
 using life_stages::Way;
 
@@ -184,132 +187,6 @@ struct TrackMark {
   std::uint64_t stream = 0;  // the stream being written then; 0: none (it applies at once)
   std::uint64_t at = 0;      // sample frames into that stream
   metadb_handle_ptr track;
-};
-
-// A cover read and decoded on a background thread, waiting for the pipeline's.
-struct CoverDrop {
-  Mutex mutex;
-  std::uint64_t generation FOC_GUARDED_BY(mutex) = 0;
-  layout::CoverPixels cover FOC_GUARDED_BY(mutex);
-  bool ready FOC_GUARDED_BY(mutex) = false;
-  bool same FOC_GUARDED_BY(mutex) = false;  // the cover shown already: the layout keeps it
-  bool ground FOC_GUARDED_BY(mutex) = false;  // layout C's look of it is made too (CoverGround)
-};
-
-// The layout's covers, made by one thread for the pipeline's life - COM set up and one imaging
-// factory made once, below normal priority (it was a new thread, COM and factory for every
-// track). The newest track asked wins; its cover's bytes are shared with the output's artwork
-// (track_cover: read once); the same bytes as the cover shown - an album's tracks - are not
-// decoded again, and the layout keeps its picture.
-class CoverWorker {
- public:
-  explicit CoverWorker(std::shared_ptr<CoverDrop> drop) : drop_(std::move(drop)) {
-    thread_ = std::thread([this] { run(); });
-  }
-  CoverWorker(const CoverWorker&) = delete;
-  CoverWorker& operator=(const CoverWorker&) = delete;
-  CoverWorker(CoverWorker&&) = delete;
-  CoverWorker& operator=(CoverWorker&&) = delete;
-  ~CoverWorker() {
-    {
-      const MutexLock lock(mutex_);
-      quitting_ = true;
-    }
-    abort_.set();
-    asked_.notify_all();
-    if (thread_.joinable()) {
-      thread_.join();
-    }
-  }
-
-  void ask(const metadb_handle_ptr& track, std::uint64_t generation) FOC_EXCLUDES(mutex_) {
-    {
-      const MutexLock lock(mutex_);
-      track_ = track;
-      generation_ = generation;
-      pending_ = true;
-    }
-    asked_.notify_one();
-  }
-
- private:
-  void run() FOC_EXCLUDES(mutex_) {
-    name_this_thread(L"foo_out_chromecast: covers");
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    {
-      Microsoft::WRL::ComPtr<IWICImagingFactory> imaging;
-      void* created = nullptr;
-      if (CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory,
-                           &created) >= 0 &&
-          created != nullptr) {
-        imaging.Attach(static_cast<IWICImagingFactory*>(created));
-      }
-      std::shared_ptr<const CoverBytes> shown;  // the cover the layout has
-      for (;;) {
-        metadb_handle_ptr track;
-        std::uint64_t generation = 0;
-        {
-          MutexLock lock(mutex_);
-          while (!pending_ && !quitting_) {
-            asked_.wait(lock);
-          }
-          if (quitting_) {
-            break;
-          }
-          track = std::move(track_);
-          generation = generation_;
-          pending_ = false;
-        }
-        shown = make(track, generation, imaging.Get(), std::move(shown));
-      }
-    }
-    if (com >= 0) {
-      CoUninitialize();
-    }
-  }
-
-  // One cover asked for: what the layout has afterwards.
-  std::shared_ptr<const CoverBytes> make(const metadb_handle_ptr& track, std::uint64_t generation,
-                                         IWICImagingFactory* imaging,
-                                         std::shared_ptr<const CoverBytes> shown) {
-    std::shared_ptr<const CoverBytes> bytes;
-    try {
-      if (track.is_valid()) {
-        bytes = track_cover(track, abort_);
-      }
-    } catch (const std::exception&) {
-      bytes = nullptr;  // no cover, or it cannot be read: the layout shows none
-    }
-    const bool same = bytes != nullptr && bytes == shown;
-    bool ground = false;
-    {
-      const MutexLock lock(drop_->mutex);
-      ground = drop_->ground;
-    }
-    layout::CoverPixels found;
-    if (!same && bytes != nullptr && imaging != nullptr) {
-      layout::decode_cover(*imaging, bytes->bytes(), found, layout::kCoverSide, ground);
-    }
-    const MutexLock lock(drop_->mutex);
-    if (drop_->generation != generation) {
-      return shown;  // a newer one was asked for meanwhile: this one is not shown
-    }
-    drop_->same = same;
-    drop_->cover = std::move(found);
-    drop_->ready = true;
-    return bytes;
-  }
-
-  std::shared_ptr<CoverDrop> drop_;
-  abort_callback_impl abort_;
-  Mutex mutex_;
-  CondVar asked_;
-  metadb_handle_ptr track_ FOC_GUARDED_BY(mutex_);
-  std::uint64_t generation_ FOC_GUARDED_BY(mutex_) = 0;
-  bool pending_ FOC_GUARDED_BY(mutex_) = false;
-  bool quitting_ FOC_GUARDED_BY(mutex_) = false;
-  std::thread thread_;
 };
 
 }  // namespace
