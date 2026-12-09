@@ -1,13 +1,14 @@
 // Preferences > Output > Chromecast > Render > Layout: how the cast picture is laid out - Now
 // playing, or the Timeline (layout C): the grids of releases before and after, the current cover's
-// place, its text beside it or over it, the lines. Then the Timeline's covers: Flat, or Cases - CD
-// jewel cases: their thickness (a multi-disc release's thicker: core/video/layout/
-// case_thickness.h), tilt, gloss and motion. Painted like the other pages (controls.h); edits wait
-// for Apply, which a playing cast takes in place.
+// place, its text beside it or over it, the lines. Then the Timeline's covers: the side covers' size
+// and spacing; Flat, or Cases - CD jewel cases: their thickness (a multi-disc release's thicker:
+// core/video/layout/ case_thickness.h), tilt, gloss and motion. Painted like the other pages (controls.h);
+// edits wait for Apply, which a playing cast takes in place.
 #include <SDK/foobar2000.h>
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -200,6 +201,7 @@ class LayoutContent final : public PageContent {
       controls::note(canvas, edited_.cases ? "CD jewel cases, a spine showing"
                                            : "Flat covers with a soft shadow; those played before dimmed");
     }
+    spacing(canvas, timeline && edited_.columns != 0);
     const bool cases = timeline && edited_.cases;
     const CaseLook& look = edited_.cases_look;
     stepper(canvas, "Thickness", say("{}.{} mm", look.thickness / kTenths, look.thickness % kTenths), cases,
@@ -229,6 +231,34 @@ class LayoutContent final : public PageContent {
       controls::note(canvas, look.liveliness == Liveliness::Off
                                  ? "Still; turned by the tilt"
                                  : "The cases turn gently: the band is new in every picture");
+    }
+  }
+
+  // The side covers' size, and the spaces between them: shares of a cover.
+  void spacing(Canvas& canvas, bool sides) {
+    constexpr std::uint32_t kSizeStep = 5;
+    constexpr std::uint32_t kSpacingStep = 2;
+    stepper(canvas, "Size", say("{}%", edited_.size), sides, [](LayoutContent& page, int direction) {
+      page.edited_.size = static_cast<std::uint16_t>(stepped(
+          page.edited_.size, direction, kSizeStep, video::layout::kLeastSize, video::layout::kMostSize));
+    });
+    if (sides) {
+      const video::layout::BandGeometry band = video::layout::band_geometry(edited_.shape());
+      controls::note(canvas, say("{} px at 1080p; 100%: as large as the {} allow", std::lround(band.cell),
+                                 band.narrowed ? "columns" : "rows"));
+    }
+    stepper(canvas, "Spacing across", say("{}%", edited_.across), sides,
+            [](LayoutContent& page, int direction) {
+              page.edited_.across = static_cast<std::uint16_t>(
+                  stepped(page.edited_.across, direction, kSpacingStep, 0, video::layout::kMostSpacing));
+            });
+    stepper(canvas, "Spacing down", say("{}%", edited_.down), sides && edited_.rows > 1,
+            [](LayoutContent& page, int direction) {
+              page.edited_.down = static_cast<std::uint16_t>(
+                  stepped(page.edited_.down, direction, kSpacingStep, 0, video::layout::kMostSpacing));
+            });
+    if (sides) {
+      controls::note(canvas, "Of a cover's width");
     }
   }
 

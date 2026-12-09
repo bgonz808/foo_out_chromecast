@@ -1,7 +1,8 @@
 // The cast picture's layout as chosen on Render > Layout: Now playing (the default: the cover and
 // six lines under the visualizer) or the Timeline (layout C: the releases played before and to come
 // along the bottom, the current cover and its text in the middle) - its grids, the current cover's
-// place, the text beside it or over it, the lines; and how the covers are drawn: Flat or as Cases
+// place, the text beside it or over it, the lines; the side covers' size and spacing; and how the
+// covers are drawn: Flat or as Cases
 // (CD jewel cases: their thickness, tilt, gloss and motion). Kept in foobar2000's configuration
 // store; read where a picture's composer is made (any thread).
 #pragma once
@@ -41,9 +42,14 @@ struct LayoutChoice {
   // Where the current cover is in the Timeline's middle (Fill: the text over it whatever
   // text_over says - core/video/layout/band_grid.h).
   video::layout::CoverPlace place = video::layout::CoverPlace::Left;
-  // The covers as CD jewel cases; else flat. (With the one-byte members: no padding, 32 bytes - a
-  // multiple of 8, so the structs that carry it pad nothing on x86 either.)
+  // The covers as CD jewel cases; else flat.
   bool cases = false;
+  // The side covers' size and the spaces between them, percent (band_grid.h). (Here, after the
+  // one-byte members: 40 bytes in all - a multiple of 8, so the structs that carry it pad nothing on
+  // x86 either.)
+  std::uint16_t size = video::layout::kMostSize;
+  std::uint16_t across = video::layout::kUsualAcross;
+  std::uint16_t down = video::layout::kUsualDown;
   std::uint32_t columns = 2;
   std::uint32_t rows = 2;
   std::uint32_t lines = video::layout::kAllLines;  // a mask of video::layout::Line
@@ -63,10 +69,16 @@ struct LayoutChoice {
     return text_over || place == video::layout::CoverPlace::Fill;
   }
   [[nodiscard]] video::layout::BandShape shape() const noexcept {
-    return video::layout::BandShape{
-        .arrangement = arrangement(), .place = place, .columns = columns, .rows = rows};
+    return video::layout::BandShape{.arrangement = arrangement(),
+                                    .place = place,
+                                    .columns = columns,
+                                    .rows = rows,
+                                    .size = size,
+                                    .across = across,
+                                    .down = down};
   }
 };
+static_assert(sizeof(LayoutChoice) % 8 == 0);
 
 [[nodiscard]] LayoutChoice layout_choice();  // as kept
 [[nodiscard]] LayoutChoice default_layout_choice() noexcept;

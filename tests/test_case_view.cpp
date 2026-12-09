@@ -3,6 +3,7 @@
 // agreeing with the projection; every pose within the reach inside the tile; the motion bounded by
 // the setting; the ribs' normal (the shader's twin); the inlay's panels and text; the text's one
 // scrim outlined with its corners rounded both ways.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -129,6 +130,51 @@ FOC_TEST(case_tile_holds_every_pose_within_reach) {
             }
           }
         }
+      }
+    }
+  }
+}
+
+// How far past its slot a case reaches in any pose within `reach` of `rest`, shares of the slot's side.
+struct Past {
+  float sideways = 0.0F;  // left and right together: what two neighbors in a row need between them
+  float upright = 0.0F;   // top and bottom together: what two in a column need
+};
+Past past_slot(const CaseShape& shape, const CasePose& rest, const CasePose& reach) {
+  const Box slot{.left = 0.0F, .top = 0.0F, .right = 1000.0F, .bottom = 1000.0F};
+  const CaseFrame frame = case_frame(shape, slot);
+  Box most{.left = slot.right, .top = slot.bottom, .right = slot.left, .bottom = slot.top};
+  constexpr std::array<float, 5> kShares{-1.0F, -0.5F, 0.0F, 0.5F, 1.0F};
+  for (const float turn : kShares) {
+    for (const float tip : kShares) {
+      for (const float roll : kShares) {
+        const Box bounds = case_bounds(shape, frame,
+                                       CasePose{.turn = rest.turn + (reach.turn * turn),
+                                                .tip = rest.tip + (reach.tip * tip),
+                                                .roll = rest.roll + (reach.roll * roll)});
+        most = Box{.left = std::min(most.left, bounds.left),
+                   .top = std::min(most.top, bounds.top),
+                   .right = std::max(most.right, bounds.right),
+                   .bottom = std::max(most.bottom, bounds.bottom)};
+      }
+    }
+  }
+  return Past{.sideways = (most.width() / slot.width()) - 1.0F,
+              .upright = (most.height() / slot.height()) - 1.0F};
+}
+
+FOC_TEST(case_neighbors_never_touch_at_the_usual_spacing) {
+  // The usual thickness (10.4 mm) with each thickness step for more discs (+8, +16, +24 mm).
+  constexpr float kUsualTilt = 20.0F * kRadiansPerDegree;
+  constexpr float kPercent = 100.0F;
+  for (const float more_discs : {0.0F, 8.0F, 16.0F, 24.0F}) {
+    CaseShape shape;
+    shape.thickness += more_discs;
+    for (const Liveliness liveliness : {Liveliness::Off, Liveliness::Subtle, Liveliness::Lively}) {
+      for (const bool opening : {false, true}) {
+        const Past past = past_slot(shape, rest_pose(kUsualTilt, opening), motion_reach(liveliness));
+        FOC_CHECK(past.sideways * kPercent < static_cast<float>(foc::video::layout::kUsualAcross));
+        FOC_CHECK(past.upright * kPercent < static_cast<float>(foc::video::layout::kUsualDown));
       }
     }
   }

@@ -1,6 +1,6 @@
-// Layout C's places (core/video/layout/band_grid.h): the mockup's numbers for the default
-// shape, the grids mirrored either side, the middle kept wide enough, and the cover and text
-// for every place in both arrangements.
+// Layout C's places (core/video/layout/band_grid.h): the numbers of the default shape, the side
+// covers' size and spacing, the grids mirrored either side, the middle kept wide enough, and the cover and
+// text for every place in both arrangements.
 #include <cmath>
 #include <cstdint>
 
@@ -16,8 +16,12 @@ using foc::video::layout::BandShape;
 using foc::video::layout::Box;
 using foc::video::layout::CoverPlace;
 using foc::video::layout::kCanvasWidth;
+using foc::video::layout::kLeastSize;
 using foc::video::layout::kMostColumns;
 using foc::video::layout::kMostRows;
+using foc::video::layout::kMostSize;
+using foc::video::layout::kMostSpacing;
+using foc::video::layout::kUsualAcross;
 
 constexpr float kNear = 0.01F;
 
@@ -35,21 +39,27 @@ bool apart(const Box& one, const Box& other) {
          one.bottom <= other.top + kNear || other.bottom <= one.top + kNear;
 }
 
-FOC_TEST(band_default_shape_is_the_mockups) {
+FOC_TEST(band_default_shape) {
   const BandGeometry band = band_geometry(BandShape{});
   FOC_CHECK(band.slots == 4U);
-  FOC_CHECK(near(band.cell, 150.0F));
-  FOC_CHECK(near(band.middle.left, 422.0F));
-  FOC_CHECK(near(band.middle.right, 1498.0F));
+  // Two rows and 6% of one between them, 12 units above and below: 344 / 2.06. A column: 1.1.
+  constexpr float kCell = 344.0F / 2.06F;
+  constexpr float kPitch = kCell * 1.1F;
+  FOC_CHECK(near(band.cell, kCell) && !band.narrowed);
+  FOC_CHECK(near(band.middle.left, 24.0F + (2.0F * kPitch) + 24.0F));
+  FOC_CHECK(near(band.middle.right, kCanvasWidth - band.middle.left));
   // The nearest release: the column next to the middle, the top row; then down; then outward.
-  FOC_CHECK(near(band.history.at(0).left, 233.0F) && near(band.history.at(0).top, 739.0F));
-  FOC_CHECK(near(band.history.at(1).left, 233.0F) && near(band.history.at(1).top, 903.0F));
-  FOC_CHECK(near(band.history.at(2).left, 39.0F) && near(band.history.at(2).top, 739.0F));
-  FOC_CHECK(near(band.next.at(0).left, 1537.0F) && near(band.next.at(2).left, 1731.0F));
+  const float outer = 24.0F + (kCell * 0.05F);
+  FOC_CHECK(near(band.history.at(0).left, outer + kPitch) && near(band.history.at(0).top, 724.0F));
+  FOC_CHECK(near(band.history.at(1).left, outer + kPitch) &&
+            near(band.history.at(1).top, 724.0F + (kCell * 1.06F)));
+  FOC_CHECK(near(band.history.at(2).left, outer) && near(band.history.at(2).top, 724.0F));
+  FOC_CHECK(near(band.next.at(0).left, band.middle.right + 24.0F + (kCell * 0.05F)) &&
+            near(band.next.at(2).left, band.next.at(0).left + kPitch));
   // C2, the cover left: a 300 square, the text after it.
-  FOC_CHECK(near(band.cover.left, 470.0F) && near(band.cover.width(), 300.0F) &&
+  FOC_CHECK(near(band.cover.left, band.middle.left + 48.0F) && near(band.cover.width(), 300.0F) &&
             near(band.cover.height(), 300.0F));
-  FOC_CHECK(near(band.text.left, 806.0F) && band.text.right <= band.middle.right);
+  FOC_CHECK(near(band.text.left, band.cover.right + 36.0F) && band.text.right <= band.middle.right);
   FOC_CHECK(!band.split());
   // The visualizer and its bar: the same width.
   FOC_CHECK(near(band.visualiser.left, band.bar.left) && near(band.visualiser.right, band.bar.right));
@@ -57,25 +67,64 @@ FOC_TEST(band_default_shape_is_the_mockups) {
             band.band.top >= band.times.bottom);
 }
 
+// Either side of the middle the same, nothing over anything else or out of the band.
+void check_grids(const BandShape& shape) {
+  const std::uint32_t columns = shape.columns;
+  const std::uint32_t rows = shape.rows;
+  const BandGeometry band = band_geometry(shape);
+  FOC_CHECK(band.slots == columns * rows);
+  FOC_CHECK(band.middle.width() >= 640.0F - kNear);
+  for (std::uint32_t slot = 0; slot < band.slots; ++slot) {
+    const Box& before = band.history.at(slot);
+    const Box& after = band.next.at(slot);
+    FOC_CHECK(near(before.left, kCanvasWidth - after.right) && near(before.top, after.top));
+    FOC_CHECK(inside(before, band.band) && inside(after, band.band));
+    FOC_CHECK(before.left >= 24.0F - kNear);
+    FOC_CHECK(apart(before, band.middle) && apart(after, band.middle));
+    FOC_CHECK(near(before.width(), before.height()));
+    for (std::uint32_t other = slot + 1; other < band.slots; ++other) {
+      FOC_CHECK(apart(before, band.history.at(other)) && apart(after, band.next.at(other)));
+    }
+  }
+}
+
 FOC_TEST(band_grids_are_mirrored_and_stay_in_the_band) {
   for (std::uint32_t columns = 0; columns <= kMostColumns; ++columns) {
     for (std::uint32_t rows = 1; rows <= kMostRows; ++rows) {
-      const BandGeometry band = band_geometry(BandShape{.columns = columns, .rows = rows});
-      FOC_CHECK(band.slots == columns * rows);
-      FOC_CHECK(band.middle.width() >= 640.0F - kNear);
-      for (std::uint32_t slot = 0; slot < band.slots; ++slot) {
-        const Box& before = band.history.at(slot);
-        const Box& after = band.next.at(slot);
-        FOC_CHECK(near(before.left, kCanvasWidth - after.right) && near(before.top, after.top));
-        FOC_CHECK(inside(before, band.band) && inside(after, band.band));
-        FOC_CHECK(apart(before, band.middle) && apart(after, band.middle));
-        FOC_CHECK(near(before.width(), before.height()));
-        for (std::uint32_t other = slot + 1; other < band.slots; ++other) {
-          FOC_CHECK(apart(before, band.history.at(other)) && apart(after, band.next.at(other)));
+      for (const std::uint32_t size : {kLeastSize, kMostSize}) {
+        for (const std::uint32_t spacing : {0U, kUsualAcross, kMostSpacing}) {
+          check_grids(
+              BandShape{.columns = columns, .rows = rows, .size = size, .across = spacing, .down = spacing});
         }
       }
     }
   }
+}
+
+FOC_TEST(band_spacing_is_a_share_of_a_cover_and_each_way_its_own) {
+  const BandGeometry touching = band_geometry(BandShape{.across = 0, .down = 0});
+  FOC_CHECK(near(touching.history.at(1).top, touching.history.at(0).bottom));
+  FOC_CHECK(near(touching.history.at(2).right, touching.history.at(0).left));
+  const BandGeometry spaced = band_geometry(BandShape{.across = 40, .down = 20});
+  FOC_CHECK(near(spaced.history.at(1).top - spaced.history.at(0).bottom, spaced.cell * 0.2F));
+  FOC_CHECK(near(spaced.history.at(0).left - spaced.history.at(2).right, spaced.cell * 0.4F));
+  // Two rows hold the size: more across takes from the middle, and the covers stay as they are.
+  const BandGeometry wider = band_geometry(BandShape{.across = 60, .down = 20});
+  FOC_CHECK(near(wider.cell, spaced.cell) && wider.middle.width() < spaced.middle.width());
+  // Out of range: as the nearest in it.
+  const BandGeometry most = band_geometry(BandShape{.across = 1000, .down = 1000});
+  const BandGeometry kept = band_geometry(BandShape{.across = kMostSpacing, .down = kMostSpacing});
+  FOC_CHECK(near(most.cell, kept.cell) && near(most.middle.left, kept.middle.left));
+}
+
+FOC_TEST(band_size_is_a_share_of_the_largest_and_gives_the_middle_the_rest) {
+  const BandGeometry full = band_geometry(BandShape{});
+  const BandGeometry smaller = band_geometry(BandShape{.size = 70});
+  FOC_CHECK(near(smaller.cell, full.cell * 0.7F));
+  FOC_CHECK(smaller.middle.width() > full.middle.width());
+  // Still centered in the band's height.
+  FOC_CHECK(
+      near(smaller.history.at(0).top - smaller.band.top, smaller.band.bottom - smaller.history.at(1).bottom));
 }
 
 FOC_TEST(band_nearer_slots_are_nearer_the_middle) {
@@ -89,7 +138,7 @@ FOC_TEST(band_nearer_slots_are_nearer_the_middle) {
 FOC_TEST(band_more_columns_make_smaller_cells_not_a_narrow_middle) {
   const BandGeometry two = band_geometry(BandShape{.columns = 2, .rows = 1});
   const BandGeometry four = band_geometry(BandShape{.columns = 4, .rows = 1});
-  FOC_CHECK(four.cell < two.cell);
+  FOC_CHECK(four.cell < two.cell && four.narrowed);
   FOC_CHECK(near(four.middle.width(), 640.0F) || four.middle.width() > 640.0F);
   const BandGeometry none = band_geometry(BandShape{.columns = 0});
   FOC_CHECK(none.slots == 0U && none.middle.width() > four.middle.width());

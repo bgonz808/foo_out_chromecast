@@ -6,7 +6,9 @@
 // Two arrangements: the text beside the current cover (C2) or over it (C3). The current
 // cover's place in the middle: left of the text, centered (C2: the text on both sides of it),
 // right of it, or filling the whole middle. The grids: columns (none: 0) by rows; slot 0 is the
-// nearest release - the column next to the middle, top first - then down, then outward.
+// nearest release - the column next to the middle, top first - then down, then outward. Its covers
+// are as large as the band and the middle allow, or a share of that (the size); the spaces between
+// them are shares of a cover, so that a layout looks the same whatever its columns and rows.
 #pragma once
 
 #include <algorithm>
@@ -42,11 +44,25 @@ inline constexpr std::uint32_t kMostSlots = kMostColumns * kMostRows;  // a side
 inline constexpr float kCanvasWidth = 1920.0F;
 inline constexpr float kCanvasHeight = 1080.0F;
 
+// The side covers' size and the spaces between them, percent: the size of the largest that fits, the
+// spaces of a cover's side. A jewel case needs little more than its slot: turned, it gets narrower
+// about as fast as its spine comes into view. The usual spaces keep cases of the usual thickness and
+// tilt apart, whatever their discs and motion (tests/test_case_view.cpp); the thickest, lively, need
+// 14% across and 10% down.
+inline constexpr std::uint32_t kLeastSize = 50;
+inline constexpr std::uint32_t kMostSize = 100;
+inline constexpr std::uint32_t kMostSpacing = 60;
+inline constexpr std::uint32_t kUsualAcross = 10;
+inline constexpr std::uint32_t kUsualDown = 6;
+
 struct BandShape {
   Arrangement arrangement = Arrangement::Beside;
   CoverPlace place = CoverPlace::Left;
-  std::uint32_t columns = 2;  // 0 - kMostColumns
-  std::uint32_t rows = 2;     // 1 - kMostRows
+  std::uint32_t columns = 2;            // 0 - kMostColumns
+  std::uint32_t rows = 2;               // 1 - kMostRows
+  std::uint32_t size = kMostSize;       // kLeastSize - kMostSize
+  std::uint32_t across = kUsualAcross;  // 0 - kMostSpacing: between the columns
+  std::uint32_t down = kUsualDown;      // 0 - kMostSpacing: between the rows
 };
 
 struct BandGeometry {
@@ -62,6 +78,7 @@ struct BandGeometry {
   std::array<Box, kMostSlots> next{};     // the releases to come: slot 0 the nearest
   std::uint32_t slots = 0;                // a side's slots in use (columns x rows)
   float cell = 0.0F;                      // a slot's side
+  bool narrowed = false;                  // the columns hold the covers' size back, not the rows
   // The text is split either side of the cover (C2, the cover centered).
   [[nodiscard]] constexpr bool split() const noexcept { return !text_after.empty(); }
 };
@@ -74,10 +91,8 @@ inline constexpr float kBarBottom = 662.0F;
 inline constexpr float kTimesTop = 670.0F;
 inline constexpr float kTimesBottom = 702.0F;
 inline constexpr float kTop = 712.0F;
-inline constexpr float kGridInset = 27.0F;           // above and below the grids, at most
-inline constexpr float kGap = 14.0F;                 // between slots
-inline constexpr float kDepthShare = 0.2F;           // beside each slot, room for a case's spine and turn
-inline constexpr float kMiddleGap = 10.0F;           // between a grid and the middle
+inline constexpr float kGridInset = 12.0F;           // above and below the grids, at least
+inline constexpr float kMiddleGap = 24.0F;           // between a grid and the middle: as the margin
 inline constexpr float kMiddleInset = 16.0F;         // the middle, from the band's top and bottom
 inline constexpr float kLeastMiddle = 640.0F;        // the grids shrink to leave the middle this wide
 inline constexpr float kLeastSplitMiddle = 1120.0F;  // C2 centered: the cover and two columns of text
@@ -134,30 +149,37 @@ inline constexpr Box kClassicVisualiser{.left = 60.0F, .top = 60.0F, .right = 18
   geometry.band = Box{.left = 0.0F, .top = kTop, .right = kCanvasWidth, .bottom = kCanvasHeight};
 
   // The grids: cells as large as the rows allow, smaller where the columns would leave the
-  // middle too narrow. A column is a cell and its depth wide; a gap after each.
+  // middle too narrow; then the size's share of that. A column is a cell and its space wide, the
+  // space half on each side; what the covers leave is the middle's.
   float pitch = 0.0F;
   if (columns != 0) {
     const auto row_count = static_cast<float>(rows);
     const auto column_count = static_cast<float>(columns);
+    constexpr float kPercent = 100.0F;
+    const float across = static_cast<float>(std::min(shape.across, kMostSpacing)) / kPercent;
+    const float down = static_cast<float>(std::min(shape.down, kMostSpacing)) / kPercent;
+    const float size = static_cast<float>(std::clamp(shape.size, kLeastSize, kMostSize)) / kPercent;
     const float tallest = geometry.band.height() - (2.0F * kGridInset);
-    const float by_rows = (tallest - ((row_count - 1.0F) * kGap)) / row_count;
+    const float by_rows = tallest / (row_count + ((row_count - 1.0F) * down));
     const bool split = shape.arrangement != Arrangement::Over && shape.place == CoverPlace::Middle;
     const float least = split ? kLeastSplitMiddle : kLeastMiddle;
     const float side_room = (kCanvasWidth - (2.0F * kMargin) - (2.0F * kMiddleGap) - least) / 2.0F;
-    const float by_columns = ((side_room / column_count) - kGap) / (1.0F + kDepthShare);
-    geometry.cell = std::max(0.0F, std::min(by_rows, by_columns));
-    pitch = (geometry.cell * (1.0F + kDepthShare)) + kGap;
-    const float grid_height = (row_count * geometry.cell) + ((row_count - 1.0F) * kGap);
+    const float by_columns = side_room / (column_count * (1.0F + across));
+    geometry.narrowed = by_columns < by_rows;
+    geometry.cell = std::min(by_rows, by_columns) * size;
+    pitch = geometry.cell * (1.0F + across);
+    const float row_pitch = geometry.cell * (1.0F + down);
+    const float grid_height = geometry.cell + ((row_count - 1.0F) * row_pitch);
     const float grid_top = geometry.band.top + ((geometry.band.height() - grid_height) / 2.0F);
-    const float depth = (geometry.cell * kDepthShare) / 2.0F;  // the square, centered in its column
+    const float beside = (geometry.cell * across) / 2.0F;  // the square, centered in its column
     geometry.slots = columns * rows;
-    const float next_left = kCanvasWidth - kMargin - (column_count * pitch) + kGap;
+    const float next_left = kCanvasWidth - kMargin - (column_count * pitch);
     for (std::uint32_t slot = 0; slot < geometry.slots; ++slot) {
       const std::uint32_t column_out = slot / rows;  // columns away from the middle
       const auto outward = static_cast<float>(column_out);
-      const float top = grid_top + (static_cast<float>(slot % rows) * (geometry.cell + kGap));
-      const float history_left = kMargin + ((column_count - 1.0F - outward) * pitch) + depth;
-      const float next_square = next_left + (outward * pitch) + depth;
+      const float top = grid_top + (static_cast<float>(slot % rows) * row_pitch);
+      const float history_left = kMargin + ((column_count - 1.0F - outward) * pitch) + beside;
+      const float next_square = next_left + (outward * pitch) + beside;
       geometry.history.at(slot) = Box{.left = history_left,
                                       .top = top,
                                       .right = history_left + geometry.cell,

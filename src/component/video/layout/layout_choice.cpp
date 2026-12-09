@@ -35,10 +35,13 @@ constexpr const char* kThicknessKey = "foo_out_chromecast.layout.case_thickness"
 constexpr const char* kTiltKey = "foo_out_chromecast.layout.case_tilt";
 constexpr const char* kGlossKey = "foo_out_chromecast.layout.case_gloss";
 constexpr const char* kLivelinessKey = "foo_out_chromecast.layout.liveliness";
+constexpr const char* kSizeKey = "foo_out_chromecast.layout.cover_size";
+constexpr const char* kAcrossKey = "foo_out_chromecast.layout.spacing_across";
+constexpr const char* kDownKey = "foo_out_chromecast.layout.spacing_down";
 // Every key save_layout_choice writes (layout_keys).
-constexpr std::array<const char*, 11> kKeys{kTimelineKey, kTextOverKey, kPlaceKey,     kColumnsKey,
-                                            kRowsKey,     kLinesKey,    kCasesKey,     kThicknessKey,
-                                            kTiltKey,     kGlossKey,    kLivelinessKey};
+constexpr std::array<const char*, 14> kKeys{
+    kTimelineKey,  kTextOverKey, kPlaceKey, kColumnsKey,    kRowsKey, kLinesKey,  kCasesKey,
+    kThicknessKey, kTiltKey,     kGlossKey, kLivelinessKey, kSizeKey, kAcrossKey, kDownKey};
 
 std::int64_t kept(const char* key, std::int64_t fallback, std::int64_t least, std::int64_t most) {
   return std::clamp<std::int64_t>(fb2k::configStore::get()->getConfigInt(key, fallback), least, most);
@@ -79,6 +82,11 @@ LayoutChoice layout_choice() {
   choice.rows = static_cast<std::uint32_t>(kept(kRowsKey, fallback.rows, 1, video::layout::kMostRows));
   choice.lines = static_cast<std::uint32_t>(kept(kLinesKey, fallback.lines, 0, video::layout::kAllLines));
   choice.cases = kept(kCasesKey, fallback.cases ? 1 : 0, 0, 1) != 0;
+  choice.size = static_cast<std::uint16_t>(
+      kept(kSizeKey, fallback.size, video::layout::kLeastSize, video::layout::kMostSize));
+  choice.across =
+      static_cast<std::uint16_t>(kept(kAcrossKey, fallback.across, 0, video::layout::kMostSpacing));
+  choice.down = static_cast<std::uint16_t>(kept(kDownKey, fallback.down, 0, video::layout::kMostSpacing));
   CaseLook& look = choice.cases_look;
   look.thickness = static_cast<std::uint32_t>(kept(kThicknessKey, fallback.cases_look.thickness,
                                                    CaseLook::kLeastThickness, CaseLook::kMostThickness));
@@ -102,6 +110,9 @@ void save_layout_choice(const LayoutChoice& choice) {
   store->setConfigInt(kRowsKey, choice.rows);
   store->setConfigInt(kLinesKey, choice.lines);
   store->setConfigInt(kCasesKey, choice.cases ? 1 : 0);
+  store->setConfigInt(kSizeKey, choice.size);
+  store->setConfigInt(kAcrossKey, choice.across);
+  store->setConfigInt(kDownKey, choice.down);
   store->setConfigInt(kThicknessKey, choice.cases_look.thickness);
   store->setConfigInt(kTiltKey, choice.cases_look.tilt);
   store->setConfigInt(kGlossKey, choice.cases_look.gloss);
