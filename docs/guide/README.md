@@ -144,8 +144,8 @@ again.
 
 **Seeking or skipping takes a second or two.** That is the device loading the new stream.
 
-**Reporting a problem:** the *Recent events* on the *Chromecast* and *Video* pages say what the plugin
-did and why. A screenshot of them says most of what a [report](../../../../issues) needs.
+**Something else?** The *Recent events* on the *Chromecast* and *Video* pages say what the plugin did and
+why.
 
 ## Every page and setting
 
@@ -179,7 +179,7 @@ The rest are in *Preferences > Advanced > Playback > Chromecast output*:
 | Cast picture: frames on demand | on | Each picture is drawn for its own moment in the music |
 | Skips stay in the device's queue | off | Experimental: skips may start sooner |
 | Receiver app ID | `CC1AD845` | The app the device runs. Change it only if you have registered your own |
-| Log protocol details to console | off | For problem reports |
+| Log protocol details to console | off | More detail in *View > Console*, for tracking down a problem |
 
 A few are read only when playback starts: after changing *Receiver app ID*, *Position check interval* or
 *Close receiver app*, stop and play again.
