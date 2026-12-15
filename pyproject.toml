@@ -8,7 +8,7 @@
 name = "foo-out-chromecast-tools"
 version = "0"
 description = "foo_out_chromecast's development tools (not shipped)"
-requires-python = ">=3.13"
+requires-python = ">=3.14"
 # The sandbox and process readers (winreads, the thread readout, the fault watch, symbols, the
 # thread attribution) are fb2k-trace's, checked out beside this repository.
 dependencies = ["fb2k-trace"]
@@ -24,16 +24,16 @@ dev = ["ruff", "mypy", "bandit", "pytest", "pytest-cov", "pip-audit"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py313"
-include = ["tools/**/*.py"]
+target-version = "py314"
+include = ["tools/**/*.py", ".github/**/*.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
 
 [tool.mypy]
-python_version = "3.13"
+python_version = "3.14"
 strict = true
-files = ["tools"]
+files = ["tools", ".github/actions/fetch-files"]
 
 [tool.pytest.ini_options]
 testpaths = ["tools/tests"]

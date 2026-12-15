@@ -56,7 +56,7 @@ class Checked:
     encode_seconds: float
 
     @classmethod
-    def failed(cls, detail: str, encode_seconds: float) -> "Checked":
+    def failed(cls, detail: str, encode_seconds: float) -> Checked:
         return cls(
             ok=False,
             detail=detail,

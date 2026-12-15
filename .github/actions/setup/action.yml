@@ -1,43 +1,38 @@
-# What every building job needs beside the runner's own Visual Studio, CMake and Ninja:
-# LLVM and the foobar2000 SDK, both checked against pinned digests.
+# What every building job needs beside the runner's own Visual Studio, CMake and Ninja: Python for
+# the tools, LLVM and the foobar2000 SDK, the last two checked against pinned digests.
 name: Set up the build
-description: Installs LLVM and fetches the foobar2000 SDK
-
-inputs:
-  llvm-version:
-    description: The LLVM release (the project requires 23 or newer; the runner ships an older one)
-    default: 23.1.6
-  llvm-sha256:
-    description: SHA-256 of that release's Windows archive, as published with the release
-    default: 16af05919cf36958dfb4ddaa4fc4d9d4ff577f5daeb76bc112ea49cd8ced82b2
+description: Sets up Python, LLVM and the foobar2000 SDK
 
 runs:
   using: composite
   steps:
-    # The official archive, unpacked: no installer, nothing added to PATH.
-    - name: Install LLVM
-      shell: pwsh
-      env:
-        LLVM_VERSION: ${{ inputs.llvm-version }}
-        LLVM_SHA256: ${{ inputs.llvm-sha256 }}
-      run: |
-        $root = 'C:\llvm'
-        $name = "clang+llvm-$env:LLVM_VERSION-x86_64-pc-windows-msvc"
-        $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/$name.tar.xz"
-        curl.exe --fail --location --silent --show-error --output "$env:RUNNER_TEMP\llvm.tar.xz" $url
-        $actual = (Get-FileHash "$env:RUNNER_TEMP\llvm.tar.xz" -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($actual -ne $env:LLVM_SHA256) { throw "LLVM archive digest mismatch: got $actual" }
-        New-Item -ItemType Directory -Force $root | Out-Null
-        tar.exe -xf "$env:RUNNER_TEMP\llvm.tar.xz" -C $root --strip-components=1
-        & "$root\bin\clang-cl.exe" --version
-        foreach ($tool in 'lld-link', 'llvm-lib', 'llvm-rc', 'llvm-mt', 'clang-tidy') {
-          if (-not (Test-Path "$root\bin\$tool.exe")) { throw "$tool.exe is missing from the LLVM archive" }
-        }
-        "LLVM_ROOT=$root" >> $env:GITHUB_ENV
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: .python-version
+
+    # The project requires LLVM 23 or newer; the runner ships an older one. Of the official release
+    # (4.3 GB unpacked), what the build uses: cmake/toolchain.cmake, cmake/Strict.cmake.
+    - name: LLVM
+      uses: ./.github/actions/fetch-files
+      with:
+        url: https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/clang+llvm-23.1.6-x86_64-pc-windows-msvc.tar.zst
+        sha256: 7623f582089983c1cb51030cf1996514b19464e5669099571b399e8543770155
+        to: ${{ runner.temp }}/llvm
+        files: |
+          bin/clang-cl.exe
+          bin/clang-tidy.exe
+          bin/lld-link.exe
+          bin/llvm-lib.exe
+          bin/llvm-mt.exe
+          bin/llvm-rc.exe
+          lib/clang/*/include/**
 
     - name: Toolchain in use
       shell: pwsh
       run: |
+        "LLVM_ROOT=$env:RUNNER_TEMP\llvm" >> $env:GITHUB_ENV
+        & "$env:RUNNER_TEMP\llvm\bin\clang-cl.exe" --version
+        python --version
         cmake --version
         ninja --version
         & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -all -products * -property installationVersion

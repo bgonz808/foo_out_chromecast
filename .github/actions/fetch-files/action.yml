@@ -1,0 +1,39 @@
+# The files wanted from a .tar.zst on the web: checked against a digest, then unpacked as a stream,
+# writing only those files. Nothing here is about this project, so another one can use it:
+# `uses: <this repository>/.github/actions/fetch-files@<commit>`.
+name: Fetch files from an archive
+description: Takes the files that are wanted out of a .tar.zst (needs Python 3.14 - actions/setup-python)
+
+inputs:
+  url:
+    description: The archive, a .tar.zst
+    required: true
+  sha256:
+    description: The archive's SHA-256, checked before anything in it is read
+    required: true
+  files:
+    description: Paths inside the archive, one a line, with * for any name and ** for any folders; each must match a file
+    required: true
+  to:
+    description: The folder they go to, with the folders they are in
+    required: true
+  strip:
+    description: How many leading folders to leave out, before the paths are compared
+    default: '1'
+
+runs:
+  using: composite
+  steps:
+    - name: Fetch
+      shell: pwsh
+      env:
+        SCRIPT: ${{ github.action_path }}/fetch_files.py
+        URL: ${{ inputs.url }}
+        SHA256: ${{ inputs.sha256 }}
+        FILES: ${{ inputs.files }}
+        TO: ${{ inputs.to }}
+        STRIP: ${{ inputs.strip }}
+      run: |
+        $files = @($env:FILES -split '\r?\n' | ForEach-Object Trim | Where-Object { $_ })
+        python -I $env:SCRIPT --sha256 $env:SHA256 --to $env:TO --strip $env:STRIP $env:URL @files
+        exit $LASTEXITCODE

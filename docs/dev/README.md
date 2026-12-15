@@ -76,6 +76,7 @@ Prerequisites (the versions this was developed and verified with):
 | CMake | 4.4 |
 | Ninja | 1.13 |
 | foobar2000 SDK | 2026-10-01 |
+| Python (tools and CI only) | 3.14 |
 
 ```sh
 cmake -P cmake/FetchFb2kSdk.cmake      # once: downloads the SDK, verified by SHA-256
@@ -148,12 +149,13 @@ The foobar2000 SDK is third-party code: compiled with warnings off and not linte
 ### Reproducible builds
 
 The same sources and toolchain produce byte-identical DLLs, PDBs and archives,
-regardless of where the source tree lives:
+regardless of where the source tree lives. The toolchain's own places count: debug information names
+the headers and the linker used, so the same code from tools installed elsewhere has another debug ID.
 
 - `/Brepro` on compile and link (no timestamps; PE timestamp and PDB identity derive
   from content);
 - source and build paths remapped, and compiler command lines kept out of debug
-  information, so no absolute path reaches `__FILE__` or a PDB;
+  information, so where the sources are reaches neither `__FILE__` nor a PDB;
 - the image records only the PDB's file name;
 - the release archives are written by the project's own `foc_zip`, which records only
   member names and bytes in a fixed order (general-purpose archivers embed
@@ -181,7 +183,11 @@ gh release create v<version> --verify-tag --title v<version> --notes-file <notes
 ```
 
 The tag starts CI's own package all the same; finding the release there, it compares digests with it
-instead of publishing.
+instead of publishing. They are the same only if the PC has GitHub's Visual Studio and Windows SDK, in the
+same places; otherwise CI says what differs.
+
+Each job takes only what the build uses out of LLVM's release (`.github/actions/fetch-files`, listed in
+`.github/actions/setup`): 0.3 GB of 4.3.
 
 `tests\fuzz\run_fuzz.cmd [seconds]` fuzzes the JSON reader with libFuzzer and AddressSanitizer.
 
