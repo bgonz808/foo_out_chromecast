@@ -169,10 +169,13 @@ PDBs for every architecture ship in `dist/foo_out_chromecast-<version>-symbols.z
 `ctest` runs `foc_tests`, a self-contained harness with no test framework. The Debug build counts what
 the standard library allocates for its own checks, so run Debug before pushing: CI does.
 
-On GitHub, a push runs the analysis, shared by three machines, and beside it the x64 Debug build and its
-tests. For a version tag, or when the workflow is started by hand, the three architectures' release
-builds run beside those, and the package is made once all have passed. A tag has to name the version in
-`CMakeLists.txt`, and that version needs its section in `CHANGELOG.md`, which becomes the release page's text.
+On GitHub, a push runs the analysis, shared by three machines, and beside it the x64 Debug and x86 Release
+builds and their tests. For a version tag, when the workflow is started by hand, and once a week, all three
+architectures' release builds run beside those, the ARM64EC tests run on an ARM machine, and the package is
+made once all have passed. The weekly run is there because GitHub's machines change under us.
+
+A tag has to name the version in `CMakeLists.txt`, and that version needs its section in `CHANGELOG.md`,
+which becomes the release page's text.
 
 **Releasing by hand** (what CI would do, from a PC with the toolchain):
 

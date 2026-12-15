@@ -1,7 +1,12 @@
-# On a push that can affect the component: its analysis (in parts, side by side) and its tests.
-# For a version tag (v*) also the release: the three architectures side by side, then the package,
-# published as a GitHub release - or, where that was published by hand (docs/dev/README.md),
-# compared with it. A run started by hand makes the package without publishing it.
+# On a push that can affect the component: its analysis (in parts, side by side) and its tests, 64-bit
+# and 32-bit. For a version tag (v*) also the release: the three architectures side by side, the
+# ARM64EC tests on an ARM machine, then the package, published as a GitHub release - or, where that was
+# published by hand (docs/dev/README.md), compared with it. A run started by hand, and one every week,
+# does the same without publishing.
+#
+# Machines are named by their general labels: GitHub keeps those on the current image, and retires the
+# ones that name a Visual Studio with it. So the toolchain can change with no change here, which is what
+# the weekly run is for: it meets that before a release does.
 name: build
 
 on:
@@ -15,10 +20,13 @@ on:
       - '**.md'
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '23 9 * * 1'  # Mondays, 09:23 UTC
 
-# Several pushes in a row: only the newest is built. A tag's run is never cancelled.
+# Several pushes in a row: only the newest is built. A tag's run is never cancelled, nor a push's by a
+# run of another kind.
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
@@ -61,20 +69,20 @@ jobs:
         timeout-minutes: 10
         run: ctest --preset x64-debug --output-on-failure
 
+  # A push: the 32-bit one, for its tests.
   release:
     name: release (${{ matrix.arch }})
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: windows-2025
     timeout-minutes: 45
     strategy:
       matrix:
-        arch: [x86, x64, arm64ec]
+        arch: ${{ fromJSON((startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && '["x86", "x64", "arm64ec"]' || '["x86"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
       - name: Build and test
         run: cmake -DSTEP=build -DARCH=${{ matrix.arch }} -P cmake/BuildRelease.cmake
-      # With the x64 build: foc_zip.exe, which writes the archives.
+      # foc_zip.exe, of the x64 build only, writes the archives. The ARM64EC tests have not been run yet.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.arch }}
@@ -82,11 +90,36 @@ jobs:
             build/${{ matrix.arch }}/src/component/Release/foo_out_chromecast.dll
             build/${{ matrix.arch }}/src/component/Release/foo_out_chromecast.pdb
             build/${{ matrix.arch }}/tools/Release/foc_zip.exe
+            build/${{ matrix.arch }}/tests/Release/foc_tests.exe
           if-no-files-found: error
           retention-days: 3
 
+  # What an x64 machine builds but cannot run. The tests need nothing but Windows.
+  test-arm64ec:
+    name: test (arm64ec)
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    permissions:
+      actions: read  # the build, from this run
+    steps:
+      - name: Unit tests
+        shell: pwsh
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Get-CimInstance Win32_Processor | ForEach-Object { "$($_.Name), $($_.NumberOfLogicalProcessors) threads" }
+          gh run download ${{ github.run_id }} --repo ${{ github.repository }} --name release-arm64ec --dir build
+          if ($LASTEXITCODE -ne 0) { throw "no arm64ec build" }
+          $tests = Get-ChildItem build -Recurse -Filter foc_tests.exe
+          if (@($tests).Count -ne 1) { throw "no test program in the arm64ec build" }
+          & $tests.FullName
+          if ($LASTEXITCODE -ne 0) { throw "the tests failed: $LASTEXITCODE" }
+
   package:
-    needs: [analyze, test, release]
+    needs: [analyze, test, release, test-arm64ec]
     runs-on: windows-2025
     timeout-minutes: 10
     permissions:
