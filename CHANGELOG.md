@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+- On a PC without a hardware video encoder, starting the picture again several times in a row (changing
+  its settings, say) could take up to several GB of memory for a second. It now takes what one picture
+  takes.
+
 ## 0.0.109
 
 - Render > Layout > Covers: Size, Spacing across and Spacing down for the Timeline's covers before

@@ -196,7 +196,9 @@ void remember_refusal(std::uint64_t card, Codec codec) {
 // Media Foundation's rule still 3 of 3; with the shut-down encoders kept, 0 of 3. So a shut-down
 // encoder is kept - with its activation and the graphics device it used - for a short rest,
 // then let go on a pool thread: never at once, never for ever (at most kRestingMost at once:
-// a full rest lets the oldest go early).
+// a full rest lets the oldest go early). Windows' software encoder does not rest: it needs no
+// such care (330 let go at once, no crash), and each holds memory by the processor's threads -
+// 320 MB at 720p with 20 of them, so 16 resting held 5.3 GB (2026-12-14).
 void let_rested_go(bool all);
 
 struct Resting {
@@ -658,8 +660,8 @@ class VideoEncoder::Impl {
     if (activation_ != nullptr) {
       activation_->ShutdownObject();
     }
-    // Not released here: kept a short while first (see rest()).
-    if (encoder_ != nullptr || activation_ != nullptr) {
+    // A hardware one is not released here: kept a short while first (see rest()).
+    if (hardware_ && (encoder_ != nullptr || activation_ != nullptr)) {
       rest(std::move(encoder_), std::move(activation_), manager_, device_);
     }
     encoder_.Reset();
@@ -713,15 +715,16 @@ class VideoEncoder::Impl {
       }
       encoder_.Attach(static_cast<IMFTransform*>(created));
       activation_ = candidate;
+      hardware_ = hardware;
       refusal_.clear();
       if (configure()) {
         name_ = name_of(*candidate.Get());
-        hardware_ = hardware;
         return true;
       }
       passed_over_.push_back(std::format("{} {}", name_of(*candidate.Get()),
                                          refusal_.empty() ? std::string("could not be set up") : refusal_));
       close();
+      hardware_ = false;
     }
     return false;
   }

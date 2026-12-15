@@ -1,4 +1,6 @@
 #include <Windows.h>
+
+#include <Psapi.h>
 #include <timeapi.h>
 
 #include <algorithm>
@@ -351,6 +353,50 @@ FOC_TEST(h264_encoder_started_and_stopped_many_times) {
   foc::video::let_resting_encoders_go();
   std::cout << "    " << started << " of " << kRounds << " started and stopped\n";
   FOC_CHECK(started == kRounds || started == 0);
+}
+
+// This process's private memory, in MB.
+double private_megabytes() {
+  constexpr double kMegabyte = 1024.0 * 1024.0;
+  PROCESS_MEMORY_COUNTERS_EX counters{};
+  counters.cb = sizeof(counters);
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the API takes the base struct
+  (void)GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+                             sizeof(counters));
+  return static_cast<double>(counters.PrivateUsage) / kMegabyte;
+}
+
+// Windows' software encoder is let go at once, unlike a hardware one: started again and again
+// (settings tried one after another) it holds what one holds. Resting, 16 held 5.3 GB.
+FOC_TEST(h264_software_encoders_do_not_pile_up) {
+  constexpr std::uint32_t kWidth = 1280;
+  constexpr std::uint32_t kHeight = 720;
+  constexpr int kRounds = 8;
+  constexpr double kMostOfOne = 2.0;
+  const std::vector<std::byte> nv12(nv12_bytes(kWidth, kHeight), std::byte{0x80});
+  std::vector<EncodedFrame> frames;
+  const double before = private_megabytes();
+  double one = 0.0;
+  double most = 0.0;
+  for (int round = 0; round < kRounds; ++round) {
+    VideoEncoder encoder;
+    VideoEncoder::Setup setup;
+    setup.width = kWidth;
+    setup.height = kHeight;
+    setup.frames_per_second = 60;
+    setup.settings.kbps = 8000;
+    setup.allow_hardware = false;
+    if (!encoder.start(setup)) {
+      std::cout << "    (no software H.264 encoder here: " << encoder.problem() << ")\n";
+      return;
+    }
+    FOC_CHECK(encoder.encode(nv12, true, frames));
+    const double held = private_megabytes() - before;
+    one = round == 0 ? held : one;
+    most = std::max(most, held);
+  }
+  std::cout << "    one holds " << one << " MB, " << kRounds << " in a row at most " << most << " MB\n";
+  FOC_CHECK(most < one * kMostOfOne);
 }
 
 // An encoder that refused to be created is not tried again in this process (on the user's
