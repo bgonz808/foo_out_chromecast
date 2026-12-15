@@ -1,35 +1,68 @@
 # Developer notes
 
-> Moved from the old README on 2026-12-07 and not yet brought up to date. What is being built
-> next, and what was measured: [the video backlog](../video-backlog.md).
+How it works, how to build and test it, and where things are. For using it, see the
+[listener's guide](../guide/README.md).
 
 ## How it works
 
-A Cast device cannot be pushed audio; it pulls a URL. The component therefore has
-four parts:
+A Cast device cannot be sent sound; it fetches a URL. So the component is an output that runs a small
+web server, tells the device to play from it, and feeds that stream as foobar2000 plays.
 
-1. **Discovery** - browses mDNS for `_googlecast._tcp` through the Windows DNS-SD API.
-2. **Control** - one TLS connection per device speaking CASTV2 (length-prefixed
-   protobuf carrying JSON). It launches Google's Default Media Receiver and sends
-   load / pause / stop / volume.
-3. **Audio** - a small HTTP/1.1 server inside foobar2000 serves a live, lossless WAV
-   stream from a ring buffer. Stream URLs contain a 128-bit random token.
-4. **foobar2000 glue** - an `output` service. It reports latency as "samples handed
-   over minus the device's reported position", so the seekbar follows what is heard.
+**Sound**
 
-`src/core` holds parts 1-3 and has no foobar2000 dependency; `src/component` is
-part 4.
+1. **Discovery** finds devices over mDNS (`_googlecast._tcp`) through Windows' DNS-SD API.
+2. **Control** is one TLS connection to the device, speaking CASTV2: length-prefixed protobuf carrying
+   JSON. It starts Google's Default Media Receiver and sends load, play, pause, stop and volume.
+3. **The stream** is served by an HTTP/1.1 server inside foobar2000, from a ring of sound ready to send:
+   FLAC from the project's own encoder, or WAV. Stream URLs carry a 128-bit random token.
+4. **The output** reports its latency as the sound handed over less the position the device reports, so
+   foobar2000's seekbar shows what is heard.
 
-Notes on design choices:
+**Picture**
 
-- **HTTP/1.1 only.** The component is the server and the device is the client.
-  HTTP/2 and HTTP/3 need TLS with a certificate the device trusts, which cannot
-  exist for a LAN address, so a Cast device will only fetch plain `http://`.
-- **No certificate validation on the control channel.** Cast devices present a
-  per-device certificate chained to a Google root that is in no system trust store
-  and names no host. As with every Cast sender, the trust boundary is the LAN.
-- **Lossless WAV.** No encoder dependency and no generation loss; about 1.4 Mbit/s
-  for CD audio.
+5. **Hosting:** the visualizer runs as a private second copy in a hidden window on a thread of its own.
+   The component stands in for foobar2000 towards it, so it can be asked to draw any moment of the sound
+   already buffered. The user's own panel is never touched.
+6. **Capture:** the finished picture is taken where the visualizer presents it (Direct3D, Direct2D,
+   OpenGL or GDI), on the graphics card wherever it can stay there.
+7. **Composition** draws the layout around it (the cover, text and progress, or the Timeline) on the
+   encoder's card. The Chromecast preview uses the same composer, so it cannot look different.
+8. **Encoding** is Windows' Media Foundation, driven directly: H.264 or HEVC, in hardware where there is
+   any.
+9. **Packaging** puts sound and picture into one fragmented MP4. Frame *n* belongs at *n* / rate seconds
+   of the stream's sound, and that is the only clock: nothing is timed by when it was made.
+
+### Rules the picture keeps
+
+- **The sound never waits for the picture.** A frame that is late is left out; the stream goes on.
+- **Expensive work is skipped, not queued.** When drawing or encoding falls behind, the visualizer draws
+  smaller or new pictures come at an even 1 in 2, 3, 4... until there is room. Each decision says why, at
+  what rate, and what setting would help (the events, and an ETW event).
+- **The route is chosen by cost.** Which card or processor draws, composes, converts and encodes is
+  weighed from measured costs (`src/core/video/route`).
+- **A change restarts only what it must.** Every setting of the picture has one line in
+  `src/component/settings_scope.h` saying what it needs: nothing new, the layout made again, or a new
+  stream. A setting without a line does not compile.
+- **Nothing is held for ever.** What a skip or a stop leaves is kept for reuse and let go after a wait
+  (`src/core/timing/delays.h`); the Resources page shows each part and why it is there.
+- **foobar2000's own window never waits for us.** Drawing, encoding and the preview have their own
+  threads, below normal priority.
+
+The picture is a finished feature whose encoder settings are still being tuned, against measurements
+(`docs/measurements`). 2160p30 is solid. 2160p60 is proven in both formats while the bitrate is held in
+check; its exact bounds are still open. The limits used now are in
+`src/core/video/encode/level_limits.h` and, per device, in `device_levels.h`. The defaults are in `default_picture_format` (`src/component/settings.cpp`), what encoders take in
+`src/core/video/encode`, and what each device is known to play in `src/core/cast/device_levels.h`.
+
+### Design choices
+
+- **HTTP/1.1 only.** The component is the server and the device the client. HTTP/2 and HTTP/3 need a
+  certificate the device trusts, which cannot exist for a LAN address.
+- **No certificate validation on the control channel.** Cast devices present a certificate that chains to
+  a Google root in no system's trust store and names no host. As with every Cast sender, the trust
+  boundary is the LAN.
+- **Lossless only.** There is no lossy sound format to choose.
+- **No third-party libraries** beyond the foobar2000 SDK: TLS, codecs and graphics are Windows' own.
 
 ## Build
 
@@ -113,6 +146,19 @@ regardless of where the source tree lives:
 
 PDBs for every architecture ship in `dist/foo_out_chromecast-<version>-symbols.zip`.
 
+## Tests and CI
+
+`ctest` runs `foc_tests`, a self-contained harness with no test framework. The Debug build counts what
+the standard library allocates for its own checks, so run Debug before pushing: CI does.
+
+On GitHub, a push runs the Debug build under clang-tidy and the tests. The release package is made for
+a version tag, or when the workflow is started by hand.
+
+`tests\fuzz\run_fuzz.cmd [seconds]` fuzzes the JSON reader with libFuzzer and AddressSanitizer.
+
+*Playback > Chromecast picture test* makes and packages a cast's picture exactly as for a device, but
+needs none: an MP4 in the temporary folder, its figures on the Video page.
+
 ## Performance and tracing
 
 Audits use fb2k-trace (a repository beside this one) and its skill; this component's answers to
@@ -131,13 +177,26 @@ build/x64/tools/Release/cast_probe tone <host> 8009 5  # plays a quiet 440 Hz to
 `connect` and `tone` change what the device is doing (a TV may power on or switch
 input); `discover` only listens.
 
-## Layout
+## Where things are
 
 ```
-cmake/           toolchain, strict/reproducible flags, SDK build, release scripts
-src/core/        discovery, Cast control channel, HTTP audio server (no fb2k dependency)
-src/component/   foobar2000 services: output, settings, device directory, cover art
-tests/           unit tests (self-contained harness)
-tools/           cast_probe (device diagnostics), foc_zip (reproducible archives)
-third_party/     foobar2000 SDK (fetched, not committed)
+src/core/             no foobar2000 here: unit tested on its own
+  cast/, devices/     what devices are told and known to play
+  flac/, json/        the project's own encoder, reader and writer
+  video/host/         pure rules for hosting a visualizer (sizes, rates, names)
+  video/route/        which card or processor does what, by cost
+  video/encode/       encoders, levels, keyframes
+  video/package/      fragmented MP4
+  video/stream/       clock, pace, frames waiting to go
+  timing/, memory/    waits, start rules; pools and rings
+  diagnostics/        what is held, copied and wasted
+src/component/        foobar2000's side: output, settings, devices, cover art
+  pages/              the Preferences pages
+  video/              the pipeline: hosting, capture, compose, layout, pacing, preview, safety
+tests/                unit tests; tests/fuzz
+tools/                cast_probe, encoder_probe, foc_capture, gpu_load, foc_flac, foc_zip
+tools/soak/           measurement scripts (Python)
+cmake/                toolchain, strict and reproducible flags, release scripts
+docs/measurements/    what was measured, as it came out
+third_party/          the foobar2000 SDK (fetched, not committed)
 ```

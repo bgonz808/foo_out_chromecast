@@ -1,63 +1,185 @@
 # Listener's guide
 
-> Moved from the old README on 2026-12-07 and not yet brought up to date: the Chromecast
-> pages in Preferences (Chromecast, Codec, Render, Visualizers, Video) and the picture are not
-> described here yet, and some settings below have moved to those pages.
+For installing and the first play, see the [README](../../README.md). This is for when it plays and
+you want more from it.
 
-For installing and the first play, see the [README](../../README.md).
+- [Put a visualizer on the TV](#put-a-visualizer-on-the-tv)
+- [Choose what the TV shows](#choose-what-the-tv-shows)
+- [Get the best picture your PC can make](#get-the-best-picture-your-pc-can-make)
+- [Volume](#volume)
+- [Sound quality](#sound-quality)
+- [Wi-Fi, gaps and restarts](#wi-fi-gaps-and-restarts)
+- [When something is wrong](#when-something-is-wrong)
+- [Every page and setting](#every-page-and-setting)
 
-## If nothing plays
+All settings are in *Preferences > Playback > Output > Chromecast* unless it says otherwise.
 
-Metadata appears on the device but the cover art spins and no audio starts: the
-device cannot reach this computer. Windows Firewall usually allows foobar2000 on
-**Private** networks only, so a home network that Windows has classified as
-**Public** silently drops the device's requests. Set the network to Private
-(*Settings > Network & Internet > your network > Network profile type*) or allow
-foobar2000 on Public networks. The component reports this itself after ten seconds.
+## Put a visualizer on the TV
 
-## Settings
+1. Open the *Chromecast preview*: add it to your layout as a panel, or open it from
+   *View > Visualizations*.
+2. Right-click it and choose a visualizer: the built-in ones, projectM, MilkDrop 2, or any other you
+   have installed.
+3. In the same menu, tick *Send the visualizer's picture to the Chromecast*.
 
-*Preferences > Advanced > Playback > Chromecast output*
+The preview shows the picture the TV gets. Your own visualizer panels are left alone: the cast draws
+a copy of its own, so it keeps going while foobar2000 is minimized.
 
-| Setting | Default | Meaning |
+You can change the visualizer while casting. At most there is a moment of silence.
+
+A speaker without a screen gets sound only, whatever is ticked.
+
+## Choose what the TV shows
+
+*Render > Layout*, or the preview's right-click menu:
+
+- **Now playing:** the visualizer, with the cover, title and progress below it.
+- **Timeline:** the visualizer, and along the bottom what you played before on the left, the current
+  release in the middle, and what comes next on the right.
+
+For the Timeline you can choose how many covers to show, their size and spacing, where the current
+cover sits, which lines of text show, and whether covers are flat or CD cases. Apply takes effect
+while you cast.
+
+## Get the best picture your PC can make
+
+Size, frames a second and video format are on the *Codec* page. They go up to 2160p at 60 frames a
+second, in H.264 or HEVC:
+
+- **2160p at 30** plays well.
+- **2160p at 60** works too, within limits: mostly the bitrate. Too much, and the device stops to
+  buffer. The plugin already holds the bitrate down; exactly how far each device can go is still being
+  worked out, so if yours buffers, lower it.
+
+**Which format?**
+
+- **H.264** plays on every Chromecast. It is the one to use up to 1080p.
+- **HEVC** is the better choice for 2160p, on devices that play it: Chromecast Ultra, Chromecast with
+  Google TV, and many TVs with Cast built in. It needs fewer bits for the same picture. Your PC needs a
+  graphics card that can encode it.
+
+2160p60 in H.264 is more than Google lists for a Chromecast Ultra, yet it plays there while the bitrate
+stays low. If yours stops to buffer, choose HEVC or a lower bitrate.
+
+**When your PC can't keep up**
+
+A heavy visualizer at 2160p can be too much for a graphics card. The music never waits for the
+picture. Instead, the picture gives way, in an orderly fashion:
+
+- the visualizer is drawn smaller and scaled up, or
+- new pictures come less often, evenly spaced, until there is room again.
+
+On *Render > Visualizers* you choose which should give way first: keep the frame rate, or keep the
+resolution. The same page has a row for each visualizer with how fast it draws and how long the
+encoder takes, so you can see which ones are heavy, and give a heavy one its own size, effort or frame
+rate. A warning sign marks those that usually fall short.
+
+To give your PC more room, try in this order: less *Effort*, a smaller render size for that
+visualizer, fewer frames a second, a smaller picture. The *Render* page suggests what would help, and
+the *Video* page says how well it is going.
+
+**When nothing needs drawing,** nothing is drawn: the visualizer rests when you pause or stop, and
+the graphics memory is given back soon after.
+
+## Volume
+
+By default foobar2000's volume slider moves the device's own volume, and a change made on the device or
+with its remote shows up in foobar2000. The plugin never sets a volume by itself.
+
+If the device feeds an amplifier, two settings in *Advanced* and *Codec* protect your ears and
+speakers: *Device volume limit* is the highest step the plugin will ever send, and *Attenuation* lowers
+the sound itself.
+
+If you turn off *Volume slider sets device volume*, the slider lowers the sound before it is sent
+instead. A change is then heard a few seconds late, once what the device already holds has played.
+
+## Sound quality
+
+The sound is lossless, and albums play without gaps. It is sent as 24-bit FLAC at each track's own
+sample rate.
+
+On the *Codec* page, under *Audio*:
+
+- A device that cannot play 24 bits: choose 16.
+- A device that will not play a high-resolution track: set *Rate* to 48.
+- A device that distorts at any volume: add some *Attenuation*.
+
+More than two channels are mixed down to stereo.
+
+## Wi-Fi, gaps and restarts
+
+The device holds about 20 seconds of music ahead, so a short Wi-Fi dropout is not heard. If your network
+stalls for longer, the plugin notices and holds more, up to a minute. The *Chromecast* page shows how
+steady your network has been.
+
+You can close foobar2000 and open it again while music plays, to install a component for example: the
+device plays on from what it holds, and playback picks up where it got to. To have the device stop
+when foobar2000 closes instead, turn off *Keep the device playing when foobar2000 closes* in
+*Advanced*.
+
+**The device's own screen** (when you send no picture) stays on the first track while an album plays:
+Google's player only takes a new title and cover with a new stream. *Update screen on track change*,
+in *Advanced*, makes it follow every track, at the cost of about half a second of silence between
+tracks. With a picture neither matters: the picture always shows the right track.
+
+## When something is wrong
+
+**The device shows the title but plays nothing.** It cannot reach your PC. Windows Firewall usually
+lets foobar2000 through on private networks only, and Windows may have marked your home network as
+public. Set it to *Private* in Windows' *Settings > Network & internet > (your network)*.
+
+**The device is not in the list.** It must be on the same network as the PC. If it is on and still
+missing, add its address to *Extra devices* in *Advanced*: `Kitchen=192.168.1.20`.
+
+**The TV stops to buffer with a picture.** Choose HEVC if the device plays it, then a lower *Bitrate*,
+then fewer frames a second or a smaller picture.
+
+**The picture stutters but the music is fine.** See
+[When your PC can't keep up](#get-the-best-picture-your-pc-can-make).
+
+**A visualizer crashed foobar2000.** Visualizers are other people's plugins running inside foobar2000,
+and some crash. One that crashes twice at the same settings is not cast at those settings for a day.
+*Render > Visualizers* marks it; right-click its row for the details, or to clear the mark and try
+again.
+
+**Seeking or skipping takes a second or two.** That is the device loading the new stream.
+
+**Reporting a problem:** the *Recent events* on the *Chromecast* and *Video* pages say what the plugin
+did and why. A screenshot of them says most of what a [report](../../../../issues) needs.
+
+## Every page and setting
+
+| Page | What it is for |
+|---|---|
+| *Chromecast* | Live: what the device is doing, how steady the network is, recent events |
+| *Codec* | Sound and picture formats, size, frames a second, bitrate |
+| *Render* | Live: how each picture is made, how long each step takes, suggestions |
+| *Render > Layout* | What the TV shows around the visualizer |
+| *Render > Visualizers* | Choose and tune each visualizer |
+| *Video* | Live: how the picture is doing, second by second |
+| *Debug > Resources* | What the plugin holds in memory, and when it lets go |
+
+The rest are in *Preferences > Advanced > Playback > Chromecast output*:
+
+| Setting | Usual value | What it does |
 |---|---|---|
-| Extra devices | empty | Devices discovery cannot see: `[Name=]host[:port]; ...` |
-| HTTP port | 0 | Port the device fetches audio from; 0 picks one. Fix it if you write firewall rules by hand. |
-| Device buffer lead (ms) | 20000 | How much audio the device may hold ahead of what it is playing, up to 60000. A deep buffer is what carries playback through Wi-Fi dropouts and through restarting foobar2000; it does not delay the start, because the device begins as soon as it has its minimum. While the volume slider attenuates the stream ("Volume slider sets device volume" off) the lead is limited to 3000, since everything already sent plays at the old volume. |
-| Deepen the device buffer when the network stalls | on | The plugin measures how long delivery to the device is ever held up (from the audio connection itself; no extra traffic) and keeps the lead at twice the longest hold-up of the last 20 to 30 minutes, plus a second: never below "Device buffer lead", at most 60 s (5 s while the volume slider attenuates the stream, which a deep buffer would delay). Deepening needs no new stream. |
-| Keep the device playing when foobar2000 closes, and resume on restart | on | Closing foobar2000 mid-playback leaves the device playing what it holds. If foobar2000 starts again while it is still playing, playback resumes by itself at the point the device reached; within ten minutes, pressing play resumes there. This also covers restarts for installing components. Off: closing foobar2000 stops the device. |
-| Send FLAC instead of WAV | off | Encodes the stream as FLAC on its way to the device: the same audio, bit for bit, in roughly a third fewer bytes (more on some music), for about 0.15% of a processor core. Takes effect at the next stream start. |
-| Send interval (ms) | 250 | Playing time per network send, 10-1000. Longer means fewer wakeups. Limited to a quarter of the device buffer lead and half of foobar2000's Buffer length. |
-| Position check interval (s) | 30 | How often the device is asked for its position during steady playback. It is asked every second for a few seconds after a start, seek, pause or any state change; in between the position is extrapolated from the clock. Read when the output connects to the device. |
-| Force sample rate (Hz) | 0 | 0 keeps each track's rate. Set 48000 if a device rejects high-resolution audio. |
-| Volume slider sets device volume | off | Off: the slider attenuates the stream (heard after the device's buffer has played out); the device's volume is untouched. On: foobar2000's volume control shows and steps the device's own volume, 0-100, with mute. The plugin never sets a volume by itself: the device's level is read when a session starts, and changes made on the device show up in foobar2000. |
-| Device volume limit (step) | 100 | Highest volume step (1 step = 1% of the device's range) the plugin will ever send. Lower it if the device feeds an amplifier. |
-| Stream attenuation (dB) | 0 | Fixed attenuation of the audio itself, in either volume mode: headroom that no volume control can exceed. Use it when even the device's lowest volume step is too loud. With 16-bit output each 6 dB costs one bit of resolution; use 24-bit output with it. |
-| Close receiver app when playback stops | on | Off leaves the idle player on screen. |
-| Screen title / artist / album | `%title%` / `%artist%` / `%album%` | Title-formatting patterns for devices with a screen. |
-| Show cover art | on | Sends the track's front cover. |
-| Update screen on track change | off | Off: one continuous stream; gapless, screen stays on the first track. On: one stream per track, queued on the device, so title, artwork and progress bar follow the track, with ~0.5 s of silence between tracks (measured on one device). Same session either way. |
-| Receiver app ID | `CC1AD845` | The app the device runs. Default is Google's Default Media Receiver; enter your own registered receiver's ID to replace it and the name shown. |
-| Log protocol details to console | off | Diagnostics in *View > Console*. |
+| Extra devices | empty | Devices not found by themselves: `Name=address; Name=address` |
+| HTTP port | 0 (automatic) | The port devices fetch from. Fix it if you write your own firewall rules |
+| Device buffer lead | 20000 ms | How much the device holds ahead. Held to 3 seconds while the slider lowers the sound itself |
+| Deepen the device buffer when the network stalls | on | Holds more after long stalls, up to 60 seconds |
+| Send interval | 250 ms | How much music goes out at a time |
+| Volume slider sets device volume | on | See [Volume](#volume) |
+| Device volume limit | 100 | The highest volume step ever sent |
+| Position check interval | 30 s | How often the device is asked where it is while all is calm |
+| Close receiver app when playback stops | on | Off leaves the player on the device's screen |
+| Keep the device playing when foobar2000 closes | on | See [Wi-Fi, gaps and restarts](#wi-fi-gaps-and-restarts) |
+| Screen title, artist, album | `%title%` and so on | Title formatting for the device's own screen |
+| Show cover art | on | Covers on the device's own screen |
+| Update screen on track change | off | See [Wi-Fi, gaps and restarts](#wi-fi-gaps-and-restarts) |
+| Cast picture: frames on demand | on | Each picture is drawn for its own moment in the music |
+| Skips stay in the device's queue | off | Experimental: skips may start sooner |
+| Receiver app ID | `CC1AD845` | The app the device runs. Change it only if you have registered your own |
+| Log protocol details to console | off | For problem reports |
 
-**When a changed setting takes effect.** Most are read when a stream starts, which
-is at playback start and at every seek. A few are fixed when foobar2000 creates the
-output, so they need a full Stop and Play: foobar2000's Buffer length and bit depth
-(Preferences > Playback > Output), "Close receiver app when playback stops",
-"Receiver app ID" and "Position check interval". "Device volume limit" applies at
-once. The console prints the values in use at each change.
-
-Bit depth (16 or 24) is the standard setting on the Output page.
-
-## Known limitations
-
-- Google's stock receiver takes metadata and cover art only when a stream is loaded
-  or queued; it accepts but ignores an in-place update (tested). So there is a
-  choice, made by the "Update the screen on every track change" setting: gapless
-  audio with a screen that stays on the first track, or a screen that follows the
-  track with a short silence between tracks.
-- Seeking and manual track changes reload the stream on the device, which takes a
-  second or two.
-- A device paused for many minutes may drop the stream connection.
-- Stereo only: foobar2000 down-mixes wider layouts.
-- Cast's optional device-authentication challenge is not implemented.
+A few are read only when playback starts: after changing *Receiver app ID*, *Position check interval* or
+*Close receiver app*, stop and play again.
