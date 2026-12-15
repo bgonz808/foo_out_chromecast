@@ -1,0 +1,11 @@
+Plays foobar2000 on Chromecast devices, with your visualizer on the TV.
+
+**Install:** download `foo_out_chromecast-@VERSION@.fb2k-component`, open it with foobar2000, then pick `Chromecast : <your device>` in *Preferences > Playback > Output*.
+
+**Needs:** foobar2000 2.0 or later, on Windows 10 or later. 32-bit, 64-bit and ARM64 are in the one file.
+
+**New in this version**
+
+@CHANGES@
+
+The symbols file is only for debugging. Digests are in `SHA256SUMS.txt`.

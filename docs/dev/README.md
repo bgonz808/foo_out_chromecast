@@ -171,14 +171,15 @@ the standard library allocates for its own checks, so run Debug before pushing: 
 
 On GitHub, a push runs the analysis, shared by three machines, and beside it the x64 Debug build and its
 tests. For a version tag, or when the workflow is started by hand, the three architectures' release
-builds run beside those, and the package is made once all have passed.
+builds run beside those, and the package is made once all have passed. A tag has to name the version in
+`CMakeLists.txt`, and that version needs its section in `CHANGELOG.md`, which becomes the release page's text.
 
 **Releasing by hand** (what CI would do, from a PC with the toolchain):
 
 ```sh
-cmake -P cmake/BuildRelease.cmake      # builds, tests and packages into dist/
+cmake -P cmake/BuildRelease.cmake      # builds, tests and packages into dist/; build/release-notes.md
 git tag -s v<version> -m v<version> && git push origin v<version>
-gh release create v<version> --verify-tag --title v<version> --notes-file <notes> \
+gh release create v<version> --verify-tag --title v<version> --notes-file build/release-notes.md \
   dist/foo_out_chromecast-<version>.fb2k-component dist/foo_out_chromecast-<version>-symbols.zip dist/SHA256SUMS.txt
 ```
 

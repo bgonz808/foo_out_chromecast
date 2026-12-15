@@ -10,6 +10,8 @@
 #   foo_out_chromecast-<version>.fb2k-component   install by opening it with foobar2000
 #   foo_out_chromecast-<version>-symbols.zip      matching PDBs, per architecture
 #   SHA256SUMS.txt                                digests of every binary and archive
+# And build/release-notes.md, the release page's text: ReleaseNotes.md.in with this version's
+# section of CHANGELOG.md.
 #
 # A .fb2k-component is a zip whose root holds the x86 build and whose x64/ and
 # arm64ec/ folders hold the other architectures; foobar2000 picks the right one.
@@ -25,6 +27,30 @@ if(NOT _lists MATCHES "project\\(foo_out_chromecast VERSION ([0-9]+\\.[0-9]+\\.[
   message(FATAL_ERROR "Cannot find the project version in CMakeLists.txt")
 endif()
 set(VERSION "${CMAKE_MATCH_1}")
+
+# What would make a wrong release is said before anything is built: a tag that names another
+# version than the sources do (v<version>, or v<version>-rc1 for a pre-release)...
+if("$ENV{GITHUB_REF_TYPE}" STREQUAL "tag")
+  string(REPLACE "." "\\." _version_pattern "${VERSION}")
+  if(NOT "$ENV{GITHUB_REF_NAME}" MATCHES "^v${_version_pattern}(-.+)?$")
+    message(FATAL_ERROR "The tag is $ENV{GITHUB_REF_NAME}, but CMakeLists.txt says ${VERSION}")
+  endif()
+endif()
+# ...and a version CHANGELOG.md has nothing about.
+file(READ "${ROOT}/CHANGELOG.md" _changelog)
+set(_heading "\n## ${VERSION}\n")
+string(FIND "${_changelog}" "${_heading}" _at)
+if(_at EQUAL -1)
+  message(FATAL_ERROR "CHANGELOG.md has no section \"## ${VERSION}\"")
+endif()
+string(LENGTH "${_heading}" _length)
+math(EXPR _at "${_at} + ${_length}")
+string(SUBSTRING "${_changelog}" ${_at} -1 CHANGES)
+string(FIND "${CHANGES}" "\n## " _end)
+string(SUBSTRING "${CHANGES}" 0 ${_end} CHANGES)
+string(STRIP "${CHANGES}" CHANGES)
+# A release page shows every line break, so wrapped lines are joined.
+string(REGEX REPLACE "\n +([^ -])" " \\1" CHANGES "${CHANGES}")
 
 # The archives are written by the project's own foc_zip (built as part of the x64
 # build): it records only member names and bytes, in the order given, so the same
@@ -127,6 +153,9 @@ foreach(_archive IN ITEMS "${COMPONENT}" "${SYMBOLS}")
   string(APPEND _sums "${_hash}  ${_label}\n")
 endforeach()
 file(WRITE "${DIST}/SHA256SUMS.txt" "${_sums}")
+
+# ---------------------------------------------------------------- release page
+configure_file("${CMAKE_CURRENT_LIST_DIR}/ReleaseNotes.md.in" "${ROOT}/build/release-notes.md" @ONLY)
 
 message(STATUS "==== done: ${COMPONENT}")
 message("${_sums}")

@@ -23,7 +23,7 @@ message(STATUS "Rebuilding in ${REPRO_DIR}")
 
 file(REMOVE_RECURSE "${REPRO_DIR}")
 file(MAKE_DIRECTORY "${REPRO_DIR}")
-foreach(_item IN ITEMS CMakeLists.txt CMakePresets.json .clang-tidy .clang-format cmake src tests tools)
+foreach(_item IN ITEMS CMakeLists.txt CMakePresets.json CHANGELOG.md .clang-tidy .clang-format cmake src tests tools)
   file(COPY "${ROOT}/${_item}" DESTINATION "${REPRO_DIR}")
 endforeach()
 # The SDK is an input like any other source; copy it rather than download it again.

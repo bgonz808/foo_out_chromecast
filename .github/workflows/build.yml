@@ -130,6 +130,6 @@ jobs:
             else { "$tag was published by hand: the same files, byte for byte" }
             exit 0
           }
-          $flags = @('--verify-tag', '--title', $tag, '--notes', "See CHANGELOG.md. Digests are in SHA256SUMS.txt.")
+          $flags = @('--verify-tag', '--title', $tag, '--notes-file', 'build\release-notes.md')
           if ($tag -match '-') { $flags += '--prerelease' }
           gh release create $tag (Get-ChildItem dist -File | ForEach-Object FullName) @flags
