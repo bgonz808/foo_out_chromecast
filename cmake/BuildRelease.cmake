@@ -37,6 +37,11 @@ function(run)
 endfunction()
 
 set(ARCHES x86 x64 arm64ec)
+# What each has to build: the component, and what runs here. ARM64EC binaries cannot run on an x64
+# machine, so it has no tests; the tools are not part of a release (the Debug build has them all).
+set(TARGETS_x86 foo_out_chromecast foc_tests)
+set(TARGETS_x64 foo_out_chromecast foc_tests foc_zip)
+set(TARGETS_arm64ec foo_out_chromecast)
 if(NOT DEFINED STEP)
   set(STEP "all")
 endif()
@@ -56,12 +61,11 @@ if(NOT STEP STREQUAL "package")
     message(STATUS "==== ${arch}: configure")
     run("${CMAKE_COMMAND}" --preset ${arch})
     message(STATUS "==== ${arch}: build (Release)")
-    run("${CMAKE_COMMAND}" --build --preset ${arch}-release)
+    run("${CMAKE_COMMAND}" --build --preset ${arch}-release --target ${TARGETS_${arch}})
   endforeach()
 
-  # ARM64EC binaries cannot run on an x64 build machine, so only the other two are tested.
   foreach(arch IN LISTS ARCHES)
-    if(NOT arch STREQUAL "arm64ec")
+    if("foc_tests" IN_LIST TARGETS_${arch})
       message(STATUS "==== ${arch}: test")
       run("${CMAKE_CTEST_COMMAND}" --preset ${arch}-release)
     endif()

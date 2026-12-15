@@ -27,9 +27,11 @@ runs:
           bin/llvm-rc.exe
           lib/clang/*/include/**
 
+    # The processor too: GitHub's machines differ, one taking twice as long as another for the same.
     - name: Toolchain in use
       shell: pwsh
       run: |
+        Get-CimInstance Win32_Processor | ForEach-Object { "$($_.Name), $($_.NumberOfLogicalProcessors) threads" }
         "LLVM_ROOT=$env:RUNNER_TEMP\llvm" >> $env:GITHUB_ENV
         & "$env:RUNNER_TEMP\llvm\bin\clang-cl.exe" --version
         python --version

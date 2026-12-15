@@ -204,9 +204,9 @@ its contract - sandbox, runner, budgets, events, pitfalls - are in [tracing.md](
 `cast_probe` exercises the core without foobar2000:
 
 ```sh
-build/x64/tools/Release/cast_probe discover            # passive: lists devices
-build/x64/tools/Release/cast_probe connect <host>      # connects and starts the receiver app
-build/x64/tools/Release/cast_probe tone <host> 8009 5  # plays a quiet 440 Hz tone for 5 s
+build/x64/tools/Debug/cast_probe discover            # passive: lists devices
+build/x64/tools/Debug/cast_probe connect <host>      # connects and starts the receiver app
+build/x64/tools/Debug/cast_probe tone <host> 8009 5  # plays a quiet 440 Hz tone for 5 s
 ```
 
 `connect` and `tone` change what the device is doing (a TV may power on or switch
