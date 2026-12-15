@@ -2,6 +2,11 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.111
+
+- Built with the foobar2000 SDK of 2026-12-03, which its authors recommend to everyone for its many fixes
+  (before: 2026-10-01). Nothing looks or works differently.
+
 ## 0.0.110
 
 - On a PC without a hardware video encoder, starting the picture again several times in a row (changing
