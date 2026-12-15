@@ -75,7 +75,7 @@ Prerequisites (the versions this was developed and verified with):
 | Windows SDK | 10.0.28000 |
 | CMake | 4.4 |
 | Ninja | 1.13 |
-| foobar2000 SDK | 2026-10-01 |
+| foobar2000 SDK | 2026-12-03 |
 | Python (tools and CI only) | 3.14 |
 
 ```sh

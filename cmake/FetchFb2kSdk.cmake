@@ -5,8 +5,8 @@
 # fixed even though the SDK is not committed to the repository.
 cmake_minimum_required(VERSION 3.29)
 
-set(_version "2026-10-01")
-set(_sha256 "d4c55077336fae81bf8df0259b5b2748fa45ea84132c656ead93eb123cbcdc26")
+set(_version "2026-12-03")
+set(_sha256 "76c028ca824ef3ffd8f1339ea98c9cceebfce7f47aa5416ae0cdee7277e26150")
 set(_url "https://www.foobar2000.org/downloads/SDK-${_version}.7z")
 
 get_filename_component(_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
@@ -30,5 +30,7 @@ endif()
 
 file(REMOVE_RECURSE "${_dest}")
 file(MAKE_DIRECTORY "${_dest}")
-file(ARCHIVE_EXTRACT INPUT "${_archive}" DESTINATION "${_dest}")
+# TOUCH: dated now, not as in the archive. A new SDK's files are often older than what was last compiled
+# here, and a build would then keep objects made with the old one's headers.
+file(ARCHIVE_EXTRACT INPUT "${_archive}" DESTINATION "${_dest}" TOUCH)
 message(STATUS "foobar2000 SDK ${_version} ready in ${_dest}")

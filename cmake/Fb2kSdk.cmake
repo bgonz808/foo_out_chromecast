@@ -10,8 +10,8 @@
 #
 # All of it is treated as third-party: warnings off, no clang-tidy, SYSTEM includes.
 
-set(FB2K_SDK_VERSION "2026-10-01")
-set(FB2K_SDK_SHA256 "d4c55077336fae81bf8df0259b5b2748fa45ea84132c656ead93eb123cbcdc26")
+set(FB2K_SDK_VERSION "2026-12-03")
+set(FB2K_SDK_SHA256 "76c028ca824ef3ffd8f1339ea98c9cceebfce7f47aa5416ae0cdee7277e26150")
 set(FB2K_SDK_ROOT "${CMAKE_SOURCE_DIR}/third_party/foobar2000-sdk")
 
 if(NOT EXISTS "${FB2K_SDK_ROOT}/foobar2000/SDK/foobar2000.h")
