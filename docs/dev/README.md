@@ -154,6 +154,18 @@ the standard library allocates for its own checks, so run Debug before pushing: 
 On GitHub, a push runs the Debug build under clang-tidy and the tests. The release package is made for
 a version tag, or when the workflow is started by hand.
 
+**Releasing by hand** (what CI would do, from a PC with the toolchain):
+
+```sh
+cmake -P cmake/BuildRelease.cmake      # builds, tests and packages into dist/
+git tag -s v<version> -m v<version> && git push origin v<version>
+gh release create v<version> --verify-tag --title v<version> --notes-file <notes> \
+  dist/foo_out_chromecast-<version>.fb2k-component dist/foo_out_chromecast-<version>-symbols.zip dist/SHA256SUMS.txt
+```
+
+The tag starts CI's own package all the same; finding the release there, it compares digests with it
+instead of publishing.
+
 `tests\fuzz\run_fuzz.cmd [seconds]` fuzzes the JSON reader with libFuzzer and AddressSanitizer.
 
 *Playback > Chromecast picture test* makes and packages a cast's picture exactly as for a device, but

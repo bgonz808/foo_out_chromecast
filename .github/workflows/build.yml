@@ -1,6 +1,7 @@
 # Analyses and tests the component on pushes that can affect it. The release package (three
 # architectures, about 40 minutes more) is made only for a version tag (v*), which also publishes it
-# as a GitHub release, and for a run started by hand.
+# as a GitHub release - or, where that was published by hand (docs/dev/README.md), compares with it -
+# and for a run started by hand.
 name: build
 
 on:
@@ -109,6 +110,15 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           $tag = $env:TAG
+          # Published by hand already: builds are reproducible, so say whether this one is the same.
+          if (@(gh release list --limit 1000 --json tagName --jq '.[].tagName') -contains $tag) {
+            gh release download $tag --pattern SHA256SUMS.txt --dir "$env:RUNNER_TEMP\published"
+            $theirs = Get-Content "$env:RUNNER_TEMP\published\SHA256SUMS.txt"
+            $other = @(Compare-Object $theirs (Get-Content dist\SHA256SUMS.txt))
+            if ($other) { "::warning::$tag was published by hand and differs from this build"; $other | Out-String }
+            else { "$tag was published by hand: the same files, byte for byte" }
+            exit 0
+          }
           $flags = @('--verify-tag', '--title', $tag, '--notes', "See CHANGELOG.md. Digests are in SHA256SUMS.txt.")
           if ($tag -match '-') { $flags += '--prerelease' }
           gh release create $tag (Get-ChildItem dist -File | ForEach-Object FullName) @flags
