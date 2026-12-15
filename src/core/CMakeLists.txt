@@ -175,6 +175,8 @@ foreach(_shader "cover;vs_4_0;kCoverShader" "brightness;ps_4_0;kBrightnessShader
   list(APPEND FOC_NV12_SHADERS "${_out}")
 endforeach()
 target_sources(foc_core PRIVATE ${FOC_NV12_SHADERS} "${FOC_NV12_HLSL}")
+add_custom_target(foc_core_shaders DEPENDS ${FOC_NV12_SHADERS})
+add_dependencies(foc_generated foc_core_shaders)
 set_source_files_properties("${FOC_NV12_HLSL}" PROPERTIES HEADER_FILE_ONLY TRUE)
 target_include_directories(foc_core PRIVATE "${FOC_SHADER_DIR}")
 # mfplat, mfuuid, ole32: Media Foundation, for the video encoders (video/).

@@ -91,7 +91,23 @@ cmake --build --preset x64-debug
 ctest --preset x64-debug
 ```
 
-`x64-notidy` skips clang-tidy for a faster edit-compile loop.
+That has the compiler's strict warnings. The `check` preset is the same build with clang-tidy and the
+static analyzer on every file it compiles (Debug only, so that each file is analyzed once):
+
+```sh
+cmake --preset check
+cmake --build --preset check
+```
+
+Or the analysis alone, all files or one part of them, as CI does it:
+
+```sh
+cmake --preset check && cmake --build --preset check --target foc_generated
+python -I tools/analyze.py build/check              # --part 1/3: the first of three parts
+```
+
+A file that takes long to analyze is usually one function: the analyzer follows every way through a
+row of branches together. A list and a loop, or a function of its own, ends that.
 
 ### Compilers
 
@@ -151,8 +167,9 @@ PDBs for every architecture ship in `dist/foo_out_chromecast-<version>-symbols.z
 `ctest` runs `foc_tests`, a self-contained harness with no test framework. The Debug build counts what
 the standard library allocates for its own checks, so run Debug before pushing: CI does.
 
-On GitHub, a push runs the Debug build under clang-tidy and the tests. The release package is made for
-a version tag, or when the workflow is started by hand.
+On GitHub, a push runs the analysis, shared by three machines, and beside it the x64 Debug build and its
+tests. For a version tag, or when the workflow is started by hand, the three architectures' release
+builds run beside those, and the package is made once all have passed.
 
 **Releasing by hand** (what CI would do, from a PC with the toolchain):
 

@@ -15,6 +15,7 @@ WITH_HELP = [
     ("size/size_by_feature.py", "What the component's DLL is made of, by feature."),
     ("soak/route_costs.py", "python -I route_costs.py <results.tsv>"),
     ("soak/alloc_sites.py", "usage: python -I tools/soak/alloc_sites.py <alloc-sites.txt>"),
+    ("analyze.py", "usage: analyze.py <build-dir> [--part K/N] [--jobs J]"),
     ("flac_verify.py", "usage: flac_verify.py <foc_flac.exe> <work-dir> <tracks>"),
     ("gen_d2d_target_proxy.py", "usage: gen_stand_in.py <d2d1.h> <out.inc>"),
 ]

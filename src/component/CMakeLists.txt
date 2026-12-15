@@ -131,6 +131,8 @@ foreach(_shader "case_vs;vs_4_0;kCaseVertexShader" "case_ps;ps_4_0;kCasePixelSha
   list(APPEND FOC_CASE_SHADERS "${_out}")
 endforeach()
 target_sources(foo_out_chromecast PRIVATE ${FOC_CASE_SHADERS} "${FOC_CASE_HLSL}")
+add_custom_target(foc_component_shaders DEPENDS ${FOC_CASE_SHADERS})
+add_dependencies(foc_generated foc_component_shaders)
 set_source_files_properties("${FOC_CASE_HLSL}" PROPERTIES HEADER_FILE_ONLY TRUE)
 target_include_directories(foo_out_chromecast PRIVATE "${FOC_CASE_SHADER_DIR}")
 # d2d1, dwrite, windowscodecs: the preview is drawn with Direct2D, as the cast picture will be.

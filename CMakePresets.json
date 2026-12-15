@@ -18,20 +18,22 @@
     },
     {
       "name": "x64",
-      "displayName": "x64 (clang-cl, strict, clang-tidy)",
+      "displayName": "x64 (clang-cl, strict warnings)",
       "inherits": "base",
       "binaryDir": "${sourceDir}/build/x64",
       "cacheVariables": {
-        "FOC_ARCH": "x64"
+        "FOC_ARCH": "x64",
+        "FOC_ENABLE_CLANG_TIDY": "OFF"
       }
     },
     {
       "name": "x86",
-      "displayName": "x86 (clang-cl, strict, clang-tidy)",
+      "displayName": "x86 (clang-cl, strict warnings)",
       "inherits": "base",
       "binaryDir": "${sourceDir}/build/x86",
       "cacheVariables": {
-        "FOC_ARCH": "x86"
+        "FOC_ARCH": "x86",
+        "FOC_ENABLE_CLANG_TIDY": "OFF"
       }
     },
     {
@@ -44,12 +46,14 @@
       }
     },
     {
-      "name": "x64-notidy",
-      "displayName": "x64 without clang-tidy (fast inner loop)",
+      "name": "check",
+      "displayName": "x64 Debug with clang-tidy and the static analyzer (one configuration: each file analyzed once)",
       "inherits": "x64",
-      "binaryDir": "${sourceDir}/build/x64-notidy",
+      "binaryDir": "${sourceDir}/build/check",
       "cacheVariables": {
-        "FOC_ENABLE_CLANG_TIDY": "OFF"
+        "CMAKE_CONFIGURATION_TYPES": "Debug",
+        "CMAKE_DEFAULT_BUILD_TYPE": "Debug",
+        "FOC_ENABLE_CLANG_TIDY": "ON"
       }
     }
   ],
@@ -85,17 +89,20 @@
       "configuration": "Release"
     },
     {
-      "name": "x64-notidy-debug",
-      "configurePreset": "x64-notidy",
+      "name": "check",
+      "configurePreset": "check",
       "configuration": "Debug"
-    },
-    {
-      "name": "x64-notidy-release",
-      "configurePreset": "x64-notidy",
-      "configuration": "Release"
     }
   ],
   "testPresets": [
+    {
+      "name": "check",
+      "configurePreset": "check",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
     {
       "name": "x64-debug",
       "configurePreset": "x64",

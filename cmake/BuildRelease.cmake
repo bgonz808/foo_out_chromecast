@@ -2,6 +2,10 @@
 #
 #   cmake -P cmake/BuildRelease.cmake
 #
+# Or in steps, so that several machines can share it (.github/workflows/build.yml):
+#   cmake -DSTEP=build -DARCH=<x86|x64|arm64ec> -P cmake/BuildRelease.cmake   one architecture, tested
+#   cmake -DSTEP=package -P cmake/BuildRelease.cmake                          the package, from all three
+#
 # Output (in dist/):
 #   foo_out_chromecast-<version>.fb2k-component   install by opening it with foobar2000
 #   foo_out_chromecast-<version>-symbols.zip      matching PDBs, per architecture
@@ -32,19 +36,40 @@ function(run)
   execute_process(COMMAND ${ARGN} WORKING_DIRECTORY "${ROOT}" COMMAND_ERROR_IS_FATAL ANY)
 endfunction()
 
-# ---------------------------------------------------------------- build + test
-foreach(arch IN ITEMS x86 x64 arm64ec)
-  message(STATUS "==== ${arch}: configure")
-  run("${CMAKE_COMMAND}" --preset ${arch})
-  message(STATUS "==== ${arch}: build (Release)")
-  run("${CMAKE_COMMAND}" --build --preset ${arch}-release)
-endforeach()
+set(ARCHES x86 x64 arm64ec)
+if(NOT DEFINED STEP)
+  set(STEP "all")
+endif()
+if(NOT STEP MATCHES "^(all|build|package)$")
+  message(FATAL_ERROR "STEP is build or package, not ${STEP}")
+endif()
+if(STEP STREQUAL "build")
+  if(NOT ARCH IN_LIST ARCHES)
+    message(FATAL_ERROR "ARCH is one of ${ARCHES}, not ${ARCH}")
+  endif()
+  set(ARCHES "${ARCH}")
+endif()
 
-# ARM64EC binaries cannot run on an x64 build machine, so only these two are tested.
-foreach(arch IN ITEMS x86 x64)
-  message(STATUS "==== ${arch}: test")
-  run("${CMAKE_CTEST_COMMAND}" --preset ${arch}-release)
-endforeach()
+# ---------------------------------------------------------------- build + test
+if(NOT STEP STREQUAL "package")
+  foreach(arch IN LISTS ARCHES)
+    message(STATUS "==== ${arch}: configure")
+    run("${CMAKE_COMMAND}" --preset ${arch})
+    message(STATUS "==== ${arch}: build (Release)")
+    run("${CMAKE_COMMAND}" --build --preset ${arch}-release)
+  endforeach()
+
+  # ARM64EC binaries cannot run on an x64 build machine, so only the other two are tested.
+  foreach(arch IN LISTS ARCHES)
+    if(NOT arch STREQUAL "arm64ec")
+      message(STATUS "==== ${arch}: test")
+      run("${CMAKE_CTEST_COMMAND}" --preset ${arch}-release)
+    endif()
+  endforeach()
+endif()
+if(STEP STREQUAL "build")
+  return()
+endif()
 
 # ---------------------------------------------------------------- stage
 set(DIST "${ROOT}/dist")

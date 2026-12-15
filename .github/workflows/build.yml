@@ -1,15 +1,14 @@
-# Analyses and tests the component on pushes that can affect it. The release package (three
-# architectures, about 40 minutes more) is made only for a version tag (v*), which also publishes it
-# as a GitHub release - or, where that was published by hand (docs/dev/README.md), compares with it -
-# and for a run started by hand.
+# On a push that can affect the component: its analysis (in parts, side by side) and its tests.
+# For a version tag (v*) also the release: the three architectures side by side, then the package,
+# published as a GitHub release - or, where that was published by hand (docs/dev/README.md),
+# compared with it. A run started by hand makes the package without publishing it.
 name: build
 
 on:
   push:
     branches: [main]
     tags: ['v*']
-    # A run costs about half an hour of a Windows runner (counted double on a private
-    # repository). Changes that cannot affect the build do not start one.
+    # Changes that cannot affect the build do not start one.
     paths-ignore:
       - 'docs/**'
       - 'experiments/**'
@@ -25,76 +24,88 @@ concurrency:
 permissions:
   contents: read
 
+# Actions are pinned to a commit: a tag can be moved, a commit cannot.
 jobs:
-  build:
+  # clang-tidy and the static analyzer, findings as errors: nearly all of the work there is, so
+  # several machines share it. Once, for x64 Debug: the other builds have the compiler's warnings.
+  analyze:
+    name: analyze (${{ matrix.part }}/3)
     runs-on: windows-2025
-    # With the package: about 70 minutes (2026-12-04). Without it, the steps' own limits hold.
-    timeout-minutes: 110
-    permissions:
-      contents: write  # only used to publish a release for a tag
-    env:
-      PACKAGE: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' }}
-      # The project requires LLVM 23 or newer; the runner ships an older one.
-      LLVM_VERSION: 23.1.6
-      # SHA-256 of that release's Windows archive, as published with the release.
-      LLVM_SHA256: 16af05919cf36958dfb4ddaa4fc4d9d4ff577f5daeb76bc112ea49cd8ced82b2
-      LLVM_ROOT: C:\llvm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     steps:
-      # Actions are pinned to a commit: a tag can be moved, a commit cannot.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # The official archive, unpacked: no installer, nothing added to PATH.
-      - name: Install LLVM
-        shell: pwsh
+      - uses: ./.github/actions/setup
+      - name: Configure
         run: |
-          $name = "clang+llvm-$env:LLVM_VERSION-x86_64-pc-windows-msvc"
-          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/$name.tar.xz"
-          curl.exe --fail --location --silent --show-error --output "$env:RUNNER_TEMP\llvm.tar.xz" $url
-          $actual = (Get-FileHash "$env:RUNNER_TEMP\llvm.tar.xz" -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -ne $env:LLVM_SHA256) { throw "LLVM archive digest mismatch: got $actual" }
-          New-Item -ItemType Directory -Force $env:LLVM_ROOT | Out-Null
-          tar.exe -xf "$env:RUNNER_TEMP\llvm.tar.xz" -C $env:LLVM_ROOT --strip-components=1
-          & "$env:LLVM_ROOT\bin\clang-cl.exe" --version
-          foreach ($tool in 'lld-link', 'llvm-lib', 'llvm-rc', 'llvm-mt', 'clang-tidy') {
-            if (-not (Test-Path "$env:LLVM_ROOT\bin\$tool.exe")) { throw "$tool.exe is missing from the LLVM archive" }
-          }
+          cmake --preset check
+          cmake --build --preset check --target foc_generated
+      - name: Analyze
+        run: python -I tools/analyze.py build/check --part ${{ matrix.part }}/3
 
-      - name: Toolchain in use
-        shell: pwsh
-        run: |
-          cmake --version
-          ninja --version
-          & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -all -products * -property installationVersion
-          Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" | Select-Object -ExpandProperty Name
-
-      # Not in the repository: downloaded from foobar2000.org and checked against a
-      # pinned SHA-256.
-      - name: Fetch the foobar2000 SDK
-        run: cmake -P cmake/FetchFb2kSdk.cmake
-
-      # Debug build under clang-tidy with warnings as errors, then the unit tests.
-      - name: Static analysis build (x64)
-        timeout-minutes: 50
+  test:
+    name: test (x64 Debug)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - name: Build
         run: |
           cmake --preset x64
           cmake --build --preset x64-debug
-
-      - name: Unit tests (x64)
+      - name: Unit tests
         timeout-minutes: 10
         run: ctest --preset x64-debug --output-on-failure
 
-      # x86, x64 and ARM64EC release builds, tests, and the installable package.
-      - name: Release package
-        if: env.PACKAGE == 'true'
-        run: cmake -P cmake/BuildRelease.cmake
-
-      - name: Digests
-        if: env.PACKAGE == 'true'
-        shell: pwsh
-        run: Get-Content dist\SHA256SUMS.txt
-
+  release:
+    name: release (${{ matrix.arch }})
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        arch: [x86, x64, arm64ec]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - name: Build and test
+        run: cmake -DSTEP=build -DARCH=${{ matrix.arch }} -P cmake/BuildRelease.cmake
+      # With the x64 build: foc_zip.exe, which writes the archives.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.PACKAGE == 'true'
+        with:
+          name: release-${{ matrix.arch }}
+          path: |
+            build/${{ matrix.arch }}/src/component/Release/foo_out_chromecast.dll
+            build/${{ matrix.arch }}/src/component/Release/foo_out_chromecast.pdb
+            build/${{ matrix.arch }}/tools/Release/foc_zip.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  package:
+    needs: [analyze, test, release]
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: write  # only used to publish a release for a tag
+      actions: read  # the three builds, from this run
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Collect the three builds
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          foreach ($arch in 'x86', 'x64', 'arm64ec') {
+            gh run download ${{ github.run_id }} --name "release-$arch" --dir "build/$arch"
+            if ($LASTEXITCODE -ne 0) { throw "no $arch build" }
+          }
+      - name: Package
+        run: cmake -DSTEP=package -P cmake/BuildRelease.cmake
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: foo_out_chromecast
           path: dist/

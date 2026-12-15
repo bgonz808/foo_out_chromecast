@@ -552,19 +552,30 @@ class VideoPipeline::Worker {
       }
       file << '\n';
     };
-    row("between", status_.between, 0);
-    row("take", status_.take, 0);
-    row("compose_take", status_.compose_take, 0);
-    row("compose_draw", status_.compose_draw, 0);
-    row("compose_end", status_.compose_end, 0);
-    row("convert", status_.convert, 0);
-    row("readback", status_.readback, 0);
-    row("encode", status_.encode, 0);
-    row("encode_wrap", status_.encode_wrap, 0);
-    row("encode_wait", status_.encode_wait, 0);
-    row("encode_give", status_.encode_give, 0);
-    row("encode_give_kcycles", status_.encode_give_kcycles, 0);
-    row("encode_take", status_.encode_take, 0);
+    // A list, not a line each: the static analyzer follows every way through a row of calls
+    // together (these took it a minute).
+    struct Stage {
+      std::string_view name;
+      const video::StageDigest* timing;
+    };
+    const std::array<Stage, 13> stages{{
+        {.name = "between", .timing = &status_.between},
+        {.name = "take", .timing = &status_.take},
+        {.name = "compose_take", .timing = &status_.compose_take},
+        {.name = "compose_draw", .timing = &status_.compose_draw},
+        {.name = "compose_end", .timing = &status_.compose_end},
+        {.name = "convert", .timing = &status_.convert},
+        {.name = "readback", .timing = &status_.readback},
+        {.name = "encode", .timing = &status_.encode},
+        {.name = "encode_wrap", .timing = &status_.encode_wrap},
+        {.name = "encode_wait", .timing = &status_.encode_wait},
+        {.name = "encode_give", .timing = &status_.encode_give},
+        {.name = "encode_give_kcycles", .timing = &status_.encode_give_kcycles},
+        {.name = "encode_take", .timing = &status_.encode_take},
+    }};
+    for (const Stage& stage : stages) {
+      row(stage.name, *stage.timing, 0);
+    }
     row("age_taken", status_.age_taken, 0);
     row("age_encoded", status_.age_encoded, 0);
     row("age_sent", status_.age_sent, 0);

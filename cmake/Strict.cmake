@@ -70,8 +70,13 @@ if(FOC_ENABLE_CLANG_TIDY)
   # Without it CMake appends the compiler command line after `--`, and clang-tidy
   # then discards MSVC-style `/flags` (it mistakes them for input paths) - including
   # /EHsc, so the code would be analysed with exceptions disabled.
-  # With a multi-config generator the database lists every configuration; clang-tidy
-  # uses the first entry per file (Debug, see CMAKE_CONFIGURATION_TYPES).
+  #
+  # It analyzes a file once for every command listed for it, and a build of several
+  # configurations lists each file once per configuration: the same work over again.
+  list(LENGTH CMAKE_CONFIGURATION_TYPES _configurations)
+  if(_configurations GREATER 1)
+    message(FATAL_ERROR "clang-tidy would analyze every file ${_configurations} times; use the `check` preset")
+  endif()
   set(FOC_CLANG_TIDY_COMMAND "${FOC_CLANG_TIDY}" "--quiet" "-p" "${CMAKE_BINARY_DIR}")
 endif()
 

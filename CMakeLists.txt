@@ -89,6 +89,10 @@ include(cmake/Reproducible.cmake)
 include(cmake/Strict.cmake)
 include(cmake/Fb2kSdk.cmake)
 
+# The headers made during the build (compiled shaders), without compiling anything else:
+# what tools/analyze.py needs before it can analyze the sources.
+add_custom_target(foc_generated)
+
 add_subdirectory(src/core)
 add_subdirectory(src/component)
 if(FOC_BUILD_EXPERIMENTS)
