@@ -2,7 +2,7 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.0.110
 
 - On a PC without a hardware video encoder, starting the picture again several times in a row (changing
   its settings, say) could take up to several GB of memory for a second. It now takes what one picture
