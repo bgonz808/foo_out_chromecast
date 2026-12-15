@@ -3,7 +3,7 @@
 // Everything goes through Windows' own codec stack (Media Foundation): the encoders
 // listed are the ones Windows offers, hardware and software.
 //
-// The defaults come from measurements (docs/video-backlog.md): the same 1080p60
+// The defaults come from measurements: the same 1080p60
 // frames of a visualiser were encoded with each setting and compared with the
 // source. They were taken on one machine, with Intel's encoders and Microsoft's
 // software encoder; other hardware starts from the same values until measured.

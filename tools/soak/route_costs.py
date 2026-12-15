@@ -1,4 +1,4 @@
-"""What foc_perf.py's "routes" measured, as the route planner wants it (docs/video-backlog.md):
+"""What foc_perf.py's "routes" measured, as the route planner wants it:
 thousands of processor cycles a picture above the "sound" cell (playing, no picture), each
 cell's route and what the planner predicted for it, the encoders' cost against the picture's
 size (a line: a fixed part and a part per megapixel), and the pairs that tell one stage:

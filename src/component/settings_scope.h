@@ -22,7 +22,7 @@ enum class Scope : std::uint8_t {
   Retune,    // how the visualizer draws: taken as it draws (VideoPipeline::retune)
   Composer,  // the layout: made again inside the running picture (VideoPipeline::recompose)
   // The encoder's settings: a running encoder takes them and ignores them (measured 2026-11-29),
-  // so a new stream for now; lighter later (docs/video-backlog.md: restart only what must restart).
+  // so a new stream for now; lighter later.
   Encoder,
   Stream,  // what the stream is - its size, rate, codec, level, route: a new stream
 };

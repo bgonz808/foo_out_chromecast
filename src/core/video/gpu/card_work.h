@@ -3,7 +3,7 @@
 // back once - 3.1 MB a 1080p picture where the BGRA one is 8.3 - for the encoder to take
 // from memory. Measured before (2026-12-05): with the software encoder the layout was lost
 // and every picture was copied whole in memory and converted on the processor (route
-// planner, docs/video-backlog.md: step 3).
+// planner, step 3).
 #pragma once
 
 #include <d3d11.h>

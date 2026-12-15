@@ -643,8 +643,8 @@ Built for testing only (it never had a commit of its own); everything in it is a
   302 MB before, 286-293 MB now.
 - Known, found tonight and not yet fixed: every cast whose pictures stay on the
   graphics card ("zero copy") leaves 12-16 MB of the card's memory behind until
-  foobar2000 is closed (as old as that route). The cause is known (docs/video-backlog.md,
-  "Cause 2"); with zero copy off nothing is left.
+  foobar2000 is closed (as old as that route). The cause is known;
+  with zero copy off nothing is left.
 - For developers: the leak matrix (tools/soak/) - every visualizer, route and mode,
   casts in a row, with what the process holds after each; and a test that halves a
   graphics-card leak down to the part it is in (tests/test_card_memory.cpp).

@@ -4,7 +4,7 @@
 // each round. What grows from round to round is a leak, and the part it shows in says
 // whose.
 //
-// Found with it (2026-11-30, Intel Iris Xe; docs/video-backlog.md): a texture shared by
+// Found with it (2026-11-30, Intel Iris Xe): a texture shared by
 // NT handle that another device opens after it has been written to is never freed - not
 // when both textures, the handle and both devices have gone; with a keyed mutex or
 // without. Opened before its first write, it is freed. The ring's readers open a slot

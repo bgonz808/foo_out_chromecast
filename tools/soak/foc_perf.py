@@ -76,8 +76,8 @@ any process.
     summary <matrix.tsv>
             A line a cell of a leak matrix: what grows from cast to cast.
     routes  <dll> <results.tsv> [--cells REGEX] [--seconds 30] [--prefix NAME-]
-            What each stage of the cast picture costs, by condition (the route planner,
-            docs/video-backlog.md): the picture test in the sandbox, no device, a cell for
+            What each stage of the cast picture costs, by condition (the route planner):
+            the picture test in the sandbox, no device, a cell for
             each condition changed from a base (Spectrogram, H.264 1080p60, a card's
             encoder, on the card, the layout): sizes, HEVC, the software encoder, pictures
             in memory, no layout, the canvas in memory, OpenGL. In each, a 10 s look at

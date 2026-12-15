@@ -1,4 +1,4 @@
-// Layout C's 3D style (docs/video-backlog.md, "Layout C's 3D style"): a CD jewel case made in code
+// Layout C's 3D style: a CD jewel case made in code
 // from its measures - no asset. Two extrusions: the front outline (a rounded rectangle) extruded by
 // the lid's thickness, and the spine's cross-section (the lid's lip, the gap, the tray's wall,
 // rounded corners) extruded along the case's height; the hinge's knuckles repeated along the spine.

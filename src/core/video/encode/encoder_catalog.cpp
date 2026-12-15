@@ -134,7 +134,7 @@ const EncoderInfo* choose_encoder(std::span<const EncoderInfo> encoders, bool de
 }
 
 EncoderSettings default_settings(const EncoderInfo& encoder) noexcept {
-  // Measured, 1080p60 (docs/video-backlog.md). The middle effort level is the best
+  // Measured, 1080p60. The middle effort level is the best
   // of the three on both hardware encoders; a keyframe every two seconds costs
   // nothing measurable and is where a decoder recovers after an error; with a deep
   // buffer there is nothing to gain from low-latency mode.

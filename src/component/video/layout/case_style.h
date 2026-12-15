@@ -1,5 +1,4 @@
-// Layout C's covers as CD jewel cases (the 3D style; docs/video-backlog.md, "Layout C's 3D
-// style"): the case made in code from its measures (core/video/layout/jewel_case.h), drawn with
+// Layout C's covers as CD jewel cases (the 3D style): the case made in code from its measures (core/video/layout/jewel_case.h), drawn with
 // Direct3D 11 on the encoder's own device - the picture's, never another card's - into the cast
 // picture's band, Direct2D's text then drawn over it as for the flat style. Each case goes into a
 // tile of its own with several samples a pixel (smooth edges), then into the picture over a soft

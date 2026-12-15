@@ -180,7 +180,7 @@ void set_gl_interop(bool on) noexcept;
 // copy on the card less) instead of into the interop's own and copied from there. Off
 // unless asked for: Intel's driver will not register the ring's textures (keyed mutex,
 // NT handle) with OpenGL - wglDXRegisterObjectNV fails with ERROR_OPEN_FAILED - and no
-// other card has been measured (docs/video-backlog.md).
+// other card has been measured.
 void set_gl_direct(bool on) noexcept;
 
 // Frames on demand. While `stepped`, the visualizer in `window` draws one picture for

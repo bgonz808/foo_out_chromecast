@@ -30,7 +30,7 @@ struct CaseLook {
   std::uint32_t thickness = kRealThickness;
   std::uint32_t tilt = kSlightTilt;
   std::uint32_t gloss = kSomeGloss;
-  // Motion. Off until the encoder's cost of a moving band is measured (docs/video-backlog.md).
+  // Motion. Off until the encoder's cost of a moving band is measured.
   video::layout::Liveliness liveliness = video::layout::Liveliness::Off;
   friend bool operator==(const CaseLook&, const CaseLook&) = default;
 };
