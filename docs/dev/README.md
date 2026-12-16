@@ -110,6 +110,17 @@ python -I tools/analyze.py build/check              # --part 1/3: the first of t
 A file that takes long to analyze is usually one function: the analyzer follows every way through a
 row of branches together. A list and a loop, or a function of its own, ends that.
 
+### Headers that are not ours
+
+Windows', the C++ library's and the foobar2000 SDK's headers are most of what compiling a file reads, so each
+target reads them once (precompiled headers; `foc_precompile` in `cmake/OutsideHeaders.cmake`). Every file of
+the target then has them, asked for or not. The `check` preset does without: there a file that lacks an
+`#include` does not compile. `-DFOC_PRECOMPILED_HEADERS=OFF` does without anywhere.
+
+Each build first compares the contents of those headers, and the compiler, with what the last one used; when
+any is another one, everything is compiled again. File dates do not tell: an updated SDK's files are often
+older than the last build.
+
 ### Compilers
 
 | Architecture | Compiler | Linker, archiver, resources |

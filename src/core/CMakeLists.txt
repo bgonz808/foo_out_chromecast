@@ -143,7 +143,8 @@ add_library(foc_core STATIC
 
 # The per-sample loops: sample conversion and FLAC encoding. Optimised for speed,
 # unlike everything else (measured: 1.6 to 1.8 times slower at /O1).
-set_source_files_properties(pcm_stream.cpp flac/encoder.cpp video/encode/nv12.cpp PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:/O2>")
+set(FOC_SPEED_SOURCES pcm_stream.cpp flac/encoder.cpp video/encode/nv12.cpp)
+set_source_files_properties(${FOC_SPEED_SOURCES} PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:/O2>")
 
 target_include_directories(foc_core PUBLIC "${CMAKE_SOURCE_DIR}/src")
 
@@ -183,4 +184,10 @@ target_include_directories(foc_core PRIVATE "${FOC_SHADER_DIR}")
 target_link_libraries(foc_core PUBLIC ws2_32 iphlpapi dnsapi secur32 bcrypt advapi32 mfplat mfuuid ole32 d3d11 dxgi dxguid)
 # Trim <Windows.h>; PRIVATE because the component needs the full header for the SDK.
 target_compile_definitions(foc_core PRIVATE WIN32_LEAN_AND_MEAN)
+# Not Windows': most files here do without, and its macros (small, near, GetObject) would be in all of them.
+foc_precompile(foc_core
+  <algorithm> <array> <atomic> <chrono> <cmath> <condition_variable> <cstddef> <cstdint> <format> <functional>
+  <iterator> <limits> <memory> <mutex> <optional> <span> <string> <string_view> <utility> <vector>)
+# One precompiled header is for one set of flags, and these have their own.
+set_source_files_properties(${FOC_SPEED_SOURCES} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 foc_first_party(foc_core)

@@ -144,6 +144,13 @@ if(FOC_COMPILER_IS_CLANG_CL)
   target_compile_options(foo_out_chromecast PRIVATE -Wno-non-virtual-dtor)
 endif()
 
+foc_precompile(foo_out_chromecast
+  <WinSock2.h> <WS2tcpip.h> <Windows.h> <d2d1_1.h> <d3d11.h> <dwrite.h> <dxgi.h> <wrl/client.h>
+  <SDK/foobar2000.h> <SDK/configStore.h> <SDK/abort_callback_impl.h>
+  <algorithm> <array> <atomic> <charconv> <chrono> <cmath> <complex> <condition_variable> <cstddef> <cstdint> <deque>
+  <filesystem> <format> <functional> <limits> <memory> <mutex> <numbers> <optional> <span> <string> <string_view>
+  <thread> <utility> <vector>)
+
 foc_first_party(foo_out_chromecast)
 foc_harden(foo_out_chromecast)
 foc_reproducible_pdb(foo_out_chromecast)

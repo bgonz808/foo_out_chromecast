@@ -87,6 +87,7 @@ endif()
 
 include(cmake/Reproducible.cmake)
 include(cmake/Strict.cmake)
+include(cmake/OutsideHeaders.cmake)
 include(cmake/Fb2kSdk.cmake)
 
 # The headers made during the build (compiled shaders), without compiling anything else:
@@ -108,3 +109,6 @@ if(FOC_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
 endif()
+
+# Last: it goes through every target above.
+foc_watch_outside_headers("${CMAKE_SOURCE_DIR}")

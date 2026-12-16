@@ -53,7 +53,8 @@
       "cacheVariables": {
         "CMAKE_CONFIGURATION_TYPES": "Debug",
         "CMAKE_DEFAULT_BUILD_TYPE": "Debug",
-        "FOC_ENABLE_CLANG_TIDY": "ON"
+        "FOC_ENABLE_CLANG_TIDY": "ON",
+        "FOC_PRECOMPILED_HEADERS": "OFF"
       }
     }
   ],

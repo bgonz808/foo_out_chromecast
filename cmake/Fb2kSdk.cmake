@@ -44,6 +44,7 @@ file(GLOB _pfc_sources CONFIGURE_DEPENDS "${FB2K_SDK_ROOT}/pfc/*.cpp")
 list(FILTER _pfc_sources EXCLUDE REGEX "/(nix-objects|synchro_nix)\\.cpp$")
 add_library(fb2k_pfc STATIC ${_pfc_sources})
 _fb2k_third_party(fb2k_pfc)
+foc_precompile(fb2k_pfc <pfc/pfc-lite.h>)
 add_library(fb2k::pfc ALIAS fb2k_pfc)
 
 # ---- SDK
@@ -51,6 +52,8 @@ file(GLOB _sdk_sources CONFIGURE_DEPENDS "${FB2K_SDK_ROOT}/foobar2000/SDK/*.cpp"
 add_library(fb2k_sdk STATIC ${_sdk_sources})
 _fb2k_third_party(fb2k_sdk)
 target_link_libraries(fb2k_sdk PUBLIC fb2k_pfc "${_fb2k_shared_lib}")
+# What its files include first.
+foc_precompile(fb2k_sdk <SDK/foobar2000-sdk-pch.h>)
 add_library(fb2k::sdk ALIAS fb2k_sdk)
 
 # ---- component client

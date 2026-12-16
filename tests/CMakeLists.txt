@@ -78,6 +78,9 @@ add_executable(foc_tests
   ${PROJECT_SOURCE_DIR}/src/core/diagnostics/own_heap.cpp)
 target_link_libraries(foc_tests PRIVATE foc_core winmm d3dcompiler opengl32 pdh)
 target_compile_definitions(foc_tests PRIVATE WIN32_LEAN_AND_MEAN)
+foc_precompile(foc_tests  # (not Windows', as in src/core)
+  <algorithm> <array> <atomic> <chrono> <cmath> <condition_variable> <cstddef> <cstdint> <format> <iostream> <limits>
+  <memory> <mutex> <optional> <source_location> <span> <string> <string_view> <thread> <utility> <vector>)
 foc_first_party(foc_tests)
 foc_reproducible_pdb(foc_tests)
 
