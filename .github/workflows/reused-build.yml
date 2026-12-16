@@ -1,0 +1,42 @@
+# Does a build folder that is used again give the same DLL as a new one, after the foobar2000 SDK, Windows'
+# headers, the C++ library or the compiler changed (tools/reused_build.py)? A release does not depend on it,
+# being built in a new folder; a developer's own builds do.
+#
+# Whenever how it is built changes, or with what; and once a week, because GitHub's machines change under us.
+name: reused build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**/CMakeLists.txt'
+      - 'CMakePresets.json'
+      - 'cmake/**'
+      - '.github/actions/**'
+      - '.github/workflows/reused-build.yml'
+      - 'tools/reused_build.py'
+  workflow_dispatch:
+  schedule:
+    - cron: '23 10 * * 1'  # Mondays, 10:23 UTC
+
+concurrency:
+  group: reused-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  reused:
+    name: reused (${{ matrix.arch }})
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64ec]  # clang-cl, MSVC
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - name: Build new, again, and new
+        run: python -I tools/reused_build.py ${{ matrix.arch }} --installed

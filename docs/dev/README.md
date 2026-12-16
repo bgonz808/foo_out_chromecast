@@ -121,6 +121,9 @@ Each build first compares the contents of those headers, and the compiler, with 
 any is another one, everything is compiled again. File dates do not tell: an updated SDK's files are often
 older than the last build.
 
+`python -I tools/reused_build.py x64` (or `arm64ec`) proves it: a build folder used again after a header of the
+SDK changed has to give the same DLL, byte for byte, as a new one.
+
 ### Compilers
 
 | Architecture | Compiler | Linker, archiver, resources |
@@ -184,6 +187,10 @@ On GitHub, a push runs the analysis, shared by three machines, and beside it the
 builds and their tests. For a version tag, when the workflow is started by hand, and once a week, all three
 architectures' release builds run beside those, the ARM64EC tests run on an ARM machine, and the package is
 made once all have passed. The weekly run is there because GitHub's machines change under us.
+
+Apart from that (`reused-build.yml`), whenever the build scripts or the pinned toolchain or SDK change, and once
+a week: `tools/reused_build.py` for both compilers, where it also changes a header of Windows, one of the C++
+library and the compiler.
 
 A tag has to name the version in `CMakeLists.txt`, and that version needs its section in `CHANGELOG.md`,
 which becomes the release page's text.
