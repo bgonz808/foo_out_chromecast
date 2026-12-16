@@ -51,6 +51,8 @@ function(foc_precompile target)
 endfunction()
 
 # Every C++ file of every target made so far, below `directory`, is compiled again when the stamp is newer.
+# And a target of many files has to have them precompiled, or to say FOC_WITHOUT_PRECOMPILED_HEADERS (a
+# property): without, it would be built just as well, only slowly, and nothing else would tell.
 function(foc_watch_outside_headers directory)
   get_property(_targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
   foreach(_target IN LISTS _targets)
@@ -59,6 +61,13 @@ function(foc_watch_outside_headers directory)
       add_dependencies(${_target} foc_outside)
       get_target_property(_sources ${_target} SOURCES)
       list(FILTER _sources INCLUDE REGEX "\\.cpp$")
+      list(LENGTH _sources _count)
+      get_target_property(_precompiled ${_target} PRECOMPILE_HEADERS)
+      get_target_property(_without ${_target} FOC_WITHOUT_PRECOMPILED_HEADERS)
+      if(FOC_PRECOMPILED_HEADERS AND _count GREATER 10 AND NOT _precompiled AND NOT _without)
+        message(FATAL_ERROR "${_target} has ${_count} files and reads the outside headers once for each: "
+          "give it foc_precompile(), or set its property FOC_WITHOUT_PRECOMPILED_HEADERS")
+      endif()
       set_property(SOURCE ${_sources} TARGET_DIRECTORY ${_target} APPEND PROPERTY OBJECT_DEPENDS "${FOC_OUTSIDE_STAMP}")
     endif()
   endforeach()

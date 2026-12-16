@@ -4,6 +4,7 @@ finding in any file fails the part it is in."""
 import argparse
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import analyze
@@ -60,7 +61,7 @@ def test_a_finding_fails_the_part_it_is_in(
 ) -> None:
     build = build_with(tmp_path, [(file, "Debug") for file in OURS], sys.executable)
 
-    def said(_tidy: str, _build: Path, file: Path) -> analyze.Checked:
+    def said(_tidy: str, _build: Path, _how: Sequence[str], file: Path) -> analyze.Checked:
         bad = file.name == "flac_verify.py"
         return analyze.Checked(file=file, clean=not bad, said="a finding", seconds=1.0)
 
@@ -73,9 +74,20 @@ def test_a_finding_fails_the_part_it_is_in(
 
 def test_a_failing_clang_tidy_is_a_finding(tmp_path: Path) -> None:
     # (this Python refuses clang-tidy's arguments: an exit code that is not 0)
-    result = analyze.check(sys.executable, tmp_path, OURS[0])
+    result = analyze.check(sys.executable, tmp_path, (), OURS[0])
     assert not result.clean
     assert result.said
+
+
+@pytest.mark.parametrize(("longest", "told"), [(50.0, False), (84.0, False), (90.0, True)])
+def test_a_file_that_decides_the_time_is_told(longest: float, told: bool) -> None:
+    files = [
+        analyze.Checked(file=Path(name), clean=True, said="", seconds=seconds)
+        for name, seconds in (("small", 10.0), ("large", longest), ("other", 30.0))
+    ]
+    slow = analyze.deciding(files, 100.0)
+    assert (slow.file.name if slow else None) == ("large" if told else None)
+    assert analyze.deciding(files[1:2], longest) is None  # alone there is nothing to divide among
 
 
 def test_a_part_without_files_is_refused(tmp_path: Path) -> None:

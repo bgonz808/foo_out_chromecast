@@ -35,16 +35,17 @@ permissions:
 # Actions are pinned to a commit: a tag can be moved, a commit cannot.
 jobs:
   # clang-tidy and the static analyzer, findings as errors: nearly all of the work there is, so
-  # several machines share it. Once, for x64 Debug: the other builds have the compiler's warnings,
-  # clang's for x86, and for ARM64EC, which MSVC compiles, from a machine of its own here.
+  # several machines share it. Once, for x64 Debug: the other builds have the compiler's warnings.
   analyze:
-    name: analyze (${{ matrix.part }})
+    name: analyze (${{ matrix.machine }}/${{ strategy.job-total }})
     runs-on: windows-2025
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        part: ['1/3', '2/3', '3/3', 'arm64ec']
+        # How many is all that counts: each takes its part by its place in this list. More help until
+        # one file takes as long as a part, which tools/analyze.py warns of.
+        machine: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
@@ -53,7 +54,23 @@ jobs:
           cmake --preset check
           cmake --build --preset check --target foc_generated
       - name: Analyze
-        run: python -I tools/analyze.py build/check ${{ matrix.part == 'arm64ec' && '--arm64ec' || format('--part {0}', matrix.part) }}
+        shell: pwsh
+        run: python -I tools/analyze.py build/check --part "$(${{ strategy.job-index }} + 1)/${{ strategy.job-total }}"
+
+  # Clang's warnings on what only the ARM64EC build has: MSVC compiles that one.
+  analyze-arm64ec:
+    name: analyze (arm64ec)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - name: Configure
+        run: |
+          cmake --preset check
+          cmake --build --preset check --target foc_generated
+      - name: Analyze
+        run: python -I tools/analyze.py build/check --arm64ec
 
   test:
     name: test (x64 Debug)
@@ -120,7 +137,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "the tests failed: $LASTEXITCODE" }
 
   package:
-    needs: [analyze, test, release, test-arm64ec]
+    needs: [analyze, analyze-arm64ec, test, release, test-arm64ec]
     runs-on: windows-2025
     timeout-minutes: 10
     permissions:

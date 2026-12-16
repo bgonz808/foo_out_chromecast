@@ -28,6 +28,9 @@ from pathlib import Path
 
 OURS = ("src", "tests", "tools")
 SLOWEST_SHOWN = 8
+# From this much of a part's time on, one file decides how long the part takes. A share, not
+# seconds: it is the same on a fast machine and on a slow one.
+ONE_FILE_DECIDES = 0.85
 
 # Read as ARM64EC. The last target given counts; the header stands in for what clang lacks there.
 # (The one check is there because clang-tidy does not start for the compiler's warnings alone. With
@@ -125,6 +128,14 @@ def check(clang_tidy: str, build: Path, how: Sequence[str], file: Path) -> Check
     )
 
 
+def deciding(results: Sequence[Checked], seconds: float) -> Checked | None:
+    """The file that decides how long these took together, if one does. Then more machines would
+    wait for it all the same; dividing the file is what helps."""
+    longest = max(results, key=lambda result: result.seconds)
+    decides = len(results) > 1 and longest.seconds >= ONE_FILE_DECIDES * seconds
+    return longest if decides else None
+
+
 def main(arguments: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -147,14 +158,19 @@ def main(arguments: Sequence[str]) -> int:
     began = time.perf_counter()
     with ThreadPoolExecutor(max_workers=given.jobs) as pool:
         results = list(pool.map(lambda file: check(clang_tidy, build, how, file), mine))
+    took = time.perf_counter() - began
     failed = [result for result in results if not result.clean]
     for result in failed:
         print(f"\n==== {result.file.relative_to(root).as_posix()}\n{result.said}")
-    print(
-        f"\n{len(failed)} of {len(mine)} files with findings, {time.perf_counter() - began:.0f} s"
-    )
+    print(f"\n{len(failed)} of {len(mine)} files with findings, {took:.0f} s")
     for result in sorted(results, key=lambda r: -r.seconds)[:SLOWEST_SHOWN]:
         print(f"{result.seconds:7.1f} s  {result.file.relative_to(root).as_posix()}")
+    if slow := deciding(results, took):
+        print(
+            f"{'::warning::' if os.environ.get('GITHUB_ACTIONS') else ''}"
+            f"{slow.file.relative_to(root).as_posix()} took {slow.seconds / took:.0%} of the time: "
+            "dividing that file helps, another machine does not"
+        )
     return 1 if failed else 0
 
 
