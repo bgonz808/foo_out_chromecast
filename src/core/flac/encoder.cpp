@@ -173,14 +173,13 @@ std::uint16_t crc16(std::span<const std::byte> data) {
 // tried - never what the stream decodes to.
 
 // NOLINTBEGIN(cppcoreguidelines-macro-usage): attributes cannot be spelled any other way
-#if defined(__clang__) && (defined(__x86_64__) || defined(__i386__))
+#if defined(__clang__) && (defined(__x86_64__) || defined(__i386__)) && !defined(__arm64ec__)
 #define FOC_FLAC_HAVE_VARIANTS 1
 #define FOC_FLAC_KERNEL __attribute__((always_inline)) inline
 #define FOC_FLAC_FOR(features) __attribute__((target(features)))
 #else
 #define FOC_FLAC_HAVE_VARIANTS 0
 #define FOC_FLAC_KERNEL inline
-#define FOC_FLAC_FOR(features)
 #endif
 // NOLINTEND(cppcoreguidelines-macro-usage)
 

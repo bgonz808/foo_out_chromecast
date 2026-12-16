@@ -105,6 +105,7 @@ Or the analysis alone, all files or one part of them, as CI does it:
 ```sh
 cmake --preset check && cmake --build --preset check --target foc_generated
 python -I tools/analyze.py build/check              # --part 1/3: the first of three parts
+python -I tools/analyze.py build/check --arm64ec    # clang's warnings on what only ARM64EC compiles
 ```
 
 A file that takes long to analyze is usually one function: the analyzer follows every way through a
@@ -136,6 +137,11 @@ on any target defining `_M_X64`, which ARM64EC does. MSVC emulates them there;
 clang 23 deliberately does not, so it cannot compile the SDK for this target. The
 same sources get the full clang policy in the x86 and x64 builds; on ARM64EC they
 are compiled at `/W4 /WX`.
+
+Clang can still read our own files as ARM64EC, which shows its warnings on the code that only that build has:
+`tools/analyze.py --arm64ec`. One function that MSVC has and clang lacks is declared for it in
+`tools/analysis/arm64ec.h`. That is for reading alone: no build includes it, and clang refuses to compile a
+call to it.
 
 Everything after the compiler is LLVM tooling on all three, which is what makes the
 output reproducible: the Microsoft linker writes absolute paths and randomly named
@@ -183,7 +189,7 @@ PDBs for every architecture ship in `dist/foo_out_chromecast-<version>-symbols.z
 `ctest` runs `foc_tests`, a self-contained harness with no test framework. The Debug build counts what
 the standard library allocates for its own checks, so run Debug before pushing: CI does.
 
-On GitHub, a push runs the analysis, shared by three machines, and beside it the x64 Debug and x86 Release
+On GitHub, a push runs the analysis, shared by four machines, and beside it the x64 Debug and x86 Release
 builds and their tests. For a version tag, when the workflow is started by hand, and once a week, all three
 architectures' release builds run beside those, the ARM64EC tests run on an ARM machine, and the package is
 made once all have passed. The weekly run is there because GitHub's machines change under us.

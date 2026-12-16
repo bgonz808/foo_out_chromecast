@@ -4,12 +4,14 @@ them, so that several machines can share the work (.github/workflows/build.yml).
 The same check as building the `check` preset, without compiling: the same clang-tidy, the same
 .clang-tidy, each file's command from the same compile_commands.json. Findings are errors.
 
-usage: analyze.py <build-dir> [--part K/N] [--jobs J]
+usage: analyze.py <build-dir> [--part K/N] [--jobs J] [--arm64ec]
 
 <build-dir>   a configured `check` build (cmake --preset check), its generated headers made
               (cmake --build --preset check --target foc_generated)
 --part K/N    the Kth of N parts (1/3, 2/3, 3/3); together they are every file, each once
 --jobs J      files at a time (default: one per processor)
+--arm64ec     clang's warnings alone, on the sources as the ARM64EC build sees them: MSVC compiles
+              that one, and has few of them. Nothing is compiled, here or for a later build.
 """
 
 import argparse
@@ -26,6 +28,16 @@ from pathlib import Path
 
 OURS = ("src", "tests", "tools")
 SLOWEST_SHOWN = 8
+
+# Read as ARM64EC. The last target given counts; the header stands in for what clang lacks there.
+# (The one check is there because clang-tidy does not start for the compiler's warnings alone. With
+# all of them it takes five times as long, and says nothing that it does not say of x64.)
+AS_ARM64EC = (
+    "--checks=-*,clang-diagnostic-*,misc-misplaced-const",
+    "--extra-arg=--target=arm64ec-pc-windows-msvc",
+    "--extra-arg=-DFOC_ANALYSIS_ONLY",
+    f"--extra-arg=/FI{Path(__file__).resolve().parent / 'analysis' / 'arm64ec.h'}",
+)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -87,10 +99,18 @@ def clang_tidy_of(build: Path) -> str:
     return found[1].strip()
 
 
-def check(clang_tidy: str, build: Path, file: Path) -> Checked:
+def check(clang_tidy: str, build: Path, how: Sequence[str], file: Path) -> Checked:
     began = time.perf_counter()
     done = subprocess.run(  # nosec B603  # the build's own clang-tidy on a file of this repository
-        [clang_tidy, "--quiet", "-p", str(build), "--extra-arg-before=--driver-mode=cl", str(file)],
+        [
+            clang_tidy,
+            "--quiet",
+            "-p",
+            str(build),
+            "--extra-arg-before=--driver-mode=cl",
+            *how,
+            str(file),
+        ],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -112,6 +132,7 @@ def main(arguments: Sequence[str]) -> int:
     parser.add_argument("build", type=Path)
     parser.add_argument("--part", type=part_named, default=(1, 1), metavar="K/N")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    parser.add_argument("--arm64ec", action="store_true")
     given = parser.parse_args(arguments)
     root = Path(__file__).resolve().parent.parent
     build = given.build.resolve()
@@ -122,9 +143,10 @@ def main(arguments: Sequence[str]) -> int:
         raise SystemExit(f"part {part} of {count} has no files ({len(every)} in all)")
     print(f"part {part} of {count}: {len(mine)} of {len(every)} files, {given.jobs} at a time")
     clang_tidy = clang_tidy_of(build)
+    how = AS_ARM64EC if given.arm64ec else ()
     began = time.perf_counter()
     with ThreadPoolExecutor(max_workers=given.jobs) as pool:
-        results = list(pool.map(lambda file: check(clang_tidy, build, file), mine))
+        results = list(pool.map(lambda file: check(clang_tidy, build, how, file), mine))
     failed = [result for result in results if not result.clean]
     for result in failed:
         print(f"\n==== {result.file.relative_to(root).as_posix()}\n{result.said}")

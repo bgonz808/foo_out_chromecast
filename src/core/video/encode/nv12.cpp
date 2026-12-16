@@ -9,7 +9,7 @@
 // The AVX2 version is built where the compiler can target it on its own (x86 and x64;
 // not ARM64EC, whose x64 compatibility stops short of AVX).
 // NOLINTBEGIN(cppcoreguidelines-macro-usage): attributes cannot be spelled any other way
-#if defined(__clang__) && (defined(__x86_64__) || defined(__i386__))
+#if defined(__clang__) && (defined(__x86_64__) || defined(__i386__)) && !defined(__arm64ec__)
 #include <immintrin.h>
 #define FOC_NV12_HAVE_AVX2 1
 #define FOC_NV12_AVX2 __attribute__((target("avx2")))

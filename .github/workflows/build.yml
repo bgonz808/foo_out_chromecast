@@ -35,15 +35,16 @@ permissions:
 # Actions are pinned to a commit: a tag can be moved, a commit cannot.
 jobs:
   # clang-tidy and the static analyzer, findings as errors: nearly all of the work there is, so
-  # several machines share it. Once, for x64 Debug: the other builds have the compiler's warnings.
+  # several machines share it. Once, for x64 Debug: the other builds have the compiler's warnings,
+  # clang's for x86, and for ARM64EC, which MSVC compiles, from a machine of its own here.
   analyze:
-    name: analyze (${{ matrix.part }}/3)
+    name: analyze (${{ matrix.part }})
     runs-on: windows-2025
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: ['1/3', '2/3', '3/3', 'arm64ec']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
@@ -52,7 +53,7 @@ jobs:
           cmake --preset check
           cmake --build --preset check --target foc_generated
       - name: Analyze
-        run: python -I tools/analyze.py build/check --part ${{ matrix.part }}/3
+        run: python -I tools/analyze.py build/check ${{ matrix.part == 'arm64ec' && '--arm64ec' || format('--part {0}', matrix.part) }}
 
   test:
     name: test (x64 Debug)
