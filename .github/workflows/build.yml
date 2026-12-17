@@ -57,9 +57,10 @@ jobs:
         shell: pwsh
         run: python -I tools/analyze.py build/check --part "$(${{ strategy.job-index }} + 1)/${{ strategy.job-total }}"
 
-  # Clang's warnings on what only the ARM64EC build has: MSVC compiles that one.
+  # Clang's warnings on what only the ARM64EC build has: MSVC compiles that one. And the
+  # formatting of all sources: seconds, not worth a machine of its own.
   analyze-arm64ec:
-    name: analyze (arm64ec)
+    name: analyze (arm64ec, formatting)
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -71,6 +72,14 @@ jobs:
           cmake --build --preset check --target foc_generated
       - name: Analyze
         run: python -I tools/analyze.py build/check --arm64ec
+      - name: Formatting
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $sources = @(git ls-files '*.cpp' '*.h')
+          "$($sources.Count) files"
+          & "$env:LLVM_ROOT\bin\clang-format.exe" --dry-run -Werror $sources
+          exit $LASTEXITCODE
 
   test:
     name: test (x64 Debug)

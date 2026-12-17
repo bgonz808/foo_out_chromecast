@@ -20,6 +20,7 @@ runs:
         to: ${{ runner.temp }}/llvm
         files: |
           bin/clang-cl.exe
+          bin/clang-format.exe
           bin/clang-tidy.exe
           bin/lld-link.exe
           bin/llvm-lib.exe

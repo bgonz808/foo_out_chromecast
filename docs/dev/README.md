@@ -108,6 +108,12 @@ python -I tools/analyze.py build/check              # --part 1/3: the first of t
 python -I tools/analyze.py build/check --arm64ec    # clang's warnings on what only ARM64EC compiles
 ```
 
+The formatting, which CI checks too:
+
+```sh
+clang-format -i $(git ls-files '*.cpp' '*.h')       # --dry-run -Werror instead of -i: only says what it would change
+```
+
 A file that takes long to analyze is usually one function: the analyzer follows every way through a
 row of branches together. A list and a loop, or a function of its own, ends that.
 
