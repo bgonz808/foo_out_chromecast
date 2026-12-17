@@ -203,7 +203,8 @@ bool encode_cast_frame(const CastMessage& message, ByteBuffer& out) {
   constexpr std::size_t kFieldsRoom = 32;  // tags and lengths
   const std::size_t start = out.size();
   out.reserve(start + kCastFrameHeaderSize + message.source_id.size() + message.destination_id.size() +
-              message.name_space.size() + message.payload_utf8.size() + message.payload_binary.size() + kFieldsRoom);
+              message.name_space.size() + message.payload_utf8.size() + message.payload_binary.size() +
+              kFieldsRoom);
   out.resize(start + kCastFrameHeaderSize);
   put_varint_field(out, Field::ProtocolVersion, kProtocolVersionCastV2);
   put_string_field(out, Field::SourceId, message.source_id);

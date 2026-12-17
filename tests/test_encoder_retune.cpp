@@ -201,7 +201,8 @@ bool start_encoder(VideoEncoder& encoder, Codec codec, const EncoderSettings& se
 
 // Each change two ways: told to the running encoder (live), and given to a fresh one
 // (restart: the same stream could go on if its parameter sets are the same).
-void measure(Codec codec, const Pictures& pictures, const EncoderSettings& from, const std::vector<Change>& list) {
+void measure(Codec codec, const Pictures& pictures, const EncoderSettings& from,
+             const std::vector<Change>& list) {
   std::cout << "  " << foc::video::codec_name(codec) << " (1280x720 at 60):\n";
   for (const Change& change : list) {
     VideoEncoder encoder;
@@ -247,8 +248,8 @@ void ours(Codec codec, const Pictures& pictures) {
     std::cout << "  " << foc::video::codec_name(codec) << " quality 70, then a quantiser of " << qp
               << " with each picture (ours): " << (taken ? "taken" : "REFUSED") << ", parameter sets "
               << differences(before, after) << ", frames " << first.bytes / kFramesEachSide << " -> "
-              << second.bytes / kFramesEachSide << " bytes, qp " << first.quantiser << " -> " << second.quantiser
-              << '\n';
+              << second.bytes / kFramesEachSide << " bytes, qp " << first.quantiser << " -> "
+              << second.quantiser << '\n';
   }
 }
 

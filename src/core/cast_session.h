@@ -177,7 +177,8 @@ class CastSession {
   // destructor would have, and calls `when_closed` (on its own thread; also if the
   // device ends it sooner). False, and nothing changed, if it is not ready: a session
   // still connecting, reconnecting or failed is of no use to keep.
-  [[nodiscard]] bool keep_until(std::chrono::steady_clock::time_point until, std::function<void()> when_closed);
+  [[nodiscard]] bool keep_until(std::chrono::steady_clock::time_point until,
+                                std::function<void()> when_closed);
   // A new owner takes it. False if it closed, or began to, meanwhile.
   [[nodiscard]] bool take_back();
   // It closed by itself after keep_until() (its time was up, or the device ended it).

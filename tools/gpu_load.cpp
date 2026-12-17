@@ -76,20 +76,22 @@ struct Load {
 
 bool make_shader(ID3D11Device& device, std::uint32_t weight, ComPtr<ID3D11ComputeShader>& out) {
   const std::string rounds = std::to_string(weight);
-  const std::array<D3D_SHADER_MACRO, 2> macros{D3D_SHADER_MACRO{.Name = "WEIGHT", .Definition = rounds.c_str()},
-                                               D3D_SHADER_MACRO{.Name = nullptr, .Definition = nullptr}};
+  const std::array<D3D_SHADER_MACRO, 2> macros{
+      D3D_SHADER_MACRO{.Name = "WEIGHT", .Definition = rounds.c_str()},
+      D3D_SHADER_MACRO{.Name = nullptr, .Definition = nullptr}};
   ComPtr<ID3DBlob> code;
   ComPtr<ID3DBlob> errors;
-  if (D3DCompile(kShader, std::string_view(kShader).size(), "gpu_load", macros.data(), nullptr, "main", "cs_5_0", 0,
-                 0, code.GetAddressOf(), errors.GetAddressOf()) < 0) {
+  if (D3DCompile(kShader, std::string_view(kShader).size(), "gpu_load", macros.data(), nullptr, "main",
+                 "cs_5_0", 0, 0, code.GetAddressOf(), errors.GetAddressOf()) < 0) {
     if (errors != nullptr) {
-      std::cout << std::string_view(static_cast<const char*>(errors->GetBufferPointer()), errors->GetBufferSize())
+      std::cout << std::string_view(static_cast<const char*>(errors->GetBufferPointer()),
+                                    errors->GetBufferSize())
                 << '\n';
     }
     return false;
   }
-  return device.CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, out.GetAddressOf()) >=
-         0;
+  return device.CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
+                                    out.GetAddressOf()) >= 0;
 }
 
 bool make_load(IDXGIAdapter1& adapter, std::uint32_t weight, Load& load) {
@@ -97,7 +99,8 @@ bool make_load(IDXGIAdapter1& adapter, std::uint32_t weight, Load& load) {
   ComPtr<ID3D11DeviceContext> context;
   if (D3D11CreateDevice(&adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                         device.GetAddressOf(), nullptr, context.GetAddressOf()) < 0 ||
-      device.As(&load.device) < 0 || context.As(&load.context) < 0 || !make_shader(*device.Get(), weight, load.shader)) {
+      device.As(&load.device) < 0 || context.As(&load.context) < 0 ||
+      !make_shader(*device.Get(), weight, load.shader)) {
     return false;
   }
   D3D11_TEXTURE2D_DESC description{};
@@ -145,7 +148,9 @@ int run(std::span<char* const> arguments) {
   constexpr std::uint32_t kDuty = 50;
   constexpr std::uint32_t kPercent = 100;
   constexpr std::size_t kVendorDigits = 4;  // "VEN_" before them
-  const auto text = [&](std::size_t at) { return arguments.size() > at ? std::string(arguments[at]) : std::string(); };
+  const auto text = [&](std::size_t at) {
+    return arguments.size() > at ? std::string(arguments[at]) : std::string();
+  };
   const auto number = [&](std::size_t at, std::uint32_t otherwise) {
     return arguments.size() > at ? static_cast<std::uint32_t>(std::strtoul(arguments[at], nullptr, kDecimal))
                                  : otherwise;
@@ -164,7 +169,8 @@ int run(std::span<char* const> arguments) {
     std::cout << "no card or no load on it\n";
     return 1;
   }
-  HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  HANDLE timer =
+      CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
   const auto busy_for = kPeriod * duty / kPercent;
   const Clock::time_point end = Clock::now() + std::chrono::seconds(seconds);
   std::uint64_t batches = 0;
@@ -181,15 +187,17 @@ int run(std::span<char* const> arguments) {
     if (rest > Clock::duration::zero() && timer != nullptr) {
       constexpr long long kHundredsOfNanoseconds = 100;
       LARGE_INTEGER due{};
-      due.QuadPart = -std::chrono::duration_cast<std::chrono::nanoseconds>(rest).count() / kHundredsOfNanoseconds;
+      due.QuadPart =
+          -std::chrono::duration_cast<std::chrono::nanoseconds>(rest).count() / kHundredsOfNanoseconds;
       SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
       WaitForSingleObject(timer, INFINITE);
     }
   }
-  const double each_ms =
-      batches == 0 ? 0.0 : std::chrono::duration<double, std::milli>(on_card).count() / static_cast<double>(batches);
-  std::cout << "gpu_load: " << batches << " batches in " << seconds << " s, " << each_ms << " ms each, duty " << duty
-            << " %\n";
+  const double each_ms = batches == 0 ? 0.0
+                                      : std::chrono::duration<double, std::milli>(on_card).count() /
+                                            static_cast<double>(batches);
+  std::cout << "gpu_load: " << batches << " batches in " << seconds << " s, " << each_ms << " ms each, duty "
+            << duty << " %\n";
   if (timer != nullptr) {
     CloseHandle(timer);
   }

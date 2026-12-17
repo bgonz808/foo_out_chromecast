@@ -12,9 +12,9 @@
 // Build and run: tests/fuzz/run_fuzz.cmd (clang-cl -fsanitize=fuzzer,address).
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <optional>
 #include <span>
@@ -46,7 +46,8 @@ constexpr std::size_t kCompareDepth = 30;
 // Values visited for one input, at most: the walk tries names at every level, which
 // would grow without end on a deep document.
 constexpr int kVisits = 20000;
-int g_visits = 0;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables): per input, reset in the entry
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): per input, reset in the entry
+int g_visits = 0;
 
 void walk(View value, std::size_t depth) {
   if (depth > foc::json::kViewDepth + 4 || ++g_visits > kVisits) {
@@ -190,7 +191,9 @@ void write(Writer& out, std::string_view key, const foc::json::Value& value) {
   struct Visitor {
     Writer* out;
     std::string_view key;
-    void operator()(std::nullptr_t /*unused*/) const { std::abort(); }  // (the Writer has no null: not written)
+    void operator()(std::nullptr_t /*unused*/) const {
+      std::abort();
+    }  // (the Writer has no null: not written)
     void operator()(bool value) const { out->add(key, value); }
     void operator()(double value) const { out->add(key, value); }
     void operator()(const foc::json::String& value) const { out->add(key, std::string_view(value)); }
@@ -219,7 +222,8 @@ bool writable(const foc::json::Value& value) {
     return std::ranges::all_of(*items, [](const foc::json::Value& item) { return writable(item); });
   }
   if (const foc::json::Object* members = value.as_object(); members != nullptr) {
-    return std::ranges::all_of(*members, [](const foc::json::Member& member) { return writable(member.value); });
+    return std::ranges::all_of(*members,
+                               [](const foc::json::Member& member) { return writable(member.value); });
   }
   return true;
 }

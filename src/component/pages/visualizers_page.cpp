@@ -21,8 +21,8 @@
 #include <SDK/foobar2000.h>
 
 #include <SDK/configStore.h>
-#include <shellapi.h>
 #include <Uxtheme.h>
+#include <shellapi.h>
 #include <vssym32.h>
 
 #include <algorithm>
@@ -62,7 +62,7 @@ using video::VisualizerSummary;
 
 // Render's choices as offered (Auto first), and each one's size.
 constexpr std::array<std::string_view, video::kVisualizerSizes> kRenderNames{"Auto", "Full", "1440p", "1080p",
-                                                                               "720p"};
+                                                                             "720p"};
 constexpr std::array<VisualizerSize, video::kVisualizerSizes> kRenderSizes{
     VisualizerSize::Auto, VisualizerSize::Whole, VisualizerSize::Within1440p, VisualizerSize::Within1080p,
     VisualizerSize::Within720p};
@@ -125,7 +125,8 @@ std::string short_name(std::string_view name) {
       std::pair<std::string_view, std::string_view>{"Direct3D", "D3D"}};
   std::string shorter(name);
   for (const auto& [long_name, short_one] : kShorter) {
-    for (std::size_t at = shorter.find(long_name); at != std::string::npos; at = shorter.find(long_name, at)) {
+    for (std::size_t at = shorter.find(long_name); at != std::string::npos;
+         at = shorter.find(long_name, at)) {
       shorter.replace(at, long_name.size(), short_one);
       at += short_one.size();
     }
@@ -145,7 +146,8 @@ Line local_time(std::int64_t written) {
       SystemTimeToTzSpecificLocalTime(nullptr, &universal, &local) == 0) {
     return {std::string_view("-")};
   }
-  return Line("{:04}-{:02}-{:02} {:02}:{:02}", local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute);
+  return Line("{:04}-{:02}-{:02} {:02}:{:02}", local.wYear, local.wMonth, local.wDay, local.wHour,
+              local.wMinute);
 }
 
 // A Windows stock icon, small (the caller's to destroy); none if Windows gives none.
@@ -298,13 +300,15 @@ class VisualizersContent final : public PageContent {
   }
 
   bool over_control(POINT where) override {
-    return std::ranges::any_of(hits_, [&where](const Hit& hit) { return PtInRect(&hit.place, where) != FALSE; });
+    return std::ranges::any_of(hits_,
+                               [&where](const Hit& hit) { return PtInRect(&hit.place, where) != FALSE; });
   }
 
   t_uint32 state() override {
     t_uint32 flags = static_cast<t_uint32>(preferences_state::dark_mode_supported) |
                      static_cast<t_uint32>(preferences_state::resettable);
-    const bool edited = use_edited_ != use_kept_ || prefer_edited_ != prefer_kept_ || std::ranges::any_of(rows_, [](const Row& row) {
+    const bool edited = use_edited_ != use_kept_ || prefer_edited_ != prefer_kept_ ||
+                        std::ranges::any_of(rows_, [](const Row& row) {
                           return !(row.edited == row.kept) || row.clear_crashes;
                         });
     if (edited) {
@@ -437,7 +441,8 @@ class VisualizersContent final : public PageContent {
 
   void read_crashes() {
     for (Row& row : rows_) {
-      row.marks = row.component.empty() ? visualizer_guard::Marks{} : visualizer_guard::marks_of(row.component);
+      row.marks =
+          row.component.empty() ? visualizer_guard::Marks{} : visualizer_guard::marks_of(row.component);
     }
     past_ = visualizer_guard::past_crashes(kPastCrashesShown);
   }
@@ -445,7 +450,8 @@ class VisualizersContent final : public PageContent {
   // ---- What a row shows.
 
   // The one being cast now: its summary live; else its last cast's; none if never cast.
-  [[nodiscard]] const VisualizerSummary* summary_of(const Row& row FOC_LIFETIMEBOUND) const FOC_LIFETIMEBOUND {
+  [[nodiscard]] const VisualizerSummary* summary_of(const Row& row FOC_LIFETIMEBOUND) const
+      FOC_LIFETIMEBOUND {
     if (!status_.encoder.empty() && status_.visualiser_id == row.id) {
       return live_.seconds > 0 ? &live_ : &status_.summary;
     }
@@ -526,7 +532,8 @@ class VisualizersContent final : public PageContent {
     chevron_ = std::max(GetSystemMetrics(SM_CXVSCROLL), line / 2);
     const int pad = 2 * kComboInset;  // a dropdown's text: its inset each side
     const int gap = controls::kGap;
-    const int figure = text_width(dc, "00") + small_width(dc, ".00");  // a figure, "16.98" (a rare 145.20 reaches left)
+    const int figure =
+        text_width(dc, "00") + small_width(dc, ".00");  // a figure, "16.98" (a rare 145.20 reaches left)
     const int res = text_width(dc, "3600x1280");
     int names = text_width(dc, "Visualizer");
     for (const Row& row : rows_) {
@@ -593,7 +600,8 @@ class VisualizersContent final : public PageContent {
     const WideLine words(text);
     SetTextColor(canvas.dc(), colour);
     const RECT place{left, top, right, top + row_height_};
-    draw_line(canvas.dc(), words.data(), words.size(), place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | align);
+    draw_line(canvas.dc(), words.data(), words.size(), place,
+              DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | align);
   }
 
   // A figure right-aligned at `right`: its whole part in the page's font, ".dd" smaller, in the
@@ -617,7 +625,8 @@ class VisualizersContent final : public PageContent {
     const int whole_width = text_width(dc, whole.view());
     TEXTMETRICW metrics{};
     GetTextMetricsW(dc, &metrics);
-    const int baseline = top + ((row_height_ - static_cast<int>(metrics.tmHeight)) / 2) + static_cast<int>(metrics.tmAscent);
+    const int baseline =
+        top + ((row_height_ - static_cast<int>(metrics.tmHeight)) / 2) + static_cast<int>(metrics.tmAscent);
     const UINT old_align = SetTextAlign(dc, TA_BASELINE | TA_LEFT);
     SetTextColor(dc, colour);
     TextOutW(dc, right - fraction_width - whole_width, baseline, whole_words.data(), whole_words.size());
@@ -629,8 +638,8 @@ class VisualizersContent final : public PageContent {
 
   // A dropdown: Windows' combo box face and its button (the theme's; painted if there is none),
   // `text` in it - dim when it follows another setting. Its click does `act` for row `index`.
-  void dropdown_at(const Canvas& canvas, int left, int top, int width, std::string_view text, bool dim, Act act,
-                   std::size_t index) {
+  void dropdown_at(const Canvas& canvas, int left, int top, int width, std::string_view text, bool dim,
+                   Act act, std::size_t index) {
     const RECT place{left, top + 1, left + width, top + row_height_ - 1};
     HDC dc = canvas.dc();
     if (HBITMAP shown = face(dc, width, row_height_ - 2, canvas.theme().background); shown != nullptr) {
@@ -645,7 +654,8 @@ class VisualizersContent final : public PageContent {
     room.right -= chevron_;
     const WideLine words(text);
     SetTextColor(dc, dim ? canvas.theme().dim : canvas.theme().text);
-    draw_line(dc, words.data(), words.size(), room, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    draw_line(dc, words.data(), words.size(), room,
+              DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
     add_hit(Hit{.place = place, .act = act, .index = index});
   }
 
@@ -716,7 +726,8 @@ class VisualizersContent final : public PageContent {
     const int label = text_width(dc, name);
     const int label_left = ((left + right) - label) / 2;
     const int rule_y = top + (row_height_ / 2);
-    for (const auto& [from, to] : {std::pair{left, label_left - gap}, std::pair{label_left + label + gap, right}}) {
+    for (const auto& [from, to] :
+         {std::pair{left, label_left - gap}, std::pair{label_left + label + gap, right}}) {
       if (to > from) {
         fill(dc, RECT{from, rule_y, to, rule_y + 1}, canvas.theme().track);
       }
@@ -733,10 +744,10 @@ class VisualizersContent final : public PageContent {
     const Line label("Prefer");
     cell(canvas, canvas.left(), canvas.right(), top, label, canvas.theme().dim);
     const int left = canvas.left() + text_width(dc, label.view()) + (canvas.line() / 2);
-    dropdown_at(canvas, left, top, columns_.prefer_width, kPrefer.at(prefer_edited_ ? 0 : 1), false, &pick_prefer,
-                0);
-    dropdown_at(canvas, columns_.res_right - columns_.mark_width, top, columns_.mark_width, kMarkNames.at(mark_),
-                false, &pick_mark, 0);
+    dropdown_at(canvas, left, top, columns_.prefer_width, kPrefer.at(prefer_edited_ ? 0 : 1), false,
+                &pick_prefer, 0);
+    dropdown_at(canvas, columns_.res_right - columns_.mark_width, top, columns_.mark_width,
+                kMarkNames.at(mark_), false, &pick_mark, 0);
   }
 
   // When it falls behind with Render and the target both Auto: which gives way.
@@ -756,7 +767,8 @@ class VisualizersContent final : public PageContent {
 
   // A popup menu under `place` (the page window's coordinates) listing `options`, `chosen`
   // checked: the one picked, if any. Opened by the user's click; nothing applies until Apply.
-  [[nodiscard]] static std::optional<std::size_t> pick(const RECT& place, std::span<const std::string_view> options,
+  [[nodiscard]] static std::optional<std::size_t> pick(const RECT& place,
+                                                       std::span<const std::string_view> options,
                                                        std::size_t chosen) {
     HWND owner = GetFocus();  // (the page: it took the focus with the click)
     HMENU menu = CreatePopupMenu();
@@ -850,11 +862,11 @@ class VisualizersContent final : public PageContent {
     const int size = GetSystemMetrics(SM_CXSMICON);
     const int icon_top = top + ((row_height_ - size) / 2);
     DrawIconEx(canvas.dc(), columns_.icon, icon_top, shown, size, size, 0, nullptr, DI_NORMAL);
-    add_hit(Hit{.place = RECT{columns_.icon, icon_top, columns_.icon + size, icon_top + size},
-                        .act = [](VisualizersContent& page, std::size_t row, const RECT& place) {
-                          page.row_menu(row, POINT{.x = place.left, .y = place.bottom});
-                        },
-                        .index = index});
+    add_hit(
+        Hit{.place = RECT{columns_.icon, icon_top, columns_.icon + size, icon_top + size},
+            .act = [](VisualizersContent& page, std::size_t row,
+                      const RECT& place) { page.row_menu(row, POINT{.x = place.left, .y = place.bottom}); },
+            .index = index});
   }
 
   // The name: filled when it is the cast's choice, dim when disabled; a click chooses it.
@@ -904,54 +916,61 @@ class VisualizersContent final : public PageContent {
     const auto render_at = [](VisualizerSize size) {
       return static_cast<std::size_t>(std::ranges::find(kRenderSizes, size) - kRenderSizes.begin());
     };
-    dropdown_at(canvas, columns_.render, top, columns_.render_width, kRenderNames.at(render_at(edited.size)),
-                edited.size == VisualizerSize::Auto,
-                [](VisualizersContent& page, std::size_t row, const RECT& place) {
-                  VisualizerSize& size = page.rows_.at(row).edited.size;
-                  const auto chosen = static_cast<std::size_t>(std::ranges::find(kRenderSizes, size) - kRenderSizes.begin());
-                  if (const auto picked = pick(place, kRenderNames, chosen); picked) {
-                    size = kRenderSizes.at(*picked);
-                  }
-                },
-                index);
-    const bool own_default = edited.speed == visualizer.defaults.speed && edited.speed != VisualizerSpeed::AsCodec;
-    dropdown_at(canvas, columns_.effort, top, columns_.effort_width,
-                edited.speed == VisualizerSpeed::AsCodec
-                    ? say("{}", kCodecSpeedNames.at(static_cast<std::size_t>(codec_speed_)))
-                    : say("{}{}", speed_name(edited.speed), own_default ? " *" : ""),
-                edited.speed == VisualizerSpeed::AsCodec,
-                [](VisualizersContent& page, std::size_t row, const RECT& place) {
-                  const Line codec("Codec ({})", kCodecSpeedNames.at(static_cast<std::size_t>(page.codec_speed_)));
-                  const std::array<std::string_view, video::kVisualizerSpeeds> names{codec.view(), "Faster", "Balanced",
-                                                                                     "Better"};
-                  VisualizerSpeed& speed = page.rows_.at(row).edited.speed;
-                  if (const auto picked = pick(place, names, static_cast<std::size_t>(speed)); picked) {
-                    speed = static_cast<VisualizerSpeed>(*picked);
-                  }
-                },
-                index);
-    dropdown_at(canvas, columns_.target, top, columns_.target_width,
-                edited.fps_target == 0 ? say("Auto") : say("{}", edited.fps_target), edited.fps_target == 0,
-                [](VisualizersContent& page, std::size_t row, const RECT& place) {
-                  const Line cast("{} (the cast's rate)", page.cast_fps_);
-                  const std::array<std::string_view, 5> names{"Auto", cast.view(), "30", "20", "15"};
-                  const std::array<std::uint32_t, 5> values{0, page.cast_fps_, kLowerTargets.at(0), kLowerTargets.at(1),
-                                                            kLowerTargets.at(2)};
-                  std::uint32_t& chosen = page.rows_.at(row).edited.fps_target;
-                  const auto at = static_cast<std::size_t>(std::ranges::find(values, chosen) - values.begin());
-                  if (const auto picked = pick(place, names, at); picked) {
-                    chosen = values.at(*picked);
-                  }
-                },
-                index);
+    dropdown_at(
+        canvas, columns_.render, top, columns_.render_width, kRenderNames.at(render_at(edited.size)),
+        edited.size == VisualizerSize::Auto,
+        [](VisualizersContent& page, std::size_t row, const RECT& place) {
+          VisualizerSize& size = page.rows_.at(row).edited.size;
+          const auto chosen =
+              static_cast<std::size_t>(std::ranges::find(kRenderSizes, size) - kRenderSizes.begin());
+          if (const auto picked = pick(place, kRenderNames, chosen); picked) {
+            size = kRenderSizes.at(*picked);
+          }
+        },
+        index);
+    const bool own_default =
+        edited.speed == visualizer.defaults.speed && edited.speed != VisualizerSpeed::AsCodec;
+    dropdown_at(
+        canvas, columns_.effort, top, columns_.effort_width,
+        edited.speed == VisualizerSpeed::AsCodec
+            ? say("{}", kCodecSpeedNames.at(static_cast<std::size_t>(codec_speed_)))
+            : say("{}{}", speed_name(edited.speed), own_default ? " *" : ""),
+        edited.speed == VisualizerSpeed::AsCodec,
+        [](VisualizersContent& page, std::size_t row, const RECT& place) {
+          const Line codec("Codec ({})", kCodecSpeedNames.at(static_cast<std::size_t>(page.codec_speed_)));
+          const std::array<std::string_view, video::kVisualizerSpeeds> names{codec.view(), "Faster",
+                                                                             "Balanced", "Better"};
+          VisualizerSpeed& speed = page.rows_.at(row).edited.speed;
+          if (const auto picked = pick(place, names, static_cast<std::size_t>(speed)); picked) {
+            speed = static_cast<VisualizerSpeed>(*picked);
+          }
+        },
+        index);
+    dropdown_at(
+        canvas, columns_.target, top, columns_.target_width,
+        edited.fps_target == 0 ? say("Auto") : say("{}", edited.fps_target), edited.fps_target == 0,
+        [](VisualizersContent& page, std::size_t row, const RECT& place) {
+          const Line cast("{} (the cast's rate)", page.cast_fps_);
+          const std::array<std::string_view, 5> names{"Auto", cast.view(), "30", "20", "15"};
+          const std::array<std::uint32_t, 5> values{0, page.cast_fps_, kLowerTargets.at(0),
+                                                    kLowerTargets.at(1), kLowerTargets.at(2)};
+          std::uint32_t& chosen = page.rows_.at(row).edited.fps_target;
+          const auto at = static_cast<std::size_t>(std::ranges::find(values, chosen) - values.begin());
+          if (const auto picked = pick(place, names, at); picked) {
+            chosen = values.at(*picked);
+          }
+        },
+        index);
   }
 
   void figures(const Canvas& canvas, int top, const VisualizerSummary* summary, bool late) {
     const COLORREF text = canvas.theme().text;
     const COLORREF warn = late_colour();
     if (summary == nullptr || summary->width == 0) {
-      cell(canvas, columns_.effort + columns_.effort_width, columns_.res_right, top, "-", canvas.theme().dim, DT_RIGHT);
-      for (const int right : {columns_.fps_right, columns_.draw_right, columns_.enc_right, columns_.frame_right}) {
+      cell(canvas, columns_.effort + columns_.effort_width, columns_.res_right, top, "-", canvas.theme().dim,
+           DT_RIGHT);
+      for (const int right :
+           {columns_.fps_right, columns_.draw_right, columns_.enc_right, columns_.frame_right}) {
         figure(canvas, right, top, std::nullopt, text);
       }
       return;
@@ -986,9 +1005,8 @@ class VisualizersContent final : public PageContent {
     const RECT place{canvas.right() - width, top, canvas.right(), top + row_height_};
     controls::pill(canvas, place, WideLine(kShow).view(), false, true);
     add_hit(Hit{.place = place,
-                .act = [](VisualizersContent& /*page*/, std::size_t /*row*/, const RECT& /*place*/) {
-                  show_crash_folder();
-                },
+                .act = [](VisualizersContent& /*page*/, std::size_t /*row*/,
+                          const RECT& /*place*/) { show_crash_folder(); },
                 .index = 0});
     canvas.advance(row_height_ + kRowGap);
     if (past_.empty()) {
@@ -1011,7 +1029,16 @@ class VisualizersContent final : public PageContent {
   // ---- The row's menu (a right click, or a click on its icon): what is known of it, and what
   // can be done with it. Made when opened.
 
-  enum class MenuItem : std::uint8_t { None, Cast, ResetRow, Disable, ClearCrashes, OpenReport, ShowFolder, Configure };
+  enum class MenuItem : std::uint8_t {
+    None,
+    Cast,
+    ResetRow,
+    Disable,
+    ClearCrashes,
+    OpenReport,
+    ShowFolder,
+    Configure
+  };
   [[nodiscard]] static UINT item(MenuItem which) noexcept { return static_cast<UINT>(which); }
 
   static void add_info(HMENU menu, std::string_view text) {
@@ -1030,17 +1057,19 @@ class VisualizersContent final : public PageContent {
     add_info(menu, route.empty() ? std::string_view(visualizer.component)
                                  : std::string_view(Line("{} · draws with {}", visualizer.component, route)));
     if (visualizer.marks.count != 0) {
-      add_info(menu, Line("Crashed {} time{} in a row{}{}{}", visualizer.marks.count,
-                          visualizer.marks.count == 1 ? "" : "s", visualizer.marks.settings.empty() ? "" : " at ",
-                          visualizer.marks.settings, visualizer.marks.held ? " · paused there for a day" : ""));
+      add_info(menu,
+               Line("Crashed {} time{} in a row{}{}{}", visualizer.marks.count,
+                    visualizer.marks.count == 1 ? "" : "s", visualizer.marks.settings.empty() ? "" : " at ",
+                    visualizer.marks.settings, visualizer.marks.held ? " · paused there for a day" : ""));
     }
     if (summary != nullptr && summary->habitually_late()) {
       add_info(menu, Line("Short of {}/s in {}% of its seconds", summary->target_fps,
                           (summary->late_seconds * 100) / std::max(summary->seconds, 1U)));
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING | (visualizer.id == use_edited_ ? MF_CHECKED : 0U) |
-                          (visualizer.edited.disabled ? MF_GRAYED : 0U),
+    AppendMenuW(menu,
+                MF_STRING | (visualizer.id == use_edited_ ? MF_CHECKED : 0U) |
+                    (visualizer.edited.disabled ? MF_GRAYED : 0U),
                 item(MenuItem::Cast), L"Cast this");
     AppendMenuW(menu, MF_STRING, item(MenuItem::ResetRow), L"Reset row");
     AppendMenuW(menu, MF_STRING | (visualizer.edited.disabled ? MF_CHECKED : 0U), item(MenuItem::Disable),
@@ -1049,7 +1078,8 @@ class VisualizersContent final : public PageContent {
     const bool crashed = visualizer.marks.count != 0;
     AppendMenuW(menu, MF_STRING | (crashed ? 0U : MF_GRAYED) | (visualizer.clear_crashes ? MF_CHECKED : 0U),
                 item(MenuItem::ClearCrashes), L"Clear crashes");
-    AppendMenuW(menu, MF_STRING | (crashed ? 0U : MF_GRAYED), item(MenuItem::OpenReport), L"Open the last report");
+    AppendMenuW(menu, MF_STRING | (crashed ? 0U : MF_GRAYED), item(MenuItem::OpenReport),
+                L"Open the last report");
     AppendMenuW(menu, MF_STRING, item(MenuItem::ShowFolder), L"Show the crash folder");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | MF_GRAYED, item(MenuItem::Configure), L"Configure... (later)");
@@ -1102,21 +1132,21 @@ class VisualizersContent final : public PageContent {
   using Clock = std::chrono::steady_clock;
   static constexpr std::size_t kNoRow = SIZE_MAX;
   static constexpr std::chrono::milliseconds kRowBudget{4};  // painting the live row, at most
-  static constexpr std::chrono::seconds kSlowFor{30};          // then once a second, this long
-  std::array<Rows, 1> live_rows_{};                            // what changed_rows answers with
-  std::size_t live_row_ = kNoRow;  // the row being cast, as last painted whole
-  std::uint64_t painted_version_ = 0;  // page_version() at the last whole painting
-  std::uint64_t live_painted_ = 0;     // the live figures' version last painted
-  Clock::time_point slow_until_;       // until when the live row goes once a second
-  int area_top_ = 0;                   // the content's top at the last whole painting (rows: from it)
-  bool part_ = false;                  // this painting is of a part only
+  static constexpr std::chrono::seconds kSlowFor{30};        // then once a second, this long
+  std::array<Rows, 1> live_rows_{};                          // what changed_rows answers with
+  std::size_t live_row_ = kNoRow;                            // the row being cast, as last painted whole
+  std::uint64_t painted_version_ = 0;                        // page_version() at the last whole painting
+  std::uint64_t live_painted_ = 0;                           // the live figures' version last painted
+  Clock::time_point slow_until_;                             // until when the live row goes once a second
+  int area_top_ = 0;   // the content's top at the last whole painting (rows: from it)
+  bool part_ = false;  // this painting is of a part only
   Columns columns_;
   GUID use_kept_{};
   GUID use_edited_{};
-  bool prefer_kept_ = true;    // falling behind: FPS kept (the size gives way), or resolution
+  bool prefer_kept_ = true;  // falling behind: FPS kept (the size gives way), or resolution
   bool prefer_edited_ = true;
   std::uint64_t revision_ = 0;
-  HTHEME combo_theme_ = nullptr;   // (open_combo_theme)
+  HTHEME combo_theme_ = nullptr;  // (open_combo_theme)
   // The combo box faces drawn (face): one per width - Render, Enc. effort, (target), the mark,
   // Prefer - and a spare.
   struct Face {
@@ -1128,11 +1158,11 @@ class VisualizersContent final : public PageContent {
   HDC faces_dc_ = nullptr;  // where they are drawn, and copied from
   COLORREF faces_background_ = 0;
   int faces_height_ = 0;
-  HICON error_icon_ = nullptr;     // Windows' own (stock_icon), made once
+  HICON error_icon_ = nullptr;  // Windows' own (stock_icon), made once
   HICON warning_icon_ = nullptr;
-  HFONT small_font_ = nullptr;     // the figures' decimals and Res. (prepare_fonts)
-  HFONT table_font_ = nullptr;     // the table's text, a point under the page's
-  HFONT font_for_ = nullptr;       // the page's font it was made from
+  HFONT small_font_ = nullptr;  // the figures' decimals and Res. (prepare_fonts)
+  HFONT table_font_ = nullptr;  // the table's text, a point under the page's
+  HFONT font_for_ = nullptr;    // the page's font it was made from
   std::size_t mark_ = kDefaultMark;
   settings::PictureSpeed codec_speed_ = settings::PictureSpeed::Faster;
   std::uint32_t cast_fps_ = 0;
@@ -1152,7 +1182,8 @@ class VisualizersPage : public preferences_page_v3 {
   GUID get_parent_guid() override { return pages::kRenderPage; }
   preferences_page_instance::ptr instantiate(fb2k::hwnd_t parent,
                                              preferences_page_callback::ptr callback) override {
-    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<VisualizersContent>(), std::move(callback), get_name());
+    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<VisualizersContent>(),
+                                               std::move(callback), get_name());
   }
 };
 

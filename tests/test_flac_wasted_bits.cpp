@@ -28,8 +28,10 @@ std::vector<std::int32_t> sound() {
   for (std::size_t frame = 0; frame < kFrames; ++frame) {
     const double time = static_cast<double>(frame) / kRate;
     constexpr double kTurn = 2.0 * std::numbers::pi;
-    const double left = (9000.0 * std::sin(kTurn * 220.0 * time)) + (3000.0 * std::sin(kTurn * 3520.0 * time));
-    const double right = (8000.0 * std::sin(kTurn * 330.0 * time)) + (2500.0 * std::sin(kTurn * 1870.0 * time));
+    const double left =
+        (9000.0 * std::sin(kTurn * 220.0 * time)) + (3000.0 * std::sin(kTurn * 3520.0 * time));
+    const double right =
+        (8000.0 * std::sin(kTurn * 330.0 * time)) + (2500.0 * std::sin(kTurn * 1870.0 * time));
     constexpr std::uint32_t kMultiplier = 1664525;
     constexpr std::uint32_t kIncrement = 1013904223;
     noise = (noise * kMultiplier) + kIncrement;

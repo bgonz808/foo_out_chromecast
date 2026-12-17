@@ -79,23 +79,26 @@ inline constexpr std::uint64_t kPictureShortOfSoundMs = 500;
       return false;
     }
   }
-  return delivered.bytes >= wanted_bytes && std::min(delivered.sound_ms, *delivered.picture_ms) >= kPictureStartMs;
+  return delivered.bytes >= wanted_bytes &&
+         std::min(delivered.sound_ms, *delivered.picture_ms) >= kPictureStartMs;
 }
 
-inline constexpr std::uint32_t kRampStartMs = 5000;        // the lead a new start begins with
-inline constexpr std::chrono::seconds kRampAfter{8};       // steady this long before it deepens
+inline constexpr std::uint32_t kRampStartMs = 5000;   // the lead a new start begins with
+inline constexpr std::chrono::seconds kRampAfter{8};  // steady this long before it deepens
 // The lead on its way to `target_ms`: `steady` is how long playback has gone on since
 // the stream began (none: not playing yet). Then a second deeper for every second played.
-[[nodiscard]] constexpr std::uint32_t ramped_lead_ms(std::uint32_t target_ms,
-                                                     std::optional<std::chrono::milliseconds> steady) noexcept {
+[[nodiscard]] constexpr std::uint32_t ramped_lead_ms(
+    std::uint32_t target_ms, std::optional<std::chrono::milliseconds> steady) noexcept {
   if (target_ms <= kRampStartMs) {
     return target_ms;
   }
   if (!steady || *steady <= kRampAfter) {
     return kRampStartMs;
   }
-  const std::int64_t grown = (*steady - std::chrono::duration_cast<std::chrono::milliseconds>(kRampAfter)).count();
-  return static_cast<std::uint32_t>(std::min<std::int64_t>(target_ms, static_cast<std::int64_t>(kRampStartMs) + grown));
+  const std::int64_t grown =
+      (*steady - std::chrono::duration_cast<std::chrono::milliseconds>(kRampAfter)).count();
+  return static_cast<std::uint32_t>(
+      std::min<std::int64_t>(target_ms, static_cast<std::int64_t>(kRampStartMs) + grown));
 }
 
 }  // namespace foc::start_rules

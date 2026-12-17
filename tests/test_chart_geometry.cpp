@@ -90,14 +90,14 @@ FOC_TEST(a_count_is_written_short_enough_for_its_bar_and_never_more_than_it_is) 
 
 // What must hold of any placement: within the chart; no two labels nearer than the gap;
 // in the ticks' order; and the ends are the last to go.
-bool sound(std::span<const Label> labels, std::span<const std::optional<int>> starts, int left, int right, int gap) {
+bool sound(std::span<const Label> labels, std::span<const std::optional<int>> starts, int left, int right,
+           int gap) {
   std::vector<std::size_t> order(labels.size());
   for (std::size_t index = 0; index < order.size(); ++index) {
     order[index] = index;
   }
-  std::ranges::stable_sort(order, [labels](std::size_t one, std::size_t other) {
-    return labels[one].tick < labels[other].tick;
-  });
+  std::ranges::stable_sort(
+      order, [labels](std::size_t one, std::size_t other) { return labels[one].tick < labels[other].tick; });
   std::optional<int> free_from;
   bool inner_shown = false;
   for (std::size_t place = 0; place < order.size(); ++place) {
@@ -180,7 +180,8 @@ FOC_TEST(marks_on_one_pixel_all_keep_their_words) {
 }
 
 FOC_TEST(labels_given_out_of_order_come_back_by_their_own_index) {
-  const std::array<Label, 3> mixed{{{.tick = 400, .width = 30}, {.tick = 100, .width = 40}, {.tick = 250, .width = 20}}};
+  const std::array<Label, 3> mixed{
+      {{.tick = 400, .width = 30}, {.tick = 100, .width = 40}, {.tick = 250, .width = 20}}};
   const auto placed = place_labels(mixed, kLeft, kRight, kGap);
   FOC_CHECK(placed.at(0) == 385 && placed.at(1) == 80 && placed.at(2) == 240);
 }
@@ -202,13 +203,15 @@ FOC_TEST(a_chart_too_narrow_for_its_labels_drops_the_crowded_middle_first) {
   // Room for one: the first. Room for none: none - and no endless trying.
   const auto one = place_labels(five, kLeft, kLeft + kWidth, kGap);
   FOC_CHECK(one.at(0).has_value());
-  FOC_CHECK(std::ranges::count_if(one, [](const std::optional<int>& start) { return start.has_value(); }) == 1);
+  FOC_CHECK(std::ranges::count_if(one, [](const std::optional<int>& start) { return start.has_value(); }) ==
+            1);
   const auto none = place_labels(five, kLeft, kLeft + kWidth - 1, kGap);
   FOC_CHECK(std::ranges::none_of(none, [](const std::optional<int>& start) { return start.has_value(); }));
   // A chart turned inside out (right before left) is no room either.
   // NOLINTNEXTLINE(readability-suspicious-call-argument): swapped on purpose
   const auto inverted = place_labels(five, kRight, kLeft, kGap);
-  FOC_CHECK(std::ranges::none_of(inverted, [](const std::optional<int>& start) { return start.has_value(); }));
+  FOC_CHECK(
+      std::ranges::none_of(inverted, [](const std::optional<int>& start) { return start.has_value(); }));
 }
 
 FOC_TEST(any_set_of_marks_is_placed_soundly) {
@@ -246,7 +249,8 @@ FOC_TEST(any_set_of_marks_is_placed_soundly) {
     FOC_CHECK(placed.size() == labels.size());
     FOC_CHECK(sound(labels, placed, left, right, gap));
     if (!labels.empty() && needed <= right - left) {
-      FOC_CHECK(std::ranges::all_of(placed, [](const std::optional<int>& start) { return start.has_value(); }));
+      FOC_CHECK(
+          std::ranges::all_of(placed, [](const std::optional<int>& start) { return start.has_value(); }));
     }
     // One mark alone in the chart's middle: exactly on its tick.
     if (labels.size() == 1 && placed.front().has_value()) {
@@ -275,7 +279,8 @@ FOC_TEST(a_bar_s_parts_add_up_to_the_bar_and_the_rare_one_is_still_seen) {
   FOC_CHECK(std::ranges::equal(split_bar(kBar, kHalves), std::vector<int>{20, 20}));
   constexpr std::array<std::uint64_t, 3> kOneAmongMany{1, 0, 8979};
   const auto rare = split_bar(kBar, kOneAmongMany);
-  FOC_CHECK(std::ranges::equal(rare, std::vector<int>{1, 0, 39}));  // seen; nothing for the type with no frames
+  FOC_CHECK(
+      std::ranges::equal(rare, std::vector<int>{1, 0, 39}));  // seen; nothing for the type with no frames
   constexpr std::array<std::uint64_t, 4> kThirds{1, 1, 1, 0};
   FOC_CHECK(sum(split_bar(kBar, kThirds)) == kBar);
   // Nothing to share, or no bar: nothing.
@@ -323,11 +328,12 @@ FOC_TEST(a_bar_s_parts_add_up_to_the_bar_and_the_rare_one_is_still_seen) {
 FOC_TEST(numbers_are_drawn_where_they_do_not_run_into_one_already_drawn) {
   using foc::charts::Box;
   using foc::charts::keep_clear;
-  constexpr std::array<Box, 5> kBoxes{{{.left = 100, .top = 10, .right = 130, .bottom = 22},    // the tallest bar's
-                                       {.left = 120, .top = 12, .right = 150, .bottom = 24},    // into it: out
-                                       {.left = 130, .top = 30, .right = 160, .bottom = 42},    // touches its edge only: in
-                                       {.left = 120, .top = 22, .right = 150, .bottom = 30},    // between the two, clear of both
-                                       {.left = 200, .top = 10, .right = 200, .bottom = 22}}};  // no width
+  constexpr std::array<Box, 5> kBoxes{
+      {{.left = 100, .top = 10, .right = 130, .bottom = 22},    // the tallest bar's
+       {.left = 120, .top = 12, .right = 150, .bottom = 24},    // into it: out
+       {.left = 130, .top = 30, .right = 160, .bottom = 42},    // touches its edge only: in
+       {.left = 120, .top = 22, .right = 150, .bottom = 30},    // between the two, clear of both
+       {.left = 200, .top = 10, .right = 200, .bottom = 22}}};  // no width
   const auto kept = keep_clear(kBoxes);
   FOC_CHECK(kept.at(0) && !kept.at(1) && kept.at(2) && kept.at(3) && !kept.at(4));
   // One left out is not in anyone's way.
@@ -364,7 +370,8 @@ FOC_TEST(a_chart_s_working_lists_on_an_arena_ask_the_heap_for_nothing) {
     const auto parts = foc::charts::split_bar(40, kCounts, arena.resource());
     const auto clear = foc::charts::keep_clear(kBoxes, arena.resource());
     const foc::charts::CountText count = foc::charts::compact_count(13311);
-    FOC_CHECK(placed.size() == kCrowd.size() && parts.size() == kCounts.size() && clear.size() == kBoxes.size());
+    FOC_CHECK(placed.size() == kCrowd.size() && parts.size() == kCounts.size() &&
+              clear.size() == kBoxes.size());
     FOC_CHECK(count == "13k");
   }
   FOC_CHECK_HEAP(foc::own_heap::figures().allocations - before == 0);

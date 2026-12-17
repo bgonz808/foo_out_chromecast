@@ -22,7 +22,7 @@ namespace foc::video {
 class DrawRate {
  public:
   static constexpr std::uint32_t kMostStep = 4;  // 15 a second of 60
-  static constexpr double kRoom = 1.1;           // its drawing at most this share... of the step's time, inverted
+  static constexpr double kRoom = 1.1;  // its drawing at most this share... of the step's time, inverted
   static constexpr std::uint32_t kCalmSeconds = 10;
   static constexpr std::uint32_t kBehindSeconds = 3;
 

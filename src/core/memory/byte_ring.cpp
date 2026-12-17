@@ -226,15 +226,23 @@ void ByteRing::look(Clock::time_point now, std::shared_ptr<ring_detail::Block>& 
     replaced = std::move(block_);
     next_ = block_for((std::max({was_high_, high_, peak}) * 4) / 3);
     ++figures_.idled;
-    change = {.what = Change::What::Idled, .before = before, .after = 0, .in_flight = in_flight, .peak = peak,
+    change = {.what = Change::What::Idled,
+              .before = before,
+              .after = 0,
+              .in_flight = in_flight,
+              .peak = peak,
               .expected = expected};
   } else if (peak * kQuarter < before) {
     // Twice what was in flight, at most - never less than the flow expects.
     const std::size_t smaller = std::max(block_for((peak * 4) / 3), expected);
     if (smaller < before && replace_block(smaller, replaced)) {
       ++figures_.shrunk;
-      change = {.what = Change::What::Shrunk, .before = before, .after = smaller, .in_flight = in_flight,
-                .peak = peak, .expected = expected};
+      change = {.what = Change::What::Shrunk,
+                .before = before,
+                .after = smaller,
+                .in_flight = in_flight,
+                .peak = peak,
+                .expected = expected};
     }
   }
   was_high_ = high_;
@@ -257,8 +265,12 @@ bool ByteRing::grow(std::size_t bytes, Clock::time_point now, std::shared_ptr<ri
     return false;
   }
   figures_.grown += had ? 1 : 0;
-  change = {.what = had ? Change::What::Grown : Change::What::Made, .before = before, .after = size,
-            .in_flight = in_flight, .peak = std::max(high_, in_flight), .expected = block_expected()};
+  change = {.what = had ? Change::What::Grown : Change::What::Made,
+            .before = before,
+            .after = size,
+            .in_flight = in_flight,
+            .peak = std::max(high_, in_flight),
+            .expected = block_expected()};
   next_ = 0;
   high_ = 0;
   looked_ = now;
@@ -328,8 +340,12 @@ void ByteRing::let_go_all() {
   {
     const MutexLock lock(mutex_);
     if (block_ != nullptr) {
-      change = {.what = Change::What::LetGo, .before = block_->size(), .after = 0,
-                .in_flight = block_->in_flight(), .peak = high_, .expected = block_expected()};
+      change = {.what = Change::What::LetGo,
+                .before = block_->size(),
+                .after = 0,
+                .in_flight = block_->in_flight(),
+                .peak = high_,
+                .expected = block_expected()};
     }
     going = std::move(block_);
     high_ = 0;

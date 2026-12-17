@@ -269,7 +269,8 @@ void* operator new[](std::size_t size, std::align_val_t alignment) {
 void* operator new(std::size_t size, std::align_val_t alignment, const std::nothrow_t& /*unused*/) noexcept {
   return foc::own_heap::counted_aligned(size, static_cast<std::size_t>(alignment));
 }
-void* operator new[](std::size_t size, std::align_val_t alignment, const std::nothrow_t& /*unused*/) noexcept {
+void* operator new[](std::size_t size, std::align_val_t alignment,
+                     const std::nothrow_t& /*unused*/) noexcept {
   return foc::own_heap::counted_aligned(size, static_cast<std::size_t>(alignment));
 }
 void operator delete(void* block) noexcept {

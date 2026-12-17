@@ -104,7 +104,8 @@ FOC_TEST(json_round_trips) {
 // an arena on the stack as the session parses it: read as from the heap, and the heap is
 // not asked once. A copy of a value out of it is on the heap again (it outlives the arena).
 FOC_TEST(json_parsed_into_an_arena_asks_the_heap_for_nothing) {
-  constexpr std::string_view kStatus = R"({"type":"MEDIA_STATUS","status":[{"mediaSessionId":1,"playbackRate":1,"playerState":"PLAYING","currentTime":12.5,"supportedMediaCommands":12303,"volume":{"level":1,"muted":false},"media":{"contentId":"http://192.168.1.2:8080/stream.mp4","streamType":"LIVE","contentType":"video/mp4","metadata":{"metadataType":3,"title":"A title \u00e9","artist":"An artist","images":[{"url":"http://192.168.1.2:8080/art.jpg"}]}},"currentItemId":1,"items":[{"itemId":1,"media":{"contentId":"x"},"autoplay":true}],"repeatMode":"REPEAT_OFF"}],"requestId":0})";
+  constexpr std::string_view kStatus =
+      R"({"type":"MEDIA_STATUS","status":[{"mediaSessionId":1,"playbackRate":1,"playerState":"PLAYING","currentTime":12.5,"supportedMediaCommands":12303,"volume":{"level":1,"muted":false},"media":{"contentId":"http://192.168.1.2:8080/stream.mp4","streamType":"LIVE","contentType":"video/mp4","metadata":{"metadataType":3,"title":"A title \u00e9","artist":"An artist","images":[{"url":"http://192.168.1.2:8080/art.jpg"}]}},"currentItemId":1,"items":[{"itemId":1,"media":{"contentId":"x"},"autoplay":true}],"repeatMode":"REPEAT_OFF"}],"requestId":0})";
   // The status's first entry, and what is read from it - each step checked.
   const auto read = [](const foc::json::Value& status) {
     const foc::json::Value* entries = status.find("status");
@@ -135,7 +136,8 @@ FOC_TEST(json_parsed_into_an_arena_asks_the_heap_for_nothing) {
   }
   FOC_CHECK(read(kept));
   const std::optional<foc::json::Value> on_heap = foc::json::parse(kStatus);
-  FOC_CHECK(on_heap.has_value() && read(*on_heap) && foc::json::serialize(*on_heap) == foc::json::serialize(kept));
+  FOC_CHECK(on_heap.has_value() && read(*on_heap) &&
+            foc::json::serialize(*on_heap) == foc::json::serialize(kept));
 }
 
 }  // namespace

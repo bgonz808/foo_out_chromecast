@@ -148,8 +148,8 @@ void trace_frame_ring(const ByteRing::Change& change) noexcept {
 // those this thread times itself (the host's window and the shared textures are the
 // visualizer's thread's, and may not have been let go of yet).
 std::string stages_line(Way way) {
-  constexpr std::array<Part, 8> kHere{Part::Encoder,   Part::EncoderThread, Part::Converter,    Part::Composer,
-                                      Part::Host,      Part::FirstPicture,  Part::FirstFrame,   Part::All};
+  constexpr std::array<Part, 8> kHere{Part::Encoder, Part::EncoderThread, Part::Converter,  Part::Composer,
+                                      Part::Host,    Part::FirstPicture,  Part::FirstFrame, Part::All};
   const life_stages::Snapshot now = life_stages::snapshot();
   std::string line;
   for (const Part part : kHere) {
@@ -228,7 +228,8 @@ class VideoPipeline::Worker {
           setup_.width, setup_.height, setup_.frames_per_second,
           static_cast<std::size_t>(timing().frames_in(kQueuedSeconds)), codec_.load());
       frames->seed_parameters(parameters_);
-      frames->expect_bytes_per_second(std::size_t{kbps_set()} * kBytesPerKilobit);  // (measured, once a second)
+      frames->expect_bytes_per_second(std::size_t{kbps_set()} *
+                                      kBytesPerKilobit);  // (measured, once a second)
       written_ = 0;
       writing_ = Piece{.stream = ++streams_,
                        .frames = frames,
@@ -398,7 +399,8 @@ class VideoPipeline::Worker {
     if (ending_) {
       life_stages::took(Part::All, Way::LetGo, time_since(*ending_));
       VideoBoard::instance().add_event("Picture let go: " + stages_line(Way::LetGo));
-      VideoBoard::instance().add_event(std::format("Locks, waited for since the start: {}", lock_waits_text()));
+      VideoBoard::instance().add_event(
+          std::format("Locks, waited for since the start: {}", lock_waits_text()));
     }
     holdings::set(holdings::Part::Visualizer, holdings::State::None);
     holdings::set(holdings::Part::Picture, holdings::State::None);
@@ -424,11 +426,11 @@ class VideoPipeline::Worker {
     guard.came_out(frame.bytes.size(), frame.quantiser, frame.key);
     const video::RateGuard::Figures& now = guard.figures();
     if (now.episodes != before.episodes) {
-      VideoBoard::instance().add_event(
-          std::format("Picture too heavy: over {} kbit/s - the quantisers are ours now (from {}): predicted frames "
-                      "{}, keyframes {}",
-                      ceiling(), frame.quantiser != 0 ? frame.quantiser : video::RateGuard::kFallbackBase,
-                      guard.next_quantiser(false), guard.next_quantiser(true)));
+      VideoBoard::instance().add_event(std::format(
+          "Picture too heavy: over {} kbit/s - the quantisers are ours now (from {}): predicted frames "
+          "{}, keyframes {}",
+          ceiling(), frame.quantiser != 0 ? frame.quantiser : video::RateGuard::kFallbackBase,
+          guard.next_quantiser(false), guard.next_quantiser(true)));
     }
     if (now.help_episodes != before.help_episodes) {
       const std::string told = std::format(
@@ -494,10 +496,10 @@ class VideoPipeline::Worker {
       return;
     }
     over_ceiling_told_ = true;
-    const std::string told =
-        std::format("{} kbit/s made, over the {} a device is to be sent at this size and rate: the encoder does "
-                    "not keep to a ceiling in this rate mode. Choose Constant or Variable, or a lower quality.",
-                    made, most);
+    const std::string told = std::format(
+        "{} kbit/s made, over the {} a device is to be sent at this size and rate: the encoder does "
+        "not keep to a ceiling in this rate mode. Choose Constant or Variable, or a lower quality.",
+        made, most);
     log(LogLevel::Warning, "picture: {}", told);
     VideoBoard::instance().add_event("Picture too heavy: " + told);
   }
@@ -604,9 +606,8 @@ class VideoPipeline::Worker {
   // encoders, and where this encoder is. Said in the events.
   void take_route_inventory(const video::VideoEncoder& encoder) {
     const Clock::time_point taking = Clock::now();
-    const video::route::Taken taken =
-        video::route::take_inventory(codec_.load(), setup_.width, setup_.height, setup_.frames_per_second,
-                                     setup_.layout);
+    const video::route::Taken taken = video::route::take_inventory(codec_.load(), setup_.width, setup_.height,
+                                                                   setup_.frames_per_second, setup_.layout);
     inventory_ = taken.inventory;
     if (!hardware_allowed_) {
       for (video::route::Card& card : inventory_.cards) {
@@ -629,10 +630,10 @@ class VideoPipeline::Worker {
       cards += std::format("{}{:04X} ({})", cards.empty() ? "" : ", ", card.vendor,
                            card.encodes ? "encoder" : "no encoder");
     }
-    VideoBoard::instance().add_event(std::format(
-        "Route: cards {}; software encoder {}; listed in {} us (the encoders {})", cards.empty() ? "none" : cards,
-        inventory_.software_encoder ? "yes" : "no", micros_since(taking),
-        taken.encoders_listed ? "listed" : "as remembered"));
+    VideoBoard::instance().add_event(
+        std::format("Route: cards {}; software encoder {}; listed in {} us (the encoders {})",
+                    cards.empty() ? "none" : cards, inventory_.software_encoder ? "yes" : "no",
+                    micros_since(taking), taken.encoders_listed ? "listed" : "as remembered"));
   }
 
   // At the first picture, where it is drawn is known: the route taken, against the rules
@@ -643,8 +644,8 @@ class VideoPipeline::Worker {
     const GraphicsFigures figures = graphics_figures();
     told_way_ = figures.route;
     const std::uint8_t encode = encode_place_;
-    const std::uint8_t own = figures.drawn_card != 0 ? route::card_index(inventory_, figures.drawn_card)
-                                                     : route::kProcessor;
+    const std::uint8_t own =
+        figures.drawn_card != 0 ? route::card_index(inventory_, figures.drawn_card) : route::kProcessor;
     // The first card stands in where a device's card is not known.
     const std::uint8_t first = inventory_.card_count > 0 ? std::uint8_t{0} : route::kProcessor;
     route::Route taken{.encode = encode};
@@ -713,29 +714,32 @@ class VideoPipeline::Worker {
     taken.compose = composer_ != nullptr ? card_place_ : route::kNowhere;
     taken.convert = composer_ != nullptr || picture_.shared ? card_place_ : route::kProcessor;
     const route::Costs& costs = route::seed_costs();
-    VideoBoard::instance().add_event(std::format("Route taken: {} ({}; pictures by {})", route::text(taken, inventory_),
+    VideoBoard::instance().add_event(std::format("Route taken: {} ({}; pictures by {})",
+                                                 route::text(taken, inventory_),
                                                  route::cost_of(taken, inventory_, costs), way));
     // The model's rules for today assume the layout; a route that lost it is weighed as it is.
     route::Inventory as_taken = inventory_;
     as_taken.layout = taken.compose != route::kNowhere;
     if (const std::optional<route::Route> rules = route::today(as_taken); rules != taken) {
-      VideoBoard::instance().add_event(std::format("Route: today's rules, as modelled, say {} - the model is wrong",
-                                                   rules ? route::text(*rules, inventory_) : "none"));
+      VideoBoard::instance().add_event(
+          std::format("Route: today's rules, as modelled, say {} - the model is wrong",
+                      rules ? route::text(*rules, inventory_) : "none"));
     }
     if (taken.compose == route::kNowhere && setup_.layout) {
       VideoBoard::instance().add_event("Route: the layout is lost on this route");
     }
     const route::Plan planned = route::plan(inventory_, costs);
     if (planned.best) {
-      VideoBoard::instance().add_event(std::format(
-          "Route planned: {} ({}, {} weighed){}{}", route::text(*planned.best, inventory_), planned.best_cost,
-          planned.weighed, planned.best_keeps_up ? "" : ", may not keep up", *planned.best == taken ? ", the one taken" : ""));
+      VideoBoard::instance().add_event(
+          std::format("Route planned: {} ({}, {} weighed){}{}", route::text(*planned.best, inventory_),
+                      planned.best_cost, planned.weighed, planned.best_keeps_up ? "" : ", may not keep up",
+                      *planned.best == taken ? ", the one taken" : ""));
     } else {
       VideoBoard::instance().add_event("Route planned: none built keeps the layout");
     }
     if (planned.unbuilt) {
-      VideoBoard::instance().add_event(std::format("Route not built yet: {} ({})",
-                                                   route::text(*planned.unbuilt, inventory_), planned.unbuilt_cost));
+      VideoBoard::instance().add_event(std::format(
+          "Route not built yet: {} ({})", route::text(*planned.unbuilt, inventory_), planned.unbuilt_cost));
     }
   }
 
@@ -783,13 +787,14 @@ class VideoPipeline::Worker {
     host_started_ = Clock::now();
     // (Smaller only where the layout scales it up: within a pixel budget, or at eighths.)
     if (composer_ != nullptr && setup_.draw_budget_kpx != 0) {
-      const video::DrawnSize within = video::drawn_within(static_cast<std::uint32_t>(hosted_.cx),
-                                                          static_cast<std::uint32_t>(hosted_.cy), setup_.draw_budget_kpx);
+      const video::DrawnSize within =
+          video::drawn_within(static_cast<std::uint32_t>(hosted_.cx), static_cast<std::uint32_t>(hosted_.cy),
+                              setup_.draw_budget_kpx);
       drawn_ = SIZE{.cx = static_cast<LONG>(within.width), .cy = static_cast<LONG>(within.height)};
     } else {
-      drawn_ = drawn_at(composer_ != nullptr
-                            ? std::clamp(setup_.draw_eighths, video::DrawScale::kLeast, video::DrawScale::kWhole)
-                            : video::DrawScale::kWhole);
+      drawn_ = drawn_at(composer_ != nullptr ? std::clamp(setup_.draw_eighths, video::DrawScale::kLeast,
+                                                          video::DrawScale::kWhole)
+                                             : video::DrawScale::kWhole);
     }
     status_.drawn_width = static_cast<std::uint32_t>(drawn_.cx);
     status_.drawn_height = static_cast<std::uint32_t>(drawn_.cy);
@@ -801,15 +806,17 @@ class VideoPipeline::Worker {
   // The encoder is running: said in the log, the trace, the status and the events.
   void started(const video::VideoEncoder& encoder) {
     if (const std::optional<std::int32_t> answer = encoder.gpu_priority_result(); answer) {
-      VideoBoard::instance().add_event(std::format(
-          "Picture: the encoder's device at GPU priority {} ({})", gpu_priority_,
-          *answer >= 0 ? std::string("taken") : std::format("refused, 0x{:08X}", static_cast<std::uint32_t>(*answer))));
+      VideoBoard::instance().add_event(
+          std::format("Picture: the encoder's device at GPU priority {} ({})", gpu_priority_,
+                      *answer >= 0 ? std::string("taken")
+                                   : std::format("refused, 0x{:08X}", static_cast<std::uint32_t>(*answer))));
     }
     log(LogLevel::Info, "picture: {}x{} at {} frames a second, {} kbit/s, encoder \"{}\" ({})", setup_.width,
         setup_.height, setup_.frames_per_second, setup_.kbps, encoder.name(),
         encoder.hardware() ? "hardware" : "software");
-    VideoBoard::instance().add_event(std::format("Picture: never more than {} kbit/s ({})", ceiling(),
-                                                 setup_.ceiling_kbps != 0 ? "as set" : "its level's ceiling"));
+    VideoBoard::instance().add_event(
+        std::format("Picture: never more than {} kbit/s ({})", ceiling(),
+                    setup_.ceiling_kbps != 0 ? "as set" : "its level's ceiling"));
     status_.encoder = encoder.name();
     status_.hardware = encoder.hardware();
     status_.gpu = encoder.gpu();
@@ -848,9 +855,8 @@ class VideoPipeline::Worker {
     keep_time_on_ = store->getConfigInt("foo_out_chromecast.video.keep_time", 1) != 0;
     // The encoder's device's priority on its card (-7 to 7; 0: as Windows gives it).
     constexpr std::int64_t kMostPriority = 7;
-    encoding.gpu_priority = static_cast<int>(
-        std::clamp<std::int64_t>(store->getConfigInt("foo_out_chromecast.video.gpu_priority", 0), -kMostPriority,
-                                 kMostPriority));
+    encoding.gpu_priority = static_cast<int>(std::clamp<std::int64_t>(
+        store->getConfigInt("foo_out_chromecast.video.gpu_priority", 0), -kMostPriority, kMostPriority));
     gpu_priority_ = encoding.gpu_priority;
   }
 
@@ -920,14 +926,15 @@ class VideoPipeline::Worker {
     // (To the events' file, a test aid: what the statistics weigh - the values as they
     // are gathered here, and the record a page is shown.)
     constexpr std::size_t kKilobyte = 1024;
-    VideoBoard::instance().add_to_file(std::format("Statistics: {} KB of values gathered, {} KB shown to a page",
-                                                   sizeof(Timings) / kKilobyte, sizeof(VideoStatus) / kKilobyte));
+    VideoBoard::instance().add_to_file(
+        std::format("Statistics: {} KB of values gathered, {} KB shown to a page",
+                    sizeof(Timings) / kKilobyte, sizeof(VideoStatus) / kKilobyte));
     // What our code holds on the heap as the picture begins (own_heap.h): a leak run reads
     // that it comes back to where it was.
     {
       const own_heap::Figures heap = own_heap::figures();
-      VideoBoard::instance().add_to_file(std::format("Ours on the heap at a picture's start: {} KB in {} blocks",
-                                                     heap.bytes / 1024, heap.blocks));
+      VideoBoard::instance().add_to_file(std::format(
+          "Ours on the heap at a picture's start: {} KB in {} blocks", heap.bytes / 1024, heap.blocks));
     }
     // What is still held from before this cast (see core/diagnostics/resource_ledger.h): to be nothing.
     VideoBoard::instance().add_event(std::format("Held at a cast's start: {}", resources::text()));
@@ -955,7 +962,8 @@ class VideoPipeline::Worker {
       // our own hand (rate_guard.h). The other modes keep to their bitrate themselves.
       guard_.reset();
       if (setup_.rate_control == video::RateControl::Quality) {
-        guard_.emplace(ceiling(), setup_.frames_per_second, std::max<std::uint32_t>(setup_.keyframe_seconds, 1));
+        guard_.emplace(ceiling(), setup_.frames_per_second,
+                       std::max<std::uint32_t>(setup_.keyframe_seconds, 1));
       }
     }
     life_stages::took(Part::All, Way::SetUp, time_since(began_));
@@ -1056,8 +1064,9 @@ class VideoPipeline::Worker {
       // pipeline is let go, and it is not woken before (a kept pipeline costs no cycle).
       std::chrono::milliseconds wait = idle_ ? kIdleTick : next_wait_;
       if (active_.stream == 0) {
-        const std::chrono::milliseconds to_rest = std::max(
-            std::chrono::milliseconds(1), std::chrono::ceil<std::chrono::milliseconds>(rest_at() - Clock::now()));
+        const std::chrono::milliseconds to_rest =
+            std::max(std::chrono::milliseconds(1),
+                     std::chrono::ceil<std::chrono::milliseconds>(rest_at() - Clock::now()));
         wait = idle_ ? to_rest : std::min(wait, to_rest);
       }
       (void)arrived_.wait_for(lock, wait);
@@ -1258,8 +1267,9 @@ class VideoPipeline::Worker {
   // a fragment (about a second of sound) and fetched.
   [[nodiscard]] std::uint64_t needed_from(std::uint64_t played) const noexcept {
     constexpr std::uint64_t kMillisPerSecond = 1000;
-    return timing().frames_over_by(played + ((start_rules::kPictureMarginMs * active_.sample_rate) / kMillisPerSecond),
-                                   active_.sample_rate);
+    return timing().frames_over_by(
+        played + ((start_rules::kPictureMarginMs * active_.sample_rate) / kMillisPerSecond),
+        active_.sample_rate);
   }
 
   // How far ahead of the device's need (needed_from) the picture is made, in frames -
@@ -1422,11 +1432,12 @@ class VideoPipeline::Worker {
     const std::uint32_t busy_limit = stride_steps_.stride() == 1 ? setup_.frames_per_second / kBusyShare : 1;
     const bool far_behind = second_.behind_ms >= kMostBehindSeconds * kMillisPerSecond;
     // (frames_ready reads the copy's clock figures under its lock: once a second here.)
-    const bool as_far_as_sound = frames_made_ + static_cast<std::uint64_t>(frames_in_ms(kCushionMs)) >= frames_ready();
+    const bool as_far_as_sound =
+        frames_made_ + static_cast<std::uint64_t>(frames_in_ms(kCushionMs)) >= frames_ready();
     const bool falling_behind = (*ahead < frames_in_ms(kCushionMs) && !as_far_as_sound && !gaining()) ||
                                 far_behind || second_.kept_time >= busy_limit;
-    const bool calm = (*ahead >= frames_in_ms(kCalmAheadMs) || as_far_as_sound) && !far_behind &&
-                      second_.kept_time == 0;
+    const bool calm =
+        (*ahead >= frames_in_ms(kCalmAheadMs) || as_far_as_sound) && !far_behind && second_.kept_time == 0;
     step_stride(falling_behind, calm);
   }
 
@@ -1444,17 +1455,20 @@ class VideoPipeline::Worker {
     if (stride == before) {
       return;
     }
-    trace::adapt("stride", before, stride,
-                 why == video::StrideSteps::Why::Behind ? "the encoder fell behind" : "the encoder is quick again",
-                 stage_second_.draw_mean_us(), stage_second_.encode_mean_us(), second_.new_pictures);
+    trace::adapt(
+        "stride", before, stride,
+        why == video::StrideSteps::Why::Behind ? "the encoder fell behind" : "the encoder is quick again",
+        stage_second_.draw_mean_us(), stage_second_.encode_mean_us(), second_.new_pictures);
     if (stride == 1) {
       VideoBoard::instance().add_event("Picture: every frame new again");
     } else if (why == video::StrideSteps::Why::Behind) {
-      VideoBoard::instance().add_event(std::format(
-          "Picture: 1 frame in {} new ({}/s): what the encoder keeps up with", stride, setup_.frames_per_second / stride));
+      VideoBoard::instance().add_event(
+          std::format("Picture: 1 frame in {} new ({}/s): what the encoder keeps up with", stride,
+                      setup_.frames_per_second / stride));
     } else if (why == video::StrideSteps::Why::CauseGone) {
-      VideoBoard::instance().add_event(std::format("Picture: 1 frame in {} new ({}/s): the encoder is quick again",
-                                                   stride, setup_.frames_per_second / stride));
+      VideoBoard::instance().add_event(
+          std::format("Picture: 1 frame in {} new ({}/s): the encoder is quick again", stride,
+                      setup_.frames_per_second / stride));
     }
   }
 
@@ -1500,7 +1514,8 @@ class VideoPipeline::Worker {
     if (!start_on()) {
       return 1;
     }
-    const auto left = std::chrono::duration_cast<std::chrono::microseconds>(first_sound_ + kStartWithin - Clock::now());
+    const auto left =
+        std::chrono::duration_cast<std::chrono::microseconds>(first_sound_ + kStartWithin - Clock::now());
     const std::uint32_t stride =
         video::start_stride(frames_made_, start_target(), picture_cost_us_, left, kMostStartStride);
     start_most_ = std::max(start_most_, stride);
@@ -1524,7 +1539,7 @@ class VideoPipeline::Worker {
   // page), or the frame rate.
   [[nodiscard]] std::uint32_t target_fps() const noexcept {
     return setup_.draw_fps != 0 && setup_.draw_fps < setup_.frames_per_second ? setup_.draw_fps
-                                                                             : setup_.frames_per_second;
+                                                                              : setup_.frames_per_second;
   }
 
   // On demand, one frame in this many at least gets a new picture: the target's (60 a second
@@ -1600,7 +1615,8 @@ class VideoPipeline::Worker {
     }
     ++summary_.seconds;
     summary_.new_pictures += second_.new_pictures;
-    summary_.late_seconds += video::VisualizerSummary::late_second(second_.new_pictures, target_fps()) ? 1 : 0;
+    summary_.late_seconds +=
+        video::VisualizerSummary::late_second(second_.new_pictures, target_fps()) ? 1 : 0;
   }
 
   // At the end of the pipeline's work: what the stream came to, told and kept.
@@ -1615,7 +1631,8 @@ class VideoPipeline::Worker {
     if (start_most_ > 1 && !start_on()) {
       constexpr double kMicrosPerSecond = 1e6;
       VideoBoard::instance().add_event(std::format(
-          "Picture: start: up to 1 frame in {} new ({} held) until made to {:.2f} s, {:.2f} s after the first "
+          "Picture: start: up to 1 frame in {} new ({} held) until made to {:.2f} s, {:.2f} s after the "
+          "first "
           "sound{}; ~{}/s made",
           start_most_, start_paced_, timing().seconds_of(frames_made_),
           std::chrono::duration<double>(Clock::now() - first_sound_).count(),
@@ -1651,7 +1668,8 @@ class VideoPipeline::Worker {
       speed = "Speed Faster, ";
     }
     status_.suggestion = std::format(
-        "Encoder kept up with {} of {}/s for {} s: try {}a smaller Size or fewer Frames/s (a busy graphics card "
+        "Encoder kept up with {} of {}/s for {} s: try {}a smaller Size or fewer Frames/s (a busy graphics "
+        "card "
         "slows it too)",
         rate, setup_.frames_per_second, seconds, speed);
     VideoBoard::instance().add_event("Picture: suggestion - " + status_.suggestion);
@@ -1742,7 +1760,8 @@ class VideoPipeline::Worker {
     // copy holds while it reads its sound - measured +1.6 % on the hand-over when asked every
     // frame, 2026-12-05.)
     const std::uint64_t next = ((frames_made_ + stride_now_ - 1) / stride_now_) * stride_now_;
-    if (!setup_.stepped || kept_time_.active || (next >= until && (stride_now_ == 1 || next >= frames_ready()))) {
+    if (!setup_.stepped || kept_time_.active ||
+        (next >= until && (stride_now_ == 1 || next >= frames_ready()))) {
       return;
     }
     ahead_before_ = host_.step(timing().middle_of(next));
@@ -1755,14 +1774,14 @@ class VideoPipeline::Worker {
     if (!setup_.stepped || steps_.asked == 0) {
       return;
     }
-    VideoBoard::instance().add_event("Picture: frames on demand - " + std::to_string(steps_.asked) +
-                                     " asked for (" + std::to_string(steps_.ahead) +
-                                     " while the frame before "
-                                     "was encoded), " +
-                                     std::to_string(steps_.came) + " drawn, " +
-                                     std::to_string(steps_.waited_us / steps_.asked) + " us waited for each; " +
-                                     std::to_string(kept_time_.stream) + " held to keep time (" +
-                                     std::to_string(kept_time_.episodes) + " times)");
+    VideoBoard::instance().add_event(
+        "Picture: frames on demand - " + std::to_string(steps_.asked) + " asked for (" +
+        std::to_string(steps_.ahead) +
+        " while the frame before "
+        "was encoded), " +
+        std::to_string(steps_.came) + " drawn, " + std::to_string(steps_.waited_us / steps_.asked) +
+        " us waited for each; " + std::to_string(kept_time_.stream) + " held to keep time (" +
+        std::to_string(kept_time_.episodes) + " times)");
   }
 
   // What a frame shows: the visualizer's latest picture (`fresh`: a new one) in the layout,
@@ -1941,8 +1960,9 @@ class VideoPipeline::Worker {
     }
     shared_taken_ += picture_.shared ? 1 : 0;
     if (awaited_.cx != 0 && picture_.width == awaited_.cx && picture_.height == awaited_.cy) {
-      VideoBoard::instance().add_event(std::format("Picture: the visualizer's first picture at {}x{}, {} ms after the resize",
-                                                   awaited_.cx, awaited_.cy, millis_since(resized_at_)));
+      VideoBoard::instance().add_event(
+          std::format("Picture: the visualizer's first picture at {}x{}, {} ms after the resize", awaited_.cx,
+                      awaited_.cy, millis_since(resized_at_)));
       awaited_ = {};
     }
     if (switched_at_) {
@@ -2065,11 +2085,12 @@ class VideoPipeline::Worker {
     }
     tapped_at_ = Clock::now();
     const POINT origin = composer_->visualiser_origin();
-    const RECT area{.left = origin.x, .top = origin.y, .right = origin.x + hosted_.cx, .bottom = origin.y + hosted_.cy};
+    const RECT area{
+        .left = origin.x, .top = origin.y, .right = origin.x + hosted_.cx, .bottom = origin.y + hosted_.cy};
     // The preview's size, never larger than the place itself nor than 1080p (its shape kept).
     const double scale = std::min({1.0, static_cast<double>(hosted_.cx) / wanted->width,
-                                   static_cast<double>(hosted_.cy) / wanted->height, kMostWide / wanted->width,
-                                   kMostHigh / wanted->height});
+                                   static_cast<double>(hosted_.cy) / wanted->height,
+                                   kMostWide / wanted->width, kMostHigh / wanted->height});
     const auto width = std::max<UINT>(static_cast<UINT>(wanted->width * scale), 1);
     const auto height = std::max<UINT>(static_cast<UINT>(wanted->height * scale), 1);
     ID3D11Texture2D* shrunk = on_card_->shrink(area, width, height);
@@ -2095,9 +2116,9 @@ class VideoPipeline::Worker {
       return -1.0;
     }
     const std::uint64_t played = timing().frames_over_by(played_sound, active_.sample_rate);
-    return frames_made_ > played ? static_cast<double>(timing().milliseconds_of(frames_made_ - played)) /
-                                       kMillisecondsPerSecond
-                                 : 0.0;
+    return frames_made_ > played
+               ? static_cast<double>(timing().milliseconds_of(frames_made_ - played)) / kMillisecondsPerSecond
+               : 0.0;
   }
 
   // The size the visualizer draws at, `eighths` of its place each way (even sides).
@@ -2156,9 +2177,8 @@ class VideoPipeline::Worker {
     // (The pictures wanted: its FPS target's share of the frames - a pegged 30 is not behind.)
     const std::uint32_t wanted = second_.frames / std::max(forced_stride(), 1U);
     const std::optional<std::uint32_t> can_draw = video::drawable(stage_second_, wanted);
-    const std::optional<video::DrawScale::Change> change =
-        draw_scale_.second(can_draw.value_or(0), std::min(second_.new_pictures, wanted), wanted,
-                           judged && can_draw.has_value());
+    const std::optional<video::DrawScale::Change> change = draw_scale_.second(
+        can_draw.value_or(0), std::min(second_.new_pictures, wanted), wanted, judged && can_draw.has_value());
     if (change) {
       resize_to(change->eighths, video::draw_scale_why(change->why), change->ratio, wanted);
     }
@@ -2173,7 +2193,8 @@ class VideoPipeline::Worker {
     const bool drawing_slower = draw_us > 0.0 && draw_us >= stage_second_.encode_mean_us();
     const bool size_cannot = setup_.draw_adapt != DrawAdapt::Eager || !adapting() ||
                              draw_scale_.eighths() <= video::DrawScale::kLeast || draw_scale_.given_up();
-    const bool may = setup_.stepped && host_.state() == VisualiserHost::State::Running && drawing_slower && size_cannot;
+    const bool may =
+        setup_.stepped && host_.state() == VisualiserHost::State::Running && drawing_slower && size_cannot;
     const std::uint32_t before = draw_rate_.step();
     const double frame_us = 1e6 / static_cast<double>(std::max<std::uint32_t>(setup_.frames_per_second, 1));
     const std::uint32_t step = draw_rate_.second(draw_us, frame_us, may);
@@ -2181,12 +2202,14 @@ class VideoPipeline::Worker {
       return;
     }
     const std::uint32_t rate = setup_.frames_per_second / step;
-    trace::adapt("fps_step", before, step, step > before ? "the visualizer draws slower than its rate" : "it draws in time again",
+    trace::adapt("fps_step", before, step,
+                 step > before ? "the visualizer draws slower than its rate" : "it draws in time again",
                  static_cast<std::uint32_t>(draw_us), stage_second_.encode_mean_us(), second_.new_pictures);
     VideoBoard::instance().add_event(
-        step == 1 ? std::string("Picture: the visualizer draws every frame again")
-                  : std::format("Picture: the visualizer at a steady {} a second (its drawing takes {:.1f} ms)", rate,
-                                draw_us / kMicrosPerMilli));
+        step == 1
+            ? std::string("Picture: the visualizer draws every frame again")
+            : std::format("Picture: the visualizer at a steady {} a second (its drawing takes {:.1f} ms)",
+                          rate, draw_us / kMicrosPerMilli));
   }
 
   // What the output asked of the running picture since the last pass: the layout's text and band,
@@ -2314,21 +2337,24 @@ class VideoPipeline::Worker {
     setup_.draw_fps = static_cast<std::uint8_t>((asked >> kRetuneFpsShift) & kByte);
     setup_.draw_adapt = static_cast<DrawAdapt>((asked >> kRetuneAdaptShift) & kByte);
     draw_scale_ = video::DrawScale(video::draw_scale_settings(setup_.draw_adapt != DrawAdapt::Reluctant));
-    VideoBoard::instance().add_event(std::format("Picture: retuned in place: size limit {} kilopixels (0: none), {} a second (0: the cast's), {}",
-                                                 setup_.draw_budget_kpx, setup_.draw_fps,
-                                                 setup_.draw_adapt == DrawAdapt::Off ? "its size kept" : "its size adapting"));
+    VideoBoard::instance().add_event(std::format(
+        "Picture: retuned in place: size limit {} kilopixels (0: none), {} a second (0: the cast's), {}",
+        setup_.draw_budget_kpx, setup_.draw_fps,
+        setup_.draw_adapt == DrawAdapt::Off ? "its size kept" : "its size adapting"));
     if (composer_ == nullptr || host_.state() != VisualiserHost::State::Running || hosted_.cx <= 0) {
       return;  // (no layout, or not drawing yet: it starts at the new values)
     }
     SIZE wanted = hosted_;
     if (setup_.draw_budget_kpx != 0) {
-      const video::DrawnSize within = video::drawn_within(static_cast<std::uint32_t>(hosted_.cx),
-                                                          static_cast<std::uint32_t>(hosted_.cy), setup_.draw_budget_kpx);
+      const video::DrawnSize within =
+          video::drawn_within(static_cast<std::uint32_t>(hosted_.cx), static_cast<std::uint32_t>(hosted_.cy),
+                              setup_.draw_budget_kpx);
       wanted = SIZE{.cx = static_cast<LONG>(within.width), .cy = static_cast<LONG>(within.height)};
     }
     if (wanted.cx != drawn_.cx || wanted.cy != drawn_.cy) {
       resize_size(wanted, "its Render changed");
-      VideoBoard::instance().add_event(std::format("Picture: the visualizer draws at {}x{}: its Render changed", drawn_.cx, drawn_.cy));
+      VideoBoard::instance().add_event(
+          std::format("Picture: the visualizer draws at {}x{}: its Render changed", drawn_.cx, drawn_.cy));
     }
   }
 
@@ -2359,9 +2385,11 @@ class VideoPipeline::Worker {
     const auto drew = static_cast<std::uint32_t>(std::lround(ratio * kPerMille));
     status_.draw_eighths = eighths;
     status_.draw_drew_permille = drew;
-    trace::draw_scale(eighths, why, static_cast<std::uint32_t>(drawn_.cx), static_cast<std::uint32_t>(drawn_.cy), drew);
-    VideoBoard::instance().add_event(std::format("Picture: the visualizer draws at {}x{} ({} of 8 each way): {}, drawing {} a second of {}",
-                                                 drawn_.cx, drawn_.cy, eighths, why, std::lround(ratio * wanted), wanted));
+    trace::draw_scale(eighths, why, static_cast<std::uint32_t>(drawn_.cx),
+                      static_cast<std::uint32_t>(drawn_.cy), drew);
+    VideoBoard::instance().add_event(std::format(
+        "Picture: the visualizer draws at {}x{} ({} of 8 each way): {}, drawing {} a second of {}", drawn_.cx,
+        drawn_.cy, eighths, why, std::lround(ratio * wanted), wanted));
   }
 
   // While a resized visualizer's first picture at its new size has not come: its window is
@@ -2375,8 +2403,9 @@ class VideoPipeline::Worker {
     }
     const Clock::time_point now = Clock::now();
     if (now - resized_at_ >= kGiveUpAfter) {
-      VideoBoard::instance().add_event(std::format("Picture: no picture at {}x{} in {} s: back to {}x{}", awaited_.cx,
-                                                   awaited_.cy, kGiveUpAfter.count(), drawn_before_.cx, drawn_before_.cy));
+      VideoBoard::instance().add_event(std::format("Picture: no picture at {}x{} in {} s: back to {}x{}",
+                                                   awaited_.cx, awaited_.cy, kGiveUpAfter.count(),
+                                                   drawn_before_.cx, drawn_before_.cy));
       drawn_ = drawn_before_;
       host_.resize(drawn_.cx, drawn_.cy);
       draw_scale_.refused(static_cast<std::uint32_t>(drawn_.cx) * video::DrawScale::kWhole /
@@ -2737,8 +2766,8 @@ class VideoPipeline::Worker {
     record.bytes = static_cast<std::uint32_t>(frame.bytes.size());
     record.quantiser = frame.quantiser;
     if (frame.key) {
-      trace::keyframe(frame.number, video::keyframe_reason_name(record.reason), record.bytes, record.quantiser,
-                      frame.number - std::min(frame.number, traced_key_));
+      trace::keyframe(frame.number, video::keyframe_reason_name(record.reason), record.bytes,
+                      record.quantiser, frame.number - std::min(frame.number, traced_key_));
       traced_key_ = frame.number;
     }
     record.encode_micros = encode_micros;
@@ -2897,8 +2926,8 @@ class VideoPipeline::Worker {
     note_kept_time(false);
     pace_stride();
     if (last_new_ != kNoFrame && frames_made_ > last_new_) {
-      second_.still_ms = std::max(second_.still_ms,
-                                  static_cast<std::uint32_t>(timing().milliseconds_of(frames_made_ - last_new_)));
+      second_.still_ms = std::max(
+          second_.still_ms, static_cast<std::uint32_t>(timing().milliseconds_of(frames_made_ - last_new_)));
     }
     second_.waited_ms = static_cast<std::uint32_t>(sent.waited_ms);
     second_.queued = static_cast<std::uint32_t>(status_.queued);
@@ -2953,16 +2982,16 @@ class VideoPipeline::Worker {
                      << clock.most_reach_back_us / kMicrosEachMilli << ',' << second_given_up_.late << ','
                      << second_given_up_.gone << ',' << second_given_up_.made_late << ','
                      << clock.window.pages << ',' << clock.window.lost << ','
-                     << (active_.frames != nullptr ? active_.frames->played() : 0) << ',' << second_.kept_time << ','
-                     << sent.fragments_without_video << ',' << second_.held_unchanged << ','
+                     << (active_.frames != nullptr ? active_.frames->played() : 0) << ',' << second_.kept_time
+                     << ',' << sent.fragments_without_video << ',' << second_.held_unchanged << ','
                      << second_.held_late << ',' << second_.held_heavy << ',' << second_.held_passed << ','
                      << second_.new_pictures << ',' << second_.still_ms << ',' << second_.held_paced << ','
                      << second_.stride << ',';
       if (second_.ahead_ms != trace::kNotPlaying) {
         *seconds_file_ << second_.ahead_ms;
       }
-      *seconds_file_ << ',' << second_.encoder_pace << ','
-                     << stage_second_.draw_mean_us() << ',' << stage_second_.encode_mean_us() << '\n';
+      *seconds_file_ << ',' << second_.encoder_pace << ',' << stage_second_.draw_mean_us() << ','
+                     << stage_second_.encode_mean_us() << '\n';
       seconds_file_->flush();
       compose_longest_ = CastComposer::Timing{};
       vp_longest_us_ = 0;
@@ -3020,9 +3049,10 @@ class VideoPipeline::Worker {
 
   Setup setup_;
   // When a frame is a keyframe, and why (keyframe_policy.h).
-  video::KeyframePolicy keys_{{.every = timing().frames_in(std::max<std::uint32_t>(setup_.keyframe_seconds, 1)),
-                               .not_within = timing().frames_in(kCoverKeyNotWithinSeconds),
-                               .at_cover = setup_.key_at_cover}};
+  video::KeyframePolicy keys_{
+      {.every = timing().frames_in(std::max<std::uint32_t>(setup_.keyframe_seconds, 1)),
+       .not_within = timing().frames_in(kCoverKeyNotWithinSeconds),
+       .at_cover = setup_.key_at_cover}};
   mutable Mutex mutex_;
   CondVar arrived_;
   // What the output handed over, waiting for this thread: the two lists - this and the
@@ -3031,14 +3061,14 @@ class VideoPipeline::Worker {
   Piece writing_ FOC_GUARDED_BY(mutex_);  // the stream the output is writing (its samples unused)
   video::VideoParameters parameters_ FOC_GUARDED_BY(mutex_);  // the encoder's, once known
   std::uint64_t streams_ FOC_GUARDED_BY(mutex_) = 0;
-  std::deque<TrackMark> marks_in_ FOC_GUARDED_BY(mutex_);  // named by the output, not yet taken
-  std::deque<TrackMark> marks_;                            // taken, not yet applied (this thread only)
-  std::uint64_t written_ FOC_GUARDED_BY(mutex_) = 0;       // sample frames written to writing_
-  GUID switch_to_ FOC_GUARDED_BY(mutex_){};                // another visualizer asked for (switch_to)
+  std::deque<TrackMark> marks_in_ FOC_GUARDED_BY(mutex_);     // named by the output, not yet taken
+  std::deque<TrackMark> marks_;                               // taken, not yet applied (this thread only)
+  std::uint64_t written_ FOC_GUARDED_BY(mutex_) = 0;          // sample frames written to writing_
+  GUID switch_to_ FOC_GUARDED_BY(mutex_){};                   // another visualizer asked for (switch_to)
   layout::LayoutChoice recompose_to_ FOC_GUARDED_BY(mutex_);  // another layout asked for (recompose_to)
   bool stopping_ FOC_GUARDED_BY(mutex_) = false;
-  bool encoder_spoke_ FOC_GUARDED_BY(mutex_) = false;  // its thread has frames to take (encoder_spoke)
-  bool switch_asked_ FOC_GUARDED_BY(mutex_) = false;   // switch_to_ waits for take_switch
+  bool encoder_spoke_ FOC_GUARDED_BY(mutex_) = false;    // its thread has frames to take (encoder_spoke)
+  bool switch_asked_ FOC_GUARDED_BY(mutex_) = false;     // switch_to_ waits for take_switch
   bool recompose_asked_ FOC_GUARDED_BY(mutex_) = false;  // recompose_to_ waits for take_recompose
   std::string problem_ FOC_GUARDED_BY(mutex_);
   std::atomic<bool> failed_{false};
@@ -3071,7 +3101,7 @@ class VideoPipeline::Worker {
   std::unique_ptr<layout::LayoutFeed> layout_feed_;  // layout C's text and band (with composer_)
   ID3D11Device* layout_device_ = nullptr;  // the card the layout is composed on (the encoder's or ours)
   metadb_handle_ptr learned_;              // the track the layout shows (learn_track)
-  video::route::Inventory inventory_;  // what the picture could be routed over (take_route_inventory)
+  video::route::Inventory inventory_;      // what the picture could be routed over (take_route_inventory)
   std::optional<video::RateGuard> guard_;  // quality mode: the stream kept under its ceiling (rate_guard.h)
   // The layout: what it shows, and the size the visualizer is hosted at.
   layout::NowPlaying now_;
@@ -3085,27 +3115,27 @@ class VideoPipeline::Worker {
   std::chrono::milliseconds next_wait_{kIdleWait};  // until the next frame is due (until_next_frame)
   CastComposer::Timing compose_longest_;            // this second's longest, by step
   std::uint32_t vp_longest_us_ = 0;
-  SIZE hosted_{};  // the visualizer's place (its whole size)
-  SIZE drawn_{};   // the size it draws at: its place, or smaller (draw_scale_)
-  SIZE drawn_before_{};             // the size before the last resize
-  SIZE awaited_{};                  // a resize's size whose first picture has not come (cx 0: none)
-  video::StageSecond stage_second_;  // this second's drawing and hand-overs (tend_draw_scale)
-  Clock::time_point resized_at_;    // when it was resized last
-  Clock::time_point nudged_at_;     // when its window was last painted again for it
-  std::uint32_t shared_taken_ = 0;  // pictures taken on the card this second
+  SIZE hosted_{};                        // the visualizer's place (its whole size)
+  SIZE drawn_{};                         // the size it draws at: its place, or smaller (draw_scale_)
+  SIZE drawn_before_{};                  // the size before the last resize
+  SIZE awaited_{};                       // a resize's size whose first picture has not come (cx 0: none)
+  video::StageSecond stage_second_;      // this second's drawing and hand-overs (tend_draw_scale)
+  Clock::time_point resized_at_;         // when it was resized last
+  Clock::time_point nudged_at_;          // when its window was last painted again for it
+  std::uint32_t shared_taken_ = 0;       // pictures taken on the card this second
   std::uint32_t streaming_seconds_ = 0;  // seconds a stream has been running (tend_draw_scale)
   video::DrawScale draw_scale_;
-  video::DrawRate draw_rate_;  // an even FPS where the size cannot give way (tend_draw_rate)
+  video::DrawRate draw_rate_;       // an even FPS where the size cannot give way (tend_draw_rate)
   HostedFrame picture_;             // the visualiser's latest picture
   Clock::time_point stream_began_;  // the stream being written began (its clock from 0)
   Clock::time_point first_sound_;   // and its first sound came
   std::vector<std::byte> nv12_;     // the same, as the encoder takes it (made when wanted)
   std::vector<video::EncodedFrame> encoded_;
   std::vector<video::HandOver> hand_overs_;
-  video::VideoParameters found_;        // a keyframe's parameter sets, read in (the memory kept)
-  Piece active_;                        // the stream frames are being made for (its samples unused)
-  std::uint64_t sound_frames_ = 0;      // of that stream's sound taken so far
-  std::uint64_t frames_made_ = 0;       // for that stream
+  video::VideoParameters found_;    // a keyframe's parameter sets, read in (the memory kept)
+  Piece active_;                    // the stream frames are being made for (its samples unused)
+  std::uint64_t sound_frames_ = 0;  // of that stream's sound taken so far
+  std::uint64_t frames_made_ = 0;   // for that stream
   // The elapsed time is origin_seconds_ at frame origin_frame_: where the stream starts
   // in its track, or 0 where a track begins inside it.
   std::uint64_t origin_frame_ = 0;
@@ -3116,8 +3146,8 @@ class VideoPipeline::Worker {
   std::uint64_t last_encoded_ = 0;               // the last frame of that stream that was encoded
   std::unique_ptr<std::ofstream> seconds_file_;  // the test aid's figures, when asked for
   video::FramesInFlight in_flight_;              // pictures inside the encoder (see frames_in_flight.h)
-  video::PictureClock clock_{setup_.frames_per_second};  // see picture_clock.h
-  bool seen_picture_ = false;  // the visualizer's first picture has come
+  video::PictureClock clock_{setup_.frames_per_second};   // see picture_clock.h
+  bool seen_picture_ = false;                             // the visualizer's first picture has come
   std::uint8_t encode_place_ = video::route::kProcessor;  // where the encoder runs, in inventory_
   std::uint8_t card_place_ = video::route::kProcessor;    // the card the picture is made on, if any
   bool hardware_allowed_ = true;                          // (the test switch encoder_software: not)
@@ -3125,10 +3155,10 @@ class VideoPipeline::Worker {
   PictureRoute told_way_ = PictureRoute::None;            // how pictures came when the route was last told
   // The visualizer's kept settings as this pipeline's host has them (see publish_second).
   std::uint64_t element_settings_seen_ = video_settings::element_settings_revision().load();
-  std::optional<video::RingMaker> ring_maker_;  // while this pipeline reads on its encoder's card
-  bool first_frame_out_ = false;            // a stream's first frame has come out of the encoder
-  Clock::time_point host_started_;          // the host was told to start
-  std::optional<Clock::time_point> ending_;  // the thread took its last work
+  std::optional<video::RingMaker> ring_maker_;    // while this pipeline reads on its encoder's card
+  bool first_frame_out_ = false;                  // a stream's first frame has come out of the encoder
+  Clock::time_point host_started_;                // the host was told to start
+  std::optional<Clock::time_point> ending_;       // the thread took its last work
   std::optional<Clock::time_point> switched_at_;  // another visualizer swapped in, its first picture awaited
   // Frames on demand: how many were asked for, how many pictures came in time, and the
   // time from each ask to its picture (or to giving up on it).
@@ -3143,26 +3173,26 @@ class VideoPipeline::Worker {
   // Frames held to keep time (keep_time): over the pipeline, and in the episode under way
   // (seconds in a row that each held some).
   struct KeptTime {
-    std::uint64_t stream = 0;     // held, in all
-    std::uint64_t held = 0;       // held in this episode
-    std::uint64_t encoded = 0;    // pictures encoded in this episode
-    std::uint32_t seconds = 0;    // this episode's seconds so far
-    std::uint32_t episodes = 0;   // told, in all
-    bool active = false;          // an episode is under way
+    std::uint64_t stream = 0;    // held, in all
+    std::uint64_t held = 0;      // held in this episode
+    std::uint64_t encoded = 0;   // pictures encoded in this episode
+    std::uint32_t seconds = 0;   // this episode's seconds so far
+    std::uint32_t episodes = 0;  // told, in all
+    bool active = false;         // an episode is under way
   };
   KeptTime kept_time_;
   std::uint64_t last_new_ = UINT64_MAX;  // the last frame that changed what the device shows (none yet)
   Clock::time_point tapped_at_;          // (tap_picture)
   // (Fourteen 4-byte members together - the stride's nine - for the x86 layout.)
-  video::StrideSteps stride_steps_;  // (pace_stride)
-  std::uint32_t stride_now_ = 1;   // in use: the start's or pace_stride's (choose_stride)
-  std::uint32_t start_most_ = 0;   // the start's stride at its most, this stream (start_stride; 0: none)
-  std::uint32_t start_paced_ = 0;  // frames held for it
+  video::StrideSteps stride_steps_;    // (pace_stride)
+  std::uint32_t stride_now_ = 1;       // in use: the start's or pace_stride's (choose_stride)
+  std::uint32_t start_most_ = 0;       // the start's stride at its most, this stream (start_stride; 0: none)
+  std::uint32_t start_paced_ = 0;      // frames held for it
   std::uint32_t picture_cost_us_ = 0;  // a picture's cost at the encoder's pace (learn_pace; 0: not yet)
-  int gpu_priority_ = 0;  // (the test switch gpu_priority)
+  int gpu_priority_ = 0;               // (the test switch gpu_priority)
   static constexpr std::uint64_t kNoFrame = UINT64_MAX;
-  video::VisualizerSummary summary_;  // the visualizer's cast so far (summary_now, save_summary)
-  std::uint64_t ahead_frame_ = kNoFrame;  // the frame whose picture was asked for ahead
+  video::VisualizerSummary summary_;         // the visualizer's cast so far (summary_now, save_summary)
+  std::uint64_t ahead_frame_ = kNoFrame;     // the frame whose picture was asked for ahead
   std::uint64_t summary_saved_seconds_ = 0;  // the summary's seconds when last saved (save_summary)
   // A retune asked (retune): kRetuneAsked, the size limit in the low 32 bits, the FPS
   // target and the way of adapting above; 0: none.
@@ -3170,13 +3200,13 @@ class VideoPipeline::Worker {
   static constexpr unsigned kRetuneFpsShift = 32;
   static constexpr unsigned kRetuneAdaptShift = 40;
   std::atomic<std::uint64_t> retune_{0};
-  std::uint64_t ahead_before_ = 0;        // the newest picture's number as it was asked
+  std::uint64_t ahead_before_ = 0;  // the newest picture's number as it was asked
   bool host_failure_told_ = false;
   bool recording_sites_ = false;  // our allocations by call stack (record_sites)
   bool catching_up_ = false;
   bool layout_changed_ = false;
-  bool idle_ = false;  // no sound for a while (see idle_when_quiet); this thread only
-  bool rested_orphaned_ = false;  // it came to rest while kept past its output; this thread only
+  bool idle_ = false;               // no sound for a while (see idle_when_quiet); this thread only
+  bool rested_orphaned_ = false;    // it came to rest while kept past its output; this thread only
   bool over_ceiling_told_ = false;  // said once (watch_ceiling)
   std::uint8_t over_ceiling_ = 0;   // seconds running over the stream's ceiling (watch_ceiling)
   // Figures, published once a second.
@@ -3219,7 +3249,7 @@ class VideoPipeline::Worker {
   GivenUpCounts stream_given_up_;
   GivenUpCounts second_given_up_;
   Clock::time_point second_started_ = Clock::now();
-  Clock::time_point live_published_;  // when the live figures were last published (publish_live)
+  Clock::time_point live_published_;        // when the live figures were last published (publish_live)
   Clock::time_point began_ = Clock::now();  // when the pipeline was made
   video::SendFigures last_sent_;            // the active stream's figures at the last publish
   std::uint64_t last_distinct_ = 0;
@@ -3318,7 +3348,8 @@ VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings:
       .draw_eighths = format.draw_eighths,
       .draw_budget_kpx = format.draw_budget_kpx,
       .resize_test_at = static_cast<std::uint32_t>(std::clamp<std::int64_t>(
-          fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.draw_resize_at", 0), 0, kHourSeconds)),
+          fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.draw_resize_at", 0), 0,
+          kHourSeconds)),
       .nudge_resized = fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.draw_nudge", 1) != 0,
       .codec = format.hevc ? video::Codec::Hevc : video::Codec::H264,
       .rate_control = rate,

@@ -183,7 +183,7 @@ struct ByHand {
   bool keyed = true;              // shared with a keyed mutex (as the ring's are)
   bool opened_late = true;        // opened after its first picture was copied in (as the ring's readers do)
   bool all_at_the_first = false;  // (opened late) every slot opened when the first picture comes
-  bool made_by_reader = false;    // the reading device makes them; the drawing one opens each before it writes
+  bool made_by_reader = false;  // the reading device makes them; the drawing one opens each before it writes
 };
 ByHand g_by_hand;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables): chosen per run of rounds
 
@@ -316,7 +316,8 @@ void encoder_round(IDXGIAdapter3& /*adapter*/) {
   encoder.finish(out);
 }
 
-bool g_readers_ring = true;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables): chosen per run of rounds
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): chosen per run of rounds
+bool g_readers_ring = true;
 
 // All of it, as a cast with a Direct3D visualizer: drawn, shared, converted, encoded.
 void whole_round(IDXGIAdapter3& adapter) {
@@ -381,7 +382,8 @@ void until_done(ID3D11Device& device, ID3D11DeviceContext& context) {
   context.Flush();
   BOOL done = FALSE;
   constexpr int kTries = 2000;
-  for (int tried = 0; tried < kTries && (context.GetData(query.Get(), &done, sizeof(done), 0) != S_OK || done == FALSE);
+  for (int tried = 0;
+       tried < kTries && (context.GetData(query.Get(), &done, sizeof(done), 0) != S_OK || done == FALSE);
        ++tried) {
     Sleep(0);
   }
@@ -395,7 +397,8 @@ class Stages {
     LARGE_INTEGER a_second{};
     QueryPerformanceFrequency(&a_second);
     constexpr double kMs = 1000.0;
-    const double ms = static_cast<double>(now.QuadPart - last_.QuadPart) * kMs / static_cast<double>(a_second.QuadPart);
+    const double ms =
+        static_cast<double>(now.QuadPart - last_.QuadPart) * kMs / static_cast<double>(a_second.QuadPart);
     if (!name.empty()) {
       std::cout << std::format("  {} {:.1f}", name, ms);
     }
@@ -542,14 +545,15 @@ FOC_TEST(what_an_idle_encoder_holds) {
       return;
     }
     const Held started = held_now();
-    std::cout << std::format("  started and idle: {:+.1f} MB private, {:+.0f} MB on the card, {:+} handles\n",
-                             started.private_mb - before.private_mb, started.card_mb - before.card_mb,
-                             static_cast<long long>(started.handles) - static_cast<long long>(before.handles));
+    std::cout << std::format(
+        "  started and idle: {:+.1f} MB private, {:+.0f} MB on the card, {:+} handles\n",
+        started.private_mb - before.private_mb, started.card_mb - before.card_mb,
+        static_cast<long long>(started.handles) - static_cast<long long>(before.handles));
     constexpr DWORD kMsPerSecond = 1000;
     Sleep(seconds * kMsPerSecond);
     const Held later = held_now();
-    std::cout << std::format("  after {} s idle: {:+.1f} MB private, {:+.0f} MB on the card, {:+} handles\n", seconds,
-                             later.private_mb - before.private_mb, later.card_mb - before.card_mb,
+    std::cout << std::format("  after {} s idle: {:+.1f} MB private, {:+.0f} MB on the card, {:+} handles\n",
+                             seconds, later.private_mb - before.private_mb, later.card_mb - before.card_mb,
                              static_cast<long long>(later.handles) - static_cast<long long>(before.handles));
   }
   const Held gone = held_now();
@@ -607,8 +611,9 @@ FOC_TEST(what_a_cast_leaves_on_the_card) {
     MFShutdown();
   }
   g_readers_ring = false;
-  (void)rounds("drawn, shared, converted, encoded - the ring made by the drawing device (known: its textures stay)",
-               *adapter.Get(), whole_round);
+  (void)rounds(
+      "drawn, shared, converted, encoded - the ring made by the drawing device (known: its textures stay)",
+      *adapter.Get(), whole_round);
   g_readers_ring = true;
   FOC_CHECK(rounds("drawn, shared, converted, encoded - the ring made by the reader (as the player does)",
                    *adapter.Get(), whole_round)
@@ -706,7 +711,8 @@ class Feed {
 };
 
 std::string held_change(const Held& from, const Held& to) {
-  return std::format("{:+6.0f} MB private {:+6.0f} MB card", to.private_mb - from.private_mb, to.card_mb - from.card_mb);
+  return std::format("{:+6.0f} MB private {:+6.0f} MB card", to.private_mb - from.private_mb,
+                     to.card_mb - from.card_mb);
 }
 
 // The references the encoder says it uses ("?" if it will not say).
@@ -742,7 +748,8 @@ void parts_held(std::uint32_t width, std::uint32_t height, const HoldsCase& whic
   const ComPtr<ID3D11Texture2D> source = picture_on(*drawing.Get(), width, height);
   until_done(*drawing.Get(), *context.Get());
   const Held drawn = held_now();
-  std::cout << "  a drawing device and its picture (a visualizer's own): " << held_change(started, drawn) << '\n';
+  std::cout << "  a drawing device and its picture (a visualizer's own): " << held_change(started, drawn)
+            << '\n';
   std::optional<RingMaker> maker(std::in_place, *encoder.device());
   std::optional<SharedPictureRing> ring(std::in_place);
   if (!ring->ready(*drawing.Get(), width, height, DXGI_FORMAT_B8G8R8A8_UNORM)) {
@@ -763,8 +770,8 @@ void parts_held(std::uint32_t width, std::uint32_t height, const HoldsCase& whic
     }
   }
   const Held busy = held_now();
-  std::cout << "  converter and " << pictures << " pictures (" << frames << " frames): "
-            << held_change(ringed, busy) << '\n';
+  std::cout << "  converter and " << pictures << " pictures (" << frames
+            << " frames): " << held_change(ringed, busy) << '\n';
   std::cout << "  all of it:                     " << held_change(before, busy) << '\n';
   encoder.finish(out);
   converter.reset();
@@ -785,7 +792,8 @@ FOC_TEST(what_the_encoder_holds_by_setting) {
     const std::size_t by = size.find(L'x');
     if (by != std::wstring_view::npos) {
       width = static_cast<std::uint32_t>(std::wcstoul(std::wstring(size.substr(0, by)).c_str(), nullptr, 10));
-      height = static_cast<std::uint32_t>(std::wcstoul(std::wstring(size.substr(by + 1)).c_str(), nullptr, 10));
+      height =
+          static_cast<std::uint32_t>(std::wcstoul(std::wstring(size.substr(by + 1)).c_str(), nullptr, 10));
     }
   }
   if (width == 0 || height == 0) {
@@ -805,8 +813,8 @@ FOC_TEST(what_the_encoder_holds_by_setting) {
       return;
     }
     const Held warm = held_now();
-    std::cout << "  " << first.name() << ", " << width << 'x' << height << "\n  the very first start: "
-              << held_change(cold, warm) << " (libraries loaded)\n";
+    std::cout << "  " << first.name() << ", " << width << 'x' << height
+              << "\n  the very first start: " << held_change(cold, warm) << " (libraries loaded)\n";
   }
   std::cout << "  the parts of the way, as the user's cast (HEVC, references 4, Better):\n";
   parts_held(width, height, users, kTwoSeconds);

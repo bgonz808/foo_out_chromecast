@@ -183,13 +183,14 @@ Crashes crashes_of(const std::string& component) {
 // The picture's switch's turns (video_settings.h's kSendPictureTurnsKey): turned off and
 // on, a hold ends.
 std::uint64_t switch_turns() {
-  return static_cast<std::uint64_t>(
-      std::max<std::int64_t>(0, fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.send_picture_turns", 0)));
+  return static_cast<std::uint64_t>(std::max<std::int64_t>(
+      0, fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.send_picture_turns", 0)));
 }
 
 std::uint64_t seconds_now() {
   return static_cast<std::uint64_t>(
-      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+          .count());
 }
 
 // Crashes at these settings, at this version of it and of us, before it is held there; and
@@ -260,7 +261,8 @@ void prune_kept() {
     return;
   }
   std::ranges::sort(reports, [](const auto& one, const auto& other) { return one.first > other.first; });
-  for (auto report = reports.begin() + static_cast<std::ptrdiff_t>(kKept); report != reports.end(); ++report) {
+  for (auto report = reports.begin() + static_cast<std::ptrdiff_t>(kKept); report != reports.end();
+       ++report) {
     fs::path dump = report->second;
     dump.replace_extension(L".dmp");
     DeleteFileW(report->second.c_str());
@@ -272,24 +274,27 @@ void prune_kept() {
 // same settings and versions, or anew - kept, and told.
 void count_crash(const Record& record, const std::string& settings, const fs::path& report) {
   const Crashes before = crashes_of(record.component);
-  const bool again = before.stamp == record.stamp && before.version == record.version && before.settings == settings;
+  const bool again =
+      before.stamp == record.stamp && before.version == record.version && before.settings == settings;
   const std::uint64_t count = again ? before.count + 1 : 1;
   const std::string name = utf8(report.stem().wstring());
   fb2k::configStore::get()->setConfigString(
       (std::string(kBlockedPrefix) + record.component).c_str(),
-      std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}", record.stamp, record.version, settings, count, name, switch_turns(),
-                  seconds_now())
+      std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}", record.stamp, record.version, settings, count, name,
+                  switch_turns(), seconds_now())
           .c_str());
   keep(report, record.component);
   const std::string where = settings.empty() ? std::string() : std::format(" at {}", settings);
   const std::string told =
       count >= kCrashesToHold
-          ? std::format("{} crashed foobar2000 again while cast{} ({}); paused{} for a day, or until the picture "
-                        "is turned off and on",
-                        record.component, where, name, where)
-          : std::format("{} crashed foobar2000 while cast{} ({}); cast as before - a second crash{} pauses it "
-                        "there for a day",
-                        record.component, where, name, where);
+          ? std::format(
+                "{} crashed foobar2000 again while cast{} ({}); paused{} for a day, or until the picture "
+                "is turned off and on",
+                record.component, where, name, where)
+          : std::format(
+                "{} crashed foobar2000 while cast{} ({}); cast as before - a second crash{} pauses it "
+                "there for a day",
+                record.component, where, name, where);
   log(LogLevel::Error, "{}. Report kept in {}", told, utf8((our_folder() / L"crashes").wstring()));
   VideoBoard::instance().add_event(
       std::format("{}{}", count >= kCrashesToHold ? "Visualizer paused: " : "Visualizer crash: ", told));
@@ -354,8 +359,8 @@ initquit_factory_t<CrashCheck> g_crash_check;
 }  // namespace
 
 void note_copy(const std::wstring& copy_file, const std::wstring& original) {
-  append_record(utf8(fs::path(copy_file).stem().wstring()) + "\t" + name_of(original) + "\t" + stamp_of(original) +
-                "\t" + FOC_VERSION_STRING + "\n");
+  append_record(utf8(fs::path(copy_file).stem().wstring()) + "\t" + name_of(original) + "\t" +
+                stamp_of(original) + "\t" + FOC_VERSION_STRING + "\n");
 }
 
 void note_settings(const std::wstring& original, const std::string& settings) {
@@ -377,14 +382,15 @@ void note_settings(const std::wstring& original, const std::string& settings) {
 std::optional<std::string> blocked(const std::wstring& original, const std::string& settings) {
   const std::string component = name_of(original);
   const Crashes crashes = crashes_of(component);
-  if (crashes.count < kCrashesToHold || crashes.stamp != stamp_of(original) || crashes.version != FOC_VERSION_STRING ||
-      crashes.settings != settings || crashes.turns != switch_turns() ||
-      seconds_now() - crashes.held_at >= kHoldSeconds) {
+  if (crashes.count < kCrashesToHold || crashes.stamp != stamp_of(original) ||
+      crashes.version != FOC_VERSION_STRING || crashes.settings != settings ||
+      crashes.turns != switch_turns() || seconds_now() - crashes.held_at >= kHoldSeconds) {
     return std::nullopt;  // never twice here, since updated, the switch turned, or a day on: another try
   }
-  return std::format("{} crashed foobar2000 twice cast at {} ({}): paused at that size for a day, or until the "
-                     "picture is turned off and on. Any other size is tried.",
-                     component, settings, crashes.report);
+  return std::format(
+      "{} crashed foobar2000 twice cast at {} ({}): paused at that size for a day, or until the "
+      "picture is turned off and on. Any other size is tried.",
+      component, settings, crashes.report);
 }
 
 Marks marks_of(const std::string& component) {
@@ -423,7 +429,8 @@ std::vector<PastCrash> past_crashes(std::size_t most) {
   if (search != INVALID_HANDLE_VALUE) {
     FindClose(search);
   }
-  std::ranges::sort(found, [](const PastCrash& one, const PastCrash& other) { return one.written > other.written; });
+  std::ranges::sort(found,
+                    [](const PastCrash& one, const PastCrash& other) { return one.written > other.written; });
   if (found.size() > most) {
     found.resize(most);
   }

@@ -79,15 +79,16 @@ void resources(const ResourcesSample& sample) noexcept {
                     TraceLoggingUInt32(sample.our_threads, "OurThreads"),
                     TraceLoggingUInt64(sample.private_bytes, "PrivateBytes"),
                     TraceLoggingUInt64(sample.working_set_bytes, "WorkingSetBytes"),
-                    TraceLoggingUInt32(sample.page_faults, "PageFaults"), TraceLoggingUInt32(sample.handles, "Handles"),
+                    TraceLoggingUInt32(sample.page_faults, "PageFaults"),
+                    TraceLoggingUInt32(sample.handles, "Handles"),
                     TraceLoggingUInt32(sample.gdi_objects, "GdiObjects"),
                     TraceLoggingUInt32(sample.user_objects, "UserObjects"),
                     TraceLoggingUInt64(sample.heap_bytes, "HeapBytes"),
                     TraceLoggingUInt64(sample.heap_blocks, "HeapBlocks"),
                     TraceLoggingUInt64(sample.allocations, "Allocations"),
                     TraceLoggingUInt64(sample.requested_bytes, "RequestedBytes"),
-                    TraceLoggingUInt64FixedArray(sample.copied.data(), static_cast<UINT16>(sample.copied.size()),
-                                                 "CopiedByStage"));
+                    TraceLoggingUInt64FixedArray(sample.copied.data(),
+                                                 static_cast<UINT16>(sample.copied.size()), "CopiedByStage"));
 }
 
 void session_phase(std::string_view device, std::string_view phase) noexcept {
@@ -208,35 +209,40 @@ void picture_failed(std::string_view reason) noexcept {
 void keyframe(std::uint64_t frame, std::string_view why, std::uint32_t bytes, std::uint32_t quantiser,
               std::uint64_t since) noexcept {
   TraceLoggingWrite(g_provider, "Keyframe", TraceLoggingUInt64(frame, "Frame"),
-                    TraceLoggingCountedUtf8String(why.data(), length_of(why), "Why"), TraceLoggingUInt32(bytes, "Bytes"),
-                    TraceLoggingUInt32(quantiser, "Quantiser"), TraceLoggingUInt64(since, "FramesSince"));
+                    TraceLoggingCountedUtf8String(why.data(), length_of(why), "Why"),
+                    TraceLoggingUInt32(bytes, "Bytes"), TraceLoggingUInt32(quantiser, "Quantiser"),
+                    TraceLoggingUInt64(since, "FramesSince"));
 }
 
 void draw_scale(std::uint32_t eighths, std::string_view why, std::uint32_t width, std::uint32_t height,
                 std::uint32_t drew_permille) noexcept {
   TraceLoggingWrite(g_provider, "DrawScale", TraceLoggingUInt32(eighths, "Eighths"),
-                    TraceLoggingCountedUtf8String(why.data(), length_of(why), "Why"), TraceLoggingUInt32(width, "Width"),
-                    TraceLoggingUInt32(height, "Height"), TraceLoggingUInt32(drew_permille, "DrewPermille"));
+                    TraceLoggingCountedUtf8String(why.data(), length_of(why), "Why"),
+                    TraceLoggingUInt32(width, "Width"), TraceLoggingUInt32(height, "Height"),
+                    TraceLoggingUInt32(drew_permille, "DrewPermille"));
 }
 
-void adapt(std::string_view knob, std::uint32_t from, std::uint32_t to, std::string_view why, std::uint32_t draw_us,
-           std::uint32_t encode_us, std::uint32_t new_pictures) noexcept {
+void adapt(std::string_view knob, std::uint32_t from, std::uint32_t to, std::string_view why,
+           std::uint32_t draw_us, std::uint32_t encode_us, std::uint32_t new_pictures) noexcept {
   TraceLoggingWrite(g_provider, "Adapt", TraceLoggingCountedUtf8String(knob.data(), length_of(knob), "Knob"),
                     TraceLoggingUInt32(from, "From"), TraceLoggingUInt32(to, "To"),
-                    TraceLoggingCountedUtf8String(why.data(), length_of(why), "Why"), TraceLoggingUInt32(draw_us, "DrawUs"),
-                    TraceLoggingUInt32(encode_us, "EncodeUs"), TraceLoggingUInt32(new_pictures, "NewPictures"));
+                    TraceLoggingCountedUtf8String(why.data(), length_of(why), "Why"),
+                    TraceLoggingUInt32(draw_us, "DrawUs"), TraceLoggingUInt32(encode_us, "EncodeUs"),
+                    TraceLoggingUInt32(new_pictures, "NewPictures"));
 }
 
 void frame_ring(std::string_view what, std::uint64_t before, std::uint64_t after, std::uint64_t in_flight,
                 std::uint64_t peak, std::uint64_t expected) noexcept {
-  TraceLoggingWrite(g_provider, "FrameRing", TraceLoggingCountedUtf8String(what.data(), length_of(what), "What"),
+  TraceLoggingWrite(g_provider, "FrameRing",
+                    TraceLoggingCountedUtf8String(what.data(), length_of(what), "What"),
                     TraceLoggingUInt64(before, "BeforeBytes"), TraceLoggingUInt64(after, "AfterBytes"),
                     TraceLoggingUInt64(in_flight, "InFlightBytes"), TraceLoggingUInt64(peak, "PeakBytes"),
                     TraceLoggingUInt64(expected, "ExpectedBytes"));
 }
 
 void life_stage(std::string_view part, bool set_up, std::uint32_t micros) noexcept {
-  TraceLoggingWrite(g_provider, "LifeStage", TraceLoggingCountedUtf8String(part.data(), length_of(part), "Part"),
+  TraceLoggingWrite(g_provider, "LifeStage",
+                    TraceLoggingCountedUtf8String(part.data(), length_of(part), "Part"),
                     TraceLoggingBool(set_up, "SetUp"), TraceLoggingUInt32(micros, "Micros"));
 }
 
@@ -246,7 +252,8 @@ void stream_gap(std::uint32_t milliseconds) noexcept {
 
 void holding(std::string_view part, std::string_view from, std::string_view to, std::string_view why,
              std::uint32_t after_ms) noexcept {
-  TraceLoggingWrite(g_provider, "Holding", TraceLoggingCountedUtf8String(part.data(), length_of(part), "Part"),
+  TraceLoggingWrite(g_provider, "Holding",
+                    TraceLoggingCountedUtf8String(part.data(), length_of(part), "Part"),
                     TraceLoggingCountedUtf8String(from.data(), length_of(from), "From"),
                     TraceLoggingCountedUtf8String(to.data(), length_of(to), "To"),
                     TraceLoggingCountedUtf8String(why.data(), length_of(why), "Why"),
@@ -283,11 +290,13 @@ void picture_second(const PictureSecond& second) noexcept {
       TraceLoggingUInt32(second.clock_reads, "ClockReads"), TraceLoggingUInt32(second.clock_ms, "ClockMs"),
       TraceLoggingUInt32(second.sound_restarts, "SoundRestarts"), TraceLoggingUInt32(second.feeds, "Feeds"),
       TraceLoggingUInt32(second.sessions, "Sessions"), TraceLoggingUInt32(second.kept_time, "KeptTime"),
-      TraceLoggingUInt32(second.held_unchanged, "HeldUnchanged"), TraceLoggingUInt32(second.held_late, "HeldLate"),
-      TraceLoggingUInt32(second.held_heavy, "HeldHeavy"), TraceLoggingUInt32(second.held_passed, "HeldPassed"),
+      TraceLoggingUInt32(second.held_unchanged, "HeldUnchanged"),
+      TraceLoggingUInt32(second.held_late, "HeldLate"), TraceLoggingUInt32(second.held_heavy, "HeldHeavy"),
+      TraceLoggingUInt32(second.held_passed, "HeldPassed"),
       TraceLoggingUInt32(second.held_paced, "HeldPaced"), TraceLoggingUInt32(second.stride, "Stride"),
       TraceLoggingUInt32(second.new_pictures, "NewPictures"), TraceLoggingUInt32(second.still_ms, "StillMs"),
-      TraceLoggingInt32(second.ahead_ms, "AheadOfNeedMs"), TraceLoggingUInt32(second.encoder_pace, "EncoderPace"));
+      TraceLoggingInt32(second.ahead_ms, "AheadOfNeedMs"),
+      TraceLoggingUInt32(second.encoder_pace, "EncoderPace"));
 }
 
 }  // namespace foc::trace

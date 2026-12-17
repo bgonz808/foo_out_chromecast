@@ -88,7 +88,8 @@ std::size_t one_to_drop(std::span<const Label> labels, std::span<const std::size
     const int tick = labels[shown[place]].tick;
     const int near = std::min(tick - labels[shown[place - 1]].tick, labels[shown[place + 1]].tick - tick);
     const std::size_t twice = place * 2;
-    const std::size_t off = twice > shown.size() - 1 ? twice - (shown.size() - 1) : (shown.size() - 1) - twice;
+    const std::size_t off =
+        twice > shown.size() - 1 ? twice - (shown.size() - 1) : (shown.size() - 1) - twice;
     if (near < nearest || (near == nearest && off < from_middle)) {
       nearest = near;
       from_middle = off;
@@ -109,10 +110,12 @@ int axis_position(std::uint32_t value, int slot, std::span<const std::uint32_t> 
   const std::size_t bucket = above == edges.begin() ? 0 : static_cast<std::size_t>(above - edges.begin()) - 1;
   const std::uint64_t low = edges[bucket];
   // The last bucket has no upper edge: one more doubling (or one unit, from 0).
-  const std::uint64_t high = bucket + 1 < edges.size() ? edges[bucket + 1] : std::max<std::uint64_t>(low * 2, low + 1);
+  const std::uint64_t high =
+      bucket + 1 < edges.size() ? edges[bucket + 1] : std::max<std::uint64_t>(low * 2, low + 1);
   const std::uint64_t span = std::max<std::uint64_t>(high - low, 1);
   const std::uint64_t within = std::clamp<std::uint64_t>(value, low, high) - low;
-  return (static_cast<int>(bucket) * slot) + static_cast<int>((within * static_cast<std::uint64_t>(slot)) / span);
+  return (static_cast<int>(bucket) * slot) +
+         static_cast<int>((within * static_cast<std::uint64_t>(slot)) / span);
 }
 
 CountText compact_count(std::uint64_t count) {
@@ -143,7 +146,8 @@ std::pmr::vector<std::optional<int>> place_labels(std::span<const Label> labels,
     return labels[one].tick != labels[other].tick ? labels[one].tick < labels[other].tick : one < other;
   });
   while (!shown.empty()) {
-    if (const std::optional<std::pmr::vector<int>> starts = spread(labels, shown, left, right, std::max(gap, 0), memory);
+    if (const std::optional<std::pmr::vector<int>> starts =
+            spread(labels, shown, left, right, std::max(gap, 0), memory);
         starts) {
       for (std::size_t place = 0; place < shown.size(); ++place) {
         placed[shown[place]] = (*starts)[place];
@@ -207,8 +211,8 @@ std::pmr::vector<bool> keep_clear(std::span<const Box> boxes, std::pmr::memory_r
     bool clear = box.right > box.left && box.bottom > box.top;
     for (std::size_t before = 0; clear && before < index; ++before) {
       const Box& other = boxes[before];
-      clear = !kept[before] || box.right <= other.left || other.right <= box.left || box.bottom <= other.top ||
-              other.bottom <= box.top;
+      clear = !kept[before] || box.right <= other.left || other.right <= box.left ||
+              box.bottom <= other.top || other.bottom <= box.top;
     }
     kept[index] = clear;
   }

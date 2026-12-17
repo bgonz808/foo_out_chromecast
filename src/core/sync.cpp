@@ -40,7 +40,8 @@ void detail::lock_waited(std::chrono::steady_clock::duration time) noexcept {
   }
   all.by_length.at(bucket).fetch_add(1, std::memory_order_relaxed);
   std::uint32_t longest = all.longest_us.load(std::memory_order_relaxed);
-  while (micros > longest && !all.longest_us.compare_exchange_weak(longest, micros, std::memory_order_relaxed)) {
+  while (micros > longest &&
+         !all.longest_us.compare_exchange_weak(longest, micros, std::memory_order_relaxed)) {
   }
 }
 
@@ -67,7 +68,8 @@ Line lock_waits_text() {
     }
     const bool last = bucket == kLockWaitLimitsUs.size();
     const std::uint32_t limit = kLockWaitLimitsUs.at(last ? bucket - 1 : bucket);
-    const Line length = limit < kMicrosPerMilli ? Line("{} us", limit) : Line("{:.0f} ms", limit / kMicrosPerMilli);
+    const Line length =
+        limit < kMicrosPerMilli ? Line("{} us", limit) : Line("{:.0f} ms", limit / kMicrosPerMilli);
     text.append("; {} {}: {}", last ? "over" : "to", length, waits.by_length.at(bucket));
   }
   return text;

@@ -47,8 +47,9 @@ inline constexpr std::array<DeviceLevels, 1> kKnownDevices{{
 // bits that higher level would let it carry (the user, 2026-12-06: H.264 2160p60 on the
 // Ultra "holds up on simpler visualizer ... Did eventually drop the session ... Maybe
 // stricter limits on bitrate"). `level` is the one told (0: the lowest that fits).
-[[nodiscard]] constexpr std::uint32_t device_ceiling_kbps(bool hevc, std::string_view model, std::uint32_t width,
-                                                          std::uint32_t height, std::uint32_t frames_per_second,
+[[nodiscard]] constexpr std::uint32_t device_ceiling_kbps(bool hevc, std::string_view model,
+                                                          std::uint32_t width, std::uint32_t height,
+                                                          std::uint32_t frames_per_second,
                                                           std::uint32_t level) noexcept {
   const std::uint32_t by_level = video::ceiling_kbps(hevc, width, height, frames_per_second, level);
   const video::LevelLimit* own = video::level_by_idc(hevc, known_level(hevc, model));
@@ -64,7 +65,8 @@ inline constexpr std::array<DeviceLevels, 1> kKnownDevices{{
 // The level a stream to this device is to be told: the one chosen (`chosen`, a level_idc),
 // or, for "Auto" (0), the level known for the device - 0 still when none is (the lowest
 // that fits: level_limits.h's level_for).
-[[nodiscard]] constexpr std::uint32_t level_to_tell(bool hevc, std::string_view model, std::uint32_t chosen) noexcept {
+[[nodiscard]] constexpr std::uint32_t level_to_tell(bool hevc, std::string_view model,
+                                                    std::uint32_t chosen) noexcept {
   return chosen != 0 ? chosen : known_level(hevc, model);
 }
 

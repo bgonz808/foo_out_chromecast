@@ -1,11 +1,11 @@
 #include "cast_session.h"
 
 #include <algorithm>
-#include <format>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <exception>
+#include <format>
 #include <iterator>
 #include <string_view>
 #include <thread>
@@ -1200,9 +1200,11 @@ class CastSession::Worker {
     }
     // Whether the device is what its TV shows (it says so, if the TV tells it: HDMI-CEC).
     // A cast can make a TV switch to it; the start's notes say when that happened.
-    if (const std::optional<bool> active = status["isActiveInput"].boolean(); active && active != active_input_) {
+    if (const std::optional<bool> active = status["isActiveInput"].boolean();
+        active && active != active_input_) {
       active_input_ = active;
-      log(LogLevel::Info, "{}: the device is {} its TV's active input", endpoint_.host, *active ? "now" : "not");
+      log(LogLevel::Info, "{}: the device is {} its TV's active input", endpoint_.host,
+          *active ? "now" : "not");
       start_timeline::note(*active ? "TV: switched to the device (it is the active input now)"
                                    : "TV: the device is not its active input");
     }
@@ -1510,7 +1512,7 @@ class CastSession::Worker {
   SocketAddress peer_address_;  // the device, as connected to
   TlsClient tls_;
   CastFrameAssembler assembler_;
-  ByteBuffer out_;                         // ciphertext waiting for the socket
+  ByteBuffer out_;  // ciphertext waiting for the socket
   // The receiving side's room, kept (as large as the largest message, let go with the
   // session): the plaintext of a read, a frame, a message decoded.
   std::vector<std::byte> plain_;
@@ -1660,7 +1662,8 @@ bool CastSession::keep_until(std::chrono::steady_clock::time_point until, std::f
       shared_->when_closed = std::move(when_closed);
     }
   }
-  holdings::set(holdings::Part::Session, holdings::State::Kept, "playback stopped: kept for the next start", until);
+  holdings::set(holdings::Part::Session, holdings::State::Kept, "playback stopped: kept for the next start",
+                until);
   shared_->wake.set();
   return true;
 }

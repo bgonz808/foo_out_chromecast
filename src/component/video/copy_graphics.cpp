@@ -414,7 +414,8 @@ HWND window_of(const Registry& registry, const Sink& sink) FOC_REQUIRES(registry
 // most kTableEntries (entries beyond the table's own end are copied but never called).
 std::size_t readable_entries(void* const* table) noexcept {
   MEMORY_BASIC_INFORMATION memory{};
-  if (VirtualQuery(static_cast<const void*>(table), &memory, sizeof(memory)) == 0 || memory.State != MEM_COMMIT) {
+  if (VirtualQuery(static_cast<const void*>(table), &memory, sizeof(memory)) == 0 ||
+      memory.State != MEM_COMMIT) {
     return 0;
   }
   const auto* end = static_cast<const std::byte*>(memory.BaseAddress) + memory.RegionSize;
@@ -1635,9 +1636,10 @@ ID2D1HwndRenderTarget* proxy_target(ID2D1Factory& factory, const D2D1_RENDER_TAR
 }  // namespace
 
 void note_proxy_resized(D2D1_SIZE_U from, D2D1_SIZE_U to) {
-  VideoBoard::instance().add_event(std::format("Direct2D target: asked to resize from {}x{} to {}x{}: told to make "
-                                               "its target again",
-                                               from.width, from.height, to.width, to.height));
+  VideoBoard::instance().add_event(
+      std::format("Direct2D target: asked to resize from {}x{} to {}x{}: told to make "
+                  "its target again",
+                  from.width, from.height, to.width, to.height));
 }
 
 namespace {
@@ -1789,8 +1791,8 @@ void watch_device_factory(ID3D11Device* device) {
 HRESULT WINAPI create_device(IDXGIAdapter* adapter, D3D_DRIVER_TYPE type, HMODULE software, UINT flags,
                              const D3D_FEATURE_LEVEL* levels, UINT level_count, UINT sdk_version,
                              ID3D11Device** device, D3D_FEATURE_LEVEL* level, ID3D11DeviceContext** context) {
-  const HRESULT result =
-      D3D11CreateDevice(adapter, type, software, flags, levels, level_count, sdk_version, device, level, context);
+  const HRESULT result = D3D11CreateDevice(adapter, type, software, flags, levels, level_count, sdk_version,
+                                           device, level, context);
   if (result >= 0 && device != nullptr) {
     watch_device_factory(*device);
   }
@@ -1799,13 +1801,14 @@ HRESULT WINAPI create_device(IDXGIAdapter* adapter, D3D_DRIVER_TYPE type, HMODUL
 
 // The copy's D3D11CreateDeviceAndSwapChain: the same, and the swap chain made with the
 // device is watched as one its factory made.
-HRESULT WINAPI create_device_and_chain(IDXGIAdapter* adapter, D3D_DRIVER_TYPE type, HMODULE software, UINT flags,
-                                       const D3D_FEATURE_LEVEL* levels, UINT level_count, UINT sdk_version,
-                                       const DXGI_SWAP_CHAIN_DESC* description, IDXGISwapChain** chain,
-                                       ID3D11Device** device, D3D_FEATURE_LEVEL* level,
-                                       ID3D11DeviceContext** context) {
-  const HRESULT result = D3D11CreateDeviceAndSwapChain(adapter, type, software, flags, levels, level_count,
-                                                       sdk_version, description, chain, device, level, context);
+HRESULT WINAPI create_device_and_chain(IDXGIAdapter* adapter, D3D_DRIVER_TYPE type, HMODULE software,
+                                       UINT flags, const D3D_FEATURE_LEVEL* levels, UINT level_count,
+                                       UINT sdk_version, const DXGI_SWAP_CHAIN_DESC* description,
+                                       IDXGISwapChain** chain, ID3D11Device** device,
+                                       D3D_FEATURE_LEVEL* level, ID3D11DeviceContext** context) {
+  const HRESULT result =
+      D3D11CreateDeviceAndSwapChain(adapter, type, software, flags, levels, level_count, sdk_version,
+                                    description, chain, device, level, context);
   if (result < 0) {
     return result;
   }

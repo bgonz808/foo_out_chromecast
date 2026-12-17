@@ -396,8 +396,8 @@ FOC_TEST(gpu_layout_with_the_visualizer_set_in_matches_memory) {
                                   Case{.place = kPlaces.at(0), .visual = red_first_texture.Get()}};
   for (const Case& tried : cases) {
     const POINT place = tried.place;
-    ID3D11Texture2D* nv12 =
-        converter.convert(*layout_texture.Get(), *tried.visual, place, SIZE{.cx = kVisualWidth, .cy = kVisualHeight});
+    ID3D11Texture2D* nv12 = converter.convert(*layout_texture.Get(), *tried.visual, place,
+                                              SIZE{.cx = kVisualWidth, .cy = kVisualHeight});
     FOC_CHECK(nv12 != nullptr);
     if (nv12 == nullptr) {
       std::cout << "  " << converter.problem() << '\n';
@@ -545,7 +545,9 @@ FOC_TEST(gpu_a_visualizer_drawn_smaller_is_scaled_up_into_its_place) {
   const std::vector<std::byte> on_card = read_back(*device.Get(), *scaled);
   std::vector<std::byte> layout_only(foc::video::nv12_bytes(kWidth, kHeight));
   foc::video::bgra_to_nv12(layout, kWidth, kHeight, layout_only);
-  const RECT area{.left = place.x, .top = place.y, .right = place.x + static_cast<LONG>(kVisualWidth),
+  const RECT area{.left = place.x,
+                  .top = place.y,
+                  .right = place.x + static_cast<LONG>(kVisualWidth),
                   .bottom = place.y + static_cast<LONG>(kVisualHeight)};
   const std::uint32_t middle = static_cast<std::uint32_t>(place.y) + (kVisualHeight / 2);
   // Along the middle row: rising (Catmull-Rom may overshoot a step; a ramp has none),
@@ -555,7 +557,8 @@ FOC_TEST(gpu_a_visualizer_drawn_smaller_is_scaled_up_into_its_place) {
   constexpr int kNear = 3;
   FOC_CHECK(rises_along(on_card, middle, area));
   FOC_CHECK(std::abs(luma_at(on_card, static_cast<std::uint32_t>(area.left), middle) - kBlackLuma) <= kNear);
-  FOC_CHECK(std::abs(luma_at(on_card, static_cast<std::uint32_t>(area.right) - 1, middle) - kWhiteLuma) <= kNear);
+  FOC_CHECK(std::abs(luma_at(on_card, static_cast<std::uint32_t>(area.right) - 1, middle) - kWhiteLuma) <=
+            kNear);
   FOC_CHECK(rows_alike(on_card, area));
   FOC_CHECK(moved_outside(on_card, layout_only, area) == 0);
 }

@@ -94,7 +94,8 @@ class PaintCost {
     ULONG64 cycles = 0;
     QueryThreadCycleTime(GetCurrentThread(), &cycles);
     const auto micros = static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began_).count());
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began_)
+            .count());
     const std::uint64_t spent = cycles - began_cycles_;
     ++paints_;
     micros_ += micros;
@@ -110,11 +111,13 @@ class PaintCost {
     }
     constexpr double kMillion = 1e6;
     constexpr double kThousand = 1e3;
-    const auto open_s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - opened_);
+    const auto open_s =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - opened_);
     const auto count = static_cast<double>(paints_);
     VideoBoard::instance().add_event(std::format(
-        "Page {}: {} paints in {} s, {:.2f} ms and {:.2f} M cycles each, the longest {:.2f} ms and {:.2f} M cycles", name,
-        paints_, open_s.count(), static_cast<double>(micros_) / count / kThousand,
+        "Page {}: {} paints in {} s, {:.2f} ms and {:.2f} M cycles each, the longest {:.2f} ms and {:.2f} M "
+        "cycles",
+        name, paints_, open_s.count(), static_cast<double>(micros_) / count / kThousand,
         static_cast<double>(cycles_) / count / kMillion, static_cast<double>(longest_micros_) / kThousand,
         static_cast<double>(longest_cycles_) / kMillion));
   }
@@ -258,8 +261,8 @@ void paint(HWND window, PageState& state) {
   SelectClipRgn(memory, clip);
   DeleteObject(clip);
   const int content = state.page->draw(memory, area);
-  BitBlt(screen, asked.left, asked.top, asked.right - asked.left, asked.bottom - asked.top, memory, asked.left,
-         asked.top, SRCCOPY);
+  BitBlt(screen, asked.left, asked.top, asked.right - asked.left, asked.bottom - asked.top, memory,
+         asked.left, asked.top, SRCCOPY);
   if (saved != 0) {
     RestoreDC(memory, saved);
   }
@@ -408,7 +411,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
       }
       break;
     case WM_LBUTTONDOWN:
-    case WM_RBUTTONUP:     // (a right click: the page's own menu there, if any - Visualizers' rows)
+    case WM_RBUTTONUP:      // (a right click: the page's own menu there, if any - Visualizers' rows)
     case WM_LBUTTONDBLCLK:  // (a double click: applied at once, if the page says so)
       if (state != nullptr) {
         on_click(window, *state, message, lparam);

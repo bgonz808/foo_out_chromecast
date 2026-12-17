@@ -1,7 +1,7 @@
 #include <algorithm>
-#include <cstdint>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <initializer_list>
 #include <iterator>
 #include <span>
@@ -69,7 +69,8 @@ FOC_TEST(cast_message_decoded_into_a_kept_one_reuses_its_room) {
   sent.payload_utf8 = std::string(300, 'x');
   foc::ByteBuffer frame;
   FOC_CHECK(foc::encode_cast_frame(sent, frame));
-  const std::span<const std::byte> body = std::span<const std::byte>(frame).subspan(foc::kCastFrameHeaderSize);
+  const std::span<const std::byte> body =
+      std::span<const std::byte>(frame).subspan(foc::kCastFrameHeaderSize);
   foc::CastMessage kept;
   FOC_CHECK(foc::decode_cast_message(body, kept));
   const std::uint64_t before = foc::own_heap::figures().allocations;

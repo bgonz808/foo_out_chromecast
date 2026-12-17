@@ -38,10 +38,10 @@ void note_settings(const std::wstring& original, const std::string& settings);
 // without ".dll") - its crashes at the settings it crashed at last, and whether it is held
 // there now.
 struct Marks {
-  std::uint64_t count = 0;  // crashes in a row at `settings` (0: none kept)
-  std::string settings;     // "3600x1280 60/s"; empty if not known
-  std::string report;       // the last one's report ("failure_00000014")
-  bool held = false;        // held at those settings now (a day, or until the switch turns)
+  std::uint64_t count = 0;       // crashes in a row at `settings` (0: none kept)
+  std::string settings;          // "3600x1280 60/s"; empty if not known
+  std::string report;            // the last one's report ("failure_00000014")
+  bool held = false;             // held at those settings now (a day, or until the switch turns)
   std::uint64_t held_until = 0;  // when the hold ends at the latest (seconds since 1970)
 };
 [[nodiscard]] Marks marks_of(const std::string& component);

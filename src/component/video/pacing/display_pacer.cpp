@@ -62,7 +62,8 @@ DisplayPacer::DisplayPacer(HWND window, UINT message, int pictures_per_second)
   begin();
 }
 
-DisplayPacer::DisplayPacer(HANDLE event, int pictures_per_second) : event_(event), rate_(pictures_per_second) {
+DisplayPacer::DisplayPacer(HANDLE event, int pictures_per_second)
+    : event_(event), rate_(pictures_per_second) {
   begin();
 }
 

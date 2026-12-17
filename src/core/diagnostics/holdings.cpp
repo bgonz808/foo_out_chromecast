@@ -154,7 +154,8 @@ std::uint64_t version() {
 
 Line text(const Change& change) {
   if (change.from == change.to) {
-    return Line("{}: {} ({} for {} ms)", name(change.part), change.why, name(change.from), change.after.count());
+    return Line("{}: {} ({} for {} ms)", name(change.part), change.why, name(change.from),
+                change.after.count());
   }
   Line words("{}: {} -> {} after {} ms", name(change.part), name(change.from), name(change.to),
              change.after.count());

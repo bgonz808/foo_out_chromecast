@@ -94,10 +94,10 @@ struct TimingDigestOf {
   [[nodiscard]] std::uint32_t percentile(double fraction) const noexcept {
     std::size_t nearest = 0;
     for (std::size_t index = 1; index < kFractions.size(); ++index) {
-      const double here = kFractions.at(index) > fraction ? kFractions.at(index) - fraction
-                                                           : fraction - kFractions.at(index);
+      const double here =
+          kFractions.at(index) > fraction ? kFractions.at(index) - fraction : fraction - kFractions.at(index);
       const double best = kFractions.at(nearest) > fraction ? kFractions.at(nearest) - fraction
-                                                             : fraction - kFractions.at(nearest);
+                                                            : fraction - kFractions.at(nearest);
       if (here < best) {
         nearest = index;
       }

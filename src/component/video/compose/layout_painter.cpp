@@ -136,8 +136,8 @@ void decode_cover(std::span<const std::byte> file, CoverPixels& out) {
   }
 }
 
-void decode_cover(IWICImagingFactory& imaging, std::span<const std::byte> file, CoverPixels& out, UINT longest_side,
-                  bool ground) {
+void decode_cover(IWICImagingFactory& imaging, std::span<const std::byte> file, CoverPixels& out,
+                  UINT longest_side, bool ground) {
   const UINT most = std::max(1U, longest_side);
   constexpr UINT kBytesPerPixel = 4;
   if (file.empty()) {
@@ -162,10 +162,8 @@ void decode_cover(IWICImagingFactory& imaging, std::span<const std::byte> file, 
         decoder->GetFrame(0, &source) >= 0 && source->GetSize(&width, &height) >= 0 && width > 0 &&
         height > 0) {
       const UINT longest = std::max(width, height);
-      const UINT scaled_width =
-          longest > most ? std::max(1U, (width * most) / longest) : width;
-      const UINT scaled_height =
-          longest > most ? std::max(1U, (height * most) / longest) : height;
+      const UINT scaled_width = longest > most ? std::max(1U, (width * most) / longest) : width;
+      const UINT scaled_height = longest > most ? std::max(1U, (height * most) / longest) : height;
       std::vector<BYTE> pixels(static_cast<std::size_t>(scaled_width) * scaled_height * kBytesPerPixel);
       if (imaging.CreateBitmapScaler(&scaler) >= 0 &&
           scaler->Initialize(source.Get(), scaled_width, scaled_height, WICBitmapInterpolationModeFant) >=

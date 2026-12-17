@@ -16,8 +16,8 @@
 
 #include "core/video/encode/encoder_catalog.h"
 #include "core/video/encode/frame_kind.h"
-#include "core/video/encode/video_encoder.h"
 #include "core/video/encode/nv12.h"
+#include "core/video/encode/video_encoder.h"
 #include "testing.h"
 
 namespace {
@@ -26,9 +26,9 @@ using foc::video::bgra_to_nv12;
 using foc::video::bgra_to_nv12_plain;
 using foc::video::bgra_to_nv12_with;
 using foc::video::EncodedFrame;
-using foc::video::VideoEncoder;
 using foc::video::nv12_bytes;
 using foc::video::Nv12Path;
+using foc::video::VideoEncoder;
 
 std::uint32_t colour(std::uint32_t red, std::uint32_t green, std::uint32_t blue) {
   return (red << 16U) | (green << 8U) | blue;
@@ -416,7 +416,8 @@ FOC_TEST(h264_encoder_refused_is_not_tried_again) {
     passed.assign(encoder.passed_over().begin(), encoder.passed_over().end());
   };
   const auto any = [](const std::vector<std::string>& lines, std::string_view words) {
-    return std::ranges::any_of(lines, [words](const std::string& line) { return line.find(words) != std::string::npos; });
+    return std::ranges::any_of(
+        lines, [words](const std::string& line) { return line.find(words) != std::string::npos; });
   };
   for (const std::string_view vendor : {"VEN_10DE", "VEN_1002", "VEN_8086"}) {
     std::vector<std::string> first;

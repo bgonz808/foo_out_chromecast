@@ -233,12 +233,14 @@ FOC_TEST(byte_ring_tells_each_change_of_its_block) {
   flow(40000, 10, 0, 5);  // ~400 KB in flight: made, then grown to it
   const ByteRing::Figures busy = ring.figures();
   FOC_CHECK(told(What::Made) == 1 && told(What::Grown) == static_cast<int>(busy.grown) && busy.grown > 0);
-  FOC_CHECK(g_told.last.what == What::Grown && g_told.last.after == busy.block && g_told.block_seen == busy.block);
+  FOC_CHECK(g_told.last.what == What::Grown && g_told.last.after == busy.block &&
+            g_told.block_seen == busy.block);
   FOC_CHECK(g_told.last.before < g_told.last.after);
   flow(4000, 10, 5, 520);  // quiet for longer than the span: made smaller, once
   const ByteRing::Figures quiet = ring.figures();
   FOC_CHECK(told(What::Shrunk) == 1 && g_told.last.what == What::Shrunk);
-  FOC_CHECK(g_told.last.before == busy.block && g_told.last.after == quiet.block && g_told.block_seen == quiet.block);
+  FOC_CHECK(g_told.last.before == busy.block && g_told.last.after == quiet.block &&
+            g_told.block_seen == quiet.block);
   FOC_CHECK(g_told.last.peak * 4 < g_told.last.before);
   pieces.clear();
   for (int second = 525; second <= 570; second += 5) {

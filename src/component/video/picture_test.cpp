@@ -39,10 +39,10 @@
 #include "core/video/package/av_muxer.h"
 #include "core/video/stream/video_frames.h"
 #include "host/copy_reads.h"
-#include "visualizers/visualizer_choices.h"
 #include "video_board.h"
 #include "video_pipeline.h"
 #include "video_settings.h"
+#include "visualizers/visualizer_choices.h"
 
 namespace foc {
 namespace {
@@ -159,7 +159,8 @@ class Burst {
     }
     const double given_seconds = static_cast<double>(given_) / channels_ / rate_;
     const double margin = static_cast<double>(start_rules::kPictureStartAheadMs) / kMillisecondsPerSecond;
-    const double short_of_sound = static_cast<double>(start_rules::kPictureShortOfSoundMs) / kMillisecondsPerSecond;
+    const double short_of_sound =
+        static_cast<double>(start_rules::kPictureShortOfSoundMs) / kMillisecondsPerSecond;
     if (mode_ == kOnItsOwn || picture_seconds >= std::min(margin, given_seconds - short_of_sound)) {
       began_ = now;
     }
@@ -274,11 +275,13 @@ class HeapWatch {
       const std::uint64_t bytes = moved_now.at(stage) - moved_from_.at(stage);
       copied += bytes;
       if (bytes != 0) {
-        stages += std::format("{}{} {:.1f}", stages.empty() ? "" : ", ", moved::name(static_cast<moved::Stage>(stage)),
+        stages += std::format("{}{} {:.1f}", stages.empty() ? "" : ", ",
+                              moved::name(static_cast<moved::Stage>(stage)),
                               static_cast<double>(bytes) / kMegabyte / took);
       }
     }
-    board.add_event(std::format("Picture test: copies {:.1f} MB/s ({})", static_cast<double>(copied) / kMegabyte / took,
+    board.add_event(std::format("Picture test: copies {:.1f} MB/s ({})",
+                                static_cast<double>(copied) / kMegabyte / took,
                                 stages.empty() ? std::string("none") : stages));
   }
 
@@ -616,7 +619,8 @@ void run_test(GUID visualiser, metadb_handle_ptr playing, int burst_on,
     changes.apply(*pipeline, Clock::now() - started, format_wanted, visualiser, board);
     // The device's position, as the output tells it (the picture gives up what it would
     // reach first) - begun as the output would let it.
-    burst.note_made(static_cast<double>(frames->decided_through()) / std::max<std::uint32_t>(frames->frames_per_second(), 1),
+    burst.note_made(static_cast<double>(frames->decided_through()) /
+                        std::max<std::uint32_t>(frames->frames_per_second(), 1),
                     Clock::now());
     frames->note_played(static_cast<std::uint64_t>(burst.device_seconds(Clock::now()) * format.sample_rate));
     pipeline->sound(samples);

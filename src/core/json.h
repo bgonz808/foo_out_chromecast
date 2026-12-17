@@ -122,8 +122,8 @@ inline constexpr std::size_t kMaxDepth = 32;
 // Parses a complete JSON text. Returns nullopt on any syntax error, on trailing
 // non-whitespace, or when nesting exceeds kMaxDepth. The tree's memory comes from
 // `memory` (see String).
-[[nodiscard]] std::optional<Value> parse(std::string_view text,
-                                         std::pmr::memory_resource* memory = std::pmr::get_default_resource());
+[[nodiscard]] std::optional<Value> parse(
+    std::string_view text, std::pmr::memory_resource* memory = std::pmr::get_default_resource());
 
 // Compact serialization (no insignificant whitespace). Non-finite numbers, which
 // JSON cannot represent, are written as null.

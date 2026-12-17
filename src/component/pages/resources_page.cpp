@@ -50,8 +50,8 @@ using holdings::Clock;
 using std::chrono::milliseconds;
 using std::chrono::seconds;
 
-constexpr seconds kWindow{60};          // the lanes' and the rows' time axis
-constexpr std::size_t kSamples = 60;    // one a second
+constexpr seconds kWindow{60};        // the lanes' and the rows' time axis
+constexpr std::size_t kSamples = 60;  // one a second
 constexpr std::size_t kChangesShown = 30;
 constexpr double kMegabyte = 1024.0 * 1024.0;
 // The page's notes run to a few lines (wrapped): room for them on the stack too.
@@ -65,12 +65,12 @@ struct Sample {
   double ours_percent = 0.0;       // our threads (own_threads.h), of one processor
   double private_mb = 0.0;         // the whole process
   double handles = 0.0;
-  double heap_mb = 0.0;            // what our code holds on the heap (own_heap.h)
+  double heap_mb = 0.0;  // what our code holds on the heap (own_heap.h)
   double heap_blocks = 0.0;
-  double allocations = 0.0;        // our code's allocations in that second
-  double requested_mb = 0.0;       // and the room they asked for (own_heap.h: requested)
-  double moved_mb = 0.0;           // what our code's copies wrote in that second (moved_bytes.h)
-  double page_faults = 0.0;        // the whole process's page faults in that second (all kinds)
+  double allocations = 0.0;   // our code's allocations in that second
+  double requested_mb = 0.0;  // and the room they asked for (own_heap.h: requested)
+  double moved_mb = 0.0;      // what our code's copies wrote in that second (moved_bytes.h)
+  double page_faults = 0.0;   // the whole process's page faults in that second (all kinds)
   std::array<double, moved::kStages> moved_by_stage{};  // the same, stage by stage (MB)
 };
 
@@ -99,7 +99,8 @@ std::uint64_t processor_ticks() noexcept {
 Line ago(Clock::time_point then, Clock::time_point now) {
   constexpr std::int64_t kSecondsPerMinute = 60;
   constexpr std::int64_t kSecondsPerHour = 3600;
-  const std::int64_t elapsed = std::max<std::int64_t>(std::chrono::duration_cast<seconds>(now - then).count(), 0);
+  const std::int64_t elapsed =
+      std::max<std::int64_t>(std::chrono::duration_cast<seconds>(now - then).count(), 0);
   if (elapsed < kSecondsPerMinute) {
     return Line("{} s", elapsed);
   }
@@ -424,7 +425,8 @@ class ResourcesContent : public PageContent {
       const WideText<kParagraphRoom> text(words);
       SetTextColor(canvas.dc(), dim ? canvas.theme().dim : canvas.theme().text);
       const RECT place{canvas.left(), canvas.top(), canvas.right(), canvas.top() + (canvas.line() * lines)};
-      draw_line(canvas.dc(), text.data(), text.size(), place, DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX);
+      draw_line(canvas.dc(), text.data(), text.size(), place,
+                DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
     canvas.advance((canvas.line() * lines) + (canvas.line() / 4));
   }
@@ -439,9 +441,10 @@ class ResourcesContent : public PageContent {
     int names = static_cast<int>(controls::text_size(canvas.dc(), L"Resource").cx);
     for (std::size_t index = 0; index < holdings::kParts; ++index) {
       names = std::max(
-          names,
-          static_cast<int>(
-              controls::text_size(canvas.dc(), WideLine(holdings::name(static_cast<holdings::Part>(index))).view()).cx));
+          names, static_cast<int>(
+                     controls::text_size(canvas.dc(),
+                                         WideLine(holdings::name(static_cast<holdings::Part>(index))).view())
+                         .cx));
     }
     why_left_ = canvas.left() + names + gap;
   }
@@ -503,12 +506,12 @@ class ResourcesContent : public PageContent {
     // What the window cannot show: a state older than it, its age at the left; a kept
     // resource, how soon it goes at the right ("+10 s", down to nothing).
     if (row.state != holdings::State::None && row.since != Clock::time_point{} && now - row.since > kWindow) {
-      inlay(canvas, say("-{}", ago(row.since, now)), left, canvas.right(), top, height, false, shade(theme, row.state),
-            inlay_font);
+      inlay(canvas, say("-{}", ago(row.since, now)), left, canvas.right(), top, height, false,
+            shade(theme, row.state), inlay_font);
     }
     if (row.until && *row.until > now) {
-      inlay(canvas, say("+{}", ago(now, *row.until)), left, canvas.right(), top, height, true, shade(theme, row.state),
-            inlay_font);
+      inlay(canvas, say("+{}", ago(now, *row.until)), left, canvas.right(), top, height, true,
+            shade(theme, row.state), inlay_font);
     }
     canvas.advance(canvas.line());
   }
@@ -527,7 +530,8 @@ class ResourcesContent : public PageContent {
     SetTextColor(canvas.dc(), luminance > kLight ? canvas.theme().background : canvas.theme().text);
     const WideLine text(words);
     const RECT place{left + kAir, top, right - kAir, top + height};
-    draw_line(canvas.dc(), text.data(), text.size(), place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | (at_right ? DT_RIGHT : DT_LEFT));
+    draw_line(canvas.dc(), text.data(), text.size(), place,
+              DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | (at_right ? DT_RIGHT : DT_LEFT));
     SelectObject(canvas.dc(), page_font);
   }
 
@@ -570,7 +574,8 @@ class ResourcesContent : public PageContent {
       SetTextColor(canvas.dc(), theme.text);
       const auto line_of = [&](std::string_view part, RECT place, UINT where) {
         const WideLine words(part);
-        draw_line(canvas.dc(), words.data(), words.size(), place, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | where);
+        draw_line(canvas.dc(), words.data(), words.size(), place,
+                  DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | where);
       };
       line_of(name, RECT{canvas.left(), top, left - numbers, top + canvas.line()}, DT_TOP);
       line_of(value, RECT{canvas.left(), top + height - canvas.line(), left - numbers, top + height},
@@ -620,7 +625,8 @@ class ResourcesContent : public PageContent {
       const std::wstring words = L"now";
       SetTextColor(canvas.dc(), canvas.theme().dim);
       const RECT place{left, canvas.top(), canvas.right(), canvas.top() + canvas.line()};
-      draw_line(canvas.dc(), words.c_str(), static_cast<int>(words.size()), place, DT_SINGLELINE | DT_NOPREFIX | DT_RIGHT);
+      draw_line(canvas.dc(), words.c_str(), static_cast<int>(words.size()), place,
+                DT_SINGLELINE | DT_NOPREFIX | DT_RIGHT);
     }
     canvas.advance(canvas.line());
     // The inlays' font, two points under the page's: made once for all the lanes.
@@ -633,41 +639,36 @@ class ResourcesContent : public PageContent {
     legend(canvas, left);
     const Sample latest = samples_.empty() ? Sample{} : samples_.back();
     figure(canvas, say("CPU {:.0f} %", latest.processor_percent), say("Ours {:.0f} %", latest.ours_percent),
-           &Sample::processor_percent,
-           &Sample::ours_percent, true, now, left);
-    figure(canvas, "Memory", say("{:.0f} MB", latest.private_mb), &Sample::private_mb, nullptr, false,
-           now, left);
-    figure(canvas, "Our heap", say("{:.1f} MB", latest.heap_mb), &Sample::heap_mb, nullptr, false,
-           now, left);
-    figure(canvas, "Allocations", say("{:.0f}/s", latest.allocations), &Sample::allocations, nullptr,
-           true, now, left);
-    figure(canvas, "Copies", say("{:.1f} MB/s", latest.moved_mb), &Sample::moved_mb, nullptr, true,
-           now, left);
-    figure(canvas, "Page faults", say("{:.0f}/s", latest.page_faults), &Sample::page_faults, nullptr,
-           true, now, left);
-    figure(canvas, "Handles", say("{:.0f}", latest.handles), &Sample::handles, nullptr, false, now,
+           &Sample::processor_percent, &Sample::ours_percent, true, now, left);
+    figure(canvas, "Memory", say("{:.0f} MB", latest.private_mb), &Sample::private_mb, nullptr, false, now,
            left);
-    wrapped(
-        canvas,
-        Paragraph("CPU: % of one processor (Task Manager and Process Explorer: of all {}); solid: our "
-                    "threads. Memory and handles: the whole process. Our heap: what our code holds ({:.0f} "
-                    "blocks), not what drivers set aside for us.",
-                    processors_, latest.heap_blocks),
-        true, 3);
+    figure(canvas, "Our heap", say("{:.1f} MB", latest.heap_mb), &Sample::heap_mb, nullptr, false, now, left);
+    figure(canvas, "Allocations", say("{:.0f}/s", latest.allocations), &Sample::allocations, nullptr, true,
+           now, left);
+    figure(canvas, "Copies", say("{:.1f} MB/s", latest.moved_mb), &Sample::moved_mb, nullptr, true, now,
+           left);
+    figure(canvas, "Page faults", say("{:.0f}/s", latest.page_faults), &Sample::page_faults, nullptr, true,
+           now, left);
+    figure(canvas, "Handles", say("{:.0f}", latest.handles), &Sample::handles, nullptr, false, now, left);
+    wrapped(canvas,
+            Paragraph("CPU: % of one processor (Task Manager and Process Explorer: of all {}); solid: our "
+                      "threads. Memory and handles: the whole process. Our heap: what our code holds ({:.0f} "
+                      "blocks), not what drivers set aside for us.",
+                      processors_, latest.heap_blocks),
+            true, 3);
     constexpr double kShownMb = 0.05;
     Line stages;
     for (std::size_t stage = 0; stage < moved::kStages; ++stage) {
       if (latest.moved_by_stage.at(stage) >= kShownMb) {
-        stages.append("{}{} {:.1f}", stages.empty() ? "" : ", ", moved::name(static_cast<moved::Stage>(stage)),
-                      latest.moved_by_stage.at(stage));
+        stages.append("{}{} {:.1f}", stages.empty() ? "" : ", ",
+                      moved::name(static_cast<moved::Stage>(stage)), latest.moved_by_stage.at(stage));
       }
     }
-    wrapped(
-        canvas,
-        Paragraph("Allocations: ours, {:.1f} MB/s asked (room asked for - often a free block used again, "
-                  "nothing touched). Copies: bytes our code writes, by stage: {}.",
-                  latest.requested_mb, stages.empty() ? std::string_view("none") : stages.view()),
-        true, 3);
+    wrapped(canvas,
+            Paragraph("Allocations: ours, {:.1f} MB/s asked (room asked for - often a free block used again, "
+                      "nothing touched). Copies: bytes our code writes, by stage: {}.",
+                      latest.requested_mb, stages.empty() ? std::string_view("none") : stages.view()),
+            true, 3);
     wrapped(
         canvas,
         "Each its own kind, never added together. Page faults: the whole process's, of every kind (a first "
@@ -683,9 +684,10 @@ class ResourcesContent : public PageContent {
     int words = 0;
     for (std::size_t index = 0; index < holdings::kParts; ++index) {
       words = std::max(
-          words,
-          static_cast<int>(
-              controls::text_size(canvas.dc(), WideLine(holdings::name(static_cast<holdings::Part>(index))).view()).cx));
+          words, static_cast<int>(
+                     controls::text_size(canvas.dc(),
+                                         WideLine(holdings::name(static_cast<holdings::Part>(index))).view())
+                         .cx));
     }
     for (const std::wstring_view each :
          {L"CPU 100 %", L"Ours 100 %", L"Memory", L"99999 MB", L"Our heap", L"999.9 MB", L"Allocations",
@@ -709,7 +711,8 @@ class ResourcesContent : public PageContent {
       at += box + (canvas.line() / 3);
       const std::wstring_view words = kWords.at(index);
       const RECT place{at, canvas.top(), canvas.right(), canvas.top() + canvas.line()};
-      draw_line(canvas.dc(), words.data(), static_cast<int>(words.size()), place, DT_SINGLELINE | DT_NOPREFIX);
+      draw_line(canvas.dc(), words.data(), static_cast<int>(words.size()), place,
+                DT_SINGLELINE | DT_NOPREFIX);
       at += static_cast<int>(controls::text_size(canvas.dc(), words).cx) + canvas.line();
     }
     canvas.advance(canvas.line() + (canvas.line() / 2));
@@ -742,9 +745,11 @@ class ResourcesContent : public PageContent {
         const WideLine text(words);
         SetTextColor(canvas.dc(), canvas.theme().dim);
         const RECT place{left, top, right, top + button};
-        draw_line(canvas.dc(), text.data(), text.size(), place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        draw_line(canvas.dc(), text.data(), text.size(), place,
+                  DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
       };
-      beside(value == about.usual ? Line(about.words) : Line("{} (usual {})", about.words, delays::text(about.usual)),
+      beside(value == about.usual ? Line(about.words)
+                                  : Line("{} (usual {})", about.words, delays::text(about.usual)),
              words_left, canvas.right());
       const auto step = [delay](int direction) {
         settings::save_delay(delay, delays::stepped(delay, delays::get(delay), direction));
@@ -758,8 +763,8 @@ class ResourcesContent : public PageContent {
 
   std::vector<Hit> hits_;
   std::vector<Rows> changed_;  // (changed_rows: kept, its room reused)
-  std::vector<Row> rows_;   // as painted
-  std::vector<Row> fresh_;  // as the last tick built them; after a painting, as painted before it
+  std::vector<Row> rows_;      // as painted
+  std::vector<Row> fresh_;     // as the last tick built them; after a painting, as painted before it
   std::optional<Clock::time_point> fresh_at_;
   std::deque<Sample> samples_;
   holdings::Snapshot book_;
@@ -781,7 +786,8 @@ class ResourcesPage : public preferences_page_v3 {
   GUID get_parent_guid() override { return pages::kDebugBranch; }
   preferences_page_instance::ptr instantiate(fb2k::hwnd_t parent,
                                              preferences_page_callback::ptr callback) override {
-    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<ResourcesContent>(), std::move(callback), get_name());
+    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<ResourcesContent>(),
+                                               std::move(callback), get_name());
   }
 };
 

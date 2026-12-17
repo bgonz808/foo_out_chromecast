@@ -34,10 +34,18 @@ Kept& kept() noexcept {
   return all;
 }
 
-constexpr std::array<std::string_view, kParts> kNames{
-    "Encoder",        "Encoder's thread", "Conversion on the card", "Layout",
-    "Host",           "Host's window",    "Shared textures",        "Shared textures opened",
-    "Shared texture's first copy", "First picture", "First frame out", "Picture thread"};
+constexpr std::array<std::string_view, kParts> kNames{"Encoder",
+                                                      "Encoder's thread",
+                                                      "Conversion on the card",
+                                                      "Layout",
+                                                      "Host",
+                                                      "Host's window",
+                                                      "Shared textures",
+                                                      "Shared textures opened",
+                                                      "Shared texture's first copy",
+                                                      "First picture",
+                                                      "First frame out",
+                                                      "Picture thread"};
 
 }  // namespace
 
@@ -73,8 +81,8 @@ void stream_began() noexcept {
   if (ended == 0) {
     return;
   }
-  const auto gap = std::chrono::duration_cast<std::chrono::milliseconds>(
-      Clock::now().time_since_epoch() - Clock::duration(ended));
+  const auto gap = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch() -
+                                                                         Clock::duration(ended));
   const auto ms = static_cast<std::uint32_t>(
       std::clamp<std::chrono::milliseconds::rep>(gap.count(), 0, std::numeric_limits<std::uint32_t>::max()));
   std::size_t bucket = 0;

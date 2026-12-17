@@ -231,9 +231,9 @@ class OutputChromecast : public output_impl {
     drop_streams();
     // The picture's pipeline outlives this output if its wait says so (picture_keeper.h):
     // foobar2000 ends an output at every stop, and the next start may want it again.
-    PictureKeeper::instance().keep(std::move(picture_), {.visualiser = picture_visualiser_,
-                                                         .format = picture_format_,
-                                                         .on_demand = picture_on_demand_});
+    PictureKeeper::instance().keep(
+        std::move(picture_),
+        {.visualiser = picture_visualiser_, .format = picture_format_, .on_demand = picture_on_demand_});
     // So does the device's session (session_keeper.h): the next start has no receiver
     // to launch. (Nothing below this needs it: the volume was detached first.)
     SessionKeeper::instance().keep(std::move(session_), std::move(session_key_));
@@ -276,11 +276,12 @@ class OutputChromecast : public output_impl {
     // or the same one again as a repeat (core/timing/track_starts.h). The cover is looked up
     // again only for a different track.
     const bool changed = track_ != track;
-    const bool started = track_starts::starts(track_starts::Naming{.same_track = !changed,
-                                                                   .streaming = !segments_.empty(),
-                                                                   .frames_into_track = frames_total_ - track_from_frame_,
-                                                                   .length_seconds = track->get_length(),
-                                                                   .sample_rate = format_.sample_rate});
+    const bool started =
+        track_starts::starts(track_starts::Naming{.same_track = !changed,
+                                                  .streaming = !segments_.empty(),
+                                                  .frames_into_track = frames_total_ - track_from_frame_,
+                                                  .length_seconds = track->get_length(),
+                                                  .sample_rate = format_.sample_rate});
     if (started) {
       track_from_frame_ = frames_total_;
       if (!changed) {
@@ -398,7 +399,8 @@ class OutputChromecast : public output_impl {
           half != noted_half_seconds_) {
         noted_half_seconds_ = half;
         constexpr double kHalves = 2.0;
-        start_timeline::note(std::format("sound handed over to {:.1f} s", static_cast<double>(half) / kHalves));
+        start_timeline::note(
+            std::format("sound handed over to {:.1f} s", static_cast<double>(half) / kHalves));
       }
     }
     if (picture_) {
@@ -608,7 +610,8 @@ class OutputChromecast : public output_impl {
     }
     std::optional<std::chrono::milliseconds> steady;
     if (steady_since_) {
-      steady = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - *steady_since_);
+      steady = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                                     *steady_since_);
     }
     return start_rules::ramped_lead_ms(target, steady);
   }
@@ -647,8 +650,8 @@ class OutputChromecast : public output_impl {
     }
     if (ramping_ && target == lead_target_ms_) {
       ramping_ = false;
-      VideoBoard::instance().add_event(
-          std::format("Buffer on the device: grown to {:.0f} s (playback steady)", target / kMillisecondsPerSecondReal));
+      VideoBoard::instance().add_event(std::format(
+          "Buffer on the device: grown to {:.0f} s (playback steady)", target / kMillisecondsPerSecondReal));
     }
     lead_ms_ = target;
     in_use_.lead_ms = target;
@@ -770,7 +773,8 @@ class OutputChromecast : public output_impl {
     constexpr std::int64_t kLeastStartMs = 200;
     constexpr std::int64_t kMostStartMs = 5000;
     start_ms_ = static_cast<std::uint64_t>(std::clamp<std::int64_t>(
-        fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_ms", kStartMs), kLeastStartMs, kMostStartMs));
+        fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_ms", kStartMs), kLeastStartMs,
+        kMostStartMs));
     constexpr std::int64_t kMostStartBytes = 20'000'000;
     start_bytes_ = static_cast<std::uint64_t>(std::clamp<std::int64_t>(
         fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_bytes",
@@ -968,9 +972,11 @@ class OutputChromecast : public output_impl {
     // A pipeline that failed is never given another stream: it is replaced.
     // As kept, an "Auto" level made this device's (core/cast/device_levels.h).
     const settings::PictureFormat format = format_for(visualiser);
-    if (why_not.empty() && video_settings::picture_failed_on(device_key_, picture_named(visualiser, format))) {
-      why_not = "not sent: it failed on this device with this visualizer and format; choose another, or turn "
-                "the switch off and on, to retry";
+    if (why_not.empty() &&
+        video_settings::picture_failed_on(device_key_, picture_named(visualiser, format))) {
+      why_not =
+          "not sent: it failed on this device with this visualizer and format; choose another, or turn "
+          "the switch off and on, to retry";
     }
     if (!why_not.empty()) {
       picture_.reset();
@@ -1046,7 +1052,8 @@ class OutputChromecast : public output_impl {
   // without it, and this device gets no picture until the switch is turned on again.
   // A visualizer and a format as one text: what a picture's failure on a device is
   // noted with (video_settings.h), so that another of either is another try.
-  [[nodiscard]] static std::string picture_named(const GUID& visualiser, const settings::PictureFormat& format) {
+  [[nodiscard]] static std::string picture_named(const GUID& visualiser,
+                                                 const settings::PictureFormat& format) {
     return std::format("{} {}x{} {} {} {} kbit/s rate {} quality {}", pfc::print_guid(visualiser).c_str(),
                        format.width, format.height, format.frames_per_second, format.hevc ? "HEVC" : "H.264",
                        format.kbps, static_cast<int>(format.rate), format.quality);
@@ -1082,7 +1089,8 @@ class OutputChromecast : public output_impl {
           dropped.detail));
       StatusBoard::instance().add_drop(dropped.sound, dropped.picture);
       stream_log().drop(dropped.sound, dropped.picture, lead_ms_, last_device_ms_);
-    } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a note only; the streams are dropped all the same
+      // NOLINTNEXTLINE(bugprone-empty-catch): a note only; the streams are dropped all the same
+    } catch (const std::exception&) {
     }
   }
 
@@ -1188,7 +1196,7 @@ class OutputChromecast : public output_impl {
   double volume_decibels_ = 0.0;
   std::string device_name_;
   std::string device_model_;  // as it advertises itself ("Chromecast Ultra")
-  std::string device_key_;  // the device's identifier as text, for per-device settings
+  std::string device_key_;    // the device's identifier as text, for per-device settings
   // The picture sent with the sound, when there is one.
   std::unique_ptr<VideoPipeline> picture_;
   GUID picture_visualiser_{};
@@ -1200,7 +1208,7 @@ class OutputChromecast : public output_impl {
   SessionKeeper::Key session_key_;
   std::shared_ptr<DeviceVolume> volume_;
   std::shared_ptr<LinkProfile> link_;
-  std::uint32_t lead_ms_ = 0;  // the lead the current stream runs with
+  std::uint32_t lead_ms_ = 0;         // the lead the current stream runs with
   std::uint32_t last_device_ms_ = 0;  // the device's buffer at the last second played
   static constexpr std::size_t kSecondsPerMinute = 60;
   std::array<std::int32_t, kSecondsPerMinute>
@@ -1209,8 +1217,8 @@ class OutputChromecast : public output_impl {
   std::uint32_t lead_target_ms_ = 0;  // and the one it is to have (see ramped_lead)
   bool ramping_ = false;              // the stream began shallow and is deepening
   std::optional<std::chrono::steady_clock::time_point> steady_since_;  // playing, measured once a second
-  std::uint64_t start_ms_ = 0;        // what must be delivered before "play" (see start_segment)
-  std::uint64_t start_bytes_ = 0;     // and, with a picture, how many bytes of the stream
+  std::uint64_t start_ms_ = 0;     // what must be delivered before "play" (see start_segment)
+  std::uint64_t start_bytes_ = 0;  // and, with a picture, how many bytes of the stream
   bool flac_in_use_ = false;
 
   PcmFormat format_;
@@ -1219,15 +1227,15 @@ class OutputChromecast : public output_impl {
   // A different track was announced; the next write starts its stream.
   bool boundary_pending_ = false;
   std::uint64_t noted_half_seconds_ = 0;  // (the start's notes: see write())
-  bool picture_sent_ = false;  // the stream being written carries a picture
+  bool picture_sent_ = false;             // the stream being written carries a picture
 
   bool paused_ = false;
   settings::PictureFormat picture_format_;  // the running pipeline's (see Advanced)
   std::uint64_t changes_seen_ = 0;          // picture_settings_changed's count when last looked at
   std::uint64_t frames_total_ = 0;          // sample frames written, all streams
-  std::uint64_t track_from_frame_ = 0;      // frames_total_ where the playing track began (from a seek's place)
-  bool picture_on_demand_ = false;          // and whether its frames are made on demand
-  bool skipped_ = false;                    // a flush happened: the next stream replaces what was playing
+  std::uint64_t track_from_frame_ = 0;  // frames_total_ where the playing track began (from a seek's place)
+  bool picture_on_demand_ = false;      // and whether its frames are made on demand
+  bool skipped_ = false;                // a flush happened: the next stream replaces what was playing
   // Set while a fresh stream is held paused on the device (see release_start_hold).
   std::optional<std::chrono::steady_clock::time_point> start_hold_;
   // Digital volume (stays 1.0 when the device's own volume is being controlled).

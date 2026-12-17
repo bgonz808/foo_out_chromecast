@@ -18,11 +18,11 @@
 #include "core/rolling_series.h"
 #include "core/sync.h"
 #include "core/trace.h"
+#include "core/video/encode/rate_guard.h"
 #include "core/video/encode/video_encoder.h"
 #include "core/video/stats/stage_timing.h"
 #include "core/video/stats/video_stats.h"
 #include "core/video/stats/visualizer_summary.h"
-#include "core/video/encode/rate_guard.h"
 #include "core/video/stream/video_frames.h"
 #include "video_settings.h"
 #include "vis_host.h"
@@ -63,12 +63,12 @@ struct VideoStatus {
   video::VisualizerSummary summary;
 
   // Each second, for the last two minutes.
-  PictureHistory frames;     // encoded
-  PictureHistory pictures;   // pictures read from the visualiser and used
-  PictureHistory distinct;   // of those, ones that differed from the one before
-  PictureHistory repeats;    // frames that repeated the picture before
-  PictureHistory behind_ms;  // how far behind the sound's head
-  PictureHistory waited_ms;  // the sound's wait for the picture
+  PictureHistory frames;        // encoded
+  PictureHistory pictures;      // pictures read from the visualiser and used
+  PictureHistory distinct;      // of those, ones that differed from the one before
+  PictureHistory repeats;       // frames that repeated the picture before
+  PictureHistory behind_ms;     // how far behind the sound's head
+  PictureHistory waited_ms;     // the sound's wait for the picture
   PictureHistory new_pictures;  // frames that changed what the device shows
   PictureHistory still_ms;      // the longest stretch without a new picture, ending in that second
 
@@ -129,7 +129,7 @@ struct VideoStatus {
     std::uint64_t paced = 0;      // between the frames that get a new picture, 1 in `stride`
   };
   Held held;
-  std::uint32_t stride = 1;  // 1 frame in this many gets a new picture now (the encoder not keeping up)
+  std::uint32_t stride = 1;        // 1 frame in this many gets a new picture now (the encoder not keeping up)
   std::uint32_t encoder_pace = 0;  // pictures a second the encoder takes while they wait (0: keeps up)
   // How far ahead of what the device needs next the picture is made (ms; negative: behind
   // it); trace::kNotPlaying while the device does not play.

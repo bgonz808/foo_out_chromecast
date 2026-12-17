@@ -40,15 +40,15 @@ int draw(HDC dc, const RECT& client, const StatusSnapshot& status) {
     return canvas.height(client);
   }
   canvas.text(say("{}: {}", status.device, status.state));
-  canvas.text(say("{} Hz, {}-bit, as {}    send interval {} ms    foobar2000 buffer {} ms",
-                          status.sample_rate, status.bits_per_sample, status.flac ? "FLAC" : "WAV",
-                          status.send_interval_ms, status.buffer_ms),
-              true);
+  canvas.text(
+      say("{} Hz, {}-bit, as {}    send interval {} ms    foobar2000 buffer {} ms", status.sample_rate,
+          status.bits_per_sample, status.flac ? "FLAC" : "WAV", status.send_interval_ms, status.buffer_ms),
+      true);
   canvas.heading("Buffers");
   canvas.text(status.lead_ms == status.lead_configured_ms
                   ? say("Device buffer lead: {} ms", status.lead_ms)
-                  : say("Device buffer lead: {} ms (configured {} ms, deepened for this link)", status.lead_ms,
-                        status.lead_configured_ms));
+                  : say("Device buffer lead: {} ms (configured {} ms, deepened for this link)",
+                        status.lead_ms, status.lead_configured_ms));
   canvas.level("On the device, not yet played", status.device_ms, std::max(status.lead_ms, status.device_ms),
                status.device_history);
   canvas.level("Waiting in the plugin", status.queued_ms, std::max(status.buffer_ms, status.queued_ms),
@@ -56,12 +56,12 @@ int draw(HDC dc, const RECT& client, const StatusSnapshot& status) {
   constexpr std::uint64_t kSecondsPerMinute = 60;
   constexpr std::uint64_t kSecondsPerHour = 3600;
   const waste::Totals& waste = status.waste;
-  canvas.text(say("Thrown away: {:.0f} s sound, {:.0f} s picture in {} drops ({}:{:02}:{:02} played)",
-                          waste.sound_seconds, waste.picture_seconds, waste.drops,
-                          waste.played_seconds / kSecondsPerHour,
-                          (waste.played_seconds / kSecondsPerMinute) % kSecondsPerMinute,
-                          waste.played_seconds % kSecondsPerMinute),
-              true);
+  canvas.text(
+      say("Thrown away: {:.0f} s sound, {:.0f} s picture in {} drops ({}:{:02}:{:02} played)",
+          waste.sound_seconds, waste.picture_seconds, waste.drops, waste.played_seconds / kSecondsPerHour,
+          (waste.played_seconds / kSecondsPerMinute) % kSecondsPerMinute,
+          waste.played_seconds % kSecondsPerMinute),
+      true);
   canvas.heading("Recent events");
   if (status.events.empty()) {
     canvas.text("none", true);
@@ -99,10 +99,9 @@ int draw(HDC dc, const RECT& client, const StatusSnapshot& status) {
     ++recent.at(RollingCounts<DelayScale>::bucket_of(seconds.ago(ago)));
   }
   canvas.heading("Delivery delays, seconds in each range (solid: last 10 minutes; faint: up to 30)");
-  canvas.histogram(
-      status.delays, DelayHistogram::kLowerEdgesMs, Canvas::delay_axis_label,
-      seconds.size() == 0 ? std::span<const Canvas::Marker>{} : markers,
-      Canvas::kDefaultChartLines, recent);
+  canvas.histogram(status.delays, DelayHistogram::kLowerEdgesMs, Canvas::delay_axis_label,
+                   seconds.size() == 0 ? std::span<const Canvas::Marker>{} : markers,
+                   Canvas::kDefaultChartLines, recent);
   canvas.heading("Longest delay in each second, last 10 minutes");
   canvas.timeline(status.timeline);
   Line summary;
@@ -134,7 +133,8 @@ class StatusPage : public preferences_page_v3 {
   GUID get_parent_guid() override { return preferences_page::guid_output; }
   preferences_page_instance::ptr instantiate(fb2k::hwnd_t parent,
                                              preferences_page_callback::ptr callback) override {
-    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<StatusContent>(), std::move(callback), get_name());
+    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<StatusContent>(), std::move(callback),
+                                               get_name());
   }
 };
 

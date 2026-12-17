@@ -105,17 +105,17 @@ class ByteRing {
   // Called after the lock, on the thread that made the change: no locks of the ring's.
   using Told = void (*)(const Change& change) noexcept;
   struct Limits {
-    std::size_t first = 0;        // bytes: the first block
-    std::size_t most = 0;         // bytes: no block larger (a piece larger gets memory of its own)
-    std::size_t places = 0;       // pieces one block holds at once, at most
-    Clock::duration calm{};       // under a quarter of the block this long: made smaller (zero: never)
+    std::size_t first = 0;           // bytes: the first block
+    std::size_t most = 0;            // bytes: no block larger (a piece larger gets memory of its own)
+    std::size_t places = 0;          // pieces one block holds at once, at most
+    Clock::duration calm{};          // under a quarter of the block this long: made smaller (zero: never)
     Clock::duration calm_flowing{};  // the same while the flow expects something (zero: `calm`): a
                                      // block made again costs more than one kept a while longer
     Clock::duration remember{};      // the most in flight over this long decides how small a block
                                      // is made (zero: since the last look only); a block with nothing
                                      // in it is let go after `calm` all the same
-    Allocate allocate = nullptr;  // (tests) none: new (std::nothrow)
-    Told told = nullptr;          // each Change (none: not told)
+    Allocate allocate = nullptr;     // (tests) none: new (std::nothrow)
+    Told told = nullptr;             // each Change (none: not told)
   };
   struct Figures {
     std::uint64_t pieces = 0;        // copies made
@@ -163,8 +163,8 @@ class ByteRing {
   // No room for `bytes` (or no block yet): a larger block made, the one there was put in
   // `outgrown` (let go by the caller after the lock), `change` told then. False: its
   // memory could not be had.
-  [[nodiscard]] bool grow(std::size_t bytes, Clock::time_point now, std::shared_ptr<ring_detail::Block>& outgrown,
-                          Change& change) FOC_REQUIRES(mutex_);
+  [[nodiscard]] bool grow(std::size_t bytes, Clock::time_point now,
+                          std::shared_ptr<ring_detail::Block>& outgrown, Change& change) FOC_REQUIRES(mutex_);
   // A new block of `size` for the pieces to come, the one there was put in `replaced` (to
   // be let go after the lock). False: its memory could not be had (counted).
   [[nodiscard]] bool replace_block(std::size_t size, std::shared_ptr<ring_detail::Block>& replaced)
@@ -178,11 +178,11 @@ class ByteRing {
   const Limits limits_;
   mutable Mutex mutex_;
   std::shared_ptr<ring_detail::Block> block_ FOC_GUARDED_BY(mutex_);
-  std::size_t high_ FOC_GUARDED_BY(mutex_) = 0;      // in flight, at most, since the last look
+  std::size_t high_ FOC_GUARDED_BY(mutex_) = 0;               // in flight, at most, since the last look
   RecentPeak<kRememberSlots> recent_ FOC_GUARDED_BY(mutex_);  // the same over `remember`
-  std::size_t was_high_ FOC_GUARDED_BY(mutex_) = 0;  // the same, the look before
+  std::size_t was_high_ FOC_GUARDED_BY(mutex_) = 0;           // the same, the look before
   Clock::time_point looked_ FOC_GUARDED_BY(mutex_);
-  std::size_t next_ FOC_GUARDED_BY(mutex_) = 0;  // the next block's size, after one was let go idle
+  std::size_t next_ FOC_GUARDED_BY(mutex_) = 0;      // the next block's size, after one was let go idle
   std::size_t expected_ FOC_GUARDED_BY(mutex_) = 0;  // see expect
   Figures figures_ FOC_GUARDED_BY(mutex_);
 };

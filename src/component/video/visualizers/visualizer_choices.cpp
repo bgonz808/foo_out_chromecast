@@ -6,10 +6,10 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
-#include <utility>
-#include <vector>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "core/sync.h"
 
@@ -29,8 +29,9 @@ HMODULE module_of(const void* object) {
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
   const void* const code = *reinterpret_cast<const void* const*>(object);
   HMODULE module = nullptr;
-  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                         static_cast<LPCWSTR>(code), &module) == 0) {
+  if (GetModuleHandleExW(
+          GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+          static_cast<LPCWSTR>(code), &module) == 0) {
     return nullptr;
   }
   return module;
@@ -43,7 +44,8 @@ std::string lower_stem(const std::wstring& path) {
   for (const wchar_t letter : stem) {
     // (A to Z by hand, as the guard does: DLL names are ASCII in practice; anything else kept as is.)
     constexpr wchar_t kPastAscii = 0x80;
-    const wchar_t lower = letter >= L'A' && letter <= L'Z' ? static_cast<wchar_t>(letter - L'A' + L'a') : letter;
+    const wchar_t lower =
+        letter >= L'A' && letter <= L'Z' ? static_cast<wchar_t>(letter - L'A' + L'a') : letter;
     name.push_back(lower < kPastAscii ? static_cast<char>(lower) : '?');
   }
   return name;

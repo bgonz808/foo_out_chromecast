@@ -69,7 +69,8 @@ class WideText {
   }
   [[nodiscard]] int size() const noexcept { return spilled_ ? static_cast<int>(spill_.size()) : size_; }
   [[nodiscard]] std::wstring_view view() const noexcept FOC_LIFETIMEBOUND {
-    return spilled_ ? std::wstring_view(spill_) : std::wstring_view(room_.data(), static_cast<std::size_t>(size_));
+    return spilled_ ? std::wstring_view(spill_)
+                    : std::wstring_view(room_.data(), static_cast<std::size_t>(size_));
   }
 
  private:
@@ -133,7 +134,8 @@ inline void fill(HDC dc, const RECT& area, COLORREF colour) {
 // line drawn this way a fraction of that (2026-12-07). DrawTextW itself for what this does
 // not do: a line too long for its place that wants its ellipsis, prefixes, several lines.
 inline void draw_line(HDC dc, const wchar_t* text, int count, const RECT& place, UINT format) {
-  constexpr UINT kDone = DT_SINGLELINE | DT_NOPREFIX | DT_CENTER | DT_RIGHT | DT_VCENTER | DT_BOTTOM | DT_END_ELLIPSIS;
+  constexpr UINT kDone =
+      DT_SINGLELINE | DT_NOPREFIX | DT_CENTER | DT_RIGHT | DT_VCENTER | DT_BOTTOM | DT_END_ELLIPSIS;
   const auto through_draw_text = [&] {
     RECT area = place;
     DrawTextW(dc, text, count, &area, format);
@@ -298,8 +300,8 @@ class Canvas {
   // what `counts` has beyond them faint - a chart whose bars cover more than its marks
   // (a window of minutes, marks of the last half minute) must show which bars the marks
   // speak for, or a bar to the right of "max" reads as a mistake.
-  void histogram(std::span<const std::uint64_t> counts, std::span<const std::uint32_t> edges, AxisLabel label_of,
-                 std::span<const Marker> markers, int chart_lines = kDefaultChartLines,
+  void histogram(std::span<const std::uint64_t> counts, std::span<const std::uint32_t> edges,
+                 AxisLabel label_of, std::span<const Marker> markers, int chart_lines = kDefaultChartLines,
                  std::span<const std::uint64_t> recent = {}) {
     const int height = line_ * chart_lines;
     const int whole = (line_ * 2) + height + 2 + (markers.empty() ? line_ / 2 : marks_height());
@@ -313,7 +315,9 @@ class Canvas {
     };
     // (A bucket can hold more recent values than the window does, just after the window
     // forgot a generation: the bar is as tall as the larger of the two.)
-    const auto all_of = [counts, recent_of](std::size_t index) { return std::max(counts[index], recent_of(index)); };
+    const auto all_of = [counts, recent_of](std::size_t index) {
+      return std::max(counts[index], recent_of(index));
+    };
     std::uint64_t highest = 0;
     for (std::size_t index = 0; index < counts.size(); ++index) {
       highest = std::max(highest, all_of(index));
@@ -360,8 +364,8 @@ class Canvas {
   // count in a bucket still has its pixel there). What kind of thing is where, in one
   // chart: a keyframe's size is not a predicted frame's, and one colour for all hid
   // which bars were which.
-  void stacked_histogram(std::span<const Series> series, std::span<const std::uint32_t> edges, AxisLabel label_of,
-                         int chart_lines = kDefaultChartLines) {
+  void stacked_histogram(std::span<const Series> series, std::span<const std::uint32_t> edges,
+                         AxisLabel label_of, int chart_lines = kDefaultChartLines) {
     const std::size_t buckets = edges.size();
     if (series.empty() || buckets == 0) {
       return;
@@ -494,7 +498,8 @@ class Canvas {
       const int start = std::clamp(middle - (width / 2), left_, std::max(right_ - width, left_));
       const int top = floor - bars[index] - static_cast<int>(extent.cy);
       // (A pixel of air either side: two numbers end to end read as one.)
-      boxes[place] = {.left = start - 1, .top = top, .right = start + width + 1, .bottom = floor - bars[index]};
+      boxes[place] = {
+          .left = start - 1, .top = top, .right = start + width + 1, .bottom = floor - bars[index]};
     }
     const std::pmr::vector<bool> clear = charts::keep_clear(boxes, arena.resource());
     for (std::size_t place = 0; place < order.size(); ++place) {
@@ -551,8 +556,8 @@ class Canvas {
       const WideLine name(marker.name);
       const WideLine value(value_of(marker));
       labels[index] = {.tick = left_ + charts::axis_position(marker.value_ms, slot, edges),
-                       .width = static_cast<int>(std::max(extent_of(dc_, name.view()).cx,
-                                                          extent_of(dc_, value.view()).cx))};
+                       .width = static_cast<int>(
+                           std::max(extent_of(dc_, name.view()).cx, extent_of(dc_, value.view()).cx))};
     }
     const int row = small_line_;
     constexpr int kLabelGap = 6;
@@ -576,8 +581,8 @@ class Canvas {
       LineTo(dc_, start + (width / 2), y_ + tick + lead);
       const WideLine name(markers[index].name);
       const WideLine value(value_of(markers[index]));
-      TextOutW(dc_, start + ((width - static_cast<int>(extent_of(dc_, name.view()).cx)) / 2), y_ + tick + lead,
-               name.data(), name.size());
+      TextOutW(dc_, start + ((width - static_cast<int>(extent_of(dc_, name.view()).cx)) / 2),
+               y_ + tick + lead, name.data(), name.size());
       TextOutW(dc_, start + ((width - static_cast<int>(extent_of(dc_, value.view()).cx)) / 2),
                y_ + tick + lead + row, value.data(), value.size());
     }
@@ -709,7 +714,8 @@ class Canvas {
       const WideLine cell(cells[index]);
       const int left = first + (static_cast<int>(index) * column);
       const RECT area{left, y_, left + column, y_ + line_};
-      draw_line(dc_, cell.data(), cell.size(), area, DT_SINGLELINE | DT_NOPREFIX | DT_RIGHT | DT_END_ELLIPSIS);
+      draw_line(dc_, cell.data(), cell.size(), area,
+                DT_SINGLELINE | DT_NOPREFIX | DT_RIGHT | DT_END_ELLIPSIS);
     }
     y_ += line_;
   }
@@ -750,7 +756,8 @@ class Canvas {
     // Columns as wide as the space allows, at least a pixel each.
     const int column_width =
         std::max(1, count == 0 ? 1 : width / static_cast<int>(std::max<std::size_t>(count, 1)));
-    const std::size_t shown_columns = std::min(count, static_cast<std::size_t>(std::max(width / column_width, 0)));
+    const std::size_t shown_columns =
+        std::min(count, static_cast<std::size_t>(std::max(width / column_width, 0)));
     std::uint64_t highest = std::max<std::uint64_t>(floor, 1);
     for (std::size_t ago = 0; ago < shown_columns; ++ago) {
       highest = std::max(highest, lower(ago) + upper(ago));
@@ -843,8 +850,9 @@ class Canvas {
   }
   [[nodiscard]] static Line tenths_axis_label(std::uint32_t lower_edge_tenths) {
     constexpr std::uint32_t kTenths = 10;
-    return lower_edge_tenths % kTenths == 0 ? Line("{}", lower_edge_tenths / kTenths)
-                                            : Line("{:.1f}", static_cast<double>(lower_edge_tenths) / kTenths);
+    return lower_edge_tenths % kTenths == 0
+               ? Line("{}", lower_edge_tenths / kTenths)
+               : Line("{:.1f}", static_cast<double>(lower_edge_tenths) / kTenths);
   }
 
  private:
@@ -885,7 +893,7 @@ class Canvas {
   int left_ = 0;
   int right_ = 0;
   int y_ = 0;
-  RECT clip_{};               // what is being painted, in the drawing's pixels
+  RECT clip_{};                 // what is being painted, in the drawing's pixels
   HFONT small_font_ = nullptr;  // (small_font)
   int small_line_ = 0;
 };

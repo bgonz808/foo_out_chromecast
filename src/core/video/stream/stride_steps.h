@@ -28,11 +28,11 @@ namespace foc::video {
 
 class StrideSteps {
  public:
-  static constexpr std::uint32_t kMostStride = 12;   // (5 a second at 60)
-  static constexpr std::uint32_t kFirstCalm = 3;     // seconds
-  static constexpr std::uint32_t kMostCalm = 60;     // seconds
-  static constexpr std::uint32_t kSoon = 10;         // seconds: a lowering that fell behind this soon
-  static constexpr std::uint32_t kQuicker = 8;       // the encoder's calls this much quicker: the cause gone
+  static constexpr std::uint32_t kMostStride = 12;  // (5 a second at 60)
+  static constexpr std::uint32_t kFirstCalm = 3;    // seconds
+  static constexpr std::uint32_t kMostCalm = 60;    // seconds
+  static constexpr std::uint32_t kSoon = 10;        // seconds: a lowering that fell behind this soon
+  static constexpr std::uint32_t kQuicker = 8;      // the encoder's calls this much quicker: the cause gone
 
   enum class Why : std::uint8_t {
     None,       // as it was
@@ -103,8 +103,8 @@ class StrideSteps {
     if (stride_ <= 1) {
       return Why::None;
     }
-    const bool cause_gone = slow_call_us_ != 0 && calm_longest_us_ * kQuicker <= slow_call_us_ &&
-                            seconds_ >= no_halving_until_;
+    const bool cause_gone =
+        slow_call_us_ != 0 && calm_longest_us_ * kQuicker <= slow_call_us_ && seconds_ >= no_halving_until_;
     if (calm_ < (cause_gone ? kFirstCalm : calm_needed_)) {
       return Why::None;
     }
@@ -117,14 +117,14 @@ class StrideSteps {
   }
 
   std::uint32_t stride_ = 1;
-  std::uint32_t calm_ = 0;                   // calm seconds in a row
-  std::uint32_t calm_needed_ = kFirstCalm;   // for a step lower
-  std::uint32_t calm_longest_us_ = 0;        // the encoder's longest call in this calm
-  std::uint32_t slow_call_us_ = 0;           // its longest call while the picture fell behind
-  std::uint32_t seconds_ = 0;                // seconds told (136 years of them)
-  std::uint32_t lowered_at_ = 0;             // the second of the last lowering (0: none since)
-  std::uint32_t halved_at_ = 0;              // the second of the last halving (0: none since)
-  std::uint32_t no_halving_until_ = 0;       // a halving fell behind: none before this second
+  std::uint32_t calm_ = 0;                  // calm seconds in a row
+  std::uint32_t calm_needed_ = kFirstCalm;  // for a step lower
+  std::uint32_t calm_longest_us_ = 0;       // the encoder's longest call in this calm
+  std::uint32_t slow_call_us_ = 0;          // its longest call while the picture fell behind
+  std::uint32_t seconds_ = 0;               // seconds told (136 years of them)
+  std::uint32_t lowered_at_ = 0;            // the second of the last lowering (0: none since)
+  std::uint32_t halved_at_ = 0;             // the second of the last halving (0: none since)
+  std::uint32_t no_halving_until_ = 0;      // a halving fell behind: none before this second
 };
 
 }  // namespace foc::video

@@ -43,21 +43,21 @@ inline constexpr std::uint64_t kKeywordResourcesFast = 0x20;
 // rate is the difference of two samples over their times, and a lost sample loses
 // nothing; the rest are as they are now.
 struct ResourcesSample {
-  std::uint32_t period_ms = 0;            // how often samples come (1000, or 100)
-  std::uint64_t process_cycles = 0;       // total: every thread of the process
-  std::uint64_t process_cpu_100ns = 0;    // total: kernel and user time
-  std::uint64_t ours_cpu_100ns = 0;       // total: our threads (own_threads.h)
-  std::uint32_t our_threads = 0;          // now
-  std::uint64_t private_bytes = 0;        // now: the whole process (Task Manager's commit)
-  std::uint64_t working_set_bytes = 0;    // now
-  std::uint32_t page_faults = 0;          // total: the process's, every kind
-  std::uint32_t handles = 0;              // now
-  std::uint32_t gdi_objects = 0;          // now
-  std::uint32_t user_objects = 0;         // now
-  std::uint64_t heap_bytes = 0;           // now: what our code holds (own_heap.h)
-  std::uint64_t heap_blocks = 0;          // now
-  std::uint64_t allocations = 0;          // total: our code's
-  std::uint64_t requested_bytes = 0;      // total: the room they asked for
+  std::uint32_t period_ms = 0;                         // how often samples come (1000, or 100)
+  std::uint64_t process_cycles = 0;                    // total: every thread of the process
+  std::uint64_t process_cpu_100ns = 0;                 // total: kernel and user time
+  std::uint64_t ours_cpu_100ns = 0;                    // total: our threads (own_threads.h)
+  std::uint32_t our_threads = 0;                       // now
+  std::uint64_t private_bytes = 0;                     // now: the whole process (Task Manager's commit)
+  std::uint64_t working_set_bytes = 0;                 // now
+  std::uint32_t page_faults = 0;                       // total: the process's, every kind
+  std::uint32_t handles = 0;                           // now
+  std::uint32_t gdi_objects = 0;                       // now
+  std::uint32_t user_objects = 0;                      // now
+  std::uint64_t heap_bytes = 0;                        // now: what our code holds (own_heap.h)
+  std::uint64_t heap_blocks = 0;                       // now
+  std::uint64_t allocations = 0;                       // total: our code's
+  std::uint64_t requested_bytes = 0;                   // total: the room they asked for
   std::array<std::uint64_t, moved::kStages> copied{};  // total: our copies by stage (moved_bytes.h's order)
 };
 void resources(const ResourcesSample& sample) noexcept;
@@ -144,8 +144,8 @@ void draw_scale(std::uint32_t eighths, std::string_view why, std::uint32_t width
 // when and why?"): which knob - "stride", "fps_step", later "qp", "effort" - from what to what,
 // why in words, and the measures that decided (the drawing's and the encoder's mean time a
 // picture, µs; the new pictures in the second before).
-void adapt(std::string_view knob, std::uint32_t from, std::uint32_t to, std::string_view why, std::uint32_t draw_us,
-           std::uint32_t encode_us, std::uint32_t new_pictures) noexcept;
+void adapt(std::string_view knob, std::uint32_t from, std::uint32_t to, std::string_view why,
+           std::uint32_t draw_us, std::uint32_t encode_us, std::uint32_t new_pictures) noexcept;
 
 // A keyframe came out of the encoder: its frame in the stream, why (keyframe_policy.h's
 // words), its bytes and quantiser (0: not said), frames since the one before.

@@ -5,11 +5,11 @@
 #include "video/stream/video_frames.h"
 
 #include <algorithm>
-#include <format>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <optional>
 #include <string_view>
@@ -813,10 +813,10 @@ class SentCopy {
 // its sound (already counted as read when it was encoded; else with this view) and
 // its picture's frames.
 PcmStream::Delivered completed_by(const PcmStream& stream, const PcmStream::View& view, bool encoded) {
-  return {.sound_frames =
-              stream.frames_read() + (encoded ? 0 : view.bytes() / stream.format().bytes_per_frame()),
-          .picture_frames = stream.video() != nullptr ? stream.video()->send_figures().frames_written : 0,
-          .bytes = 0};
+  return {
+      .sound_frames = stream.frames_read() + (encoded ? 0 : view.bytes() / stream.format().bytes_per_frame()),
+      .picture_frames = stream.video() != nullptr ? stream.video()->send_figures().frames_written : 0,
+      .bytes = 0};
 }
 
 // The start's notes (start_timeline.h): how long a send took, and how much of that the

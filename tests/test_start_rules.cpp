@@ -34,7 +34,8 @@ FOC_TEST(a_start_with_a_picture_waits_for_megabytes_not_seconds) {
   FOC_CHECK(!rules::enough_to_play({.sound_ms = 1999, .picture_ms = std::nullopt, .bytes = 60'000}, kWanted));
   FOC_CHECK(rules::enough_to_play({.sound_ms = 2000, .picture_ms = std::nullopt, .bytes = 60'000}, kWanted));
   // Another amount asked for (a sweep).
-  FOC_CHECK(rules::enough_to_play({.sound_ms = 1500, .picture_ms = 1500, .bytes = 2'500'000}, kWanted, 2'500'000));
+  FOC_CHECK(
+      rules::enough_to_play({.sound_ms = 1500, .picture_ms = 1500, .bytes = 2'500'000}, kWanted, 2'500'000));
 }
 
 // The freeze a second into every start (0.0.92): the device began holding 1.3 s of picture
@@ -45,19 +46,24 @@ FOC_TEST(a_start_with_a_picture_waits_for_the_picture_made_to_the_margin) {
   constexpr std::uint64_t kBytes = 3'200'000;
   const rules::Delivered delivered{.sound_ms = 2000, .picture_ms = 1300, .bytes = kBytes};
   // Enough delivered, the picture made to 1.3 s with 3 s of sound written: not yet.
-  FOC_CHECK(!rules::enough_to_play(delivered, kWanted, kBytes, rules::Made{.picture_ms = 1300, .sound_written_ms = 3000}));
-  // Made to the margin and its cushion: play; to the margin alone, not yet.
-  FOC_CHECK(rules::enough_to_play(delivered, kWanted, kBytes,
-                                  rules::Made{.picture_ms = rules::kPictureStartAheadMs, .sound_written_ms = 3000}));
   FOC_CHECK(!rules::enough_to_play(delivered, kWanted, kBytes,
-                                   rules::Made{.picture_ms = rules::kPictureMarginMs, .sound_written_ms = 3000}));
+                                   rules::Made{.picture_ms = 1300, .sound_written_ms = 3000}));
+  // Made to the margin and its cushion: play; to the margin alone, not yet.
+  FOC_CHECK(rules::enough_to_play(
+      delivered, kWanted, kBytes,
+      rules::Made{.picture_ms = rules::kPictureStartAheadMs, .sound_written_ms = 3000}));
+  FOC_CHECK(
+      !rules::enough_to_play(delivered, kWanted, kBytes,
+                             rules::Made{.picture_ms = rules::kPictureMarginMs, .sound_written_ms = 3000}));
   // The sound written lets the picture go only to 1.5 s (its last half second the visualizer
   // reads ahead into): that far is enough.
-  FOC_CHECK(rules::enough_to_play(delivered, kWanted, kBytes, rules::Made{.picture_ms = 1500, .sound_written_ms = 2000}));
-  FOC_CHECK(!rules::enough_to_play(delivered, kWanted, kBytes, rules::Made{.picture_ms = 1400, .sound_written_ms = 2000}));
+  FOC_CHECK(rules::enough_to_play(delivered, kWanted, kBytes,
+                                  rules::Made{.picture_ms = 1500, .sound_written_ms = 2000}));
+  FOC_CHECK(!rules::enough_to_play(delivered, kWanted, kBytes,
+                                   rules::Made{.picture_ms = 1400, .sound_written_ms = 2000}));
   // Made far enough is not enough alone: the bytes and the second delivered still count.
-  FOC_CHECK(!rules::enough_to_play({.sound_ms = 2000, .picture_ms = 1300, .bytes = 1'000'000}, kWanted, kBytes,
-                                   rules::Made{.picture_ms = 3000, .sound_written_ms = 4000}));
+  FOC_CHECK(!rules::enough_to_play({.sound_ms = 2000, .picture_ms = 1300, .bytes = 1'000'000}, kWanted,
+                                   kBytes, rules::Made{.picture_ms = 3000, .sound_written_ms = 4000}));
   // Not known: as before.
   FOC_CHECK(rules::enough_to_play(delivered, kWanted, kBytes));
 }
@@ -65,13 +71,14 @@ FOC_TEST(a_start_with_a_picture_waits_for_the_picture_made_to_the_margin) {
 // The buffer after a start, a seek or a skip: shallow, then deeper while playback is steady.
 FOC_TEST(the_lead_begins_shallow_and_deepens_while_playback_is_steady) {
   constexpr std::uint32_t kTarget = 20000;
-  FOC_CHECK(rules::ramped_lead_ms(kTarget, std::nullopt) == rules::kRampStartMs);      // not playing yet
+  FOC_CHECK(rules::ramped_lead_ms(kTarget, std::nullopt) == rules::kRampStartMs);  // not playing yet
   FOC_CHECK(rules::ramped_lead_ms(kTarget, milliseconds(0)) == rules::kRampStartMs);
-  FOC_CHECK(rules::ramped_lead_ms(kTarget, seconds(8)) == rules::kRampStartMs);        // steady, not yet long enough
+  FOC_CHECK(rules::ramped_lead_ms(kTarget, seconds(8)) ==
+            rules::kRampStartMs);  // steady, not yet long enough
   FOC_CHECK(rules::ramped_lead_ms(kTarget, seconds(10)) == rules::kRampStartMs + 2000);  // a second a second
   FOC_CHECK(rules::ramped_lead_ms(kTarget, seconds(22)) == 19000);
   FOC_CHECK(rules::ramped_lead_ms(kTarget, seconds(23)) == kTarget);
-  FOC_CHECK(rules::ramped_lead_ms(kTarget, seconds(600)) == kTarget);                  // and no further
+  FOC_CHECK(rules::ramped_lead_ms(kTarget, seconds(600)) == kTarget);  // and no further
   // It never passes the target on the way, whatever the target.
   for (std::uint32_t target = 0; target <= 60000; target += 2500) {
     std::uint32_t before = 0;

@@ -21,12 +21,14 @@ namespace foc::video {
 // that bring the picture from `made` to `target` frames within `left` at the encoder's
 // pace (a picture each `cost_us`, as measured). 1 once there, or while the pace is not
 // known; at most `most`.
-[[nodiscard]] constexpr std::uint32_t start_stride(std::uint64_t made, std::uint64_t target, std::uint32_t cost_us,
-                                                   std::chrono::microseconds left, std::uint32_t most) noexcept {
+[[nodiscard]] constexpr std::uint32_t start_stride(std::uint64_t made, std::uint64_t target,
+                                                   std::uint32_t cost_us, std::chrono::microseconds left,
+                                                   std::uint32_t most) noexcept {
   if (made >= target || cost_us == 0) {
     return 1;
   }
-  const auto pictures = static_cast<std::uint64_t>(std::max<std::chrono::microseconds::rep>(left.count(), 0)) / cost_us;
+  const auto pictures =
+      static_cast<std::uint64_t>(std::max<std::chrono::microseconds::rep>(left.count(), 0)) / cost_us;
   if (pictures == 0) {
     return std::max<std::uint32_t>(most, 1);
   }

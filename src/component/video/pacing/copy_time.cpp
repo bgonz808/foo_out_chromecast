@@ -179,7 +179,8 @@ struct OnceSlot {
   std::atomic<bool> taken{false};
 };
 constexpr std::size_t kOnceSlots = 8;
-std::array<OnceSlot, kOnceSlots> g_once_slots;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables): the pool itself
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): the pool itself
+std::array<OnceSlot, kOnceSlots> g_once_slots;
 
 // NOLINTBEGIN(cppcoreguidelines-owning-memory): shared by two callbacks Windows makes; the last gives it back
 Once* take_once(WAITORTIMERCALLBACK call, PVOID parameter) {

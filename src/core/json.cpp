@@ -152,7 +152,8 @@ void append_utf8(String& out, char32_t code_point) {
 
 class Parser {
  public:
-  Parser(std::string_view text FOC_LIFETIMEBOUND, std::pmr::memory_resource* memory FOC_LIFETIMEBOUND) noexcept
+  Parser(std::string_view text FOC_LIFETIMEBOUND,
+         std::pmr::memory_resource* memory FOC_LIFETIMEBOUND) noexcept
       : text_(text), memory_(memory) {}
 
   std::optional<Value> parse_document() {

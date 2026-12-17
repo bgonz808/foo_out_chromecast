@@ -267,7 +267,8 @@ void save_delay(delays::Delay delay, std::chrono::milliseconds value) {
 }
 
 bool sixteen_bits() {
-  return fb2k::configStore::get()->getConfigBool(sound_keys::kSixteenBits, default_sound_format().sixteen_bits);
+  return fb2k::configStore::get()->getConfigBool(sound_keys::kSixteenBits,
+                                                 default_sound_format().sixteen_bits);
 }
 
 SoundFormat default_sound_format() noexcept {

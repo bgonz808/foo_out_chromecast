@@ -5,11 +5,11 @@
 #include "core/video/stream/frame_timing.h"
 
 #include <algorithm>
-#include <format>
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <span>
 #include <vector>
 

@@ -9,8 +9,8 @@
 
 namespace {
 
-using foc::video::DrawScale;
 using foc::video::drawn_side;
+using foc::video::DrawScale;
 
 constexpr std::uint32_t kWanted = 60;
 
@@ -155,9 +155,11 @@ FOC_TEST(a_pixel_budget_keeps_the_shape_and_never_goes_below_half_a_side) {
   FOC_CHECK(at_1080p.width == 2414 && at_1080p.height == 858);
   FOC_CHECK(static_cast<double>(at_1080p.width) * at_1080p.height <= 2'074'000.0);
   // Within 720p's (0.92 Mpx): a third of a side would do it - half is the least.
-  FOC_CHECK((drawn_within(3600, 1280, foc::video::k720pKilopixels) == DrawnSize{.width = 1800, .height = 640}));
+  FOC_CHECK(
+      (drawn_within(3600, 1280, foc::video::k720pKilopixels) == DrawnSize{.width = 1800, .height = 640}));
   // 1440p's place (2400 x 853, 2.05 Mpx) fits 1080p's budget: drawn whole (sides even).
-  FOC_CHECK((drawn_within(2400, 853, foc::video::k1080pKilopixels) == DrawnSize{.width = 2400, .height = 852}));
+  FOC_CHECK(
+      (drawn_within(2400, 853, foc::video::k1080pKilopixels) == DrawnSize{.width = 2400, .height = 852}));
   // No budget: whole.
   FOC_CHECK((drawn_within(3600, 1280, 0) == DrawnSize{.width = 3600, .height = 1280}));
 }
@@ -186,13 +188,14 @@ FOC_TEST(the_size_is_judged_on_the_visualizers_own_drawing_not_a_slow_encoders) 
   using foc::video::drawable;
   using foc::video::StageSecond;
   // 50 ms a picture, the encoder 10: it could draw 20 of the 60 wanted.
-  FOC_CHECK(drawable(StageSecond{.draws = 20, .draw_us = 1'000'000, .encodes = 20, .encode_us = 200'000}, kWanted) ==
-            20U);
+  FOC_CHECK(drawable(StageSecond{.draws = 20, .draw_us = 1'000'000, .encodes = 20, .encode_us = 200'000},
+                     kWanted) == 20U);
   // 30 ms a picture but the encoder 60: the encoder holds the stream - the size is not judged.
-  FOC_CHECK(!drawable(StageSecond{.draws = 16, .draw_us = 480'000, .encodes = 16, .encode_us = 960'000}, kWanted));
+  FOC_CHECK(
+      !drawable(StageSecond{.draws = 16, .draw_us = 480'000, .encodes = 16, .encode_us = 960'000}, kWanted));
   // The encoder slow but the visualizer quick enough for all: a calm second for the size.
-  FOC_CHECK(drawable(StageSecond{.draws = 15, .draw_us = 75'000, .encodes = 15, .encode_us = 900'000}, kWanted) ==
-            kWanted);
+  FOC_CHECK(drawable(StageSecond{.draws = 15, .draw_us = 75'000, .encodes = 15, .encode_us = 900'000},
+                     kWanted) == kWanted);
   // Nothing drawn (no picture came): says nothing.
   FOC_CHECK(!drawable(StageSecond{.encodes = 10, .encode_us = 100'000}, kWanted));
   // No encoder seen (a route without a card hand-over): judged on the drawing alone.

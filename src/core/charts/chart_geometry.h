@@ -53,8 +53,9 @@ struct Label {
 // each by its share of the counts - but a series that has any count at all gets a
 // pixel while there is one to give, taken from the largest part: one keyframe among
 // thousands of other frames is what such a bar is looked at for.
-[[nodiscard]] std::pmr::vector<int> split_bar(int height, std::span<const std::uint64_t> counts,
-                                              std::pmr::memory_resource* memory = std::pmr::get_default_resource());
+[[nodiscard]] std::pmr::vector<int> split_bar(
+    int height, std::span<const std::uint64_t> counts,
+    std::pmr::memory_resource* memory = std::pmr::get_default_resource());
 
 // A piece of text's place.
 struct Box {
@@ -68,7 +69,7 @@ struct Box {
 // order given - the most wanted first - and one that would overlap one already taken
 // is left out. (A bar's number is wider than a narrow bar; it may reach over its
 // neighbours where they have no number of their own in the way.)
-[[nodiscard]] std::pmr::vector<bool> keep_clear(std::span<const Box> boxes,
-                                                std::pmr::memory_resource* memory = std::pmr::get_default_resource());
+[[nodiscard]] std::pmr::vector<bool> keep_clear(
+    std::span<const Box> boxes, std::pmr::memory_resource* memory = std::pmr::get_default_resource());
 
 }  // namespace foc::charts

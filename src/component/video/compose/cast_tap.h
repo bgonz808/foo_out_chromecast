@@ -42,11 +42,12 @@ class CastTap {
   [[nodiscard]] std::optional<Wanted> wanted(const GUID& visualizer) const FOC_EXCLUDES(mutex_);
   // The cast's picture thread: a shrunk picture (blue first, top row first), and how far
   // ahead of what the device plays it is.
-  void put(std::span<const std::uint32_t> pixels, std::uint32_t width, std::uint32_t height, double ahead_seconds)
-      FOC_EXCLUDES(mutex_);
+  void put(std::span<const std::uint32_t> pixels, std::uint32_t width, std::uint32_t height,
+           double ahead_seconds) FOC_EXCLUDES(mutex_);
 
   // The preview: the newest picture, if newer than number `after`; and how far ahead it is.
-  [[nodiscard]] bool latest(std::uint64_t after, HostedFrame& out, double& ahead_seconds) const FOC_EXCLUDES(mutex_);
+  [[nodiscard]] bool latest(std::uint64_t after, HostedFrame& out, double& ahead_seconds) const
+      FOC_EXCLUDES(mutex_);
   // Pictures come (one came lately): the preview shows them, not its own copy's.
   [[nodiscard]] bool live() const FOC_EXCLUDES(mutex_);
 

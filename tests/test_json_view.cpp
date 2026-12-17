@@ -75,7 +75,8 @@ MediaRead read_media(const foc::json::Value& status) {
     const foc::json::Value* metadata = media != nullptr ? media->find("metadata") : nullptr;
     read.title = metadata != nullptr ? metadata->string_at("title").value_or("") : "";
     read.content = media != nullptr ? media->string_at("contentId").value_or("") : "";
-    if (const foc::json::Value* items = entry.find("items"); items != nullptr && items->as_array() != nullptr) {
+    if (const foc::json::Value* items = entry.find("items");
+        items != nullptr && items->as_array() != nullptr) {
       for (const foc::json::Value& item : *items->as_array()) {
         read.item = item.integer_at("itemId");
       }
@@ -115,7 +116,8 @@ FOC_TEST(json_view_finds_an_application_in_a_receiver_status) {
       ours = application;
     }
   }
-  FOC_CHECK(!ours.absent() && ours["transportId"].plain() == "5b1e-77" && ours["sessionId"].plain() == "5b1e-77");
+  FOC_CHECK(!ours.absent() && ours["transportId"].plain() == "5b1e-77" &&
+            ours["sessionId"].plain() == "5b1e-77");
   FOC_CHECK(View::of(kReceiverStatus)["type"].is("RECEIVER_STATUS"));
   std::size_t count = 0;
   for (const View application : status["applications"].items()) {
@@ -235,8 +237,22 @@ FOC_TEST(json_writer_writes_what_the_tree_serializes) {
   FOC_CHECK_HEAP(foc::own_heap::figures().allocations - before == 0);
   FOC_CHECK(out == foc::json::serialize(tree));
   // Lists, and lists of objects; and read back.
-  Writer(out).open().open_list("items").open().add("itemId", 1).close().open().add("itemId", 2).close().close()
-      .open_list("n").item(1).item(2.5).item("x").close().close();
+  Writer(out)
+      .open()
+      .open_list("items")
+      .open()
+      .add("itemId", 1)
+      .close()
+      .open()
+      .add("itemId", 2)
+      .close()
+      .close()
+      .open_list("n")
+      .item(1)
+      .item(2.5)
+      .item("x")
+      .close()
+      .close();
   FOC_CHECK(out == R"({"items":[{"itemId":1},{"itemId":2}],"n":[1,2.5,"x"]})");
   std::int64_t ids = 0;
   for (const View item : View::of(out)["items"].items()) {
@@ -258,7 +274,8 @@ FOC_TEST(json_view_reads_faster_than_a_tree) {
     for (int round = 0; round < kRounds; ++round) {
       sink += read() ? 1 : 0;
     }
-    return std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() / kRounds;
+    return std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() /
+           kRounds;
   };
   const double tree_ns = timed([] {
     foc::StackArena<16384> arena;

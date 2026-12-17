@@ -27,8 +27,9 @@ class RecentPeak {
 
   // span zero: nothing is remembered - peak() is 0.
   explicit RecentPeak(Clock::duration span) noexcept
-      : slot_(span > Clock::duration::zero() ? std::max(span / static_cast<std::int64_t>(Slots), Clock::duration{1})
-                                             : Clock::duration::zero()) {}
+      : slot_(span > Clock::duration::zero()
+                  ? std::max(span / static_cast<std::int64_t>(Slots), Clock::duration{1})
+                  : Clock::duration::zero()) {}
 
   void note(Clock::time_point at, std::size_t value) noexcept {
     if (slot_ == Clock::duration::zero()) {

@@ -15,10 +15,10 @@
 #include <utility>
 
 #include "../video/video_board.h"
+#include "charts.h"
 #include "core/diagnostics/resource_ledger.h"
 #include "core/sync.h"
 #include "core/timing/life_stages.h"
-#include "charts.h"
 #include "live_page.h"
 #include "page_ids.h"
 
@@ -85,19 +85,21 @@ struct Step {
 void draw_route(Canvas& canvas, const VideoStatus& status) {
   const RouteWords route = words_of(status.graphics.route);
   canvas.heading("Route");
-  canvas.flow({status.visualiser.empty() ? std::string_view("visualizer") : std::string_view(status.visualiser),
-               route.source, route.way,
-               status.gpu ? std::string_view("layout and conversion on the card") : std::string_view("converted in memory"),
-               status.encoder.empty() ? std::string_view("encoder") : std::string_view(status.encoder)});
+  canvas.flow(
+      {status.visualiser.empty() ? std::string_view("visualizer") : std::string_view(status.visualiser),
+       route.source, route.way,
+       status.gpu ? std::string_view("layout and conversion on the card")
+                  : std::string_view("converted in memory"),
+       status.encoder.empty() ? std::string_view("encoder") : std::string_view(status.encoder)});
   canvas.text(say("copies of the whole picture: {}", route.copies), true);
-  canvas.text(say("frames: {}", status.on_demand
-                                            ? "on demand (asked for one by one, each drawn for its own time)"
-                                            : "live (taken as the visualizer draws them)"),
-              true);
+  canvas.text(
+      say("frames: {}", status.on_demand ? "on demand (asked for one by one, each drawn for its own time)"
+                                         : "live (taken as the visualizer draws them)"),
+      true);
   const GraphicsFigures& graphics = status.graphics;
   if (graphics.share_refused != 0) {
     canvas.text(say("not shared on the card: reason {} (result {:#x})", graphics.share_refused,
-                            graphics.share_result),
+                    graphics.share_result),
                 true);
   }
 }
@@ -116,8 +118,7 @@ void draw_budget(Canvas& canvas, const VideoStatus& status) {
       median(status.compose_take) + median(status.compose_draw) + median(status.compose_end);
   const std::uint32_t convert = median(status.convert);
   const std::uint32_t encoder = median(status.encode_wait) + median(status.encode_give);
-  canvas.heading(
-      say("A frame's time: {} at {} a second (medians)", ms(frame), status.frames_per_second));
+  canvas.heading(say("A frame's time: {} at {} a second (medians)", ms(frame), status.frames_per_second));
   // (The words outlive the parts that point at them.)
   const std::array<Line, 5> words{status.on_demand ? ms(drawing) : Line("(live: its own pace)"), ms(take),
                                   ms(layout), ms(convert), ms(encoder)};
@@ -131,7 +132,7 @@ void draw_budget(Canvas& canvas, const VideoStatus& status) {
   const std::uint32_t sum = drawing + take + layout + convert + encoder;
   constexpr std::uint32_t kPercent = 100;
   canvas.text(say("in all {} of {}: {}% of the frame", ms(sum), ms(frame),
-                          (static_cast<std::uint64_t>(sum) * kPercent) / frame));
+                  (static_cast<std::uint64_t>(sum) * kPercent) / frame));
 }
 
 void draw_steps(Canvas& canvas, const VideoStatus& status) {
@@ -151,8 +152,8 @@ void draw_steps(Canvas& canvas, const VideoStatus& status) {
     if (step.timing->kept() == 0) {
       continue;
     }
-    canvas.row(step.name, {ms(step.timing->percentile(kMedian)), ms(step.timing->percentile(kNinetyNine)),
-                           step.thread});
+    canvas.row(step.name,
+               {ms(step.timing->percentile(kMedian)), ms(step.timing->percentile(kNinetyNine)), step.thread});
   }
 }
 
@@ -170,8 +171,9 @@ void draw_stages(Canvas& canvas) {
       continue;
     }
     const auto cell = [](const life_stages::Figures& figures) {
-      return figures.count == 0 ? Line("-")
-                                : Line("{}; {}; {}", ms(figures.last_us), ms(figures.longest_us), figures.count);
+      return figures.count == 0
+                 ? Line("-")
+                 : Line("{}; {}; {}", ms(figures.last_us), ms(figures.longest_us), figures.count);
     };
     canvas.row(life_stages::name(static_cast<life_stages::Part>(part)), {cell(up), cell(down)});
   }
@@ -186,7 +188,8 @@ void draw_stages(Canvas& canvas) {
     const Line length = limit < kMsPerSecond ? Line("{} ms", limit) : Line("{} s", limit / kMsPerSecond);
     gaps.append("{}{} {}: {}", gaps.empty() ? "" : "   ", last ? "over" : "to", length, now.gaps.at(bucket));
   }
-  canvas.text(say("Gaps between streams - {}", gaps.empty() ? std::string_view("none yet") : gaps.view()), true);
+  canvas.text(say("Gaps between streams - {}", gaps.empty() ? std::string_view("none yet") : gaps.view()),
+              true);
   // Whether our threads (and a visualizer's, in our hooks) keep each other from working.
   canvas.text(say("Waits for each other's locks, since foobar2000 started - {}", lock_waits_text()), true);
   canvas.text(say("Held now (after a cast: to be nothing but what rests) - {}", resources::text()), true);
@@ -195,38 +198,34 @@ void draw_stages(Canvas& canvas) {
 void draw_hooks(Canvas& canvas, const VideoStatus& status) {
   const GraphicsFigures& graphics = status.graphics;
   canvas.heading("Hooks, since foobar2000 started");
-  canvas.text(
-      say("drawing surfaces watched {}   let go of {}   kept now {}", graphics.swap_chains,
+  canvas.text(say("drawing surfaces watched {}   let go of {}   kept now {}", graphics.swap_chains,
                   graphics.let_go, graphics.swap_chains - std::min(graphics.let_go, graphics.swap_chains)),
-      true);
+              true);
   canvas.text(say("finished pictures seen {}   taken {}   of those on the card {}   unreadable {}",
-                          graphics.presents, graphics.captured, graphics.shared, graphics.unreadable),
+                  graphics.presents, graphics.captured, graphics.shared, graphics.unreadable),
               true);
-  canvas.text(
-      say("Direct2D on our texture {}   OpenGL contexts {}   draws held back {}   failed presents {}",
+  canvas.text(say("Direct2D on our texture {}   OpenGL contexts {}   draws held back {}   failed presents {}",
                   graphics.drawn_on_card, graphics.gl_contexts, graphics.paced, graphics.present_failures),
-      true);
-  canvas.text(say("GDI paints widened past the screen {}   scrolls in our canvas {}",
-                          graphics.paints_widened, graphics.scrolls_ours),
+              true);
+  canvas.text(say("GDI paints widened past the screen {}   scrolls in our canvas {}", graphics.paints_widened,
+                  graphics.scrolls_ours),
               true);
   canvas.text(
-      say(
-          "GDI canvas to the card: pictures {}   whole {}   scrolls rolled {}   moved on the card {}   "
+      say("GDI canvas to the card: pictures {}   whole {}   scrolls rolled {}   moved on the card {}   "
           "uploaded {} MB",
           graphics.canvas_pictures, graphics.canvas_whole, graphics.canvas_rolls, graphics.canvas_moves,
           graphics.canvas_bytes / kBytesPerMegabyte),
       true);
-  canvas.text(say("clock asked {}   \"is it visible\" answered {}   notifications kept from it {}",
-                          status.clock.reads,
-                          graphics.visible_questions + graphics.iconic_questions + graphics.cloak_questions,
-                          graphics.muted),
-              true);
   canvas.text(
-      say("pictures of no hosted window {}   device losses {}   \"occluded\" presents passed on "
+      say("clock asked {}   \"is it visible\" answered {}   notifications kept from it {}",
+          status.clock.reads,
+          graphics.visible_questions + graphics.iconic_questions + graphics.cloak_questions, graphics.muted),
+      true);
+  canvas.text(say("pictures of no hosted window {}   device losses {}   \"occluded\" presents passed on "
                   "{}   longest taking {}",
                   graphics.unmatched, graphics.device_losses, graphics.occlusion_hidden,
                   ms(graphics.longest_capture_us)),
-      true);
+              true);
 }
 
 // What was decided on the way to this route, and what went wrong: the latest last.
@@ -257,8 +256,8 @@ void draw_suggestions(Canvas& canvas, const VideoStatus& status) {
     if ((static_cast<std::uint64_t>(encoder) * kPercent) / frame >= kBusy) {
       canvas.text(
           say("The encoder takes {} of each {} frame: less effort (Codec page, or per visualizer), a smaller "
-                      "picture or fewer frames a second would give it room.",
-                      ms(encoder), ms(frame)));
+              "picture or fewer frames a second would give it room.",
+              ms(encoder), ms(frame)));
       any = true;
     }
   }
@@ -323,7 +322,8 @@ class RenderPage : public preferences_page_v3 {
   GUID get_parent_guid() override { return pages::kChromecastPage; }
   preferences_page_instance::ptr instantiate(fb2k::hwnd_t parent,
                                              preferences_page_callback::ptr callback) override {
-    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<RenderContent>(), std::move(callback), get_name());
+    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<RenderContent>(), std::move(callback),
+                                               get_name());
   }
 };
 

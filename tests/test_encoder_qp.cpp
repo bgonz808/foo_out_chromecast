@@ -45,7 +45,8 @@ std::vector<std::byte> picture(std::uint32_t width, std::uint32_t height, int fr
   constexpr std::uint32_t kNoise = 31;
   for (std::size_t at = 0; at < nv12.size(); ++at) {
     seed = (seed * kMultiplier) + kIncrement;
-    const auto stripe = static_cast<std::uint32_t>(((at + (static_cast<std::size_t>(frame) * 3)) / kStripe) % kLevels);
+    const auto stripe =
+        static_cast<std::uint32_t>(((at + (static_cast<std::size_t>(frame) * 3)) / kStripe) % kLevels);
     nv12.at(at) = static_cast<std::byte>(64 + stripe + ((seed >> kTop) & kNoise));
   }
   return nv12;
@@ -95,7 +96,8 @@ void measure(Codec codec, std::uint32_t width, std::uint32_t height) {
     std::size_t frames = 0;
     std::size_t bytes = 0;
     std::uint64_t said = 0;
-    const std::uint64_t from = (std::uint64_t{block} * kEach) + 2;  // (a block's first two: the encoder catching up)
+    const std::uint64_t from =
+        (std::uint64_t{block} * kEach) + 2;  // (a block's first two: the encoder catching up)
     const std::uint64_t to = (std::uint64_t{block} + 1) * kEach;
     for (const EncodedFrame& frame : out) {
       if (frame.number >= from && frame.number < to) {
@@ -118,8 +120,8 @@ void measure(Codec codec, std::uint32_t width, std::uint32_t height) {
       ++counted;
     }
   }
-  std::cout << "    alternating 20/44 frame by frame - QP/size as made: " << listed << "(" << followed << " of "
-            << counted << " at the QP asked)\n";
+  std::cout << "    alternating 20/44 frame by frame - QP/size as made: " << listed << "(" << followed
+            << " of " << counted << " at the QP asked)\n";
 }
 
 FOC_TEST(encoder_per_frame_quantiser_measured) {

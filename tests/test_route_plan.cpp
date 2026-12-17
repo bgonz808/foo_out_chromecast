@@ -12,9 +12,9 @@ namespace {
 
 using foc::video::route::Card;
 using foc::video::route::cost_of;
-using foc::video::route::keeps_up;
 using foc::video::route::Drawing;
 using foc::video::route::Inventory;
+using foc::video::route::keeps_up;
 using foc::video::route::kNowhere;
 using foc::video::route::kProcessor;
 using foc::video::route::Plan;
@@ -156,11 +156,12 @@ FOC_TEST(route_plan_weighs_crossings_by_the_card) {
   const Route read_back_shared{.draw = 0, .compose = kNowhere, .convert = kProcessor, .encode = kProcessor};
   const Route read_back_own{.draw = 1, .compose = kNowhere, .convert = kProcessor, .encode = kProcessor};
   inventory.layout = false;
-  FOC_CHECK(cost_of(read_back_own, inventory, seed_costs()) > cost_of(read_back_shared, inventory, seed_costs()));
+  FOC_CHECK(cost_of(read_back_own, inventory, seed_costs()) >
+            cost_of(read_back_shared, inventory, seed_costs()));
   inventory.layout = true;
   const Route across{.draw = 1, .compose = 0, .convert = 0, .encode = 0};
-  FOC_CHECK(cost_of(across, inventory, seed_costs()) >= cost_of(all_on(1), inventory, seed_costs()) +
-                                                            seed_costs().across_cards);
+  FOC_CHECK(cost_of(across, inventory, seed_costs()) >=
+            cost_of(all_on(1), inventory, seed_costs()) + seed_costs().across_cards);
 }
 
 // A route that would take more than its share of the processors does not keep up: the

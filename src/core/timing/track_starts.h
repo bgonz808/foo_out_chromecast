@@ -12,10 +12,10 @@
 namespace foc::track_starts {
 
 struct Naming {
-  bool same_track = false;             // the track already playing named again
-  bool streaming = false;              // a stream is running (samples written since it opened)
+  bool same_track = false;              // the track already playing named again
+  bool streaming = false;               // a stream is running (samples written since it opened)
   std::uint64_t frames_into_track = 0;  // sample frames written since the track began (from a seek's place)
-  double length_seconds = 0.0;         // the track's length; 0: unknown (a stream)
+  double length_seconds = 0.0;          // the track's length; 0: unknown (a stream)
   std::uint32_t sample_rate = 0;
 };
 

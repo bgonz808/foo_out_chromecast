@@ -18,18 +18,18 @@
 namespace foc::life_stages {
 
 enum class Part : std::uint8_t {
-  Encoder,        // its start; its end
-  EncoderThread,  // the feed's thread started; stopped (what it still held given out)
-  Converter,      // the card's conversion to NV12: made; let go
-  Composer,       // the layout's: made; let go
-  Host,           // the visualizer's host: the call that starts it; that stops it
-  HostWindow,     // its window and element, on the copy's thread: opened; closed
-  Ring,           // the shared textures: made; freed
-  RingOpened,     // the reader's opening of one of them (set up only)
-  RingFirstWrite, // the first picture copied into one of them, on the processor (set up only)
-  FirstPicture,   // from the host's start to the visualizer's first picture (set up only)
-  FirstFrame,     // from the picture thread's start to the first frame out (set up only)
-  All,            // the picture thread: until it takes work; from its last work to its end
+  Encoder,         // its start; its end
+  EncoderThread,   // the feed's thread started; stopped (what it still held given out)
+  Converter,       // the card's conversion to NV12: made; let go
+  Composer,        // the layout's: made; let go
+  Host,            // the visualizer's host: the call that starts it; that stops it
+  HostWindow,      // its window and element, on the copy's thread: opened; closed
+  Ring,            // the shared textures: made; freed
+  RingOpened,      // the reader's opening of one of them (set up only)
+  RingFirstWrite,  // the first picture copied into one of them, on the processor (set up only)
+  FirstPicture,    // from the host's start to the visualizer's first picture (set up only)
+  FirstFrame,      // from the picture thread's start to the first frame out (set up only)
+  All,             // the picture thread: until it takes work; from its last work to its end
 };
 inline constexpr std::size_t kParts = 12;
 enum class Way : std::uint8_t { SetUp, LetGo };

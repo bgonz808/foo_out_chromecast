@@ -55,7 +55,7 @@ void note(Part part, std::string_view what) noexcept;
 
 struct Row {
   State state = State::None;
-  Clock::time_point since;                 // in that state since
+  Clock::time_point since;  // in that state since
   std::string why;
   std::optional<Clock::time_point> until;  // kept until then
 };

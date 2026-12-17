@@ -28,7 +28,7 @@ FOC_TEST(a_visualizer_summary_reads_back_as_written) {
   const std::optional<VisualizerSummary> back = summary_from(text);
   FOC_CHECK(back.has_value() && *back == summary);
   FOC_CHECK(!summary_from("").has_value());
-  FOC_CHECK(!summary_from("2 3600 1280").has_value());  // another version's
+  FOC_CHECK(!summary_from("2 3600 1280").has_value());                    // another version's
   FOC_CHECK(!summary_from(text.substr(0, text.size() / 2)).has_value());  // cut short
 }
 

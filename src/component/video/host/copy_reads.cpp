@@ -27,7 +27,8 @@ thread_local video::ZipNames t_names;
   return std::ranges::any_of(kEndings, [name](std::string_view ending) {
     return name.size() >= ending.size() &&
            std::ranges::equal(name.substr(name.size() - ending.size()), ending, [](char one, char other) {
-             return std::tolower(static_cast<unsigned char>(one)) == std::tolower(static_cast<unsigned char>(other));
+             return std::tolower(static_cast<unsigned char>(one)) ==
+                    std::tolower(static_cast<unsigned char>(other));
            });
   });
 }
@@ -38,11 +39,12 @@ BOOL WINAPI read_file(HANDLE file, LPVOID buffer, DWORD wanted, LPDWORD read, LP
       !g_note_reads.load(std::memory_order_relaxed)) {
     return result;
   }
-  t_names.read(std::span<const std::byte>(static_cast<const std::byte*>(buffer), *read), [](std::string_view name) {
-    if (is_preset(name)) {
-      VideoBoard::instance().add_event(std::format("Visualizer read: {}", name));
-    }
-  });
+  t_names.read(std::span<const std::byte>(static_cast<const std::byte*>(buffer), *read),
+               [](std::string_view name) {
+                 if (is_preset(name)) {
+                   VideoBoard::instance().add_event(std::format("Visualizer read: {}", name));
+                 }
+               });
   return result;
 }
 

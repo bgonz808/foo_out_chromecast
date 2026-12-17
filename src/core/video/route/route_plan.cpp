@@ -21,7 +21,8 @@ constexpr std::array<double, 4> kSizeMegapixels{0.9216, 2.0736, 3.6864, 8.2944};
 constexpr std::uint64_t kThousandCyclesPerProcessor = 3'000'000;
 constexpr std::uint64_t kPercent = 100;
 constexpr std::uint64_t kBgraBytesPerPixel = 4;
-constexpr std::uint64_t kNv12BytesPerTwoPixels = 3;  // a byte of brightness a pixel, half that again of colour
+constexpr std::uint64_t kNv12BytesPerTwoPixels =
+    3;  // a byte of brightness a pixel, half that again of colour
 
 constexpr std::uint32_t kIntel = 0x8086;
 constexpr std::uint32_t kNvidia = 0x10DE;
@@ -54,7 +55,8 @@ constexpr std::uint32_t kAmd = 0x1002;
   }
   const double low = sizes.at.at(from);
   const double high = sizes.at.at(from + 1);
-  const double share = (size - kSizeMegapixels.at(from)) / (kSizeMegapixels.at(from + 1) - kSizeMegapixels.at(from));
+  const double share =
+      (size - kSizeMegapixels.at(from)) / (kSizeMegapixels.at(from + 1) - kSizeMegapixels.at(from));
   return static_cast<std::uint64_t>(std::max(0.0, low + ((high - low) * share)));
 }
 
@@ -184,7 +186,8 @@ std::uint32_t cost_of(const Route& route, const Inventory& inventory, const Cost
   const std::uint8_t first = layout ? route.compose : route.convert;
   if (route.draw == kProcessor) {
     // Drawn in memory: handed over there whole (copied), or what it painted uploaded.
-    total += (std::uint64_t{on_card(first) ? costs.canvas_up_per_mb : costs.copy_per_mb} * bgra) / kBytesPerMegabyte;
+    total += (std::uint64_t{on_card(first) ? costs.canvas_up_per_mb : costs.copy_per_mb} * bgra) /
+             kBytesPerMegabyte;
   } else {
     total += crossing(route.draw, first, bgra, inventory, costs);
   }
@@ -211,7 +214,8 @@ std::uint32_t cost_of(const Route& route, const Inventory& inventory, const Cost
   for (std::uint8_t card = 0; card < kMostCards; ++card) {
     total += ((woken >> card) & 1U) != 0U ? costs.wake : 0U;
   }
-  return static_cast<std::uint32_t>(std::min<std::uint64_t>(total, std::numeric_limits<std::uint32_t>::max()));
+  return static_cast<std::uint32_t>(
+      std::min<std::uint64_t>(total, std::numeric_limits<std::uint32_t>::max()));
 }
 
 bool keeps_up(const Route& route, const Inventory& inventory, const Costs& costs) noexcept {
@@ -367,7 +371,8 @@ Plan plan(const Inventory& inventory, const Costs& costs) noexcept {
       }
     }
   }
-  if (cheapest.route && (!result.best || cheapest.cost < result.best_cost) && !built(*cheapest.route, inventory)) {
+  if (cheapest.route && (!result.best || cheapest.cost < result.best_cost) &&
+      !built(*cheapest.route, inventory)) {
     result.unbuilt = cheapest.route;
     result.unbuilt_cost = cheapest.cost;
   }

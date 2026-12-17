@@ -99,17 +99,18 @@ struct Costs {
   std::uint32_t down_own_per_mb = 0;
   std::uint32_t up_shared_per_mb = 0;
   std::uint32_t up_own_per_mb = 0;
-  std::uint32_t copy_per_mb = 0;     // a picture drawn in memory handed over there (copied)
+  std::uint32_t copy_per_mb = 0;       // a picture drawn in memory handed over there (copied)
   std::uint32_t canvas_up_per_mb = 0;  // a picture drawn in memory to a card: what it painted, uploaded
-  std::uint32_t across_cards = 0;    // a picture from one card to another: the drivers' waits
-  std::uint32_t wake = 0;            // using a card that is asleep
-  std::uint32_t budget_percent = 0;  // of the processors' time a route may take and keep up
+  std::uint32_t across_cards = 0;      // a picture from one card to another: the drivers' waits
+  std::uint32_t wake = 0;              // using a card that is asleep
+  std::uint32_t budget_percent = 0;    // of the processors' time a route may take and keep up
 };
 // The costs measured so far (and the guesses still standing in for some).
 [[nodiscard]] const Costs& seed_costs() noexcept;
 
 // What `route` costs.
-[[nodiscard]] std::uint32_t cost_of(const Route& route, const Inventory& inventory, const Costs& costs) noexcept;
+[[nodiscard]] std::uint32_t cost_of(const Route& route, const Inventory& inventory,
+                                    const Costs& costs) noexcept;
 // Whether the inventory allows `route`: an encoder where it encodes, the visualizer able to
 // draw where it draws, the layout there when asked for.
 [[nodiscard]] bool possible(const Route& route, const Inventory& inventory) noexcept;

@@ -59,8 +59,9 @@ ComPtr<ID3D11Texture2D> picture(ID3D11Device& device, UINT width, UINT height) {
   description.Usage = D3D11_USAGE_DEFAULT;
   description.BindFlags =
       static_cast<UINT>(D3D11_BIND_RENDER_TARGET) | static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE);
-  const D3D11_SUBRESOURCE_DATA data{
-      .pSysMem = pixels.data(), .SysMemPitch = static_cast<UINT>(width * sizeof(std::uint32_t)), .SysMemSlicePitch = 0};
+  const D3D11_SUBRESOURCE_DATA data{.pSysMem = pixels.data(),
+                                    .SysMemPitch = static_cast<UINT>(width * sizeof(std::uint32_t)),
+                                    .SysMemSlicePitch = 0};
   ComPtr<ID3D11Texture2D> texture;
   if (device.CreateTexture2D(&description, &data, texture.GetAddressOf()) < 0) {
     return nullptr;
@@ -116,7 +117,7 @@ FOC_TEST(conversion_with_a_scaled_visualizer_costs) {
       context->Begin(disjoint.Get());
       context->End(before.Get());
       const ID3D11Texture2D* converted = converter.convert(*layout.Get(), *visual.Get(), kOrigin,
-                                                     SIZE{.cx = kPlaceWidth, .cy = kPlaceHeight});
+                                                           SIZE{.cx = kPlaceWidth, .cy = kPlaceHeight});
       context->End(after.Get());
       context->End(disjoint.Get());
       FOC_CHECK(converted != nullptr);
@@ -143,8 +144,8 @@ FOC_TEST(conversion_with_a_scaled_visualizer_costs) {
     constexpr std::size_t kTenths = 10;
     constexpr std::size_t kNinth = 9;
     std::cout << "  " << tried.name << ": card time median " << micros.at(micros.size() / 2)
-              << " us, slowest tenth " << micros.at(micros.size() * kNinth / kTenths) << " us (" << micros.size()
-              << " conversions)\n";
+              << " us, slowest tenth " << micros.at(micros.size() * kNinth / kTenths) << " us ("
+              << micros.size() << " conversions)\n";
   }
 }
 

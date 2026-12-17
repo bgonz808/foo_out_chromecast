@@ -42,9 +42,9 @@ class DrawScale {
   static constexpr double kStreamHelped = 1.1;
 
   struct Settings {
-    std::uint32_t behind_seconds = 3;  // judged seconds in a row under `enough`
-    double enough = kEnough;           // of the pictures wanted
-    std::uint32_t settle_seconds = 2;  // after a resize: not judged (the visualizer starts over)
+    std::uint32_t behind_seconds = 3;           // judged seconds in a row under `enough`
+    double enough = kEnough;                    // of the pictures wanted
+    std::uint32_t settle_seconds = 2;           // after a resize: not judged (the visualizer starts over)
     std::uint32_t calm_seconds = kCalmSeconds;  // keeping up, before one step larger
     std::uint32_t most_calm_seconds = kMostCalmSeconds;
     // A shrink that brought less than this much more of the pictures wanted did not help.
@@ -65,7 +65,8 @@ class DrawScale {
   };
 
   DrawScale() : DrawScale(Settings{}) {}
-  explicit DrawScale(const Settings& settings) noexcept : settings_(settings), calm_needed_(settings.calm_seconds) {}
+  explicit DrawScale(const Settings& settings) noexcept
+      : settings_(settings), calm_needed_(settings.calm_seconds) {}
 
   [[nodiscard]] std::uint32_t eighths() const noexcept { return eighths_; }
   // Whether it stopped trying for now (a shrink did not help, or was refused): for
@@ -82,7 +83,8 @@ class DrawScale {
   // Once a second: the pictures the visualizer drew, of those wanted. `judged` false when
   // the second says nothing of its speed (idle, catching up, no stream, just started).
   // A change: draw at that size from now.
-  [[nodiscard]] std::optional<Change> second(std::uint32_t drawn, std::uint32_t wanted, bool judged) noexcept {
+  [[nodiscard]] std::optional<Change> second(std::uint32_t drawn, std::uint32_t wanted,
+                                             bool judged) noexcept {
     return second(drawn, drawn, wanted, judged);
   }
   // The same, with the pictures the stream showed (`shown`): a shrink helped only if both rose.
@@ -254,7 +256,8 @@ struct DrawnSize {
 // thousand pixels (0: no budget): the place itself when it fits; else the same shape,
 // scaled down to the budget - never below half a side (the user: "its minimum be a factor
 // of the original size, same aspect ratio"); sides even (NV12's colour is per 2 x 2).
-[[nodiscard]] inline DrawnSize drawn_within(std::uint32_t width, std::uint32_t height, std::uint32_t most) noexcept {
+[[nodiscard]] inline DrawnSize drawn_within(std::uint32_t width, std::uint32_t height,
+                                            std::uint32_t most) noexcept {
   constexpr double kPixelsPerKilopixel = 1000.0;
   constexpr double kLeastSide = 0.5;
   const double area = static_cast<double>(width) * static_cast<double>(height);
@@ -264,7 +267,8 @@ struct DrawnSize {
     const std::uint32_t whole = static_cast<std::uint32_t>(length) & ~std::uint32_t{1};
     return whole < 2 ? std::uint32_t{2} : whole;
   };
-  return DrawnSize{.width = even(static_cast<double>(width) * side), .height = even(static_cast<double>(height) * side)};
+  return DrawnSize{.width = even(static_cast<double>(width) * side),
+                   .height = even(static_cast<double>(height) * side)};
 }
 
 // A second of the visualizer's drawing (on demand: the ask to its picture; live: between its
@@ -276,7 +280,9 @@ struct StageSecond {
   std::uint32_t encode_us = 0;
 
   // Their means (0: none).
-  [[nodiscard]] constexpr std::uint32_t draw_mean_us() const noexcept { return draws > 0 ? draw_us / draws : 0; }
+  [[nodiscard]] constexpr std::uint32_t draw_mean_us() const noexcept {
+    return draws > 0 ? draw_us / draws : 0;
+  }
   [[nodiscard]] constexpr std::uint32_t encode_mean_us() const noexcept {
     return encodes > 0 ? encode_us / encodes : 0;
   }
@@ -289,7 +295,7 @@ struct StageSecond {
 // drawing smaller would not make the stream faster (the encoder's stride and effort answer
 // that).
 [[nodiscard]] constexpr std::optional<std::uint32_t> drawable(const StageSecond& second,
-                                                               std::uint32_t wanted) noexcept {
+                                                              std::uint32_t wanted) noexcept {
   if (second.draws == 0 || wanted == 0) {
     return std::nullopt;
   }

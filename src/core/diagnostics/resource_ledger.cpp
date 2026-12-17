@@ -16,9 +16,9 @@ std::array<std::atomic<std::int64_t>, kKinds>& counts() noexcept {
   return all;
 }
 
-constexpr std::array<std::string_view, kKinds> kNames{"idle markers", "on-demand states", "watched surfaces",
-                                                      "OpenGL targets", "GDI canvases",    "shared rings",
-                                                      "hosted visualizers", "drawing threads' timers"};
+constexpr std::array<std::string_view, kKinds> kNames{
+    "idle markers", "on-demand states", "watched surfaces",   "OpenGL targets",
+    "GDI canvases", "shared rings",     "hosted visualizers", "drawing threads' timers"};
 
 }  // namespace
 

@@ -68,7 +68,8 @@ class RateGuard {
     std::uint64_t help_episodes = 0;  // times it called for help
   };
 
-  RateGuard(std::uint32_t ceiling_kbps, std::uint32_t frames_per_second, std::uint32_t keyframe_seconds = 2) noexcept
+  RateGuard(std::uint32_t ceiling_kbps, std::uint32_t frames_per_second,
+            std::uint32_t keyframe_seconds = 2) noexcept
       : per_frame_(static_cast<double>(ceiling_kbps) * kBitsPerKilobit /
                    static_cast<double>(std::max<std::uint32_t>(frames_per_second, 1))),
         capacity_(static_cast<double>(ceiling_kbps) * kBitsPerKilobit),
@@ -163,8 +164,8 @@ class RateGuard {
       if (std::abs(fell) > kTeaches) {
         const double implied = (qp - static_cast<double>(model.last_qp)) / fell;
         if (implied > 0.0) {
-          model.slope =
-              std::clamp(((1.0 - kLearnSlope) * model.slope) + (kLearnSlope * implied), kLeastSlope, kMostSlope);
+          model.slope = std::clamp(((1.0 - kLearnSlope) * model.slope) + (kLearnSlope * implied), kLeastSlope,
+                                   kMostSlope);
         }
       }
     }

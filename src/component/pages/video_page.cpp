@@ -52,7 +52,8 @@ Line short_name(std::string_view name) {
   constexpr std::array<std::string_view, 3> kNoise{"\xC2\xAE", " Encoder MFT", " MFT"};
   Line shown;
   while (!name.empty()) {
-    const auto noise = std::ranges::find_if(kNoise, [name](std::string_view one) { return name.starts_with(one); });
+    const auto noise =
+        std::ranges::find_if(kNoise, [name](std::string_view one) { return name.starts_with(one); });
     const std::size_t skip = noise == kNoise.end() ? 0 : noise->size();
     if (skip == 0) {
       shown.add(name.substr(0, 1));
@@ -103,11 +104,12 @@ void draw_drawn_size(Canvas& canvas, const VideoStatus& status) {
   constexpr std::uint32_t kPerMille = 1000;
   const auto since = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() -
                                                                       status.draw_changed);
-  canvas.text(say("Visualizer drawn at {}x{} ({} %){}: {} (drawing {} % of frames), {} s ago (Render > Visualizers)",
-                  status.drawn_width, status.drawn_height, percent,
-                  status.draw_eighths < video::DrawScale::kWhole ? ", scaled up" : "", status.draw_why,
-                  status.draw_drew_permille * kPercent / kPerMille, since.count()),
-              true);
+  canvas.text(
+      say("Visualizer drawn at {}x{} ({} %){}: {} (drawing {} % of frames), {} s ago (Render > Visualizers)",
+          status.drawn_width, status.drawn_height, percent,
+          status.draw_eighths < video::DrawScale::kWhole ? ", scaled up" : "", status.draw_why,
+          status.draw_drew_permille * kPercent / kPerMille, since.count()),
+      true);
 }
 
 void draw_making(Canvas& canvas, const VideoStatus& status) {
@@ -116,59 +118,56 @@ void draw_making(Canvas& canvas, const VideoStatus& status) {
   canvas.heading("Frames per second, last 2 minutes");
   canvas.timeline(status.frames, status.frames_per_second);
   canvas.text(say("made {}   read {}   different {}   repeated {}   repeated overall {}",
-                          latest(status.frames), latest(status.pictures), latest(status.distinct),
-                          latest(status.repeats), share(status.repeats_total, status.frames_total)),
+                  latest(status.frames), latest(status.pictures), latest(status.distinct),
+                  latest(status.repeats), share(status.repeats_total, status.frames_total)),
               true);
-  canvas.text(say("visualizer clock: asked {}   held back {}   jumps {}   largest step {:.1f} ms",
-                          status.clock.reads, status.clock.held_back, status.clock.jumps,
-                          milliseconds(status.clock.largest_step_us)),
-              true);
+  canvas.text(
+      say("visualizer clock: asked {}   held back {}   jumps {}   largest step {:.1f} ms", status.clock.reads,
+          status.clock.held_back, status.clock.jumps, milliseconds(status.clock.largest_step_us)),
+      true);
   const GraphicsFigures& graphics = status.graphics;
   canvas.text(say("presents {}  taken {}  on GPU {}  missed {}  unreadable {}  take max {:.1f} ms",
-                          graphics.presents, graphics.captured, graphics.shared, graphics.unmatched,
-                          graphics.unreadable, milliseconds(graphics.longest_capture_us)),
+                  graphics.presents, graphics.captured, graphics.shared, graphics.unmatched,
+                  graphics.unreadable, milliseconds(graphics.longest_capture_us)),
               true);
   canvas.text(say("failed {} (last {:#x})", graphics.present_failures, graphics.last_failure), true);
-  canvas.text(say("asked: min {}  vis {}  cloak {}  top {}  faked {}  occl {}",
-                          graphics.iconic_questions, graphics.visible_questions, graphics.cloak_questions,
-                          graphics.top_questions, graphics.answers_changed, graphics.occlusion_hidden),
+  canvas.text(say("asked: min {}  vis {}  cloak {}  top {}  faked {}  occl {}", graphics.iconic_questions,
+                  graphics.visible_questions, graphics.cloak_questions, graphics.top_questions,
+                  graphics.answers_changed, graphics.occlusion_hidden),
               true);
   // What moves on the device, and the frames held instead of encoded - by why.
   canvas.heading("New frames/s (what moves on the TV)");
   canvas.timeline(status.new_pictures, status.frames_per_second);
   const std::uint32_t moving = latest(status.new_pictures);
   canvas.text(say("now {} of {}{}   longest still {} ms", moving, status.frames_per_second,
-                          moving == 0 ? Line() : Line(" (1 in {})", (status.frames_per_second + moving - 1) / moving),
-                          latest(status.still_ms)),
+                  moving == 0 ? Line() : Line(" (1 in {})", (status.frames_per_second + moving - 1) / moving),
+                  latest(status.still_ms)),
               true);
   if (status.stride > 1) {
     canvas.text(say("paced: 1 frame in {} new (encoder not keeping up)", status.stride));
   }
   constexpr double kMillisPerSecond = 1000.0;
-  canvas.text(say("ahead of the TV's need: {}   encoder: {}",
-                          status.ahead_ms == trace::kNotPlaying
-                              ? Line("not playing yet")
-                              : Line("{:.1f} s", status.ahead_ms / kMillisPerSecond),
-                          status.encoder_pace == 0 ? Line("keeping up")
-                                                   : Line("~{}/s (frames wait)", status.encoder_pace)),
-              true);
+  canvas.text(
+      say("ahead of the TV's need: {}   encoder: {}",
+          status.ahead_ms == trace::kNotPlaying ? Line("not playing yet")
+                                                : Line("{:.1f} s", status.ahead_ms / kMillisPerSecond),
+          status.encoder_pace == 0 ? Line("keeping up") : Line("~{}/s (frames wait)", status.encoder_pace)),
+      true);
   canvas.text(say("held: unchanged {}   paced {}   encoder busy {}   late {}   heavy {}   passed {}",
-                          status.held.unchanged, status.held.paced, status.held.busy, status.held.late,
-                          status.held.heavy, status.held.passed),
+                  status.held.unchanged, status.held.paced, status.held.busy, status.held.late,
+                  status.held.heavy, status.held.passed),
               true);
   if (!status.suggestion.empty()) {
     canvas.text(status.suggestion);
   }
   canvas.heading("Behind the sound (ms)");
   canvas.timeline(status.behind_ms, kBehindFloorMs);
-  canvas.text(say("now {}   catch-up frames {}", latest(status.behind_ms), status.catch_up_total),
-              true);
+  canvas.text(say("now {}   catch-up frames {}", latest(status.behind_ms), status.catch_up_total), true);
   canvas.heading("Sound waiting for the picture (ms per second)");
   canvas.timeline(status.waited_ms, kWaitFloorMs);
   const video::SendFigures& sent = status.sent;
-  canvas.text(
-      say("waits {}   total {} ms   longest {} ms", sent.waits, sent.waited_ms, sent.longest_wait_ms),
-      true);
+  canvas.text(say("waits {}   total {} ms   longest {} ms", sent.waits, sent.waited_ms, sent.longest_wait_ms),
+              true);
 }
 
 void draw_sending(Canvas& canvas, const VideoStatus& status) {
@@ -176,20 +175,20 @@ void draw_sending(Canvas& canvas, const VideoStatus& status) {
   const video::SendFigures& sent = status.sent;
   canvas.heading("Sent, this stream");
   canvas.text(say("fragments {}   without picture {}   frames {}   left out {}", sent.fragments,
-                          sent.fragments_without_video, sent.frames_written, sent.frames_left_out));
+                  sent.fragments_without_video, sent.frames_written, sent.frames_left_out));
   canvas.text(say("queued {}   dropped {}   video {} KB   audio {} KB", status.queued, status.dropped,
-                          sent.video_bytes / kKilo, sent.audio_bytes / kKilo),
+                  sent.video_bytes / kKilo, sent.audio_bytes / kKilo),
               true);
   // What it took to keep the picture under its ceiling (quality mode; rate_guard.h): only
   // when it took anything - a picture that fits shows nothing here.
   const video::WeightFigures& weight = status.weight;
   if (weight.episodes != 0) {
-    canvas.text(say("too heavy {} times: QP {} now, keyframes {} (coarsest {}), {} frames raised   held for "
-                            "weight {} pictures in {} calls for help{}",
-                            weight.episodes, weight.quantiser, weight.key_quantiser, weight.highest,
-                            weight.frames_raised, weight.held, weight.help_episodes,
-                            weight.helping ? " - holding now" : ""),
-                !weight.helping);
+    canvas.text(
+        say("too heavy {} times: QP {} now, keyframes {} (coarsest {}), {} frames raised   held for "
+            "weight {} pictures in {} calls for help{}",
+            weight.episodes, weight.quantiser, weight.key_quantiser, weight.highest, weight.frames_raised,
+            weight.held, weight.help_episodes, weight.helping ? " - holding now" : ""),
+        !weight.helping);
   }
 }
 
@@ -215,7 +214,8 @@ Line age_text(std::uint32_t micros) {
   if (micros >= kSecond) {
     return say("{:.1f} s", static_cast<double>(micros) / kMicrosPerSecond);
   }
-  return micros >= kTenMillis ? Line("{:.0f}", static_cast<double>(micros) / kMicrosPerMilli) : ms_text(micros);
+  return micros >= kTenMillis ? Line("{:.0f}", static_cast<double>(micros) / kMicrosPerMilli)
+                              : ms_text(micros);
 }
 Line age_axis_label(std::uint32_t lower_edge_us) {
   return lower_edge_us == 0 ? Line() : age_text(lower_edge_us);
@@ -253,7 +253,8 @@ Line sync_axis_label(std::uint32_t lower_edge) {
 // a mark of its own to answer for it. `axis` writes the axis's edges, `marks` the
 // marked values.
 template <typename Timing>
-void draw_marked(Canvas& canvas, std::string_view title, const Timing& timing, AxisLabel axis, AxisLabel marks) {
+void draw_marked(Canvas& canvas, std::string_view title, const Timing& timing, AxisLabel axis,
+                 AxisLabel marks) {
   constexpr std::array<double, 5> kFractions{0.0, 0.5, 0.9, 0.99, 1.0};
   constexpr std::array<std::string_view, 5> kNames{"min", "med", "p90", "p99", "max"};
   canvas.heading(say("{} (ms)", title));
@@ -278,9 +279,11 @@ void draw_marked(Canvas& canvas, std::string_view title, const Timing& timing, A
   labels.at(kFractions.size() + 1) = marks(timing.largest());
   const bool lower = in_window != 0 && timing.smallest() < least &&
                      labels.at(kFractions.size()).view() != marks(least).view();
-  const bool higher = timing.largest() > most && labels.at(kFractions.size() + 1).view() != marks(most).view();
+  const bool higher =
+      timing.largest() > most && labels.at(kFractions.size() + 1).view() != marks(most).view();
   if (lower) {
-    markers.at(marked++) = {.name = "low", .value_ms = timing.smallest(), .label = labels.at(kFractions.size())};
+    markers.at(marked++) = {
+        .name = "low", .value_ms = timing.smallest(), .label = labels.at(kFractions.size())};
   }
   for (std::size_t index = 0; index < kFractions.size(); ++index) {
     const std::uint32_t value = timing.percentile(kFractions.at(index));
@@ -289,16 +292,18 @@ void draw_marked(Canvas& canvas, std::string_view title, const Timing& timing, A
     summary.append("{}{} {}", summary.empty() ? "" : "   ", kNames.at(index), labels.at(index));
   }
   if (higher) {
-    markers.at(marked++) = {.name = "peak", .value_ms = timing.largest(), .label = labels.at(kFractions.size() + 1)};
+    markers.at(marked++) = {
+        .name = "peak", .value_ms = timing.largest(), .label = labels.at(kFractions.size() + 1)};
   }
   const auto recent = timing.recent_counts();
-  canvas.histogram(window, Timing::ScaleType::kEdges, axis, std::span(markers).first(marked), kSmallChart, recent);
+  canvas.histogram(window, Timing::ScaleType::kEdges, axis, std::span(markers).first(marked), kSmallChart,
+                   recent);
   canvas.text(say("{}   (last {})", summary, timing.kept()), true);
   if (lower || higher) {
-    canvas.text(say("of all {}:{}{}", in_window,
-                            lower ? Line("   low {}", labels.at(kFractions.size())) : Line(),
-                            higher ? Line("   peak {}", labels.at(kFractions.size() + 1)) : Line()),
-                true);
+    canvas.text(
+        say("of all {}:{}{}", in_window, lower ? Line("   low {}", labels.at(kFractions.size())) : Line(),
+            higher ? Line("   peak {}", labels.at(kFractions.size() + 1)) : Line()),
+        true);
   }
 }
 
@@ -330,12 +335,11 @@ void draw_timing(Canvas& canvas, const VideoStatus& status) {
   draw_stage(canvas, "Encoder hand-over", status.encode);
   if (status.encode_give.kept() != 0) {
     constexpr double kMedian = 0.5;
-    canvas.text(say("medians: wrapping {}   waiting to be asked {}   giving {}   taking frames {}",
-                            ms_text(status.encode_wrap.percentile(kMedian)),
-                            ms_text(status.encode_wait.percentile(kMedian)),
-                            ms_text(status.encode_give.percentile(kMedian)),
-                            ms_text(status.encode_take.percentile(kMedian))),
-                true);
+    canvas.text(
+        say("medians: wrapping {}   waiting to be asked {}   giving {}   taking frames {}",
+            ms_text(status.encode_wrap.percentile(kMedian)), ms_text(status.encode_wait.percentile(kMedian)),
+            ms_text(status.encode_give.percentile(kMedian)), ms_text(status.encode_take.percentile(kMedian))),
+        true);
   }
 }
 
@@ -362,15 +366,14 @@ void draw_by_frame_type(Canvas& canvas, const VideoStats& stats) {
   constexpr int kFaint = 45;
   const Theme& theme = canvas.theme();
   // From the bottom of a bar up: the many first, the few on top where they are seen.
-  const std::array<Look, 5> looks{{{.kind = FrameKind::Predicted, .name = "P", .colour = theme.accent},
-                                   {.kind = FrameKind::Bidirectional,
-                                    .name = "B",
-                                    .colour = blend(theme.accent, theme.background, kFaint)},
-                                   {.kind = FrameKind::Intra,
-                                    .name = "I",
-                                    .colour = blend(theme.text, theme.accent, kHalf)},
-                                   {.kind = FrameKind::Key, .name = "IDR", .colour = theme.text},
-                                   {.kind = FrameKind::Unknown, .name = "other", .colour = theme.dim}}};
+  const std::array<Look, 5> looks{
+      {{.kind = FrameKind::Predicted, .name = "P", .colour = theme.accent},
+       {.kind = FrameKind::Bidirectional,
+        .name = "B",
+        .colour = blend(theme.accent, theme.background, kFaint)},
+       {.kind = FrameKind::Intra, .name = "I", .colour = blend(theme.text, theme.accent, kHalf)},
+       {.kind = FrameKind::Key, .name = "IDR", .colour = theme.text},
+       {.kind = FrameKind::Unknown, .name = "other", .colour = theme.dim}}};
   std::array<decltype(stats.frame_bytes_counts()), looks.size()> sizes{};
   std::array<decltype(stats.quantiser_counts()), looks.size()> quantisers{};
   std::array<Canvas::Series, looks.size()> size_series{};
@@ -389,7 +392,8 @@ void draw_by_frame_type(Canvas& canvas, const VideoStats& stats) {
   }
   canvas.heading("Frame size (bytes), by frame type, last 10 to 15 minutes");
   canvas.legend(std::span(named).first(names));
-  canvas.stacked_histogram(size_series, video::FrameBytesScale::kEdges, Canvas::bytes_axis_label, kSmallChart);
+  canvas.stacked_histogram(size_series, video::FrameBytesScale::kEdges, Canvas::bytes_axis_label,
+                           kSmallChart);
   if (stats.quantiser_counts() != decltype(stats.quantiser_counts()){}) {
     canvas.heading("Quantiser (higher is coarser), by frame type");
     canvas.stacked_histogram(quantiser_series, video::QuantiserScale::kEdges, quantiser_axis_label,
@@ -408,8 +412,8 @@ void draw_output(Canvas& canvas, const VideoStatus& status) {
       static_cast<std::size_t>(std::min<std::uint64_t>(stats.seconds(), VideoStats::kTimelineSeconds)),
       kBitrateFloor, [&stats](std::size_t ago) { return std::uint64_t{stats.kbps_seconds_ago(ago)}; },
       [&stats](std::size_t ago) { return std::uint64_t{stats.audio_kbps_seconds_ago(ago)}; });
-  canvas.text(say("video {}   audio {}   peak {}", stats.kbps_seconds_ago(0),
-                          stats.audio_kbps_seconds_ago(0), stats.peak_kbps()),
+  canvas.text(say("video {}   audio {}   peak {}", stats.kbps_seconds_ago(0), stats.audio_kbps_seconds_ago(0),
+                  stats.peak_kbps()),
               true);
 
   canvas.heading("Frame types");
@@ -418,17 +422,16 @@ void draw_output(Canvas& canvas, const VideoStatus& status) {
                                FrameKind::Bidirectional, FrameKind::Unknown}) {
     const VideoStats::PerKind figures = stats.kind(kind);
     if (figures.frames != 0) {
-      kinds.append("{}{} {} ({})   avg {:.1f} KB{}", kinds.empty() ? "" : "      ", kind_label(kind), figures.frames,
-                   share(figures.frames, stats.frames()), figures.mean_bytes() / kKilo,
+      kinds.append("{}{} {} ({})   avg {:.1f} KB{}", kinds.empty() ? "" : "      ", kind_label(kind),
+                   figures.frames, share(figures.frames, stats.frames()), figures.mean_bytes() / kKilo,
                    figures.quantiser_frames == 0 ? Line() : Line("   qp {:.0f}", figures.mean_quantiser()));
     }
   }
   canvas.text(kinds.empty() ? std::string_view("-") : kinds.view());
-  canvas.text(
-      say("{:.3f} bit/pixel   IDR {} of bytes   {} frames since IDR", stats.bits_per_pixel(),
+  canvas.text(say("{:.3f} bit/pixel   IDR {} of bytes   {} frames since IDR", stats.bits_per_pixel(),
                   share(static_cast<std::uint64_t>(stats.keyframe_share() * kPerMille), kWholePerMille),
                   stats.frames_since_keyframe()),
-      true);
+              true);
   // Rows in FrameKind's order; the first ("not recognised") never holds anything.
   static constexpr std::array<std::string_view, 5> kKinds{"", "IDR", "I", "P", "B"};
   canvas.heading("Bytes by frame type, per second");
@@ -456,7 +459,8 @@ void draw_output(Canvas& canvas, const VideoStatus& status) {
     recent.append("{}{}:{:02} {} {} KB", recent.empty() ? "" : ",  ", second / kSecondsPerMinute,
                   second % kSecondsPerMinute, reason_name(entry.reason), entry.bytes / kBytesPerKilobyte);
   }
-  canvas.text(say("Recent keyframes: {}", recent.empty() ? std::string_view("none yet") : recent.view()), true);
+  canvas.text(say("Recent keyframes: {}", recent.empty() ? std::string_view("none yet") : recent.view()),
+              true);
 }
 
 int draw(HDC dc, const RECT& client, const VideoStatus& status) {
@@ -478,10 +482,9 @@ int draw(HDC dc, const RECT& client, const VideoStatus& status) {
   if (status.hardware) {
     kind = status.gpu ? "hw, GPU" : "hw";
   }
-  canvas.text(
-      say("{}  >  {} ({})    {}x{}  {} fps  {} kbit/s", status.visualiser, short_name(status.encoder),
+  canvas.text(say("{}  >  {} ({})    {}x{}  {} fps  {} kbit/s", status.visualiser, short_name(status.encoder),
                   kind, status.width, status.height, status.frames_per_second, status.kbps),
-      true);
+              true);
   draw_drawn_size(canvas, status);
   const start_timeline::Snapshot start = start_timeline::snapshot();
   if (start.started) {
@@ -491,9 +494,9 @@ int draw(HDC dc, const RECT& client, const VideoStatus& status) {
     };
     canvas.heading("Start (ms after LOAD)");
     canvas.text(say("request {}  header {}  sound {}  picture {}  drawn {}  playing {}",
-                            at(start_timeline::Stage::Request), at(start_timeline::Stage::Header),
-                            at(start_timeline::Stage::Sound), at(start_timeline::Stage::Picture),
-                            at(start_timeline::Stage::Drawn), at(start_timeline::Stage::Playing)),
+                    at(start_timeline::Stage::Request), at(start_timeline::Stage::Header),
+                    at(start_timeline::Stage::Sound), at(start_timeline::Stage::Picture),
+                    at(start_timeline::Stage::Drawn), at(start_timeline::Stage::Playing)),
                 true);
   }
   canvas.heading("Recent events");
@@ -535,7 +538,8 @@ class VideoPage : public preferences_page_v3 {
   GUID get_parent_guid() override { return pages::kChromecastPage; }
   preferences_page_instance::ptr instantiate(fb2k::hwnd_t parent,
                                              preferences_page_callback::ptr callback) override {
-    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<VideoContent>(), std::move(callback), get_name());
+    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<VideoContent>(), std::move(callback),
+                                               get_name());
   }
 };
 

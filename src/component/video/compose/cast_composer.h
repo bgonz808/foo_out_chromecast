@@ -1,6 +1,6 @@
 // The cast picture, composed on the encoder's graphics card: the layout (cover, text,
-// times, progress; the classic one in layout_painter.h, layout C in layout/layout_c.h) drawn with Direct2D on the encoder's own device,
-// and the visualizer's latest picture in its place - straight from the card when it
+// times, progress; the classic one in layout_painter.h, layout C in layout/layout_c.h) drawn with Direct2D on
+// the encoder's own device, and the visualizer's latest picture in its place - straight from the card when it
 // stayed there (zero copy), else uploaded once. The result is a BGRA texture of the
 // output's size, for the video processor to turn into the encoder's NV12.
 #pragma once
@@ -33,7 +33,8 @@ class CastComposer {
  public:
   // On `device` (the encoder's: video and BGRA support); pictures of `width` x `height`, laid
   // out as `choice` says (Render > Layout).
-  CastComposer(ID3D11Device& device, std::uint32_t width, std::uint32_t height, const layout::LayoutChoice& choice);
+  CastComposer(ID3D11Device& device, std::uint32_t width, std::uint32_t height,
+               const layout::LayoutChoice& choice);
   ~CastComposer();
   CastComposer(const CastComposer&) = delete;
   CastComposer& operator=(const CastComposer&) = delete;

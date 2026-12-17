@@ -19,9 +19,9 @@ FOC_TEST(recent_peak_remembers_the_most_for_its_span_and_then_forgets) {
   peak.note(start + seconds(5), 300);  // same slot: the most stays
   FOC_CHECK(peak.peak(start + seconds(5)) == 400);
   peak.note(start + seconds(30), 50);
-  FOC_CHECK(peak.peak(start + seconds(90)) == 400);   // within the span
-  FOC_CHECK(peak.peak(start + seconds(100)) == 50);   // the first slot out of it
-  FOC_CHECK(peak.peak(start + seconds(131)) == 0);    // all of it out
+  FOC_CHECK(peak.peak(start + seconds(90)) == 400);  // within the span
+  FOC_CHECK(peak.peak(start + seconds(100)) == 50);  // the first slot out of it
+  FOC_CHECK(peak.peak(start + seconds(131)) == 0);   // all of it out
   peak.note(start + seconds(140), 70);
   FOC_CHECK(peak.peak(start + seconds(140)) == 70);
   peak.clear();

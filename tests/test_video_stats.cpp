@@ -206,7 +206,8 @@ FOC_TEST(video_stats_counts_each_frame_type_s_sizes_and_quantisers) {
   const auto keys = stats.frame_bytes_counts(FrameKind::Key);
   FOC_CHECK(keys.at(Sizes::bucket_of(210000)) == 1 && keys.at(Sizes::bucket_of(190000)) == 1);
   FOC_CHECK(stats.frame_bytes_counts(FrameKind::Predicted).at(Sizes::bucket_of(210000)) == 0);
-  FOC_CHECK(stats.quantiser_counts(FrameKind::Key).at(Quantisers::bucket_of(18)) == 2);  // 18 and 19: one bucket
+  FOC_CHECK(stats.quantiser_counts(FrameKind::Key).at(Quantisers::bucket_of(18)) ==
+            2);  // 18 and 19: one bucket
   FOC_CHECK(stats.quantiser_counts(FrameKind::Predicted).at(Quantisers::bucket_of(22)) == kPredicted);
   FOC_CHECK(stats.frame_bytes_counts(FrameKind::Bidirectional).at(Sizes::bucket_of(3000)) == 1);
   const auto b_quantisers = stats.quantiser_counts(FrameKind::Bidirectional);

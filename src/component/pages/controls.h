@@ -41,7 +41,8 @@ inline void pill(const Canvas& canvas, const RECT& place, std::wstring_view text
     SetTextColor(canvas.dc(), enabled ? theme.text : theme.dim);
   }
   const RECT inner = place;
-  draw_line(canvas.dc(), text.data(), static_cast<int>(text.size()), inner, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+  draw_line(canvas.dc(), text.data(), static_cast<int>(text.size()), inner,
+            DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
 }
 
 // The row's name in the labels' column.
@@ -49,15 +50,16 @@ inline void label(const Canvas& canvas, std::string_view name, bool enabled) {
   const WideLine text(name);
   SetTextColor(canvas.dc(), enabled ? canvas.theme().text : canvas.theme().dim);
   const RECT place{canvas.left(), canvas.top(), canvas.left() + (canvas.line() * kLabelLines),
-             canvas.top() + row_height(canvas)};
-  draw_line(canvas.dc(), text.data(), text.size(), place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+                   canvas.top() + row_height(canvas)};
+  draw_line(canvas.dc(), text.data(), text.size(), place,
+            DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
 // Pills for `options` after the label, `chosen` filled (none if it is past the end).
 // Each option's place is handed to `placed` (index, place) as it is drawn.
 template <typename Placed>
-void choices(Canvas& canvas, std::string_view name, std::span<const std::string_view> options, std::size_t chosen,
-             bool enabled, const Placed& placed) {
+void choices(Canvas& canvas, std::string_view name, std::span<const std::string_view> options,
+             std::size_t chosen, bool enabled, const Placed& placed) {
   label(canvas, name, enabled);
   const int padding = canvas.line() / 2;
   int left = canvas.left() + (canvas.line() * kLabelLines);
@@ -75,8 +77,8 @@ void choices(Canvas& canvas, std::string_view name, std::span<const std::string_
 // Pills for `options` after the label, each a switch of its own: filled while its bit of `on`
 // is set. Each option's place is handed to `placed` (index, place) as it is drawn.
 template <typename Placed>
-void switches(Canvas& canvas, std::string_view name, std::span<const std::string_view> options, std::uint32_t on,
-              bool enabled, const Placed& placed) {
+void switches(Canvas& canvas, std::string_view name, std::span<const std::string_view> options,
+              std::uint32_t on, bool enabled, const Placed& placed) {
   label(canvas, name, enabled);
   const int padding = canvas.line() / 2;
   int left = canvas.left() + (canvas.line() * kLabelLines);
@@ -93,7 +95,8 @@ void switches(Canvas& canvas, std::string_view name, std::span<const std::string
 
 // A switch: a box (filled when on) and its text after the label. Returns its place.
 // Out of use (`enabled` false): dim, the box unfilled.
-inline RECT toggle(Canvas& canvas, std::string_view name, std::string_view text, bool on, bool enabled = true) {
+inline RECT toggle(Canvas& canvas, std::string_view name, std::string_view text, bool on,
+                   bool enabled = true) {
   label(canvas, name, enabled);
   const int box = canvas.line() * 3 / 4;
   const int left = canvas.left() + (canvas.line() * kLabelLines);
@@ -103,9 +106,11 @@ inline RECT toggle(Canvas& canvas, std::string_view name, std::string_view text,
   const WideLine words(text);
   SetTextColor(canvas.dc(), enabled ? canvas.theme().text : canvas.theme().dim);
   const RECT place{left + box + (canvas.line() / 2), canvas.top(), canvas.right(),
-             canvas.top() + row_height(canvas)};
-  draw_line(canvas.dc(), words.data(), words.size(), place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-  const int text_end = static_cast<int>(place.left) + static_cast<int>(text_size(canvas.dc(), words.view()).cx);
+                   canvas.top() + row_height(canvas)};
+  draw_line(canvas.dc(), words.data(), words.size(), place,
+            DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+  const int text_end =
+      static_cast<int>(place.left) + static_cast<int>(text_size(canvas.dc(), words.view()).cx);
   canvas.advance(row_height(canvas) + kGap);
   return RECT{left, place.top, std::min(text_end, canvas.right()), place.bottom};
 }
@@ -119,7 +124,8 @@ inline std::array<RECT, 3> stepper(Canvas& canvas, std::string_view name, std::s
   const int button = row_height(canvas);
   const int left = canvas.left() + (canvas.line() * kLabelLines);
   const WideLine text(value);
-  const int width = std::max(static_cast<int>(text_size(canvas.dc(), text.view()).cx) + canvas.line(), value_width);
+  const int width =
+      std::max(static_cast<int>(text_size(canvas.dc(), text.view()).cx) + canvas.line(), value_width);
   const RECT down{left, canvas.top(), left + button, canvas.top() + button};
   const RECT shown{down.right + kGap, down.top, down.right + kGap + width, down.bottom};
   const RECT up{shown.right + kGap, down.top, shown.right + kGap + button, down.bottom};
@@ -127,7 +133,8 @@ inline std::array<RECT, 3> stepper(Canvas& canvas, std::string_view name, std::s
   pill(canvas, up, L"+", false, enabled);
   SetTextColor(canvas.dc(), enabled ? canvas.theme().text : canvas.theme().dim);
   const RECT inner = shown;
-  draw_line(canvas.dc(), text.data(), text.size(), inner, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+  draw_line(canvas.dc(), text.data(), text.size(), inner,
+            DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
   canvas.advance(button + kGap);
   return {down, shown, up};
 }
@@ -137,7 +144,7 @@ inline void note(Canvas& canvas, std::string_view text) {
   const WideLine words(text);
   SetTextColor(canvas.dc(), canvas.theme().dim);
   const RECT place{canvas.left() + (canvas.line() * kLabelLines), canvas.top(), canvas.right(),
-             canvas.top() + canvas.line()};
+                   canvas.top() + canvas.line()};
   draw_line(canvas.dc(), words.data(), words.size(), place, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
   canvas.advance(canvas.line() + kGap);
 }

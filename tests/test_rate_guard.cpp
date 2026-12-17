@@ -25,8 +25,8 @@ using foc::video::RateGuard;
 
 constexpr std::uint32_t kCeilingKbps = 32000;
 constexpr std::uint32_t kRate = 60;
-constexpr std::uint32_t kKeyEvery = 120;  // slots: two seconds
-constexpr std::uint32_t kOwn = 20;        // the encoder's own quantiser
+constexpr std::uint32_t kKeyEvery = 120;                        // slots: two seconds
+constexpr std::uint32_t kOwn = 20;                              // the encoder's own quantiser
 constexpr double kShare = kCeilingKbps * 1000.0 / 8.0 / kRate;  // bytes the ceiling allows a slot
 constexpr double kKeyWeight = 15.0;
 
@@ -243,11 +243,11 @@ FOC_TEST(rate_guard_settles_a_heavy_picture_fast_and_under_its_ceiling) {
   std::cout << "  2.5 times the ceiling: model settles in " << model.settle_slots << " frames, bucket to "
             << model.peak_fill * 100 << " %, keyframes at most " << model.heaviest_key * 100
             << " % of it, last ten seconds " << model.tail_rate * 100 << " % of the ceiling, QP "
-            << model.last_qp << "; stepping: " << steps.settle_slots << " frames, " << steps.peak_fill * 100 << " %, "
-            << steps.tail_rate * 100 << " %\n";
+            << model.last_qp << "; stepping: " << steps.settle_slots << " frames, " << steps.peak_fill * 100
+            << " %, " << steps.tail_rate * 100 << " %\n";
   FOC_CHECK(guard.steering() && !guard.helping() && guard.figures().episodes == 1);
-  FOC_CHECK(model.tail_rate <= 1.0 && model.tail_rate >= 0.6);   // under, and not starved
-  FOC_CHECK(model.heaviest_key <= 0.45);                          // no keyframe takes the bucket
+  FOC_CHECK(model.tail_rate <= 1.0 && model.tail_rate >= 0.6);  // under, and not starved
+  FOC_CHECK(model.heaviest_key <= 0.45);                        // no keyframe takes the bucket
   FOC_CHECK(model.settle_slots != 0 && model.settle_slots <= steps.settle_slots);
   FOC_CHECK(model.peak_fill <= steps.peak_fill);
 }
@@ -257,13 +257,14 @@ FOC_TEST(rate_guard_follows_a_picture_that_gets_heavier_and_lighter) {
   // to where it took over, without hunting.
   RateGuard guard(kCeilingKbps, kRate, kKeyEvery / kRate);
   const Outcome model = with_model(
-      {{.times = 0.5, .seconds = 10}, {.times = 3.0, .seconds = 10}, {.times = 0.5, .seconds = 30}}, 10, true, &guard);
-  const Outcome steps =
-      with_steps({{.times = 0.5, .seconds = 10}, {.times = 3.0, .seconds = 10}, {.times = 0.5, .seconds = 30}}, 10);
+      {{.times = 0.5, .seconds = 10}, {.times = 3.0, .seconds = 10}, {.times = 0.5, .seconds = 30}}, 10, true,
+      &guard);
+  const Outcome steps = with_steps(
+      {{.times = 0.5, .seconds = 10}, {.times = 3.0, .seconds = 10}, {.times = 0.5, .seconds = 30}}, 10);
   std::cout << "  light, three times, light: model - bucket to " << model.peak_fill * 100 << " %, settled in "
             << model.settle_slots << " frames, QP back to " << model.last_qp << ", " << model.reversals
-            << " turns in the last ten seconds; stepping - bucket to " << steps.peak_fill * 100 << " %, settled in "
-            << steps.settle_slots << " frames\n";
+            << " turns in the last ten seconds; stepping - bucket to " << steps.peak_fill * 100
+            << " %, settled in " << steps.settle_slots << " frames\n";
   FOC_CHECK(model.peak_fill < 1.0);
   FOC_CHECK(model.peak_fill <= steps.peak_fill && model.settle_slots <= steps.settle_slots);
   FOC_CHECK(model.last_qp == kOwn);

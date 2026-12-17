@@ -300,7 +300,8 @@ class Preview {
       }
       return;
     }
-    if (const auto now = std::chrono::steady_clock::now(); now - settings_looked_at_ >= kLookAtSettingsEvery) {
+    if (const auto now = std::chrono::steady_clock::now();
+        now - settings_looked_at_ >= kLookAtSettingsEvery) {
       settings_looked_at_ = now;
       visualiser_.keep_changes();
     }

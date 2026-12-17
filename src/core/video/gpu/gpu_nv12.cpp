@@ -293,7 +293,8 @@ ID3D11Texture2D* GpuNv12::convert(ID3D11Texture2D& picture) {
   return blt(local_);
 }
 
-ID3D11Texture2D* GpuNv12::convert(ID3D11Texture2D& layout, ID3D11Texture2D& visual, POINT origin, SIZE place) {
+ID3D11Texture2D* GpuNv12::convert(ID3D11Texture2D& layout, ID3D11Texture2D& visual, POINT origin,
+                                  SIZE place) {
   D3D11_TEXTURE2D_DESC description{};
   layout.GetDesc(&description);
   D3D11_TEXTURE2D_DESC visual_description{};

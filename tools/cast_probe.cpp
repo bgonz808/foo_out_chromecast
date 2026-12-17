@@ -127,8 +127,8 @@ int discover(int seconds) {
   registry.stop();
   for (const foc::DeviceInfo& device : devices) {
     std::cout << "  " << device.name << "  [" << device.model << "]  " << device.host << ':' << device.port
-              << "  id=" << device.id.to_hex() << "  ca="
-              << (device.capabilities ? std::to_string(*device.capabilities) : std::string("-"))
+              << "  id=" << device.id.to_hex()
+              << "  ca=" << (device.capabilities ? std::to_string(*device.capabilities) : std::string("-"))
               << (foc::shows_pictures(device) ? "  (screen)" : "  (no screen)") << '\n';
   }
   std::cout << devices.size() << " device(s) found\n";
@@ -176,7 +176,8 @@ int level(const foc::CastEndpoint& endpoint, std::span<const std::string_view> a
   if (arguments.size() > kLevelArgument) {
     const std::string_view text = arguments[kLevelArgument];
     double value = 0.0;
-    if (std::from_chars(std::to_address(text.begin()), std::to_address(text.end()), value).ec == std::errc{}) {
+    if (std::from_chars(std::to_address(text.begin()), std::to_address(text.end()), value).ec ==
+        std::errc{}) {
       wanted = value;
     }
   }

@@ -7,9 +7,11 @@
 //     encoder_probe [width height]
 //     encoder_probe churn ROUNDS [VEN_xxxx] [alternate|finish|abrupt]
 //     encoder_probe speed [VEN_xxxx] [hevc|h264] [width height] [pictures a phase] [key|fresh]
-//     encoder_probe bench FILE.nv12 WIDTH HEIGHT [hevc|h264] [pictures a setting] [VEN_xxxx] [rate] [effort quality]
-//                         [frame QP]  (each picture given its own quantiser, as the rate guard does over the ceiling)
-//                         [rt]        (the pictures as render targets, as the pipeline's conversion makes them)
+//     encoder_probe bench FILE.nv12 WIDTH HEIGHT [hevc|h264] [pictures a setting] [VEN_xxxx] [rate] [effort
+//     quality]
+//                         [frame QP]  (each picture given its own quantiser, as the rate guard does over the
+//                         ceiling) [rt]        (the pictures as render targets, as the pipeline's conversion
+//                         makes them)
 // bench: a clip's frames (raw NV12, each one different - ffmpeg's mpdecimate) through a fresh
 // encoder for each effort value (Media Foundation's 0-100: does the encoder tell them all
 // apart?) at each quality, given as fast as it takes them from a ring on its card - the
@@ -42,8 +44,8 @@
 #include <memory>
 #include <span>
 #include <string>
-#include <vector>
 #include <string_view>
+#include <vector>
 
 #include "core/video/codec.h"
 #include "core/video/encode/nv12.h"
@@ -82,7 +84,8 @@ void try_vendor(Codec codec, std::string_view vendor, std::uint32_t width, std::
   const auto started = std::chrono::steady_clock::now();
   const bool ok = encoder.start(setup);
   const auto took =
-      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started)
+          .count();
   std::cout << (codec == Codec::H264 ? "H.264" : "HEVC ") << "  prefer " << vendor << ": ";
   if (ok) {
     std::cout << encoder.name() << (encoder.hardware() ? " (hardware" : " (software")
@@ -162,7 +165,8 @@ std::vector<std::uint8_t> make_band(std::uint32_t width, std::uint32_t height) {
     for (std::size_t column = 0; column < wide; ++column) {
       seed = (seed * kMultiplier) + kIncrement;
       const auto wave = static_cast<std::uint32_t>(((column * kAcross) + (row * kDown)) & kWave);
-      band[(row * wide) + column] = static_cast<std::uint8_t>((wave / 2) + kFloor + ((seed >> kTopBits) & kNoise));
+      band[(row * wide) + column] =
+          static_cast<std::uint8_t>((wave / 2) + kFloor + ((seed >> kTopBits) & kNoise));
     }
   }
   return band;
@@ -189,8 +193,8 @@ struct Phase {
 constexpr std::uint32_t kStep = 13;  // pixels the picture moves a frame
 
 // The band's window at `offset`, as NV12 (grey colour).
-void window_of(const std::vector<std::uint8_t>& band, std::uint32_t width, std::uint32_t height, std::size_t offset,
-               std::vector<std::byte>& picture) {
+void window_of(const std::vector<std::uint8_t>& band, std::uint32_t width, std::uint32_t height,
+               std::size_t offset, std::vector<std::byte>& picture) {
   const std::size_t wide = std::size_t{width} * 2;
   for (std::size_t row = 0; row < height; ++row) {
     std::memcpy(&picture[row * width], &band[(row * wide) + offset], width);
@@ -201,7 +205,8 @@ void window_of(const std::vector<std::uint8_t>& band, std::uint32_t width, std::
 // alone, not the upload of each picture from memory. None if the encoder takes memory.
 std::vector<Microsoft::WRL::ComPtr<ID3D11Texture2D>> make_textures(const VideoEncoder& encoder,
                                                                    const std::vector<std::uint8_t>& band,
-                                                                   std::uint32_t width, std::uint32_t height) {
+                                                                   std::uint32_t width,
+                                                                   std::uint32_t height) {
   constexpr std::size_t kRing = 24;
   std::vector<Microsoft::WRL::ComPtr<ID3D11Texture2D>> textures;
   ID3D11Device* device = encoder.device();
@@ -264,12 +269,13 @@ Phase encode_phase(VideoEncoder& encoder, const std::vector<std::uint8_t>& band,
   }
   const auto micros =
       std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count();
-  return Phase{.pictures_a_second = static_cast<double>(frames) * kMicrosPerSecond / static_cast<double>(micros),
-               .bytes_a_frame = came == 0 ? 0 : bytes / came};
+  return Phase{
+      .pictures_a_second = static_cast<double>(frames) * kMicrosPerSecond / static_cast<double>(micros),
+      .bytes_a_frame = came == 0 ? 0 : bytes / came};
 }
 
-VideoEncoder::Setup speed_setup(std::string_view vendor, Codec codec, std::uint32_t width, std::uint32_t height,
-                                std::uint32_t effort) {
+VideoEncoder::Setup speed_setup(std::string_view vendor, Codec codec, std::uint32_t width,
+                                std::uint32_t height, std::uint32_t effort) {
   constexpr std::uint32_t kQuality = 80;
   constexpr std::uint32_t kUserKbps = 25000;
   constexpr std::uint32_t kReferences = 4;
@@ -294,16 +300,17 @@ VideoEncoder::Setup speed_setup(std::string_view vendor, Codec codec, std::uint3
 void say_speed_start(const VideoEncoder& encoder, const VideoEncoder::Setup& setup, std::uint32_t frames,
                      bool on_card, std::string_view way) {
   std::cout << encoder.name() << (encoder.gpu() ? " (textures)" : " (memory)") << ", " << setup.width << 'x'
-            << setup.height << ' ' << foc::video::codec_name(setup.codec) << ", " << frames << " pictures a phase; "
+            << setup.height << ' ' << foc::video::codec_name(setup.codec) << ", " << frames
+            << " pictures a phase; "
             << (on_card ? "pictures from a ring on the card" : "pictures from memory")
-            << (way == "fresh" ? "; a new encoder each phase" : "") << (way == "key" ? "; a keyframe each phase" : "")
-            << '\n';
+            << (way == "fresh" ? "; a new encoder each phase" : "")
+            << (way == "key" ? "; a keyframe each phase" : "") << '\n';
 }
 
 // `way`: "" (one encoder, its speed changed between phases), "key" (the same, a keyframe
 // at each phase's start) or "fresh" (a new encoder for each phase: the baseline).
-int speed(std::string_view vendor, Codec codec, std::uint32_t width, std::uint32_t height, std::uint32_t frames,
-          std::string_view way) {
+int speed(std::string_view vendor, Codec codec, std::uint32_t width, std::uint32_t height,
+          std::uint32_t frames, std::string_view way) {
   constexpr std::uint32_t kKilobyte = 1024;
   constexpr std::array<std::uint32_t, 5> kEfforts{100, 0, 50, 100, 0};
   const bool fresh = way == "fresh";
@@ -352,7 +359,8 @@ std::vector<std::byte> read_frames(const std::filesystem::path& file, std::size_
   in.seekg(0);
   count = size <= 0 || bytes == 0 ? 0 : std::min<std::size_t>(static_cast<std::size_t>(size) / bytes, most);
   std::vector<std::byte> frames(count * bytes);
-  in.read(reinterpret_cast<char*>(frames.data()), static_cast<std::streamsize>(frames.size()));  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  in.read(reinterpret_cast<char*>(frames.data()), static_cast<std::streamsize>(frames.size()));
   if (!in) {
     count = 0;
     frames.clear();
@@ -364,7 +372,8 @@ std::vector<std::byte> read_frames(const std::filesystem::path& file, std::size_
 std::vector<Microsoft::WRL::ComPtr<ID3D11Texture2D>> frames_on_card(const VideoEncoder& encoder,
                                                                     const std::vector<std::byte>& frames,
                                                                     std::size_t count, std::uint32_t width,
-                                                                    std::uint32_t height, bool render_targets) {
+                                                                    std::uint32_t height,
+                                                                    bool render_targets) {
   std::vector<Microsoft::WRL::ComPtr<ID3D11Texture2D>> textures;
   ID3D11Device* device = encoder.device();
   if (!encoder.gpu() || device == nullptr) {
@@ -432,8 +441,10 @@ Measured measure(VideoEncoder& encoder, const std::vector<Microsoft::WRL::ComPtr
   }
   const auto micros =
       std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count();
-  return Measured{.pictures_a_second = static_cast<double>(timed) * kMicrosPerSecond / static_cast<double>(micros),
-                  .kilobytes_a_frame = came == 0 ? 0.0 : static_cast<double>(bytes) / static_cast<double>(came) / kKilobyte};
+  return Measured{
+      .pictures_a_second = static_cast<double>(timed) * kMicrosPerSecond / static_cast<double>(micros),
+      .kilobytes_a_frame =
+          came == 0 ? 0.0 : static_cast<double>(bytes) / static_cast<double>(came) / kKilobyte};
 }
 
 // `rate`: the frame rate the encoder is told (does it pace itself to it?); `only_effort` and
@@ -460,7 +471,8 @@ int bench(const std::filesystem::path& file, std::uint32_t width, std::uint32_t 
   constexpr double kBitsAKilobyte = 8.0 * 1024.0;
   constexpr double kKiloBits = 1000.0;
   std::size_t count = 0;
-  const std::vector<std::byte> frames = read_frames(file, foc::video::nv12_bytes(width, height), kMostFrames, count);
+  const std::vector<std::byte> frames =
+      read_frames(file, foc::video::nv12_bytes(width, height), kMostFrames, count);
   if (count == 0) {
     std::cout << "no frames in " << file.string() << '\n';
     return 1;
@@ -492,10 +504,11 @@ int bench(const std::filesystem::path& file, std::uint32_t width, std::uint32_t 
       }
       std::vector<foc::video::EncodedFrame> rest;
       encoder.finish(rest);
-      std::cout << foc::video::codec_name(codec) << ',' << width << ',' << height << ',' << effort << ',' << quality
-                << ',' << std::format("{:.1f}", done.pictures_a_second) << ','
+      std::cout << foc::video::codec_name(codec) << ',' << width << ',' << height << ',' << effort << ','
+                << quality << ',' << std::format("{:.1f}", done.pictures_a_second) << ','
                 << std::format("{:.1f}", done.kilobytes_a_frame) << ','
-                << std::format("{:.0f}", done.kilobytes_a_frame * kBitsAKilobyte * kFramesPerSecond / kKiloBits)
+                << std::format("{:.0f}",
+                               done.kilobytes_a_frame * kBitsAKilobyte * kFramesPerSecond / kKiloBits)
                 << ',' << count << ',' << encoder.name() << '\n'
                 << std::flush;
     }
@@ -509,8 +522,9 @@ std::string argument_or(std::span<char* const> arguments, std::size_t at, std::s
 
 std::uint32_t number_or(std::span<char* const> arguments, std::size_t at, std::uint32_t otherwise) {
   constexpr int kBase = 10;
-  return arguments.size() > at ? static_cast<std::uint32_t>(std::strtoul(arguments.subspan(at).front(), nullptr, kBase))
-                               : otherwise;
+  return arguments.size() > at
+             ? static_cast<std::uint32_t>(std::strtoul(arguments.subspan(at).front(), nullptr, kBase))
+             : otherwise;
 }
 
 int run(std::span<char* const> arguments) {
@@ -522,11 +536,13 @@ int run(std::span<char* const> arguments) {
     constexpr std::size_t kQualityAt = 10;
     constexpr std::size_t kFrameQpAt = 11;
     constexpr std::size_t kTexturesAt = 12;
-    return bench(std::filesystem::path(arguments.subspan(2).front()), number_or(arguments, 3, 0), number_or(arguments, 4, 0),
-                 argument_or(arguments, 5, "hevc") == "h264" ? Codec::H264 : Codec::Hevc, number_or(arguments, 6, kTimed),
-                 argument_or(arguments, kVendorAt, "VEN_8086"), number_or(arguments, kRateAt, kFramesPerSecond),
-                 number_or(arguments, kEffortAt, 0), number_or(arguments, kQualityAt, 0),
-                 number_or(arguments, kFrameQpAt, 0), argument_or(arguments, kTexturesAt, "") == "rt");
+    return bench(std::filesystem::path(arguments.subspan(2).front()), number_or(arguments, 3, 0),
+                 number_or(arguments, 4, 0),
+                 argument_or(arguments, 5, "hevc") == "h264" ? Codec::H264 : Codec::Hevc,
+                 number_or(arguments, 6, kTimed), argument_or(arguments, kVendorAt, "VEN_8086"),
+                 number_or(arguments, kRateAt, kFramesPerSecond), number_or(arguments, kEffortAt, 0),
+                 number_or(arguments, kQualityAt, 0), number_or(arguments, kFrameQpAt, 0),
+                 argument_or(arguments, kTexturesAt, "") == "rt");
   }
   if (arguments.size() >= 2 && std::string_view(arguments.subspan(1).front()) == "speed") {
     constexpr std::uint32_t kUhdWidth = 3840;
@@ -539,7 +555,8 @@ int run(std::span<char* const> arguments) {
   }
   if (arguments.size() >= 3 && std::string_view(arguments.subspan(1).front()) == "churn") {
     constexpr int kBase = 10;
-    const auto rounds = static_cast<std::uint32_t>(std::strtoul(arguments.subspan(2).front(), nullptr, kBase));
+    const auto rounds =
+        static_cast<std::uint32_t>(std::strtoul(arguments.subspan(2).front(), nullptr, kBase));
     if (arguments.size() >= 6) {  // the encoders' rest, in ms (see video_encoder.h)
       foc::video::set_encoder_rest(
           std::chrono::milliseconds(std::strtoul(arguments.subspan(5).front(), nullptr, kBase)));

@@ -12,11 +12,11 @@
 #include <optional>
 #include <span>
 
+#include "core/sync.h"
 #include "core/video/codec.h"
 #include "core/video/encode/video_encoder.h"
 #include "core/video/gpu/shared_pictures.h"
 #include "core/video/route/route_plan.h"
-#include "core/sync.h"
 
 namespace foc::video::route {
 namespace {
@@ -43,9 +43,10 @@ EncoderCards encoders_for(const Inventory& inventory, Codec codec, bool& listed)
   Remembered& memory = remembered();
   const MutexLock lock(memory.mutex);
   const auto now = std::span(inventory.cards).first(inventory.card_count);
-  const bool same_cards = memory.count == inventory.card_count &&
-                          std::ranges::equal(std::span(memory.cards).first(memory.count), now,
-                                             [](std::uint64_t id, const Card& card) { return id == card.id; });
+  const bool same_cards =
+      memory.count == inventory.card_count &&
+      std::ranges::equal(std::span(memory.cards).first(memory.count), now,
+                         [](std::uint64_t id, const Card& card) { return id == card.id; });
   if (!same_cards) {
     memory.count = inventory.card_count;
     std::ranges::transform(now, memory.cards.begin(), [](const Card& card) { return card.id; });
@@ -76,9 +77,10 @@ void list_cards(Inventory& inventory) {
           (description.Flags & static_cast<UINT>(DXGI_ADAPTER_FLAG_SOFTWARE)) != 0) {
         continue;
       }
-      inventory.cards.at(inventory.card_count++) = Card{.id = card_id(description.AdapterLuid),
-                                                        .vendor = description.VendorId,
-                                                        .shared_memory = description.DedicatedVideoMemory < kOwnMemory};
+      inventory.cards.at(inventory.card_count++) =
+          Card{.id = card_id(description.AdapterLuid),
+               .vendor = description.VendorId,
+               .shared_memory = description.DedicatedVideoMemory < kOwnMemory};
     }
   }
 }

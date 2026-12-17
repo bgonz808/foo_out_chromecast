@@ -20,8 +20,8 @@
 #include "component/video/layout/case_style.h"
 #include "component/video/layout/flat_style.h"
 #include "component/video/layout_colours.h"
-#include "core/video/layout/band_grid.h"
 #include "core/timing/life_stages.h"
+#include "core/video/layout/band_grid.h"
 
 namespace foc {
 
@@ -280,7 +280,8 @@ int CastComposer::bar_pixels(const layout::NowPlaying& now) const noexcept {
   return layout_c_ != nullptr ? layout_c_->bar_pixels(now, scale_) : layout::Painter::bar_pixels(now, scale_);
 }
 
-void CastComposer::paint_whole(const layout::NowPlaying& now, const std::function<void(D2D1_RECT_F)>& visualiser) {
+void CastComposer::paint_whole(const layout::NowPlaying& now,
+                               const std::function<void(D2D1_RECT_F)>& visualiser) {
   if (layout_c_ != nullptr) {
     layout_c_->paint(*context_.Get(), now, visualiser);
   } else {
@@ -320,10 +321,11 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
     if (visual != nullptr && !fold) {
       // Drawn smaller than its place (draw_scale.h): scaled up as the conversion does.
       const D2D1_SIZE_U pixels = visual->GetPixelSize();
-      const bool scaled = std::cmp_not_equal(pixels.width, place_.cx) || std::cmp_not_equal(pixels.height, place_.cy);
-      context_->DrawBitmap(visual, area, 1.0F,
-                           scaled ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC : D2D1_INTERPOLATION_MODE_LINEAR,
-                           nullptr);
+      const bool scaled =
+          std::cmp_not_equal(pixels.width, place_.cx) || std::cmp_not_equal(pixels.height, place_.cy);
+      context_->DrawBitmap(
+          visual, area, 1.0F,
+          scaled ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC : D2D1_INTERPOLATION_MODE_LINEAR, nullptr);
     }
     if (overlay_ != nullptr) {
       overlay_->paint(*context_.Get(), area, visual != nullptr && !fold);

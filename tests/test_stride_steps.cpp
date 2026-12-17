@@ -18,13 +18,19 @@ constexpr std::uint32_t kQuickUs = 500;     // and after it
 constexpr std::uint32_t kEncoded = 7;       // frames it made a second, behind
 
 StrideSteps::Second behind(std::uint32_t call_us = kSlowUs) {
-  return StrideSteps::Second{
-      .falling_behind = true, .calm = false, .frames_per_second = kRate, .encoded = kEncoded, .longest_call_us = call_us};
+  return StrideSteps::Second{.falling_behind = true,
+                             .calm = false,
+                             .frames_per_second = kRate,
+                             .encoded = kEncoded,
+                             .longest_call_us = call_us};
 }
 
 StrideSteps::Second calm(std::uint32_t call_us) {
-  return StrideSteps::Second{
-      .falling_behind = false, .calm = true, .frames_per_second = kRate, .encoded = kRate, .longest_call_us = call_us};
+  return StrideSteps::Second{.falling_behind = false,
+                             .calm = true,
+                             .frames_per_second = kRate,
+                             .encoded = kRate,
+                             .longest_call_us = call_us};
 }
 
 // Five seconds behind, from every frame: 1 in 2, 4, 8, 9 (60 / 7 made, rounded up), 10.

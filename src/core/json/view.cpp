@@ -102,7 +102,8 @@ struct StringToken {
 // The length of the literal (true, false, null) or number at the start of `text`; 0 if
 // none.
 [[nodiscard]] std::size_t scalar_length(std::string_view text) noexcept {
-  for (const std::string_view literal : {std::string_view("true"), std::string_view("false"), std::string_view("null")}) {
+  for (const std::string_view literal :
+       {std::string_view("true"), std::string_view("false"), std::string_view("null")}) {
     if (text.starts_with(literal)) {
       return ends_at(text, literal.size()) ? literal.size() : 0;
     }

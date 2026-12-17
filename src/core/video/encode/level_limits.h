@@ -35,25 +35,27 @@ struct LevelLimit {
 };
 
 // HEVC, main tier (levels 3.1, 4, 4.1, 5, 5.1, 5.2, 6, 6.1, 6.2): luma samples.
-inline constexpr std::array<LevelLimit, 9> kHevcLevels{{{.idc = 93, .picture = 983'040, .a_second = 33'177'600, .kbps = 10'000},
-                                                        {.idc = 120, .picture = 2'228'224, .a_second = 66'846'720, .kbps = 12'000},
-                                                        {.idc = 123, .picture = 2'228'224, .a_second = 133'693'440, .kbps = 20'000},
-                                                        {.idc = 150, .picture = 8'912'896, .a_second = 267'386'880, .kbps = 25'000},
-                                                        {.idc = 153, .picture = 8'912'896, .a_second = 534'773'760, .kbps = 40'000},
-                                                        {.idc = 156, .picture = 8'912'896, .a_second = 1'069'547'520, .kbps = 60'000},
-                                                        {.idc = 180, .picture = 35'651'584, .a_second = 1'069'547'520, .kbps = 60'000},
-                                                        {.idc = 183, .picture = 35'651'584, .a_second = 2'139'095'040, .kbps = 120'000},
-                                                        {.idc = 186, .picture = 35'651'584, .a_second = 4'278'190'080, .kbps = 240'000}}};
+inline constexpr std::array<LevelLimit, 9> kHevcLevels{
+    {{.idc = 93, .picture = 983'040, .a_second = 33'177'600, .kbps = 10'000},
+     {.idc = 120, .picture = 2'228'224, .a_second = 66'846'720, .kbps = 12'000},
+     {.idc = 123, .picture = 2'228'224, .a_second = 133'693'440, .kbps = 20'000},
+     {.idc = 150, .picture = 8'912'896, .a_second = 267'386'880, .kbps = 25'000},
+     {.idc = 153, .picture = 8'912'896, .a_second = 534'773'760, .kbps = 40'000},
+     {.idc = 156, .picture = 8'912'896, .a_second = 1'069'547'520, .kbps = 60'000},
+     {.idc = 180, .picture = 35'651'584, .a_second = 1'069'547'520, .kbps = 60'000},
+     {.idc = 183, .picture = 35'651'584, .a_second = 2'139'095'040, .kbps = 120'000},
+     {.idc = 186, .picture = 35'651'584, .a_second = 4'278'190'080, .kbps = 240'000}}};
 
 // H.264 (levels 3.1, 3.2, 4, 4.1, 4.2, 5, 5.1, 5.2): macroblocks of 16 by 16.
-inline constexpr std::array<LevelLimit, 8> kH264Levels{{{.idc = 31, .picture = 3'600, .a_second = 108'000, .kbps = 14'000},
-                                                        {.idc = 32, .picture = 5'120, .a_second = 216'000, .kbps = 20'000},
-                                                        {.idc = 40, .picture = 8'192, .a_second = 245'760, .kbps = 20'000},
-                                                        {.idc = 41, .picture = 8'192, .a_second = 245'760, .kbps = 50'000},
-                                                        {.idc = 42, .picture = 8'704, .a_second = 522'240, .kbps = 50'000},
-                                                        {.idc = 50, .picture = 22'080, .a_second = 589'824, .kbps = 135'000},
-                                                        {.idc = 51, .picture = 36'864, .a_second = 983'040, .kbps = 240'000},
-                                                        {.idc = 52, .picture = 36'864, .a_second = 2'073'600, .kbps = 240'000}}};
+inline constexpr std::array<LevelLimit, 8> kH264Levels{
+    {{.idc = 31, .picture = 3'600, .a_second = 108'000, .kbps = 14'000},
+     {.idc = 32, .picture = 5'120, .a_second = 216'000, .kbps = 20'000},
+     {.idc = 40, .picture = 8'192, .a_second = 245'760, .kbps = 20'000},
+     {.idc = 41, .picture = 8'192, .a_second = 245'760, .kbps = 50'000},
+     {.idc = 42, .picture = 8'704, .a_second = 522'240, .kbps = 50'000},
+     {.idc = 50, .picture = 22'080, .a_second = 589'824, .kbps = 135'000},
+     {.idc = 51, .picture = 36'864, .a_second = 983'040, .kbps = 240'000},
+     {.idc = 52, .picture = 36'864, .a_second = 2'073'600, .kbps = 240'000}}};
 
 // The lowest level a picture of this size at this rate fits: what a decoder that plays
 // such a stream at all must handle. A picture beyond every level in the table gets the
@@ -61,9 +63,9 @@ inline constexpr std::array<LevelLimit, 8> kH264Levels{{{.idc = 31, .picture = 3
 [[nodiscard]] constexpr const LevelLimit& level_of(bool hevc, std::uint32_t width, std::uint32_t height,
                                                    std::uint32_t frames_per_second) noexcept {
   constexpr std::uint64_t kMacroblock = 16;
-  const std::uint64_t picture = hevc ? std::uint64_t{width} * height
-                                     : ((width + kMacroblock - 1) / kMacroblock) *
-                                           ((height + kMacroblock - 1) / kMacroblock);
+  const std::uint64_t picture =
+      hevc ? std::uint64_t{width} * height
+           : ((width + kMacroblock - 1) / kMacroblock) * ((height + kMacroblock - 1) / kMacroblock);
   const std::uint64_t a_second = picture * frames_per_second;
   if (hevc) {
     for (const LevelLimit& level : kHevcLevels) {
@@ -83,7 +85,8 @@ inline constexpr std::array<LevelLimit, 8> kH264Levels{{{.idc = 31, .picture = 3
 
 // A level by its number (level_idc); none if the table has no such level.
 [[nodiscard]] constexpr const LevelLimit* level_by_idc(bool hevc, std::uint32_t idc) noexcept {
-  for (const LevelLimit& level : hevc ? std::span<const LevelLimit>(kHevcLevels) : std::span<const LevelLimit>(kH264Levels)) {
+  for (const LevelLimit& level :
+       hevc ? std::span<const LevelLimit>(kHevcLevels) : std::span<const LevelLimit>(kH264Levels)) {
     if (level.idc == idc) {
       return &level;
     }
@@ -96,7 +99,8 @@ inline constexpr std::array<LevelLimit, 8> kH264Levels{{{.idc = 31, .picture = 3
 // stream carry more (2160p60 HEVC: 5.1 40 Mbit/s, 5.2 60) of a device whose decoder takes
 // it - the user, 2026-12-06: "I am curious if I can cast Level 5.2 to this thing".
 [[nodiscard]] constexpr const LevelLimit& level_for(bool hevc, std::uint32_t width, std::uint32_t height,
-                                                    std::uint32_t frames_per_second, std::uint32_t wanted) noexcept {
+                                                    std::uint32_t frames_per_second,
+                                                    std::uint32_t wanted) noexcept {
   const LevelLimit& lowest = level_of(hevc, width, height, frames_per_second);
   const LevelLimit* asked = wanted != 0 ? level_by_idc(hevc, wanted) : nullptr;
   return asked != nullptr && asked->idc >= lowest.idc ? *asked : lowest;
@@ -135,10 +139,12 @@ inline constexpr std::uint32_t kMostStreamKbps = 48'000;
 // a decoder must take, not what a device and its network take at ease, and a second's
 // bits are never exactly what was asked - and never above kMostStreamKbps.
 [[nodiscard]] constexpr std::uint32_t ceiling_kbps(bool hevc, std::uint32_t width, std::uint32_t height,
-                                                   std::uint32_t frames_per_second, std::uint32_t wanted = 0) noexcept {
+                                                   std::uint32_t frames_per_second,
+                                                   std::uint32_t wanted = 0) noexcept {
   constexpr std::uint32_t kShare = 4;
   constexpr std::uint32_t kOf = 5;
-  const std::uint32_t share = (level_limit_kbps(hevc, width, height, frames_per_second, wanted) / kOf) * kShare;
+  const std::uint32_t share =
+      (level_limit_kbps(hevc, width, height, frames_per_second, wanted) / kOf) * kShare;
   return share < kMostStreamKbps ? share : kMostStreamKbps;
 }
 

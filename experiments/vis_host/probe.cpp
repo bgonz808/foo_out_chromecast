@@ -40,14 +40,14 @@
 #include <d2d1.h>
 #include <d3d11.h>
 #include <d3d11_4.h>
+#include <dxgi1_3.h>
+#include <gl/GL.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mftransform.h>
 #include <strmif.h>
-#include <gl/GL.h>
-#include <dxgi1_3.h>
 
 namespace {
 
@@ -67,7 +67,9 @@ void note(const char* format, ...) {
   std::fflush(g_log);
 }
 
-std::string text_of(const GUID& guid) { return pfc::print_guid(guid).get_ptr(); }
+std::string text_of(const GUID& guid) {
+  return pfc::print_guid(guid).get_ptr();
+}
 
 std::vector<short> g_pcm;  // the audio the copy is fed, if a file was given
 const double kPi = 3.14159265358979323846;
@@ -99,7 +101,8 @@ void run_queued_callbacks();
 
 // The call stack of another thread, as module+offset, written to the log.
 void note_stack_of(DWORD thread_id, const char* why) {
-  const HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, thread_id);
+  const HANDLE thread =
+      OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, thread_id);
   if (thread == nullptr) {
     note("STACK (%s): cannot open thread %lu", why, thread_id);
     return;
@@ -112,8 +115,9 @@ void note_stack_of(DWORD thread_id, const char* why) {
     for (int depth = 0; depth < 24 && context.Rip != 0; ++depth) {
       HMODULE module = nullptr;
       char name[MAX_PATH] = "?";
-      if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                             reinterpret_cast<LPCSTR>(context.Rip), &module) != 0 &&
+      if (GetModuleHandleExA(
+              GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+              reinterpret_cast<LPCSTR>(context.Rip), &module) != 0 &&
           module != nullptr) {
         GetModuleFileNameA(module, name, MAX_PATH);
       }
@@ -131,7 +135,8 @@ void note_stack_of(DWORD thread_id, const char* why) {
       } else {
         void* handler = nullptr;
         DWORD64 frame = 0;
-        RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, context.Rip, function, &context, &handler, &frame, nullptr);
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, context.Rip, function, &context, &handler, &frame,
+                         nullptr);
       }
     }
   }
@@ -237,9 +242,9 @@ BOOL WINAPI hooked_swap(HDC context) {
       save_picture(g_swap_save, area.right, area.bottom, upright);
     }
   }
-  g_swap_read_microseconds += std::chrono::duration_cast<std::chrono::microseconds>(
-                                  std::chrono::steady_clock::now() - started)
-                                  .count();
+  g_swap_read_microseconds +=
+      std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started)
+          .count();
   g_virtual_time.store(static_cast<double>(number) / 60.0);
   g_pace_time.store(static_cast<double>(number) / 60.0);
   return TRUE;
@@ -310,8 +315,8 @@ struct QueueTimer {
 };
 std::vector<QueueTimer> g_queue_pending;
 
-BOOL WINAPI hooked_queue_timer(PHANDLE timer, HANDLE queue, WAITORTIMERCALLBACK callback, PVOID parameter, DWORD due,
-                               DWORD period, ULONG flags) {
+BOOL WINAPI hooked_queue_timer(PHANDLE timer, HANDLE queue, WAITORTIMERCALLBACK callback, PVOID parameter,
+                               DWORD due, DWORD period, ULONG flags) {
   if (g_queue_timers.fetch_add(1) < 3) {
     note("CreateTimerQueueTimer(due %lu ms, period %lu ms) on thread %lu", due, period, GetCurrentThreadId());
   }
@@ -411,21 +416,22 @@ DWORD WINAPI hooked_wait_many(DWORD count, const HANDLE* handles, BOOL all, DWOR
 }
 
 void note_waits(const char* name, const WaitTally& from) {
-  note("  %s: %u endless waits, %u timed waits (last timeout %lu ms, on thread %lu)", name, from.endless.load(),
-       from.timed.load(), from.last_timeout.load(), from.last_thread.load());
+  note("  %s: %u endless waits, %u timed waits (last timeout %lu ms, on thread %lu)", name,
+       from.endless.load(), from.timed.load(), from.last_timeout.load(), from.last_thread.load());
 }
 
 HWND WINAPI hooked_create_window(DWORD extended, LPCWSTR class_name, LPCWSTR title, DWORD style, int x, int y,
-                                 int width, int height, HWND parent, HMENU menu, HINSTANCE instance, LPVOID parameter) {
-  const HWND window =
-      CreateWindowExW(extended, class_name, title, style, x, y, width, height, parent, menu, instance, parameter);
+                                 int width, int height, HWND parent, HMENU menu, HINSTANCE instance,
+                                 LPVOID parameter) {
+  const HWND window = CreateWindowExW(extended, class_name, title, style, x, y, width, height, parent, menu,
+                                      instance, parameter);
   const DWORD error = GetLastError();
   const bool is_atom = (reinterpret_cast<ULONG_PTR>(class_name) >> 16) == 0;
-  const std::string name =
-      is_atom ? "atom " + std::to_string(reinterpret_cast<ULONG_PTR>(class_name))
-              : std::string(pfc::stringcvt::string_utf8_from_wide(class_name).get_ptr());
+  const std::string name = is_atom ? "atom " + std::to_string(reinterpret_cast<ULONG_PTR>(class_name))
+                                   : std::string(pfc::stringcvt::string_utf8_from_wide(class_name).get_ptr());
   note("CreateWindowEx(class \"%s\", module %p) -> %p%s", name.c_str(), static_cast<void*>(instance),
-       static_cast<void*>(window), window == nullptr ? ("  FAILED, error " + std::to_string(error)).c_str() : "");
+       static_cast<void*>(window),
+       window == nullptr ? ("  FAILED, error " + std::to_string(error)).c_str() : "");
   SetLastError(error);
   return window;
 }
@@ -441,7 +447,8 @@ ATOM WINAPI hooked_register_class(const WNDCLASSEXW* description) {
 
 ATOM WINAPI hooked_register_class_old(const WNDCLASSW* description) {
   const ATOM atom = RegisterClassW(description);
-  note("RegisterClass(module %p) -> atom %u", static_cast<void*>(description->hInstance), static_cast<unsigned>(atom));
+  note("RegisterClass(module %p) -> atom %u", static_cast<void*>(description->hInstance),
+       static_cast<unsigned>(atom));
   return atom;
 }
 
@@ -536,11 +543,14 @@ void start_recording(ID3D11Device* device, UINT width, UINT height) {
   IMFAttributes* settings = nullptr;
   MFCreateAttributes(&settings, 4);
   // FOC_VIS_PLAINMP4: an ordinary MP4 instead of a fragmented one.
-  settings->SetGUID(MF_TRANSCODE_CONTAINERTYPE, std::getenv("FOC_VIS_PLAINMP4") != nullptr ? MFTranscodeContainerType_MPEG4 : MFTranscodeContainerType_FMPEG4);
+  settings->SetGUID(MF_TRANSCODE_CONTAINERTYPE, std::getenv("FOC_VIS_PLAINMP4") != nullptr
+                                                    ? MFTranscodeContainerType_MPEG4
+                                                    : MFTranscodeContainerType_FMPEG4);
   settings->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
   settings->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, 1);
   settings->SetUnknown(MF_SINK_WRITER_D3D_MANAGER, manager);
-  if (!check(MFCreateSinkWriterFromURL(g_record_file.c_str(), nullptr, settings, &g_recorder.writer), "MP4 writer")) {
+  if (!check(MFCreateSinkWriterFromURL(g_record_file.c_str(), nullptr, settings, &g_recorder.writer),
+             "MP4 writer")) {
     return;
   }
   // Encoder choices for comparison runs: FOC_VIS_CODEC (h264 | hevc), FOC_VIS_KBPS,
@@ -552,7 +562,8 @@ void start_recording(ID3D11Device* device, UINT width, UINT height) {
   const char* codec = std::getenv("FOC_VIS_CODEC");
   const bool hevc = codec != nullptr && std::strcmp(codec, "hevc") == 0;
   const unsigned kbps = number("FOC_VIS_KBPS", 6000);
-  IMFMediaType* encoded = picture_type(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264, g_recorder.width, g_recorder.height);
+  IMFMediaType* encoded =
+      picture_type(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264, g_recorder.width, g_recorder.height);
   encoded->SetUINT32(MF_MT_AVG_BITRATE, kbps * 1000);
   const char* profile = std::getenv("FOC_VIS_PROFILE");
   const bool main_profile = profile != nullptr && std::strcmp(profile, "main") == 0;
@@ -599,7 +610,8 @@ void start_recording(ID3D11Device* device, UINT width, UINT height) {
        std::getenv("FOC_VIS_BFRAMES") != nullptr ? std::getenv("FOC_VIS_BFRAMES") : "default",
        std::getenv("FOC_VIS_QVS") != nullptr ? std::getenv("FOC_VIS_QVS") : "default");
   if (!check(g_recorder.writer->AddStream(encoded, &g_recorder.video), "video stream") ||
-      !check(g_recorder.writer->SetInputMediaType(g_recorder.video, raw, g_tune ? tuning : nullptr), "video input")) {
+      !check(g_recorder.writer->SetInputMediaType(g_recorder.video, raw, g_tune ? tuning : nullptr),
+             "video input")) {
     return;
   }
   // Ask the encoder itself: which one it is, and whether it takes B-frames and more
@@ -709,10 +721,11 @@ void start_recording(ID3D11Device* device, UINT width, UINT height) {
   // FOC_VIS_POOL: the most textures the encoder may hold at once (each is one frame).
   const unsigned pool_limit = number("FOC_VIS_POOL", 16);
   note("RECORDER: texture pool limit %u", pool_limit);
-  check(g_recorder.pool->InitializeSampleAllocatorEx(pool_limit < 2 ? pool_limit : 2, pool_limit, textures, raw),
+  check(g_recorder.pool->InitializeSampleAllocatorEx(pool_limit < 2 ? pool_limit : 2, pool_limit, textures,
+                                                     raw),
         "texture pool set-up");
-  note("RECORDER: encoding %ux%u at %u fps on the copy's own graphics device", g_recorder.width, g_recorder.height,
-       kFps);
+  note("RECORDER: encoding %ux%u at %u fps on the copy's own graphics device", g_recorder.width,
+       g_recorder.height, kFps);
 }
 
 void record_frame(IDXGISwapChain* chain) {
@@ -726,7 +739,8 @@ void record_frame(IDXGISwapChain* chain) {
     return;
   }
   ID3D11Texture2D* buffer = nullptr;
-  if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&buffer))) || buffer == nullptr) {
+  if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&buffer))) ||
+      buffer == nullptr) {
     return;
   }
   ID3D11Device* device = nullptr;
@@ -747,7 +761,9 @@ void record_frame(IDXGISwapChain* chain) {
       Sleep(1);  // offline: wait for the encoder instead of dropping the frame
       allocated = g_recorder.pool->AllocateSample(&sample);
     }
-    g_us_pool += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - pool_started).count();
+    g_us_pool +=
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - pool_started)
+            .count();
     check(allocated, "a texture for the frame");
   }
   if (!g_recorder.failed && sample != nullptr) {
@@ -762,7 +778,9 @@ void record_frame(IDXGISwapChain* chain) {
     const D3D11_BOX box = {0, 0, 0, g_recorder.width, g_recorder.height, 1};
     const auto copy_started = std::chrono::steady_clock::now();
     context->CopySubresourceRegion(target, index, 0, 0, 0, buffer, 0, &box);
-    g_us_copy += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - copy_started).count();
+    g_us_copy +=
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - copy_started)
+            .count();
     const auto write_started = std::chrono::steady_clock::now();
     if (g_recorder.frames == 900 && !g_present_save.empty()) {
       D3D11_TEXTURE2D_DESC wanted = {};
@@ -778,12 +796,13 @@ void record_frame(IDXGISwapChain* chain) {
         if (SUCCEEDED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
           std::vector<unsigned> pixels;
           for (UINT row = 0; row < wanted.Height; ++row) {
-            const auto* line = reinterpret_cast<const unsigned*>(static_cast<const unsigned char*>(mapped.pData) +
-                                                                 static_cast<size_t>(row) * mapped.RowPitch);
+            const auto* line = reinterpret_cast<const unsigned*>(
+                static_cast<const unsigned char*>(mapped.pData) + static_cast<size_t>(row) * mapped.RowPitch);
             pixels.insert(pixels.end(), line, line + wanted.Width);
           }
           context->Unmap(staging, 0);
-          save_picture(g_present_save, static_cast<int>(wanted.Width), static_cast<int>(wanted.Height), pixels);
+          save_picture(g_present_save, static_cast<int>(wanted.Width), static_cast<int>(wanted.Height),
+                       pixels);
         }
         staging->Release();
       }
@@ -821,7 +840,9 @@ void record_frame(IDXGISwapChain* chain) {
     check(g_recorder.writer->WriteSample(g_recorder.audio, heard), "writing sound");
     heard->Release();
     sound->Release();
-    g_us_write += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - write_started).count();
+    g_us_write += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
+                                                                        write_started)
+                      .count();
     ++g_recorder.frames;
   }
   context->Release();
@@ -848,7 +869,8 @@ unsigned g_dumped = 0;
 void dump_frame(IDXGISwapChain* chain) {
   ID3D11Texture2D* buffer = nullptr;
   if (g_dumped >= g_dump_wanted ||
-      FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&buffer))) || buffer == nullptr) {
+      FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&buffer))) ||
+      buffer == nullptr) {
     return;
   }
   ID3D11Device* device = nullptr;
@@ -871,8 +893,9 @@ void dump_frame(IDXGISwapChain* chain) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (SUCCEEDED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
       for (UINT row = 0; row < wanted.Height; ++row) {
-        std::fwrite(static_cast<const unsigned char*>(mapped.pData) + static_cast<size_t>(row) * mapped.RowPitch, 4,
-                    wanted.Width, g_dump);
+        std::fwrite(
+            static_cast<const unsigned char*>(mapped.pData) + static_cast<size_t>(row) * mapped.RowPitch, 4,
+            wanted.Width, g_dump);
       }
       context->Unmap(staging, 0);
       ++g_dumped;
@@ -901,12 +924,14 @@ void read_back_buffer(IDXGISwapChain* chain) {
     const auto began = std::chrono::steady_clock::now();
     record_frame(chain);
     g_present_read_microseconds +=
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count();
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began)
+            .count();
     return;
   }
   const auto started = std::chrono::steady_clock::now();
   ID3D11Texture2D* buffer = nullptr;
-  if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&buffer))) || buffer == nullptr) {
+  if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&buffer))) ||
+      buffer == nullptr) {
     return;
   }
   ID3D11Device* device = nullptr;
@@ -958,20 +983,22 @@ void read_back_buffer(IDXGISwapChain* chain) {
         ++g_present_distinct;
       }
       if (save) {
-        save_picture(g_present_save, static_cast<int>(description.Width), static_cast<int>(description.Height), pixels);
+        save_picture(g_present_save, static_cast<int>(description.Width),
+                     static_cast<int>(description.Height), pixels);
       }
     }
   }
   context->Release();
   device->Release();
   buffer->Release();
-  g_present_read_microseconds += std::chrono::duration_cast<std::chrono::microseconds>(
-                                     std::chrono::steady_clock::now() - started)
-                                     .count();
+  g_present_read_microseconds +=
+      std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started)
+          .count();
 }
 
 using PresentFunction = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
-using Present1Function = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);
+using Present1Function = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT,
+                                                     const DXGI_PRESENT_PARAMETERS*);
 void** g_chain_original = nullptr;
 
 HRESULT STDMETHODCALLTYPE hooked_present(IDXGISwapChain* chain, UINT interval, UINT flags) {
@@ -985,8 +1012,9 @@ HRESULT STDMETHODCALLTYPE hooked_present(IDXGISwapChain* chain, UINT interval, U
     ++g_presents_withheld;
     return S_OK;
   }
-  return seen_by_copy(reinterpret_cast<PresentFunction>(g_chain_original[8])(chain, g_step_mode ? 0 : interval, flags),
-                      flags);
+  return seen_by_copy(
+      reinterpret_cast<PresentFunction>(g_chain_original[8])(chain, g_step_mode ? 0 : interval, flags),
+      flags);
 }
 
 HRESULT STDMETHODCALLTYPE hooked_present1(IDXGISwapChain1* chain, UINT interval, UINT flags,
@@ -998,9 +1026,9 @@ HRESULT STDMETHODCALLTYPE hooked_present1(IDXGISwapChain1* chain, UINT interval,
     ++g_presents_withheld;
     return S_OK;
   }
-  return seen_by_copy(
-      reinterpret_cast<Present1Function>(g_chain_original[22])(chain, g_step_mode ? 0 : interval, flags, parameters),
-      flags);
+  return seen_by_copy(reinterpret_cast<Present1Function>(g_chain_original[22])(
+                          chain, g_step_mode ? 0 : interval, flags, parameters),
+                      flags);
 }
 
 void watch_chain(IDXGISwapChain1* chain, const char* how) {
@@ -1015,11 +1043,12 @@ void** g_factory_original = nullptr;
 using ForComposition = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory2*, IUnknown*, const DXGI_SWAP_CHAIN_DESC1*,
                                                    IDXGIOutput*, IDXGISwapChain1**);
 using ForHwnd = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*,
-                                            const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
+                                            const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*,
+                                            IDXGISwapChain1**);
 
 HRESULT STDMETHODCALLTYPE hooked_for_composition(IDXGIFactory2* factory, IUnknown* device,
-                                                 const DXGI_SWAP_CHAIN_DESC1* description, IDXGIOutput* output,
-                                                 IDXGISwapChain1** chain) {
+                                                 const DXGI_SWAP_CHAIN_DESC1* description,
+                                                 IDXGIOutput* output, IDXGISwapChain1** chain) {
   const HRESULT result =
       reinterpret_cast<ForComposition>(g_factory_original[24])(factory, device, description, output, chain);
   if (SUCCEEDED(result) && chain != nullptr && *chain != nullptr) {
@@ -1030,10 +1059,10 @@ HRESULT STDMETHODCALLTYPE hooked_for_composition(IDXGIFactory2* factory, IUnknow
 
 HRESULT STDMETHODCALLTYPE hooked_for_hwnd(IDXGIFactory2* factory, IUnknown* device, HWND window,
                                           const DXGI_SWAP_CHAIN_DESC1* description,
-                                          const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen, IDXGIOutput* output,
-                                          IDXGISwapChain1** chain) {
-  const HRESULT result = reinterpret_cast<ForHwnd>(g_factory_original[15])(factory, device, window, description,
-                                                                           fullscreen, output, chain);
+                                          const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen,
+                                          IDXGIOutput* output, IDXGISwapChain1** chain) {
+  const HRESULT result = reinterpret_cast<ForHwnd>(g_factory_original[15])(
+      factory, device, window, description, fullscreen, output, chain);
   if (SUCCEEDED(result) && chain != nullptr && *chain != nullptr) {
     watch_chain(*chain, "for a window");
   }
@@ -1042,7 +1071,8 @@ HRESULT STDMETHODCALLTYPE hooked_for_hwnd(IDXGIFactory2* factory, IUnknown* devi
 
 HRESULT WINAPI hooked_create_factory(UINT flags, REFIID interface_id, void** factory) {
   const HRESULT result = CreateDXGIFactory2(flags, interface_id, factory);
-  note("CreateDXGIFactory2 -> 0x%08lX on thread %lu", static_cast<unsigned long>(result), GetCurrentThreadId());
+  note("CreateDXGIFactory2 -> 0x%08lX on thread %lu", static_cast<unsigned long>(result),
+       GetCurrentThreadId());
   if (SUCCEEDED(result) && factory != nullptr && *factory != nullptr && g_factory_table == nullptr) {
     g_factory_table = private_table(*factory, g_factory_original);
     g_factory_table[15] = reinterpret_cast<void*>(&hooked_for_hwnd);
@@ -1053,18 +1083,20 @@ HRESULT WINAPI hooked_create_factory(UINT flags, REFIID interface_id, void** fac
 
 HRESULT WINAPI hooked_create_device(IDXGIAdapter* adapter, D3D_DRIVER_TYPE type, HMODULE software, UINT flags,
                                     const D3D_FEATURE_LEVEL* levels, UINT level_count, UINT version,
-                                    ID3D11Device** device, D3D_FEATURE_LEVEL* level, ID3D11DeviceContext** context) {
-  const HRESULT result = D3D11CreateDevice(adapter, type, software, flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, levels,
-                                           level_count, version, device, level, context);
+                                    ID3D11Device** device, D3D_FEATURE_LEVEL* level,
+                                    ID3D11DeviceContext** context) {
+  const HRESULT result = D3D11CreateDevice(adapter, type, software, flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                                           levels, level_count, version, device, level, context);
   if (SUCCEEDED(result) && device != nullptr && *device != nullptr) {
     ID3D11Multithread* shared = nullptr;
-    if (SUCCEEDED((*device)->QueryInterface(__uuidof(ID3D11Multithread), reinterpret_cast<void**>(&shared)))) {
+    if (SUCCEEDED(
+            (*device)->QueryInterface(__uuidof(ID3D11Multithread), reinterpret_cast<void**>(&shared)))) {
       shared->SetMultithreadProtected(TRUE);  // the encoder's threads will use it too
       shared->Release();
     }
   }
-  note("D3D11CreateDevice(driver type %d, flags 0x%X) -> 0x%08lX on thread %lu", static_cast<int>(type), flags,
-       static_cast<unsigned long>(result), GetCurrentThreadId());
+  note("D3D11CreateDevice(driver type %d, flags 0x%X) -> 0x%08lX on thread %lu", static_cast<int>(type),
+       flags, static_cast<unsigned long>(result), GetCurrentThreadId());
   return result;
 }
 
@@ -1080,8 +1112,12 @@ HRESULT WINAPI hooked_window_attribute(HWND window, DWORD attribute, PVOID value
   return result;
 }
 
-BOOL WINAPI hooked_is_visible(HWND window) { return g_say_visible ? TRUE : IsWindowVisible(window); }
-BOOL WINAPI hooked_is_iconic(HWND window) { return g_say_visible ? FALSE : IsIconic(window); }
+BOOL WINAPI hooked_is_visible(HWND window) {
+  return g_say_visible ? TRUE : IsWindowVisible(window);
+}
+BOOL WINAPI hooked_is_iconic(HWND window) {
+  return g_say_visible ? FALSE : IsIconic(window);
+}
 
 // ---- the copy's Direct2D window targets ---------------------------------------------
 // A visualiser drawing with Direct2D into its window presents each frame in step
@@ -1096,7 +1132,8 @@ using CreateWindowTarget = HRESULT(STDMETHODCALLTYPE*)(ID2D1Factory*, const D2D1
                                                        const D2D1_HWND_RENDER_TARGET_PROPERTIES*,
                                                        ID2D1HwndRenderTarget**);
 
-HRESULT STDMETHODCALLTYPE hooked_window_target(ID2D1Factory* factory, const D2D1_RENDER_TARGET_PROPERTIES* properties,
+HRESULT STDMETHODCALLTYPE hooked_window_target(ID2D1Factory* factory,
+                                               const D2D1_RENDER_TARGET_PROPERTIES* properties,
                                                const D2D1_HWND_RENDER_TARGET_PROPERTIES* window,
                                                ID2D1HwndRenderTarget** target) {
   constexpr size_t kCreateHwndRenderTarget = 14;
@@ -1104,7 +1141,8 @@ HRESULT STDMETHODCALLTYPE hooked_window_target(ID2D1Factory* factory, const D2D1
   if (window != nullptr) {
     changed = *window;
     if (std::getenv("FOC_VIS_D2D_VSYNC") == nullptr) {
-      changed.presentOptions = static_cast<D2D1_PRESENT_OPTIONS>(changed.presentOptions | D2D1_PRESENT_OPTIONS_IMMEDIATELY);
+      changed.presentOptions =
+          static_cast<D2D1_PRESENT_OPTIONS>(changed.presentOptions | D2D1_PRESENT_OPTIONS_IMMEDIATELY);
     }
     note("Direct2D window target %ux%u, present options 0x%X -> 0x%X on thread %lu", changed.pixelSize.width,
          changed.pixelSize.height, static_cast<unsigned>(window->presentOptions),
@@ -1115,10 +1153,11 @@ HRESULT STDMETHODCALLTYPE hooked_window_target(ID2D1Factory* factory, const D2D1
       factory, properties, window != nullptr ? &changed : nullptr, target);
 }
 
-HRESULT WINAPI hooked_d2d_factory(D2D1_FACTORY_TYPE type, REFIID interface_id, const D2D1_FACTORY_OPTIONS* options,
-                                  void** factory) {
+HRESULT WINAPI hooked_d2d_factory(D2D1_FACTORY_TYPE type, REFIID interface_id,
+                                  const D2D1_FACTORY_OPTIONS* options, void** factory) {
   const HRESULT result = D2D1CreateFactory(type, interface_id, options, factory);
-  note("D2D1CreateFactory -> 0x%08lX on thread %lu", static_cast<unsigned long>(result), GetCurrentThreadId());
+  note("D2D1CreateFactory -> 0x%08lX on thread %lu", static_cast<unsigned long>(result),
+       GetCurrentThreadId());
   if (SUCCEEDED(result) && factory != nullptr && *factory != nullptr && g_d2d_table == nullptr) {
     g_d2d_table = private_table(*factory, g_d2d_original);
     g_d2d_table[14] = reinterpret_cast<void*>(&hooked_window_target);
@@ -1185,7 +1224,8 @@ void redirect_delayed_imports(HMODULE module, const std::vector<Redirect>& redir
   auto* base = reinterpret_cast<unsigned char*>(module);
   const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
   const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-  const IMAGE_DATA_DIRECTORY& directory = headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
+  const IMAGE_DATA_DIRECTORY& directory =
+      headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
   if (directory.VirtualAddress == 0) {
     return;
   }
@@ -1198,7 +1238,8 @@ void redirect_delayed_imports(HMODULE module, const std::vector<Redirect>& redir
       const std::string wanted =
           IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)
               ? "#" + std::to_string(IMAGE_ORDINAL(names->u1.Ordinal))
-              : std::string(reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData)->Name);
+              : std::string(
+                    reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData)->Name);
       for (const Redirect& redirect : redirects) {
         if (_stricmp(library, redirect.library) == 0 && wanted == redirect.function) {
           DWORD previous = 0;
@@ -1215,7 +1256,8 @@ void redirect_delayed_imports(HMODULE module, const std::vector<Redirect>& redir
 // Reads the window's picture into memory and returns a checksum of it; the picture
 // itself is kept in `pixels` (32-bit, top-down).
 bool g_read_by_copy = false;  // BitBlt from the window instead of PrintWindow
-unsigned read_picture(HWND window, int width, int height, std::vector<unsigned>& pixels, HDC memory, HBITMAP bitmap) {
+unsigned read_picture(HWND window, int width, int height, std::vector<unsigned>& pixels, HDC memory,
+                      HBITMAP bitmap) {
   constexpr UINT kClientOnlyFullContent = 0x1 | 0x2;  // PW_CLIENTONLY | PW_RENDERFULLCONTENT
   if (g_read_by_copy) {
     const HDC source = GetDC(window);
@@ -1357,16 +1399,21 @@ void step_frames(HWND element, int seconds) {
           SetEvent(g_step_event);
         }
       } while (progress() == presented && std::chrono::steady_clock::now() < give_up);
-      g_us_host_wait += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - wait_started).count();
+      g_us_host_wait += std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now() - wait_started)
+                            .count();
       // FOC_VIS_REALTIME: one frame per 1/60 s of real time, as when casting, instead
       // of as fast as possible. For measuring what the pipeline costs in normal use.
       static const bool real_time = std::getenv("FOC_VIS_REALTIME") != nullptr;
       if (real_time) {
-        std::this_thread::sleep_until(started + std::chrono::microseconds((static_cast<long long>(g_presents.load()) * 1'000'000) / 60));
+        std::this_thread::sleep_until(
+            started +
+            std::chrono::microseconds((static_cast<long long>(g_presents.load()) * 1'000'000) / 60));
       }
       if (driven && progress() == presented) {
         if (g_host_gave_up.fetch_add(1) < 4) {
-          note_stack_of(g_wait_object.last_thread.load(), "the copy's drawing thread, when the host gave up waiting");
+          note_stack_of(g_wait_object.last_thread.load(),
+                        "the copy's drawing thread, when the host gave up waiting");
         }
       }
     }
@@ -1393,38 +1440,49 @@ void step_frames(HWND element, int seconds) {
   }
   const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
   finish_recording();
-  note("STEP RESULT: %u frames in %.2f s = %.0f frames/s, i.e. %.2fx real time at 60 fps; picture read back: %s; "
-       "%u of them differed from the one before",
-       steps, wall, steps / wall, steps / wall / 60.0, read_back ? "yes" : "no", changed);
+  note(
+      "STEP RESULT: %u frames in %.2f s = %.0f frames/s, i.e. %.2fx real time at 60 fps; picture read back: "
+      "%s; "
+      "%u of them differed from the one before",
+      steps, wall, steps / wall, steps / wall / 60.0, read_back ? "yes" : "no", changed);
   note("  read-back by %s: %.2f ms per frame of %dx%d", g_read_by_copy ? "BitBlt" : "PrintWindow",
        steps > 0 ? read_seconds * 1000.0 / steps : 0.0, width, height);
   if (g_presents.load() > 0) {
-    note("  at the copy's own Present: %u frames = %.0f frames/s (%.2fx real time), %u distinct, %.2f ms per read",
-         g_presents.load(), g_presents.load() / wall, g_presents.load() / wall / 60.0, g_present_distinct.load(),
-         static_cast<double>(g_present_read_microseconds.load()) / 1000.0 / g_presents.load());
+    note(
+        "  at the copy's own Present: %u frames = %.0f frames/s (%.2fx real time), %u distinct, %.2f ms per "
+        "read",
+        g_presents.load(), g_presents.load() / wall, g_presents.load() / wall / 60.0,
+        g_present_distinct.load(),
+        static_cast<double>(g_present_read_microseconds.load()) / 1000.0 / g_presents.load());
   }
   if (g_swaps.load() > 0) {
-    note("  at the copy's own buffer swap: %u frames = %.0f frames/s (%.2fx real time), %u distinct, %.2f ms per read",
-         g_swaps.load(), g_swaps.load() / wall, g_swaps.load() / wall / 60.0, g_swap_distinct.load(),
-         static_cast<double>(g_swap_read_microseconds.load()) / 1000.0 / g_swaps.load());
+    note(
+        "  at the copy's own buffer swap: %u frames = %.0f frames/s (%.2fx real time), %u distinct, %.2f ms "
+        "per read",
+        g_swaps.load(), g_swaps.load() / wall, g_swaps.load() / wall / 60.0, g_swap_distinct.load(),
+        static_cast<double>(g_swap_read_microseconds.load()) / 1000.0 / g_swaps.load());
   }
   note("  asked whether its window is hidden: %u times", g_cloak_questions.load());
-  note("  TIME: pool wait %.0f ms (%u waits), card copy %.0f ms, writer %.0f ms, host waiting for presents %.0f ms (gave up %u times, %u messages handled meanwhile, pacing clock nudged %u times and now %.2f s ahead of the music), wall %.0f ms",
-       g_us_pool.load() / 1000.0, g_pool_waits.load(), g_us_copy.load() / 1000.0, g_us_write.load() / 1000.0,
-       g_us_host_wait.load() / 1000.0, g_host_gave_up.load(), g_messages_while_waiting.load(), g_pace_nudges.load(),
-       g_pace_time.load() - g_virtual_time.load(), wall * 1000.0);
-  note("  Windows answered its presents: %u ok, %u OCCLUDED (%s the copy), %u other; %u were test-only presents",
-       g_present_ok.load(), g_present_occluded.load(), g_hide_occlusion ? "hidden from" : "shown to",
-       g_present_other.load(), g_present_tests.load());
-  note("  clock reads: %u high-resolution, %u wall; %u main-thread call-backs run by us", g_counter_reads.load(),
-       g_wall_reads.load(), g_callbacks_run.load());
+  note(
+      "  TIME: pool wait %.0f ms (%u waits), card copy %.0f ms, writer %.0f ms, host waiting for presents "
+      "%.0f ms (gave up %u times, %u messages handled meanwhile, pacing clock nudged %u times and now %.2f s "
+      "ahead of the music), wall %.0f ms",
+      g_us_pool.load() / 1000.0, g_pool_waits.load(), g_us_copy.load() / 1000.0, g_us_write.load() / 1000.0,
+      g_us_host_wait.load() / 1000.0, g_host_gave_up.load(), g_messages_while_waiting.load(),
+      g_pace_nudges.load(), g_pace_time.load() - g_virtual_time.load(), wall * 1000.0);
+  note(
+      "  Windows answered its presents: %u ok, %u OCCLUDED (%s the copy), %u other; %u were test-only "
+      "presents",
+      g_present_ok.load(), g_present_occluded.load(), g_hide_occlusion ? "hidden from" : "shown to",
+      g_present_other.load(), g_present_tests.load());
+  note("  clock reads: %u high-resolution, %u wall; %u main-thread call-backs run by us",
+       g_counter_reads.load(), g_wall_reads.load(), g_callbacks_run.load());
   note("  per frame: %.2f time requests; in total %u invalidations, %u buffer swaps, %u timers held",
-       steps > 0 ? static_cast<double>(g_time_calls.load() - time_before) / steps : 0.0, g_invalidations.load(),
-       g_swaps.load(), static_cast<unsigned>(g_timers.size()));
+       steps > 0 ? static_cast<double>(g_time_calls.load() - time_before) / steps : 0.0,
+       g_invalidations.load(), g_swaps.load(), static_cast<unsigned>(g_timers.size()));
   DeleteObject(bitmap);
   DeleteDC(memory);
 }
-
 
 std::atomic<unsigned> g_channels{2};
 // The audio the copy is fed: a 16-bit stereo 44.1 kHz WAV file (FOC_VIS_AUDIO), or
@@ -1441,7 +1499,8 @@ void load_wav(const char* file) {
   std::fread(bytes.data(), 1, bytes.size(), in);
   std::fclose(in);
   for (size_t at = 12; at + 8 <= bytes.size();) {
-    const unsigned length = bytes[at + 4] | (bytes[at + 5] << 8) | (bytes[at + 6] << 16) | (bytes[at + 7] << 24);
+    const unsigned length =
+        bytes[at + 4] | (bytes[at + 5] << 8) | (bytes[at + 6] << 16) | (bytes[at + 7] << 24);
     if (std::memcmp(&bytes[at], "data", 4) == 0) {
       const size_t count = (std::min)(static_cast<size_t>(length), bytes.size() - at - 8) / 2;
       g_pcm.resize(count);
@@ -1486,8 +1545,9 @@ void fill_audio(audio_chunk& chunk, double offset, double length) {
   for (size_t index = 0; index < samples; ++index) {
     const double time = offset + static_cast<double>(index) / kRate;
     const double sweep = 600.0 + 400.0 * std::sin(2 * kPi * 0.2 * time);
-    const double value = 0.5 * std::sin(2 * kPi * 220.0 * time) * (0.5 + 0.5 * std::sin(2 * kPi * 0.5 * time)) +
-                         0.3 * std::sin(2 * kPi * sweep * time);
+    const double value =
+        0.5 * std::sin(2 * kPi * 220.0 * time) * (0.5 + 0.5 * std::sin(2 * kPi * 0.5 * time)) +
+        0.3 * std::sin(2 * kPi * sweep * time);
     for (unsigned channel = 0; channel < channels; ++channel) {
       data[index * channels + channel] = static_cast<audio_sample>(value);
     }
@@ -1581,14 +1641,16 @@ class FakeStream : public visualisation_stream_v3 {
   }
   bool get_chunk_absolute(audio_chunk& chunk, double offset, double length) override {
     if (g_chunk_calls.fetch_add(1) == 0) {
-      note("first get_chunk_absolute(offset %.3f, length %.4f) on thread %lu", offset, length, GetCurrentThreadId());
+      note("first get_chunk_absolute(offset %.3f, length %.4f) on thread %lu", offset, length,
+           GetCurrentThreadId());
     }
     fill_audio(chunk, offset, length);
     return true;
   }
   bool get_spectrum_absolute(audio_chunk& chunk, double offset, unsigned fft_size) override {
     if (g_spectrum_calls.fetch_add(1) == 0) {
-      note("first get_spectrum_absolute(offset %.3f, fft %u) on thread %lu", offset, fft_size, GetCurrentThreadId());
+      note("first get_spectrum_absolute(offset %.3f, fft %u) on thread %lu", offset, fft_size,
+           GetCurrentThreadId());
     }
     fill_spectrum(chunk, offset, fft_size);
     return true;
@@ -1604,12 +1666,13 @@ class FakeStream : public visualisation_stream_v3 {
     note("set_channel_mode(%u)", mode);
     g_channels = mode == channel_mode_mono ? 1U : 2U;
   }
-  void chunk_to_spectrum(audio_chunk const& chunk, audio_chunk& spectrum, double centre_offset) override {
+  void chunk_to_spectrum(const audio_chunk& chunk, audio_chunk& spectrum, double centre_offset) override {
     // The real thing: the spectrum of the audio it was handed, not a canned one.
     const size_t frames = chunk.get_sample_count();
     const size_t size = power_of_two_at_most(frames >= 2 ? frames : 2);
     const auto centre = static_cast<size_t>((std::max)(0.0, centre_offset * chunk.get_srate()));
-    const size_t first = centre > size / 2 ? (std::min)(centre - size / 2, frames > size ? frames - size : 0) : 0;
+    const size_t first =
+        centre > size / 2 ? (std::min)(centre - size / 2, frames > size ? frames - size : 0) : 0;
     spectrum_of(chunk.get_data(), frames, chunk.get_channels(), first, size, spectrum);
     spectrum.set_srate(chunk.get_srate());
   }
@@ -1707,7 +1770,9 @@ class FakeLibrary : public library_manager_v6 {
   }
   bool is_item_addable(const metadb_handle_ptr& /*item*/) override { return false; }
   bool is_path_addable(const char* /*path*/) override { return false; }
-  bool get_relative_path(const metadb_handle_ptr& /*item*/, pfc::string_base& /*out*/) override { return false; }
+  bool get_relative_path(const metadb_handle_ptr& /*item*/, pfc::string_base& /*out*/) override {
+    return false;
+  }
   void enum_items(enum_callback& /*callback*/) override {}
   void add_items(const pfc::list_base_const_t<metadb_handle_ptr>& /*data*/) override {}
   void remove_items(const pfc::list_base_const_t<metadb_handle_ptr>& /*data*/) override {}
@@ -1720,8 +1785,8 @@ class FakeLibrary : public library_manager_v6 {
   void check_dead_entries(const pfc::list_base_t<metadb_handle_ptr>& /*list*/) override {}
   bool is_rescan_running() override { return false; }
   void rescan_async(fb2k::hwnd_t /*parent*/, completion_notify_ptr /*notify*/) override {}
-  void check_dead_entries_async(const pfc::list_base_const_t<metadb_handle_ptr>& /*list*/, fb2k::hwnd_t /*parent*/,
-                                completion_notify_ptr /*notify*/) override {}
+  void check_dead_entries_async(const pfc::list_base_const_t<metadb_handle_ptr>& /*list*/,
+                                fb2k::hwnd_t /*parent*/, completion_notify_ptr /*notify*/) override {}
   bool get_new_file_pattern_tracks(pfc::string_base& /*directory*/, pfc::string_base& /*format*/) override {
     return false;
   }
@@ -1733,8 +1798,11 @@ class FakeLibrary : public library_manager_v6 {
   void register_callback_v2(library_callback_v2_dynamic* /*callback*/) override {}
   void unregister_callback_v2(library_callback_v2_dynamic* /*callback*/) override {}
   bool is_initialized() override { return true; }
-  size_t library_status(const GUID& /*what*/, size_t /*first*/, void* /*second*/, size_t /*bytes*/) override { return 0; }
-  void set_callback_merit(library_callback_v2_dynamic* /*callback*/, fb2k::callback_merit_t /*merit*/) override {}
+  size_t library_status(const GUID& /*what*/, size_t /*first*/, void* /*second*/, size_t /*bytes*/) override {
+    return 0;
+  }
+  void set_callback_merit(library_callback_v2_dynamic* /*callback*/,
+                          fb2k::callback_merit_t /*merit*/) override {}
 
  private:
   std::atomic<bool> asked_{false};
@@ -1744,7 +1812,8 @@ class FakeLibrary : public library_manager_v6 {
 class FakeDsp : public dsp_config_manager_v3 {
  public:
   void get_core_settings(dsp_chain_config& out) override {
-    note("dsp_config_manager::get_core_settings on thread %lu  <-- answered by us: none", GetCurrentThreadId());
+    note("dsp_config_manager::get_core_settings on thread %lu  <-- answered by us: none",
+         GetCurrentThreadId());
     out.remove_all();
   }
   void set_core_settings(const dsp_chain_config& /*data*/) override {}
@@ -1822,20 +1891,22 @@ class HostApi : public foobar2000_api {
       }
     }
     note("service class %s: %u in foobar2000, %u in the copy (asked on thread %lu)", text_of(guid).c_str(),
-         static_cast<unsigned>(real_->service_enum_get_count(entry.real)), static_cast<unsigned>(entry.local.size()),
-         GetCurrentThreadId());
+         static_cast<unsigned>(real_->service_enum_get_count(entry.real)),
+         static_cast<unsigned>(entry.local.size()), GetCurrentThreadId());
     return &entry;
   }
   t_size service_enum_get_count(service_class_ref reference) override {
     const Entry& entry = *static_cast<const Entry*>(reference);
     if (entry.guid == visualisation_manager::class_guid || entry.guid == play_callback_manager::class_guid ||
         entry.guid == playback_control::class_guid || entry.guid == library_manager::class_guid ||
-        entry.guid == dsp_config_manager::class_guid || entry.guid == main_thread_callback_manager::class_guid) {
+        entry.guid == dsp_config_manager::class_guid ||
+        entry.guid == main_thread_callback_manager::class_guid) {
       return 1;
     }
     return real_->service_enum_get_count(entry.real) + entry.local.size();
   }
-  bool service_enum_create(service_ptr_t<service_base>& out, service_class_ref reference, t_size index) override {
+  bool service_enum_create(service_ptr_t<service_base>& out, service_class_ref reference,
+                           t_size index) override {
     const Entry& entry = *static_cast<const Entry*>(reference);
     if (entry.guid == visualisation_manager::class_guid) {
       out = manager_;
@@ -1906,18 +1977,22 @@ class Receiver : public ui_element_instance_callback_receiver {};
 void note_memory(const char* when) {
   PROCESS_MEMORY_COUNTERS_EX counters = {};
   counters.cb = sizeof(counters);
-  K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
+  K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+                          sizeof(counters));
   note("MEMORY %s: private %.2f MB, in physical memory %.2f MB", when,
-       static_cast<double>(counters.PrivateUsage) / 1048576.0, static_cast<double>(counters.WorkingSetSize) / 1048576.0);
+       static_cast<double>(counters.PrivateUsage) / 1048576.0,
+       static_cast<double>(counters.WorkingSetSize) / 1048576.0);
 }
 
 using GetInterface = foobar2000_client*(__cdecl*)(foobar2000_api*, HINSTANCE);
 
 void run(std::wstring dll, int seconds, foobar2000_api* real) {
-  note("host thread %lu; foobar2000's main window %p", GetCurrentThreadId(), static_cast<void*>(real->get_main_window()));
+  note("host thread %lu; foobar2000's main window %p", GetCurrentThreadId(),
+       static_cast<void*>(real->get_main_window()));
   wchar_t folder[MAX_PATH + 1] = {};
   GetTempPathW(MAX_PATH, folder);
-  const std::wstring copy = std::wstring(folder) + L"foc-vis-copy-" + std::to_wstring(GetCurrentProcessId()) + L".dll";
+  const std::wstring copy =
+      std::wstring(folder) + L"foc-vis-copy-" + std::to_wstring(GetCurrentProcessId()) + L".dll";
   if (CopyFileW(dll.c_str(), copy.c_str(), FALSE) == 0) {
     note("cannot copy the component (error %lu)", GetLastError());
     return;
@@ -1931,31 +2006,32 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
   }
   note("copy loaded at %p (the original, if loaded, is at %p)", static_cast<void*>(module),
        static_cast<void*>(GetModuleHandleW(dll.substr(dll.find_last_of(L"\\/") + 1).c_str())));
-  const std::vector<Redirect> redirects = {{"USER32.dll", "SetTimer", reinterpret_cast<void*>(&hooked_set_timer)},
-                            {"USER32.dll", "KillTimer", reinterpret_cast<void*>(&hooked_kill_timer)},
-                            {"USER32.dll", "InvalidateRect", reinterpret_cast<void*>(&hooked_invalidate)},
-                            {"GDI32.dll", "SwapBuffers", reinterpret_cast<void*>(&hooked_swap)},
-                            {"KERNEL32.dll", "GetSystemTimeAsFileTime", reinterpret_cast<void*>(&hooked_wall_clock)},
-                            {"KERNEL32.dll", "QueryPerformanceCounter", reinterpret_cast<void*>(&hooked_counter)},
-                            {"KERNEL32.dll", "CreateTimerQueueTimer", reinterpret_cast<void*>(&hooked_queue_timer)},
-                            {"KERNEL32.dll", "WaitForSingleObject", reinterpret_cast<void*>(&hooked_wait_object)},
-                            {"KERNEL32.dll", "WaitForMultipleObjects", reinterpret_cast<void*>(&hooked_wait_many)},
-                            {"USER32.dll", "CreateWindowExW", reinterpret_cast<void*>(&hooked_create_window)},
-                            {"dxgi.dll", "CreateDXGIFactory2", reinterpret_cast<void*>(&hooked_create_factory)},
-                            {"d2d1.dll", "#1", reinterpret_cast<void*>(&hooked_d2d_factory)},
-                            {"d2d1.dll", "D2D1CreateFactory", reinterpret_cast<void*>(&hooked_d2d_factory)},
-                            {"dwmapi.dll", "DwmGetWindowAttribute", reinterpret_cast<void*>(&hooked_window_attribute)},
-                            {"USER32.dll", "IsWindowVisible", reinterpret_cast<void*>(&hooked_is_visible)},
-                            {"USER32.dll", "IsIconic", reinterpret_cast<void*>(&hooked_is_iconic)},
-                            {"d3d11.dll", "D3D11CreateDevice", reinterpret_cast<void*>(&hooked_create_device)},
-                            {"USER32.dll", "RegisterClassExW", reinterpret_cast<void*>(&hooked_register_class)},
-                            {"USER32.dll", "RegisterClassW", reinterpret_cast<void*>(&hooked_register_class_old)},
-                            {"MSVCP140.dll", "_Query_perf_counter", reinterpret_cast<void*>(&hooked_library_counter)},
-                            {"KERNEL32.dll", "SleepConditionVariableSRW",
-                             reinterpret_cast<void*>(&hooked_sleep_condition)}};
+  const std::vector<Redirect> redirects = {
+      {"USER32.dll", "SetTimer", reinterpret_cast<void*>(&hooked_set_timer)},
+      {"USER32.dll", "KillTimer", reinterpret_cast<void*>(&hooked_kill_timer)},
+      {"USER32.dll", "InvalidateRect", reinterpret_cast<void*>(&hooked_invalidate)},
+      {"GDI32.dll", "SwapBuffers", reinterpret_cast<void*>(&hooked_swap)},
+      {"KERNEL32.dll", "GetSystemTimeAsFileTime", reinterpret_cast<void*>(&hooked_wall_clock)},
+      {"KERNEL32.dll", "QueryPerformanceCounter", reinterpret_cast<void*>(&hooked_counter)},
+      {"KERNEL32.dll", "CreateTimerQueueTimer", reinterpret_cast<void*>(&hooked_queue_timer)},
+      {"KERNEL32.dll", "WaitForSingleObject", reinterpret_cast<void*>(&hooked_wait_object)},
+      {"KERNEL32.dll", "WaitForMultipleObjects", reinterpret_cast<void*>(&hooked_wait_many)},
+      {"USER32.dll", "CreateWindowExW", reinterpret_cast<void*>(&hooked_create_window)},
+      {"dxgi.dll", "CreateDXGIFactory2", reinterpret_cast<void*>(&hooked_create_factory)},
+      {"d2d1.dll", "#1", reinterpret_cast<void*>(&hooked_d2d_factory)},
+      {"d2d1.dll", "D2D1CreateFactory", reinterpret_cast<void*>(&hooked_d2d_factory)},
+      {"dwmapi.dll", "DwmGetWindowAttribute", reinterpret_cast<void*>(&hooked_window_attribute)},
+      {"USER32.dll", "IsWindowVisible", reinterpret_cast<void*>(&hooked_is_visible)},
+      {"USER32.dll", "IsIconic", reinterpret_cast<void*>(&hooked_is_iconic)},
+      {"d3d11.dll", "D3D11CreateDevice", reinterpret_cast<void*>(&hooked_create_device)},
+      {"USER32.dll", "RegisterClassExW", reinterpret_cast<void*>(&hooked_register_class)},
+      {"USER32.dll", "RegisterClassW", reinterpret_cast<void*>(&hooked_register_class_old)},
+      {"MSVCP140.dll", "_Query_perf_counter", reinterpret_cast<void*>(&hooked_library_counter)},
+      {"KERNEL32.dll", "SleepConditionVariableSRW", reinterpret_cast<void*>(&hooked_sleep_condition)}};
   redirect_imports(module, redirects);
   redirect_delayed_imports(module, redirects);
-  const auto get_interface = reinterpret_cast<GetInterface>(GetProcAddress(module, "foobar2000_get_interface"));
+  const auto get_interface =
+      reinterpret_cast<GetInterface>(GetProcAddress(module, "foobar2000_get_interface"));
   if (get_interface == nullptr) {
     note("the copy has no foobar2000_get_interface export");
     return;
@@ -2055,15 +2131,17 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
   int high = 579;
   DWORD style = WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN;
   DWORD extended = 0;
-  if (const char* size = std::getenv("FOC_VIS_SIZE"); size != nullptr && std::sscanf(size, "%dx%d", &wide, &high) == 2) {
+  if (const char* size = std::getenv("FOC_VIS_SIZE");
+      size != nullptr && std::sscanf(size, "%dx%d", &wide, &high) == 2) {
     style = WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN;  // no frame: the client area is exactly this size
     extended = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
   }
-  const HWND window = CreateWindowExW(extended, window_class.lpszClassName, L"foc-vis-host", style, 40, 40, wide, high,
-                                      nullptr, nullptr, window_class.hInstance, nullptr);
+  const HWND window = CreateWindowExW(extended, window_class.lpszClassName, L"foc-vis-host", style, 40, 40,
+                                      wide, high, nullptr, nullptr, window_class.hInstance, nullptr);
   if (std::getenv("FOC_VIS_TRANSPARENT") != nullptr) {
     // Fully transparent: still composed by Windows, never seen.
-    SetWindowLongPtrW(window, GWL_EXSTYLE, GetWindowLongPtrW(window, GWL_EXSTYLE) | WS_EX_LAYERED | WS_EX_TRANSPARENT);
+    SetWindowLongPtrW(window, GWL_EXSTYLE,
+                      GetWindowLongPtrW(window, GWL_EXSTYLE) | WS_EX_LAYERED | WS_EX_TRANSPARENT);
     SetLayeredWindowAttributes(window, 0, 0, LWA_ALPHA);
     note("host window made fully transparent");
   }
@@ -2112,7 +2190,8 @@ void run(std::wstring dll, int seconds, foobar2000_api* real) {
           ++told;
         }
       }
-      note("track handle %s; told %u of the copy's own playback listeners that it started", g_track.is_valid() ? "made" : "NOT made", told);
+      note("track handle %s; told %u of the copy's own playback listeners that it started",
+           g_track.is_valid() ? "made" : "NOT made", told);
       for (play_callback* listener : g_registered_listeners) {
         listener->on_playback_starting(playback_control::track_command_play, false);
         listener->on_playback_new_track(g_track);
@@ -2180,7 +2259,8 @@ class Probe : public initquit {
           pfc::string8 name;
           element->get_name(name);
           std::fprintf(out, "%s %s %s\n", pfc::print_guid(element->get_guid()).get_ptr(),
-                       element->get_subclass() == ui_element_subclass_playback_visualisation ? "vis" : "-", name.c_str());
+                       element->get_subclass() == ui_element_subclass_playback_visualisation ? "vis" : "-",
+                       name.c_str());
         }
         std::fclose(out);
       }
@@ -2222,5 +2302,6 @@ initquit_factory_t<Probe> g_probe;
 
 }  // namespace
 
-DECLARE_COMPONENT_VERSION("Visualiser host probe", "0.0.1", "Experiment: a private second copy of a visualiser.");
+DECLARE_COMPONENT_VERSION("Visualiser host probe", "0.0.1",
+                          "Experiment: a private second copy of a visualiser.");
 VALIDATE_COMPONENT_FILENAME("foo_vis_host_probe.dll");

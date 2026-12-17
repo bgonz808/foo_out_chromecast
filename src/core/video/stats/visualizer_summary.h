@@ -20,15 +20,15 @@
 namespace foc::video {
 
 struct VisualizerSummary {
-  static constexpr std::size_t kMarks = 6;  // min, median, p90, p95, p99, max
+  static constexpr std::size_t kMarks = 6;          // min, median, p90, p95, p99, max
   using Marks = std::array<std::uint32_t, kMarks>;  // microseconds
 
   std::uint32_t width = 0;
   std::uint32_t height = 0;
-  std::uint32_t target_fps = 0;   // new pictures a second it was asked for
-  std::uint32_t seconds = 0;      // seconds it was cast (streaming, not idle)
-  std::uint32_t late_seconds = 0; // of those, the seconds under kLateShare of the target
-  std::uint32_t route = 0;        // how its pictures came (PictureRoute, as a number)
+  std::uint32_t target_fps = 0;    // new pictures a second it was asked for
+  std::uint32_t seconds = 0;       // seconds it was cast (streaming, not idle)
+  std::uint32_t late_seconds = 0;  // of those, the seconds under kLateShare of the target
+  std::uint32_t route = 0;         // how its pictures came (PictureRoute, as a number)
   std::uint64_t new_pictures = 0;
   Marks draw{};
   Marks encoder{};
@@ -74,7 +74,8 @@ struct VisualizerSummary {
       ++at;
     }
     const std::string_view rest = text.substr(at);
-    const auto [end, error] = std::from_chars(std::to_address(rest.begin()), std::to_address(rest.end()), value);
+    const auto [end, error] =
+        std::from_chars(std::to_address(rest.begin()), std::to_address(rest.end()), value);
     if (error != std::errc()) {
       return false;
     }
@@ -83,8 +84,9 @@ struct VisualizerSummary {
   };
   std::uint32_t version = 0;
   VisualizerSummary summary;
-  if (!next(version) || version != 1 || !next(summary.width) || !next(summary.height) || !next(summary.target_fps) ||
-      !next(summary.seconds) || !next(summary.late_seconds) || !next(summary.route) || !next(summary.new_pictures)) {
+  if (!next(version) || version != 1 || !next(summary.width) || !next(summary.height) ||
+      !next(summary.target_fps) || !next(summary.seconds) || !next(summary.late_seconds) ||
+      !next(summary.route) || !next(summary.new_pictures)) {
     return std::nullopt;
   }
   for (VisualizerSummary::Marks* marks : {&summary.draw, &summary.encoder, &summary.frame}) {

@@ -18,11 +18,11 @@
 #include "component/settings.h"
 #include "component/video/video_board.h"
 #include "component/video/video_settings.h"
+#include "controls.h"
 #include "core/cast/device_levels.h"
 #include "core/video/codec.h"
 #include "core/video/encode/level_limits.h"
 #include "core/video/encode/video_encoder.h"
-#include "controls.h"
 #include "live_page.h"
 #include "page_ids.h"
 
@@ -177,11 +177,12 @@ class CodecContent final : public PageContent {
   void choice(Canvas& canvas, std::string_view name, std::span<const std::string_view> options,
               std::size_t chosen, Pick pick, bool enabled = true) {
     const bool in_use = enabled && rows_on_;
-    controls::choices(canvas, name, options, chosen, in_use, [this, in_use, pick](std::size_t index, const RECT& place) {
-      if (in_use) {
-        hits_.push_back(Hit{.place = place, .pick = pick, .index = index});
-      }
-    });
+    controls::choices(canvas, name, options, chosen, in_use,
+                      [this, in_use, pick](std::size_t index, const RECT& place) {
+                        if (in_use) {
+                          hits_.push_back(Hit{.place = place, .pick = pick, .index = index});
+                        }
+                      });
   }
 
   void toggle(Canvas& canvas, std::string_view name, std::string_view text, bool& value) {
@@ -205,8 +206,8 @@ class CodecContent final : public PageContent {
   void audio(Canvas& canvas) {
     constexpr std::array<std::string_view, 2> kFormats{"FLAC", "WAV"};
     constexpr std::array<std::string_view, 2> kDepths{"24 bits", "16 bits"};
-    constexpr std::array<std::string_view, settings::kSampleRateChoices.size()> kRates{
-        "Track", "44.1", "48", "88.2", "96"};
+    constexpr std::array<std::string_view, settings::kSampleRateChoices.size()> kRates{"Track", "44.1", "48",
+                                                                                       "88.2", "96"};
     canvas.heading("Audio");
     choice(canvas, "Format", kFormats, sound_edited_.flac ? 0 : 1,
            [](CodecContent& page, std::size_t index) { page.sound_edited_.flac = index == 0; });
@@ -218,16 +219,18 @@ class CodecContent final : public PageContent {
       controls::note(canvas, "For a device that cannot play 24");
     }
     const std::size_t rate = index_of(settings::kSampleRateChoices, sound_edited_.sample_rate);
-    choice(canvas, "Rate (kHz)", kRates, rate,
-           [](CodecContent& page, std::size_t index) { page.sound_edited_.sample_rate = settings::kSampleRateChoices.at(index); });
+    choice(canvas, "Rate (kHz)", kRates, rate, [](CodecContent& page, std::size_t index) {
+      page.sound_edited_.sample_rate = settings::kSampleRateChoices.at(index);
+    });
     if (rate == kRates.size()) {
       controls::note(canvas, say("Now {} Hz (set in Advanced before)", sound_edited_.sample_rate));
     }
-    stepper(canvas, "Attenuation", say("{} dB", sound_edited_.attenuation_db), true, [](CodecContent& page, int direction) {
-      const auto moved = static_cast<std::int64_t>(page.sound_edited_.attenuation_db) + direction;
-      page.sound_edited_.attenuation_db =
-          static_cast<std::uint32_t>(std::clamp<std::int64_t>(moved, 0, settings::kMostAttenuationDb));
-    });
+    stepper(canvas, "Attenuation", say("{} dB", sound_edited_.attenuation_db), true,
+            [](CodecContent& page, int direction) {
+              const auto moved = static_cast<std::int64_t>(page.sound_edited_.attenuation_db) + direction;
+              page.sound_edited_.attenuation_db = static_cast<std::uint32_t>(
+                  std::clamp<std::int64_t>(moved, 0, settings::kMostAttenuationDb));
+            });
     controls::note(canvas, "Headroom for a device that distorts");
   }
 
@@ -273,7 +276,9 @@ class CodecContent final : public PageContent {
       controls::note(canvas, "Most Chromecasts play H.264 to 1080p: use HEVC");
     }
     choice(canvas, "Frames a second", kRates, index_of(settings::kPictureRates, edited_.frames_per_second),
-           [](CodecContent& page, std::size_t index) { page.edited_.frames_per_second = settings::kPictureRates.at(index); });
+           [](CodecContent& page, std::size_t index) {
+             page.edited_.frames_per_second = settings::kPictureRates.at(index);
+           });
     toggle(canvas, "Layout", "Cover, text and progress", edited_.layout);
     if (edited_.layout) {
       controls::note(canvas, "Which layout: Render > Layout");
@@ -286,11 +291,14 @@ class CodecContent final : public PageContent {
     constexpr std::array<std::string_view, 3> kRateControls{"Constant bitrate", "Variable bitrate",
                                                             "Quality"};
     canvas.heading("Bits");
-    choice(canvas, "Rate control", kRateControls, static_cast<std::size_t>(edited_.rate),
-           [](CodecContent& page, std::size_t index) { page.edited_.rate = static_cast<PictureRate>(index); });
+    choice(
+        canvas, "Rate control", kRateControls, static_cast<std::size_t>(edited_.rate),
+        [](CodecContent& page, std::size_t index) { page.edited_.rate = static_cast<PictureRate>(index); });
     const bool by_quality = edited_.rate == PictureRate::Quality;
     stepper(canvas, "Bitrate", say("{} kbit/s", edited_.kbps), !by_quality,
-            [](CodecContent& page, int direction) { page.edited_.kbps = step_along(kBitrates, page.edited_.kbps, direction); });
+            [](CodecContent& page, int direction) {
+              page.edited_.kbps = step_along(kBitrates, page.edited_.kbps, direction);
+            });
     if (edited_.rate == PictureRate::Variable) {
       controls::note(canvas, say("on average; up to {} kbit/s", edited_.kbps * 2));
     }
@@ -310,14 +318,19 @@ class CodecContent final : public PageContent {
     constexpr std::array<std::string_view, 7> kKeyframes{"1 s", "2 s", "4 s", "8 s", "15 s", "30 s", "60 s"};
     constexpr std::array<std::string_view, 5> kReferences{"Auto", "1", "2", "3", "4"};
     canvas.heading("Encoder");
-    choice(canvas, "Effort", kSpeeds, static_cast<std::size_t>(edited_.speed),
-           [](CodecContent& page, std::size_t index) { page.edited_.speed = static_cast<PictureSpeed>(index); });
+    choice(
+        canvas, "Effort", kSpeeds, static_cast<std::size_t>(edited_.speed),
+        [](CodecContent& page, std::size_t index) { page.edited_.speed = static_cast<PictureSpeed>(index); });
     choice(canvas, "Keyframe every", kKeyframes,
            index_of(settings::kKeyframeChoices, edited_.keyframe_seconds),
-           [](CodecContent& page, std::size_t index) { page.edited_.keyframe_seconds = settings::kKeyframeChoices.at(index); });
+           [](CodecContent& page, std::size_t index) {
+             page.edited_.keyframe_seconds = settings::kKeyframeChoices.at(index);
+           });
     toggle(canvas, "At new cover", "A keyframe; the interval restarts", edited_.key_at_cover);
     choice(canvas, "References", kReferences, std::min<std::size_t>(edited_.references, kReferences.size()),
-           [](CodecContent& page, std::size_t index) { page.edited_.references = static_cast<std::uint32_t>(index); });
+           [](CodecContent& page, std::size_t index) {
+             page.edited_.references = static_cast<std::uint32_t>(index);
+           });
     level(canvas);
     controls::note(canvas, "B-frames: none (frames go out in display order)");
     controls::note(canvas, "Low latency: on (a rare new picture leaves at once)");
@@ -360,14 +373,17 @@ class CodecContent final : public PageContent {
     const std::span<const std::uint32_t> ids = std::span(offered.ids).first(offered.count);
     const auto found = static_cast<std::size_t>(std::ranges::find(ids, edited_.level) - ids.begin());
     choice(canvas, "Level", std::span(offered.names).first(offered.count), found < offered.count ? found : 0,
-           [](CodecContent& page, std::size_t index) { page.edited_.level = levels_offered(page.edited_).ids.at(index); });
+           [](CodecContent& page, std::size_t index) {
+             page.edited_.level = levels_offered(page.edited_).ids.at(index);
+           });
     const bool hevc = edited_.hevc;
-    const video::LevelLimit& lowest = video::level_of(hevc, edited_.width, edited_.height, edited_.frames_per_second);
+    const video::LevelLimit& lowest =
+        video::level_of(hevc, edited_.width, edited_.height, edited_.frames_per_second);
     const video::LevelLimit& told =
         video::level_for(hevc, edited_.width, edited_.height, edited_.frames_per_second, edited_.level);
     const video::LevelName name = video::level_name(hevc, told.idc);
-    controls::note(canvas, say("{} {} {}.{}{}", hevc ? "HEVC" : "H.264", hevc ? "Main" : "High", name.major, name.minor,
-                               told.idc == lowest.idc ? ", the lowest that fits" : ""));
+    controls::note(canvas, say("{} {} {}.{}{}", hevc ? "HEVC" : "H.264", hevc ? "Main" : "High", name.major,
+                               name.minor, told.idc == lowest.idc ? ", the lowest that fits" : ""));
     constexpr std::uint32_t kKbpsPerMbps = 1000;
     const std::uint32_t ceiling =
         video::ceiling_kbps(hevc, edited_.width, edited_.height, edited_.frames_per_second, edited_.level);
@@ -382,8 +398,8 @@ class CodecContent final : public PageContent {
       const std::uint32_t level = cast::level_to_tell(hevc, device.model, edited_.level);
       const video::LevelLimit& its =
           video::level_for(hevc, edited_.width, edited_.height, edited_.frames_per_second, level);
-      const std::uint32_t its_ceiling = cast::device_ceiling_kbps(hevc, device.model, edited_.width, edited_.height,
-                                                                  edited_.frames_per_second, level);
+      const std::uint32_t its_ceiling = cast::device_ceiling_kbps(
+          hevc, device.model, edited_.width, edited_.height, edited_.frames_per_second, level);
       if (its.idc == told.idc && its_ceiling == ceiling) {
         continue;
       }
@@ -403,7 +419,7 @@ class CodecContent final : public PageContent {
       return;
     }
     canvas.text(say("{}{}{}", status.encoder, status.hardware ? ", hardware" : ", software",
-                            status.gpu ? ", pictures as textures" : ""));
+                    status.gpu ? ", pictures as textures" : ""));
     for (const video::SettingNote& note : status.settings_taken) {
       Line line("{}: {}", note.name, note.wanted);
       if (!note.accepted) {
@@ -436,7 +452,8 @@ class CodecPage : public preferences_page_v3 {
   GUID get_parent_guid() override { return pages::kChromecastPage; }
   preferences_page_instance::ptr instantiate(fb2k::hwnd_t parent,
                                              preferences_page_callback::ptr callback) override {
-    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<CodecContent>(), std::move(callback), get_name());
+    return fb2k::service_new<LivePageInstance>(parent, std::make_shared<CodecContent>(), std::move(callback),
+                                               get_name());
   }
 };
 

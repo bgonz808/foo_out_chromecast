@@ -14,8 +14,8 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
-#include <filesystem>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -622,7 +622,8 @@ class TellTheme : public main_thread_callback {
 };
 
 void tell_copies_theme(bool colours) {
-  CopyStories::instance().tell([colours](Story* story) { return fb2k::service_new<TellTheme>(story, colours); });
+  CopyStories::instance().tell(
+      [colours](Story* story) { return fb2k::service_new<TellTheme>(story, colours); });
 }
 
 // foobar2000's colours and fonts, for the copy: the cast layout's colours (as its host gives
@@ -673,7 +674,8 @@ class CoverFollows : public initquit {
     set_layout_theme_listener(&tell_copies_theme);
     if (now_playing_album_art_notify_manager::tryGet(manager_)) {
       NowPlayingCover::instance().set(manager_->current());
-      listener_ = manager_->add([](album_art_data::ptr cover) { NowPlayingCover::instance().set(std::move(cover)); });
+      listener_ =
+          manager_->add([](album_art_data::ptr cover) { NowPlayingCover::instance().set(std::move(cover)); });
     }
   }
   void on_quit() override {
@@ -1464,7 +1466,7 @@ class LoadedCopy {
   std::vector<std::shared_ptr<OnCopyThread>> residents_;
   std::vector<std::shared_ptr<OnCopyThread>> calling_;  // residents_ as it was when their pictures were asked
   std::vector<std::function<void()>> running_;          // the tasks being run
-  std::thread thread_;  // last: it uses everything above
+  std::thread thread_;                                  // last: it uses everything above
 };
 
 // The copies loaded so far, by the component file they were made from, each had by one
@@ -1495,9 +1497,9 @@ class Copies {
     }
     kept.push_back(Kept{.copy = std::make_unique<LoadedCopy>(component), .taken = true});
     if (kept.size() > 1) {
-      VideoBoard::instance().add_event(std::format(
-          "Visualizer: {} copies of {} (one for each host at once: the cast's, the preview's)", kept.size(),
-          utf8(std::filesystem::path(component).filename().wstring())));
+      VideoBoard::instance().add_event(
+          std::format("Visualizer: {} copies of {} (one for each host at once: the cast's, the preview's)",
+                      kept.size(), utf8(std::filesystem::path(component).filename().wstring())));
     }
     return kept.back().copy.get();
   }
@@ -1811,7 +1813,8 @@ class VisualiserHost::Session : public OnCopyThread,
       }
     } catch (const std::exception& error) {
       // (An element that throws from get_wnd: its window keeps its size, the host's did not.)
-      VideoBoard::instance().add_event(std::string("Visualizer: its element was not resized (") + error.what() + ")");
+      VideoBoard::instance().add_event(std::string("Visualizer: its element was not resized (") +
+                                       error.what() + ")");
     }
   }
 
@@ -2289,8 +2292,9 @@ void VisualiserHost::reload_settings() {
   }
   const std::span<const std::byte> bytes(static_cast<const std::byte*>(stored->data()), stored->size());
   settings.assign(bytes.begin(), bytes.end());
-  session_->copy()->post(
-      [session = session_, kept = std::move(settings)]() mutable { session->take_settings(std::move(kept)); });
+  session_->copy()->post([session = session_, kept = std::move(settings)]() mutable {
+    session->take_settings(std::move(kept));
+  });
 }
 
 void VisualiserHost::share_on_card(std::optional<std::uint64_t> card) {

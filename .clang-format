@@ -14,4 +14,6 @@ InsertBraces: true
 IncludeBlocks: Preserve
 SortIncludes: CaseSensitive
 QualifierAlignment: Left
+# Never split: each covers the one line it is on or before.
+CommentPragmas: "^ NOLINT"
 ...

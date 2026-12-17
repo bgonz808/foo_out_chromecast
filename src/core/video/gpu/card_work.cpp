@@ -35,8 +35,8 @@ ComPtr<ID3D11Device> make_work_device(std::uint64_t card) {
     const UINT flags = static_cast<UINT>(D3D11_CREATE_DEVICE_VIDEO_SUPPORT) |
                        static_cast<UINT>(D3D11_CREATE_DEVICE_BGRA_SUPPORT);
     ComPtr<ID3D11Device> device;
-    if (D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION,
-                          device.GetAddressOf(), nullptr, nullptr) < 0) {
+    if (D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, nullptr, 0,
+                          D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, nullptr) < 0) {
       return nullptr;
     }
     if (ComPtr<ID3D10Multithread> threads; device.As(&threads) >= 0) {

@@ -36,7 +36,8 @@ struct Choices {
 void save_choices(const GUID& element, const Choices& choices);
 
 // The encoder's speed a visualizer's choice comes to, the Codec page's being `codec`.
-[[nodiscard]] settings::PictureSpeed speed_of(video::VisualizerSpeed speed, settings::PictureSpeed codec) noexcept;
+[[nodiscard]] settings::PictureSpeed speed_of(video::VisualizerSpeed speed,
+                                              settings::PictureSpeed codec) noexcept;
 
 // The picture's format for a stream of `element`: its speed, size and FPS target folded in.
 void apply_to(const GUID& element, settings::PictureFormat& format);

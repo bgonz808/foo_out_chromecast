@@ -90,8 +90,8 @@ void list(const GUID& subtype, const char* codec, UINT32 flags, const char* kind
   const MFT_REGISTER_TYPE_INFO output = {MFMediaType_Video, subtype};
   IMFActivate** found = nullptr;
   UINT32 count = 0;
-  const HRESULT result =
-      MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags | MFT_ENUM_FLAG_SORTANDFILTER, nullptr, &output, &found, &count);
+  const HRESULT result = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags | MFT_ENUM_FLAG_SORTANDFILTER, nullptr,
+                                   &output, &found, &count);
   std::printf("\n%s, %s encoders: %u%s\n", codec, kind, count, FAILED(result) ? " (enumeration failed)" : "");
   static const Property properties[] = {
       {&CODECAPI_AVEncCommonRateControlMode, "rate control mode"},
@@ -132,7 +132,8 @@ void list(const GUID& subtype, const char* codec, UINT32 flags, const char* kind
     CoTaskMemFree(vendor);
     CoTaskMemFree(url);
     IMFTransform* transform = nullptr;
-    const HRESULT activated = found[index]->ActivateObject(__uuidof(IMFTransform), reinterpret_cast<void**>(&transform));
+    const HRESULT activated =
+        found[index]->ActivateObject(__uuidof(IMFTransform), reinterpret_cast<void**>(&transform));
     if (FAILED(activated) || transform == nullptr) {
       std::printf("      cannot be created (0x%08lX)\n", static_cast<unsigned long>(activated));
       found[index]->Release();
@@ -147,12 +148,13 @@ void list(const GUID& subtype, const char* codec, UINT32 flags, const char* kind
       }
       UINT32 direct3d = 0;
       attributes->GetUINT32(MF_SA_D3D11_AWARE, &direct3d);
-      std::printf("      asynchronous: %s, takes Direct3D 11 textures: %s\n", asynchronous != 0 ? "yes" : "no",
-                  direct3d != 0 ? "yes" : "no");
+      std::printf("      asynchronous: %s, takes Direct3D 11 textures: %s\n",
+                  asynchronous != 0 ? "yes" : "no", direct3d != 0 ? "yes" : "no");
       attributes->Release();
     }
     ICodecAPI* api = nullptr;
-    if (SUCCEEDED(transform->QueryInterface(__uuidof(ICodecAPI), reinterpret_cast<void**>(&api))) && api != nullptr) {
+    if (SUCCEEDED(transform->QueryInterface(__uuidof(ICodecAPI), reinterpret_cast<void**>(&api))) &&
+        api != nullptr) {
       for (const Property& property : properties) {
         describe(*api, property);
       }

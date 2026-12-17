@@ -47,8 +47,8 @@ FOC_TEST(the_start_stride_has_bounds) {
 // The pace learned: the first picture taken as it is, a slower one believed sooner than a faster.
 FOC_TEST(the_pace_is_learned_slower_first) {
   FOC_CHECK(learn_cost(0, 12'000) == 12'000);
-  FOC_CHECK(learn_cost(10'000, 18'000) == 12'000);  // two eighths of the way up
-  FOC_CHECK(learn_cost(10'000, 2'000) == 9'000);    // one eighth of the way down
+  FOC_CHECK(learn_cost(10'000, 18'000) == 12'000);      // two eighths of the way up
+  FOC_CHECK(learn_cost(10'000, 2'000) == 9'000);        // one eighth of the way down
   FOC_CHECK(learn_cost(10'000, 5'000'000) == 257'500);  // a stalled picture counts as a second at most
   std::uint32_t cost = 0;
   for (int i = 0; i < 40; ++i) {

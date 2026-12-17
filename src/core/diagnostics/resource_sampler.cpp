@@ -43,7 +43,8 @@ void take(std::uint32_t period_ms) noexcept {
   PROCESS_MEMORY_COUNTERS_EX memory{};
   memory.cb = sizeof(memory);
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the extended form of the same structure
-  if (GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory)) != 0) {
+  if (GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory)) !=
+      0) {
     sample.private_bytes = memory.PrivateUsage;
     sample.working_set_bytes = memory.WorkingSetSize;
     sample.page_faults = memory.PageFaultCount;
@@ -88,7 +89,7 @@ class Sampler {
     }
     // At once, then every period; the window lets Windows wake us with other timers.
     constexpr DWORD kWindowShare = 10;  // a tenth of the period
-    FILETIME due{};  // zero: due now
+    FILETIME due{};                     // zero: due now
     const auto every = static_cast<DWORD>(period.count());
     SetThreadpoolTimer(timer_, &due, every, every / kWindowShare);
   }

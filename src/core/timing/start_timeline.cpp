@@ -41,13 +41,14 @@ class Timeline {
     {
       const MutexLock lock(mutex_);
       std::int32_t& at = reached_.at(static_cast<std::size_t>(stage));
-      const auto now =
-          static_cast<std::int32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - load_).count());
+      const auto now = static_cast<std::int32_t>(
+          std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - load_).count());
       if (started_ && stage == Stage::Playing && stalled_now_) {
         // Playing again after a stall: said once, with when.
         stalled_now_ = false;
         again = true;
-        done = Snapshot{.started = true, .ms = reached_, .stalls = stalls_, .last_stall = last_stall_, .resumed = now};
+        done = Snapshot{
+            .started = true, .ms = reached_, .stalls = stalls_, .last_stall = last_stall_, .resumed = now};
       } else {
         if (!started_ || at >= 0) {
           return;
@@ -56,7 +57,8 @@ class Timeline {
         if (stage != Stage::Playing) {
           return;
         }
-        done = Snapshot{.started = true, .ms = reached_, .stalls = stalls_, .last_stall = last_stall_, .resumed = -1};
+        done = Snapshot{
+            .started = true, .ms = reached_, .stalls = stalls_, .last_stall = last_stall_, .resumed = -1};
       }
     }
     if (!again) {
@@ -83,7 +85,8 @@ class Timeline {
       stalled_now_ = true;
       last_stall_ = static_cast<std::int32_t>(
           std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - load_).count());
-      now = Snapshot{.started = true, .ms = reached_, .stalls = stalls_, .last_stall = last_stall_, .resumed = -1};
+      now = Snapshot{
+          .started = true, .ms = reached_, .stalls = stalls_, .last_stall = last_stall_, .resumed = -1};
     }
     log(LogLevel::Warning, "the device stopped to wait for data, {} ms after LOAD ({} so far)",
         now.last_stall, now.stalls);
@@ -113,7 +116,8 @@ class Timeline {
 
   [[nodiscard]] Snapshot snapshot() FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
-    return Snapshot{.started = started_, .ms = reached_, .stalls = stalls_, .last_stall = last_stall_, .resumed = -1};
+    return Snapshot{
+        .started = started_, .ms = reached_, .stalls = stalls_, .last_stall = last_stall_, .resumed = -1};
   }
 
  private:

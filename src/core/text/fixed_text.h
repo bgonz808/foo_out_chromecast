@@ -56,12 +56,15 @@ class FixedText {
   // It outgrew its room and went on to the heap.
   [[nodiscard]] bool spilled() const noexcept { return spilled_; }
 
-  friend bool operator==(const FixedText& text, std::string_view other) noexcept { return text.view() == other; }
+  friend bool operator==(const FixedText& text, std::string_view other) noexcept {
+    return text.view() == other;
+  }
 
  private:
   // Where std::format writes: a letter at a time, into the room while it lasts.
   struct Writer {
-    using difference_type = std::ptrdiff_t;  // NOLINT(readability-identifier-naming): what an iterator is asked for
+    // NOLINTNEXTLINE(readability-identifier-naming): what an iterator is asked for
+    using difference_type = std::ptrdiff_t;
     FixedText* text = nullptr;
     Writer& operator*() noexcept FOC_LIFETIMEBOUND { return *this; }
     Writer& operator++() noexcept FOC_LIFETIMEBOUND { return *this; }

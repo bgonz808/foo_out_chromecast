@@ -88,9 +88,9 @@ constexpr GUID kAVLowLatencyMode = {.Data1 = 0x9c27891a,
                                     .Data3 = 0x40e1,
                                     .Data4 = {0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}};
 constexpr GUID kAVEncVideoEncodeQP = {.Data1 = 0x2cb5696b,
-                                     .Data2 = 0x23fb,
-                                     .Data3 = 0x4ce1,
-                                     .Data4 = {0xa0, 0xf9, 0xef, 0x5b, 0x90, 0xfd, 0x55, 0xca}};
+                                      .Data2 = 0x23fb,
+                                      .Data3 = 0x4ce1,
+                                      .Data4 = {0xa0, 0xf9, 0xef, 0x5b, 0x90, 0xfd, 0x55, 0xca}};
 constexpr GUID kAVEncMPVSceneDetection = {.Data1 = 0x552799f1,
                                           .Data2 = 0xdb4c,
                                           .Data3 = 0x405b,
@@ -173,7 +173,8 @@ std::optional<std::uint64_t> card_of_encoder(IMFActivate& encoder) {
   LUID adapter_id{};
   UINT32 size = 0;
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): a blob of bytes
-  if (encoder.GetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<UINT8*>(&adapter_id), sizeof(adapter_id), &size) < 0 ||
+  if (encoder.GetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<UINT8*>(&adapter_id), sizeof(adapter_id),
+                      &size) < 0 ||
       size != sizeof(adapter_id)) {
     return std::nullopt;
   }
@@ -687,15 +688,16 @@ class VideoEncoder::Impl {
     for (const ComPtr<IMFActivate>& found : encoders_found(setup_.codec, hardware)) {
       const bool preferred =
           hardware && !setup_.prefer_vendor.empty() &&
-          text_of(*found.Get(), MFT_ENUM_HARDWARE_VENDOR_ID_Attribute).find(setup_.prefer_vendor) != std::string::npos;
+          text_of(*found.Get(), MFT_ENUM_HARDWARE_VENDOR_ID_Attribute).find(setup_.prefer_vendor) !=
+              std::string::npos;
       (preferred || setup_.prefer_vendor.empty() ? candidates : others).push_back(found);
     }
     candidates.insert(candidates.end(), others.begin(), others.end());
     for (const ComPtr<IMFActivate>& candidate : candidates) {
       const std::optional<std::uint64_t> card = hardware ? card_of_encoder(*candidate.Get()) : std::nullopt;
       if (card && encoder_refused(*card, setup_.codec)) {
-        passed_over_.push_back(std::format("{} refused before in this session: not tried again",
-                                           name_of(*candidate.Get())));
+        passed_over_.push_back(
+            std::format("{} refused before in this session: not tried again", name_of(*candidate.Get())));
         continue;
       }
       // Its card's device first: a card that is asleep (the second one of a laptop) is
@@ -782,7 +784,8 @@ class VideoEncoder::Impl {
     // The level as well (level_limits.h): the lowest the picture's size and rate fit, so
     // that the stream says what a decoder must handle - and an encoder that keeps to the
     // level it is given keeps to its bitrate too. What it wrote is read back below.
-    level_ = level_for(hevc, setup_.width, setup_.height, setup_.frames_per_second, setup_.settings.level).idc;
+    level_ =
+        level_for(hevc, setup_.width, setup_.height, setup_.frames_per_second, setup_.settings.level).idc;
     output->SetUINT32(MF_MT_MPEG2_LEVEL, level_);
     if (const HRESULT taken = encoder_->SetOutputType(0, output.Get(), 0); taken < 0) {
       refusal_ = std::format("did not take the picture's format as its output (0x{:08X})",
@@ -790,7 +793,8 @@ class VideoEncoder::Impl {
       return false;
     }
     if (const HRESULT taken = encoder_->SetInputType(0, input.Get(), 0); taken < 0) {
-      refusal_ = std::format("did not take NV12 pictures as its input (0x{:08X})", static_cast<std::uint32_t>(taken));
+      refusal_ = std::format("did not take NV12 pictures as its input (0x{:08X})",
+                             static_cast<std::uint32_t>(taken));
       return false;
     }
     if (!gpu_) {
@@ -876,7 +880,9 @@ class VideoEncoder::Impl {
   // The level asked for and the one the encoder's output type has now (an encoder may
   // put another, or leave it out): among the settings' notes, for the Codec page.
   void note_level() {
-    SettingNote note{.name = "level (stream's number: H.264 x10, HEVC x30)", .wanted = level_, .accepted = false,
+    SettingNote note{.name = "level (stream's number: H.264 x10, HEVC x30)",
+                     .wanted = level_,
+                     .accepted = false,
                      .now = std::nullopt};
     ComPtr<IMFMediaType> current;
     UINT32 level = 0;
@@ -1045,9 +1051,10 @@ class VideoEncoder::Impl {
     constexpr DWORD kFirst = 2;
     constexpr DWORD kMost = 8;
     ComPtr<IMFVideoSampleAllocatorEx> pool;
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
-    if (MFCreateVideoSampleAllocatorEx(IID_IMFVideoSampleAllocatorEx, reinterpret_cast<void**>(pool.GetAddressOf())) <
-            0 ||
+    if (MFCreateVideoSampleAllocatorEx(
+            IID_IMFVideoSampleAllocatorEx,
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
+            reinterpret_cast<void**>(pool.GetAddressOf())) < 0 ||
         pool->InitializeSampleAllocatorEx(kFirst, kMost, nullptr, &input) < 0) {
       pool_.Reset();  // (the pictures get buffers of their own, as before)
       return;
@@ -1083,7 +1090,8 @@ class VideoEncoder::Impl {
     if (fits) {
       const std::span<BYTE> rows_out(top_row, stride * rows);
       for (std::size_t row = 0; row < rows; ++row) {
-        std::memcpy(rows_out.subspan(row * stride, width).data(), nv12.subspan(row * width, width).data(), width);
+        std::memcpy(rows_out.subspan(row * stride, width).data(), nv12.subspan(row * width, width).data(),
+                    width);
       }
     }
     surface->Unlock2D();
@@ -1266,13 +1274,13 @@ class VideoEncoder::Impl {
   bool gpu_ = false;
   ComPtr<IMFVideoSampleAllocatorEx> pool_;  // pictures from memory: see make_pool
   std::uint64_t unpooled_ = 0;              // pictures that got a buffer of their own (the pool empty)
-  HRESULT last_failure_ = S_OK;     // why the encoder last stopped answering
-  std::string gpu_note_;            // how setting up the graphics device went
+  HRESULT last_failure_ = S_OK;             // why the encoder last stopped answering
+  std::string gpu_note_;                    // how setting up the graphics device went
   std::optional<HRESULT> priority_result_;  // Setup::gpu_priority, as Windows answered it
-  std::vector<SettingNote> notes_;  // the settings asked for and what became of them
-  std::vector<std::string> passed_over_;  // encoders tried before the one in use, and why not each
-  std::string refusal_;                   // why configure() last failed
-  std::vector<GUID> note_ids_;      // which setting each note is
+  std::vector<SettingNote> notes_;          // the settings asked for and what became of them
+  std::vector<std::string> passed_over_;    // encoders tried before the one in use, and why not each
+  std::string refusal_;                     // why configure() last failed
+  std::vector<GUID> note_ids_;              // which setting each note is
   bool drained_ = false;
   HandOver hand_over_;  // the last encode()'s, step by step
 };
@@ -1355,7 +1363,8 @@ void let_resting_encoders_go() {
     const auto now = std::chrono::steady_clock::now();
     for (const Resting::Kept& one : place.kept) {
       if (one.encoder != nullptr || one.activation != nullptr) {
-        longest = std::max(longest, place.rest - std::chrono::duration_cast<std::chrono::milliseconds>(now - one.since));
+        longest = std::max(
+            longest, place.rest - std::chrono::duration_cast<std::chrono::milliseconds>(now - one.since));
       }
     }
   }
@@ -1380,8 +1389,8 @@ EncoderCards encoder_cards(Codec codec) {
     LUID adapter_id{};
     UINT32 size = 0;
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): a blob of bytes
-    if (found->GetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<UINT8*>(&adapter_id), sizeof(adapter_id), &size) <
-            0 ||
+    if (found->GetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<UINT8*>(&adapter_id), sizeof(adapter_id),
+                       &size) < 0 ||
         size != sizeof(adapter_id)) {
       continue;
     }

@@ -106,7 +106,8 @@ void register_this_thread() noexcept {
     }
     Registry::instance().add(handle);
     registration.take(handle);
-  } catch (...) {  // NOLINT(bugprone-empty-catch): no memory to register it: not counted, nothing else changes
+    // NOLINTNEXTLINE(bugprone-empty-catch): no memory to register it: not counted, nothing else changes
+  } catch (...) {
   }
 }
 

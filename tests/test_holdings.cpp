@@ -28,7 +28,8 @@ FOC_TEST(holdings_tell_each_change_once_in_order) {
                 holdings::Clock::now() + seconds(15));
   const holdings::Snapshot now = holdings::snapshot();
   FOC_CHECK(now.changes.size() == 4);
-  FOC_CHECK(now.changes.at(0).from == holdings::State::None && now.changes.at(0).to == holdings::State::SettingUp);
+  FOC_CHECK(now.changes.at(0).from == holdings::State::None &&
+            now.changes.at(0).to == holdings::State::SettingUp);
   FOC_CHECK(now.changes.at(1).to == holdings::State::InUse);
   FOC_CHECK(now.changes.at(2).from == now.changes.at(2).to);  // the note
   FOC_CHECK(now.changes.at(3).to == holdings::State::Kept);
@@ -53,7 +54,8 @@ FOC_TEST(holdings_remember_only_the_last_changes) {
 }
 
 namespace {
-int g_told = 0;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables): the listener is a plain function
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): the listener is a plain function
+int g_told = 0;
 void count(const holdings::Change& /*change*/) {
   ++g_told;
 }
@@ -99,11 +101,13 @@ FOC_TEST(delays_stay_within_their_bounds_and_step_along_the_page_s_values) {
   FOC_CHECK(delays::text(milliseconds(500)) == "0.5 s");
   FOC_CHECK(delays::text(seconds(15)) == "15 s");
   FOC_CHECK(delays::text(minutes(2)) == "2 m");
-  FOC_CHECK(delays::setting_name(Delay::PictureAfterOutput) == "foo_out_chromecast.delay.picture_after_output_ms");
+  FOC_CHECK(delays::setting_name(Delay::PictureAfterOutput) ==
+            "foo_out_chromecast.delay.picture_after_output_ms");
   // The session's wait is one of the table: its own name in the configuration, none
   // allowed (closed with the output, as before 0.0.69), and never longer than the
   // receiver's own idle timeout would let it be of use.
-  FOC_CHECK(delays::setting_name(Delay::SessionAfterOutput) == "foo_out_chromecast.delay.session_after_output_ms");
+  FOC_CHECK(delays::setting_name(Delay::SessionAfterOutput) ==
+            "foo_out_chromecast.delay.session_after_output_ms");
   FOC_CHECK(delays::about(Delay::SessionAfterOutput).least == milliseconds(0));
   FOC_CHECK(delays::about(Delay::SessionAfterOutput).most == minutes(5));
   const milliseconds session = delays::get(Delay::SessionAfterOutput);

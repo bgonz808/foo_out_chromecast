@@ -116,10 +116,10 @@ class KeyframePolicy {
   }
 
   Settings settings_;
-  std::uint64_t last_key_ = 0;  // the last keyframe of the stream
-  std::uint64_t asked_at_ = 0;  // the frame the last keyframe was asked for
-  KeyframeReason wanted_ = KeyframeReason::Start;     // for the next frame (None: not)
-  KeyframeReason asked_why_ = KeyframeReason::None;   // why at asked_at_
+  std::uint64_t last_key_ = 0;                       // the last keyframe of the stream
+  std::uint64_t asked_at_ = 0;                       // the frame the last keyframe was asked for
+  KeyframeReason wanted_ = KeyframeReason::Start;    // for the next frame (None: not)
+  KeyframeReason asked_why_ = KeyframeReason::None;  // why at asked_at_
 };
 
 }  // namespace foc::video

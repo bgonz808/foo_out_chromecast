@@ -134,8 +134,8 @@ bool mark_as_media_traffic(SOCKET socket) noexcept {
     return false;
   }
   QOS_FLOWID flow = 0;
-  return qos.add_socket(qos.handle, socket, nullptr, QOSTrafficTypeAudioVideo, QOS_NON_ADAPTIVE_FLOW, &flow) !=
-         FALSE;
+  return qos.add_socket(qos.handle, socket, nullptr, QOSTrafficTypeAudioVideo, QOS_NON_ADAPTIVE_FLOW,
+                        &flow) != FALSE;
 }
 
 Event::Event(Reset mode)
