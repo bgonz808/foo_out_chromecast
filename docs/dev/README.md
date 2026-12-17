@@ -70,7 +70,7 @@ Prerequisites (the versions this was developed and verified with):
 
 | Tool | Version |
 |---|---|
-| LLVM (clang-cl, lld-link, clang-tidy) | 23.1.6 |
+| LLVM (clang-cl, lld-link, clang-tidy) | 23.1.7 |
 | Visual Studio Build Tools 2026, MSVC toolset | 14.52 (with the ARM64/ARM64EC components) |
 | Windows SDK | 10.0.28000 |
 | CMake | 4.4 |
