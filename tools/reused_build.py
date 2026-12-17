@@ -9,12 +9,15 @@ update's files have. Then, each a whole build:
   used again, put back       must be what the sources give
   new folder, changed        to compare with
 
+And a used folder has to compile as many files as a new one: one that it leaves out may not show in
+the DLL this time.
+
 usage: reused_build.py <arch> [--installed]
 
 <arch>        x64 or arm64ec: one for each compiler
---installed   also change, and put back, a header of the C++ library, one of Windows and the date of
-              the compiler, and see that each is noticed. Those are the machine's own: only for one
-              that is thrown away afterwards (.github/workflows/reused-build.yml)
+--installed   also change, and put back, a header of the C++ library, one of Windows and the dates
+              of the compiler and the linker, and see that each is noticed. Those are the machine's
+              own: only for one that is thrown away afterwards (.github/workflows/reused-build.yml)
 """
 
 import argparse
@@ -52,8 +55,8 @@ class Folder:
         """Builds and tells what was said."""
         began = time.perf_counter()
         said = cmake("--build", str(self.path), "--config", "Release", "--target", target)
-        compiled = len(re.findall(r"\] Building CXX", said))
-        print(f"{what:44} {compiled:4} compiled, {time.perf_counter() - began:4.0f} s", flush=True)
+        took = time.perf_counter() - began
+        print(f"{what:44} {compiled(said):4} compiled, {took:4.0f} s", flush=True)
         return said
 
     def build_new(self, what: str) -> str:
@@ -72,15 +75,24 @@ class Folder:
                 return Path(line.split(" ", 1)[1])
         raise SystemExit(f"no header {name} is watched")
 
+    def tool(self, name: str) -> Path:
+        """The program this build has for that: the first, where there are several."""
+        settings = (self.path / "outside/settings.cmake").read_text(encoding="utf-8")
+        found = re.search(rf"set\({name} \[==\[([^;\]]+)", settings)
+        if not found:
+            raise SystemExit(f"outside/settings.cmake names no {name}")
+        return Path(found[1])
+
     def compiler(self) -> Path:
         """What compiles: MSVC's cl.exe only starts the DLL that does."""
-        settings = (self.path / "outside/settings.cmake").read_text(encoding="utf-8")
-        found = re.search(r"set\(COMPILER \[==\[(.+?)\]==\]\)", settings)
-        if not found:
-            raise SystemExit("outside/settings.cmake names no compiler")
-        program = Path(found[1])
+        program = self.tool("COMPILER")
         library = program.with_name("c1xx.dll")
         return library if library.exists() else program
+
+
+def compiled(said: str) -> int:
+    """How many files, by what the build said."""
+    return len(re.findall(r"\] Building CXX", said))
 
 
 def cmake(*arguments: str) -> str:
@@ -121,6 +133,7 @@ def installed_noticed(folder: Folder) -> list[str]:
         (folder.watched("/include/vector"), b"\n// changed\n", "/include/vector"),
         (folder.watched("/um/winbase.h"), b"\n// changed\n", "/um/winbase.h"),
         (folder.compiler(), b"", "the compiler"),
+        (folder.tool("OTHER_TOOLS"), b"", "the linker"),
     ):
         with changed(file, added):
             while_changed = folder.build(f"{file.name} changed", "foc_outside")
@@ -144,13 +157,13 @@ def main(arguments: Sequence[str]) -> int:
         SDK_HEADER.write_bytes(left.split(MARK)[0])
     folder = Folder(given.arch)
 
-    folder.build_new("new folder")
+    files = compiled(folder.build_new("new folder"))
     new = folder.digest()
     wrong = []
-    if "Building CXX" in folder.build("used again, nothing changed"):
+    if compiled(folder.build("used again, nothing changed")):
         wrong.append("compiled again with nothing changed")
     with changed(SDK_HEADER, CHANGE):
-        folder.build("used again, the SDK's header changed")
+        again = compiled(folder.build("used again, the SDK's header changed"))
         used_changed = folder.digest()
     folder.build("used again, the SDK's header put back")
     used = folder.digest()
@@ -160,6 +173,8 @@ def main(arguments: Sequence[str]) -> int:
         folder.build_new("new folder, the SDK's header changed")
         new_changed = folder.digest()
 
+    if again != files:
+        wrong.append(f"used again with a changed header: {again} files compiled, not all {files}")
     if new == new_changed:
         wrong.append("the change of the SDK's header does not show in the DLL: nothing is proved")
     if used_changed != new_changed:

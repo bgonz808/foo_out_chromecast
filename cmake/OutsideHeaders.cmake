@@ -5,10 +5,10 @@
 #    editing a header of ours must not read the rest again. What is in it is included in every file of
 #    the target, so it would hide a missing #include: the `check` preset does without, and shows it.
 #
-#  * foc_watch_outside_headers(): when one of them, or the compiler, is another one, everything is built
-#    again. Ninja alone misses some: it looks for a newer date, while an updated SDK's files are often
-#    older than what was last built here; for MSVC it watches no header of Windows or the C++ library;
-#    and a compiler replaced in place it does not watch at all. The compilers do not notice either:
+#  * foc_watch_outside_headers(): when one of them, the compiler or the linker is another one, everything
+#    is built again. Ninja alone misses some: it looks for a newer date, while an updated SDK's files are
+#    often older than what was last built here; for MSVC it watches no header of Windows or the C++ library;
+#    and a compiler or linker replaced in place it does not watch at all. The compilers do not notice either:
 #    with an outdated precompiled header they mix old and new, or keep the old, and say nothing.
 #    So before anything is compiled their contents are compared (cmake/WatchOutside.cmake).
 option(FOC_PRECOMPILED_HEADERS "Read the headers of Windows, the C++ library and the foobar2000 SDK once a target" ON)
@@ -27,6 +27,7 @@ endif()
 file(CONFIGURE OUTPUT "${FOC_OUTSIDE_DIR}/settings.cmake" @ONLY CONTENT [[
 set(ROOT [==[@CMAKE_SOURCE_DIR@]==])
 set(COMPILER [==[@CMAKE_CXX_COMPILER@]==])
+set(OTHER_TOOLS [==[@CMAKE_LINKER@;@CMAKE_AR@;@CMAKE_RC_COMPILER@;@CMAKE_MT@]==])
 set(CLANG_CL @FOC_COMPILER_IS_CLANG_CL@)
 set(FLAGS [==[@_foc_outside_flags@;@_foc_outside_std@;/nologo;/EHsc;/DUNICODE;/D_UNICODE;/DNOMINMAX;/D_WIN32_WINNT=0x0A00;/DSECURITY_WIN32]==])
 ]])
@@ -50,7 +51,8 @@ function(foc_precompile target)
   endif()
 endfunction()
 
-# Every C++ file of every target made so far, below `directory`, is compiled again when the stamp is newer.
+# Every C++ file and resource of every target made so far, below `directory`, is compiled again when the
+# stamp is newer, and so linked again.
 # And a target of many files has to have them precompiled, or to say FOC_WITHOUT_PRECOMPILED_HEADERS (a
 # property): without, it would be built just as well, only slowly, and nothing else would tell.
 function(foc_watch_outside_headers directory)
@@ -68,7 +70,18 @@ function(foc_watch_outside_headers directory)
         message(FATAL_ERROR "${_target} has ${_count} files and reads the outside headers once for each: "
           "give it foc_precompile(), or set its property FOC_WITHOUT_PRECOMPILED_HEADERS")
       endif()
-      set_property(SOURCE ${_sources} TARGET_DIRECTORY ${_target} APPEND PROPERTY OBJECT_DEPENDS "${FOC_OUTSIDE_STAMP}")
+      # With their full paths: a relative one would be taken from here, not from the target's folder, and
+      # name no file, without a word.
+      get_target_property(_compiled ${_target} SOURCES)
+      get_target_property(_folder ${_target} SOURCE_DIR)
+      list(FILTER _compiled INCLUDE REGEX "\\.(cpp|rc)$")
+      foreach(_file IN LISTS _compiled)
+        cmake_path(ABSOLUTE_PATH _file BASE_DIRECTORY "${_folder}")
+        if(NOT EXISTS "${_file}")
+          message(FATAL_ERROR "${_target}: there is no ${_file} to compile again when the outside headers change")
+        endif()
+        set_property(SOURCE "${_file}" TARGET_DIRECTORY ${_target} APPEND PROPERTY OBJECT_DEPENDS "${FOC_OUTSIDE_STAMP}")
+      endforeach()
     endif()
   endforeach()
   get_property(_directories DIRECTORY "${directory}" PROPERTY SUBDIRECTORIES)

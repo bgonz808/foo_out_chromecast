@@ -118,12 +118,12 @@ target reads them once (precompiled headers; `foc_precompile` in `cmake/OutsideH
 the target then has them, asked for or not. The `check` preset does without: there a file that lacks an
 `#include` does not compile. `-DFOC_PRECOMPILED_HEADERS=OFF` does without anywhere.
 
-Each build first compares the contents of those headers, and the compiler, with what the last one used; when
-any is another one, everything is compiled again. File dates do not tell: an updated SDK's files are often
-older than the last build.
+Each build first compares the contents of those headers, the compiler and the linker with what the last one
+used; when any is another one, everything is compiled again. File dates do not tell: an updated SDK's files
+are often older than the last build.
 
 `python -I tools/reused_build.py x64` (or `arm64ec`) proves it: a build folder used again after a header of the
-SDK changed has to give the same DLL, byte for byte, as a new one.
+SDK changed has to compile as many files as a new one and give the same DLL, byte for byte.
 
 ### Compilers
 
@@ -205,7 +205,7 @@ run is there because GitHub's machines change under us.
 
 Apart from that (`reused-build.yml`), whenever the build scripts or the pinned toolchain or SDK change, and once
 a week: `tools/reused_build.py` for both compilers, where it also changes a header of Windows, one of the C++
-library and the compiler.
+library, the compiler and the linker.
 
 A tag has to name the version in `CMakeLists.txt`, and that version needs its section in `CHANGELOG.md`,
 which becomes the release page's text.

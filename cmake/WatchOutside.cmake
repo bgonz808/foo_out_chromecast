@@ -3,10 +3,10 @@
 #   cmake -DDIR=<build>/outside -P cmake/WatchOutside.cmake
 #
 # read.txt   the headers not ours that the compiler reads for our files, with a digest of each
-# stamp/foc_outside.h   written when one of those, or the compiler, is no longer what it was: everything
-#            is compiled again. Not when our files only start to read one more. Always the same text,
-#            only its date is new: the precompiled headers include it, and nothing of this machine may
-#            get into what is built.
+# stamp/foc_outside.h   written when one of those, the compiler or the linker is no longer what it was:
+#            everything is compiled again. Not when our files only start to read one more. Always the same
+#            text, only its date is new: the precompiled headers include it, and nothing of this machine
+#            may get into what is built.
 cmake_minimum_required(VERSION 3.29)
 include("${DIR}/settings.cmake")
 
@@ -34,11 +34,12 @@ list(TRANSFORM _includes REPLACE "(.+)" "#if __has_include(\\1)\n#include \\1\n#
 list(JOIN _includes "\n" _asked)
 
 # ---------------------------------------------------------------- is it all as it was?
-# The compiler is also the DLLs beside it: MSVC's cl.exe only starts c1xx.dll and c2.dll.
+# The compiler is also the DLLs beside it: MSVC's cl.exe only starts c1xx.dll and c2.dll. The linker and
+# the like are LLVM's for either compiler, so they can change without it.
 cmake_path(GET COMPILER PARENT_PATH _bin)
 file(GLOB _parts "${_bin}/*.dll")
 set(_compiler "${FLAGS}")
-foreach(_part IN LISTS COMPILER _parts)
+foreach(_part IN LISTS COMPILER _parts OTHER_TOOLS)
   file(SIZE "${_part}" _size)
   file(TIMESTAMP "${_part}" _date "%Y-%m-%dT%H:%M:%S" UTC)
   string(APPEND _compiler " ${_part} ${_size} ${_date}")
@@ -53,7 +54,7 @@ if(EXISTS "${DIR}/read.txt" AND EXISTS "${DIR}/stamp/foc_outside.h")
   file(STRINGS "${DIR}/read.txt" _known)
   list(POP_FRONT _known _old_compiler _old_asked)
   if(NOT _old_compiler STREQUAL _compiler)
-    set(_changed "the compiler")
+    set(_changed "the compiler or the linker")
   endif()
   foreach(_line IN LISTS _known)
     string(SUBSTRING "${_line}" 0 64 _digest)
@@ -129,7 +130,7 @@ endif()
 list(JOIN _lines "\n" _text)
 if(NOT _changed STREQUAL "nothing")
   message(STATUS "Everything is compiled again: ${_changed} (${_count} headers watched)")
-  file(WRITE "${DIR}/stamp/foc_outside.h" "// Newer when a header that is not ours, or the compiler, changed (cmake/WatchOutside.cmake).\n")
+  file(WRITE "${DIR}/stamp/foc_outside.h" "// Newer when a header that is not ours, the compiler or the linker changed (cmake/WatchOutside.cmake).\n")
 endif()
 # Last: stopped before this, the next build sees the same change again.
 file(WRITE "${DIR}/read.txt" "${_compiler}\n${_asked_digest}\n${_text}\n")
