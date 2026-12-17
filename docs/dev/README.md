@@ -189,10 +189,19 @@ PDBs for every architecture ship in `dist/foo_out_chromecast-<version>-symbols.z
 `ctest` runs `foc_tests`, a self-contained harness with no test framework. The Debug build counts what
 the standard library allocates for its own checks, so run Debug before pushing: CI does.
 
+The tools in Python have linters and tests of their own. They need [uv](https://docs.astral.sh/uv/), and
+[fb2k-trace](https://github.com/bgonz808/fb2k-trace) checked out beside this repository:
+
+```sh
+uv run ruff check && uv run ruff format --check && uv run mypy && uv run bandit -q -r tools .github
+uv run pytest
+```
+
 On GitHub, a push runs the analysis, shared by several machines, and beside it the x64 Debug and x86 Release
-builds and their tests. For a version tag, when the workflow is started by hand, and once a week, all three
-architectures' release builds run beside those, the ARM64EC tests run on an ARM machine, and the package is
-made once all have passed. The weekly run is there because GitHub's machines change under us.
+builds and their tests, and those of the tools in Python. For a version tag, when the workflow is started by
+hand, and once a week, all three architectures' release builds run beside those, the ARM64EC tests run on an
+ARM machine, and the package is made once all but the Python tools' have passed: those do not ship. The weekly
+run is there because GitHub's machines change under us.
 
 Apart from that (`reused-build.yml`), whenever the build scripts or the pinned toolchain or SDK change, and once
 a week: `tools/reused_build.py` for both compilers, where it also changes a header of Windows, one of the C++
