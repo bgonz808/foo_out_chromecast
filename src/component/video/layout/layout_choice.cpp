@@ -6,11 +6,16 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
 
+#include "core/net.h"
+#include "core/video/layout/art_accent.h"
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/litany.h"
+#include "core/video/layout/text_look.h"
 
 namespace foc::layout {
 namespace {
@@ -38,13 +43,48 @@ constexpr const char* kLivelinessKey = "foo_out_chromecast.layout.liveliness";
 constexpr const char* kSizeKey = "foo_out_chromecast.layout.cover_size";
 constexpr const char* kAcrossKey = "foo_out_chromecast.layout.spacing_across";
 constexpr const char* kDownKey = "foo_out_chromecast.layout.spacing_down";
+constexpr const char* kColourKey = "foo_out_chromecast.layout.text_color";
+constexpr const char* kEdgeKey = "foo_out_chromecast.layout.text_edge";
+constexpr const char* kFrostKey = "foo_out_chromecast.layout.text_frost";
+constexpr const char* kContrastKey = "foo_out_chromecast.layout.text_contrast";
+constexpr const char* kBarPlaceKey = "foo_out_chromecast.layout.bar_place";
+constexpr const char* kBarFitKey = "foo_out_chromecast.layout.bar_fit";
+constexpr const char* kAccentKey = "foo_out_chromecast.layout.accent";
+constexpr const char* kFillEdgeKey = "foo_out_chromecast.layout.fill_edge";
+constexpr const char* kOverlapKey = "foo_out_chromecast.layout.cover_overlap";
+constexpr const char* kScatterKey = "foo_out_chromecast.layout.cover_scatter";
+constexpr const char* kAskewKey = "foo_out_chromecast.layout.cover_askew";
+constexpr const char* kPerspectiveKey = "foo_out_chromecast.layout.cover_perspective";
+constexpr const char* kFontKey = "foo_out_chromecast.layout.font";
+constexpr const char* kUiFontKey = "foo_out_chromecast.layout.ui_font";
+// The families (strings): the one picked, and foobar2000's chosen one as last found (layout_font.h).
+constexpr const char* kPickedFamilyKey = "foo_out_chromecast.layout.font_picked";
+constexpr const char* kUiFamilyKey = "foo_out_chromecast.layout.font_ui_family";
+constexpr const char* kTextScaleKey = "foo_out_chromecast.layout.text_scale";
+// Each element's size, by TextElement.
+constexpr std::array<const char*, video::layout::kTextElements> kSizeKeys{
+    "foo_out_chromecast.layout.size_title", "foo_out_chromecast.layout.size_artist",
+    "foo_out_chromecast.layout.size_album", "foo_out_chromecast.layout.size_track",
+    "foo_out_chromecast.layout.size_label", "foo_out_chromecast.layout.size_badges",
+    "foo_out_chromecast.layout.size_times"};
 // Every key save_layout_choice writes (layout_keys).
-constexpr std::array<const char*, 14> kKeys{
-    kTimelineKey,  kTextOverKey, kPlaceKey, kColumnsKey,    kRowsKey, kLinesKey,  kCasesKey,
-    kThicknessKey, kTiltKey,     kGlossKey, kLivelinessKey, kSizeKey, kAcrossKey, kDownKey};
+constexpr std::array<const char*, 38> kKeys{
+    kFontKey,     kUiFontKey,     kPickedFamilyKey, kUiFamilyKey, kTextScaleKey, kSizeKeys[0],  kSizeKeys[1],
+    kSizeKeys[2], kSizeKeys[3],   kSizeKeys[4],     kSizeKeys[5], kSizeKeys[6],  kTimelineKey,  kTextOverKey,
+    kPlaceKey,    kColumnsKey,    kRowsKey,         kLinesKey,    kCasesKey,     kThicknessKey, kTiltKey,
+    kGlossKey,    kLivelinessKey, kSizeKey,         kAcrossKey,   kDownKey,      kColourKey,    kEdgeKey,
+    kFrostKey,    kContrastKey,   kBarPlaceKey,     kBarFitKey,   kAccentKey,    kFillEdgeKey,  kOverlapKey,
+    kScatterKey,  kAskewKey,      kPerspectiveKey};
 
 std::int64_t kept(const char* key, std::int64_t fallback, std::int64_t least, std::int64_t most) {
   return std::clamp<std::int64_t>(fb2k::configStore::get()->getConfigInt(key, fallback), least, most);
+}
+
+// A kept choice of an enum whose last value is `last`.
+template <typename Enum>
+Enum kept_enum(const char* key, Enum fallback, Enum last) {
+  return static_cast<Enum>(
+      kept(key, static_cast<std::int64_t>(fallback), 0, static_cast<std::int64_t>(last)));
 }
 
 }  // namespace
@@ -80,8 +120,39 @@ LayoutChoice layout_choice() {
   choice.columns =
       static_cast<std::uint32_t>(kept(kColumnsKey, fallback.columns, 0, video::layout::kMostColumns));
   choice.rows = static_cast<std::uint32_t>(kept(kRowsKey, fallback.rows, 1, video::layout::kMostRows));
-  choice.lines = static_cast<std::uint32_t>(kept(kLinesKey, fallback.lines, 0, video::layout::kAllLines));
+  choice.lines = static_cast<std::uint16_t>(kept(kLinesKey, fallback.lines, 0, video::layout::kAllLines));
   choice.cases = kept(kCasesKey, fallback.cases ? 1 : 0, 0, 1) != 0;
+  choice.colour = kept_enum(kColourKey, fallback.colour, video::layout::TextColour::Black);
+  choice.edge = kept_enum(kEdgeKey, fallback.edge, video::layout::TextEdge::None);
+  choice.frost = kept_enum(kFrostKey, fallback.frost, video::layout::Frost::Panel);
+  choice.contrast = kept_enum(kContrastKey, fallback.contrast, video::layout::Contrast::Light);
+  choice.bar_place = kept_enum(kBarPlaceKey, fallback.bar_place, video::layout::BarPlace::Top);
+  choice.bar_fit = kept_enum(kBarFitKey, fallback.bar_fit, video::layout::BarFit::Padded);
+  choice.accent = kept_enum(kAccentKey, fallback.accent, video::layout::AccentFrom::Theme);
+  choice.fill_edge =
+      static_cast<std::uint8_t>(kept(kFillEdgeKey, fallback.fill_edge, 0, video::layout::fill_edge::kAll));
+  choice.overlap =
+      static_cast<std::uint16_t>(kept(kOverlapKey, fallback.overlap, 0, video::layout::kMostOverlap));
+  choice.scatter =
+      static_cast<std::uint16_t>(kept(kScatterKey, fallback.scatter, 0, video::layout::kMostScatter));
+  choice.askew = static_cast<std::uint8_t>(kept(kAskewKey, fallback.askew, 0, video::layout::kMostAskew));
+  choice.perspective = static_cast<std::uint8_t>(
+      kept(kPerspectiveKey, fallback.perspective, 0, video::layout::kMostPerspective));
+  choice.font = kept_enum(kFontKey, fallback.font, video::layout::FontSource::Custom);
+  choice.ui_font = kept_enum(kUiFontKey, fallback.ui_font, video::layout::UiFont::Console);
+  if (choice.font != video::layout::FontSource::Plugin) {
+    const char* key = choice.font == video::layout::FontSource::Custom ? kPickedFamilyKey : kUiFamilyKey;
+    choice.set_family(to_wide(fb2k::configStore::get()->getConfigString(key, "")->c_str()));
+  }
+  video::layout::TextSizes& sizes = choice.text_sizes;
+  sizes.scale =
+      static_cast<std::uint8_t>(kept(kTextScaleKey, fallback.text_sizes.scale, video::layout::kLeastTextScale,
+                                     video::layout::kMostTextScale));
+  for (std::size_t element = 0; element < sizes.sizes.size(); ++element) {
+    sizes.sizes.at(element) =
+        static_cast<std::uint8_t>(kept(kSizeKeys.at(element), fallback.text_sizes.sizes.at(element),
+                                       video::layout::kLeastTextSize, video::layout::kMostTextSize));
+  }
   choice.size = static_cast<std::uint16_t>(
       kept(kSizeKey, fallback.size, video::layout::kLeastSize, video::layout::kMostSize));
   choice.across =
@@ -110,6 +181,29 @@ void save_layout_choice(const LayoutChoice& choice) {
   store->setConfigInt(kRowsKey, choice.rows);
   store->setConfigInt(kLinesKey, choice.lines);
   store->setConfigInt(kCasesKey, choice.cases ? 1 : 0);
+  store->setConfigInt(kColourKey, static_cast<std::int64_t>(choice.colour));
+  store->setConfigInt(kEdgeKey, static_cast<std::int64_t>(choice.edge));
+  store->setConfigInt(kFrostKey, static_cast<std::int64_t>(choice.frost));
+  store->setConfigInt(kContrastKey, static_cast<std::int64_t>(choice.contrast));
+  store->setConfigInt(kBarPlaceKey, static_cast<std::int64_t>(choice.bar_place));
+  store->setConfigInt(kBarFitKey, static_cast<std::int64_t>(choice.bar_fit));
+  store->setConfigInt(kAccentKey, static_cast<std::int64_t>(choice.accent));
+  store->setConfigInt(kFillEdgeKey, choice.fill_edge);
+  store->setConfigInt(kOverlapKey, choice.overlap);
+  store->setConfigInt(kScatterKey, choice.scatter);
+  store->setConfigInt(kAskewKey, choice.askew);
+  store->setConfigInt(kPerspectiveKey, choice.perspective);
+  store->setConfigInt(kFontKey, static_cast<std::int64_t>(choice.font));
+  store->setConfigInt(kUiFontKey, static_cast<std::int64_t>(choice.ui_font));
+  // (The other family is kept: picking foobar2000's font, then one's own again, finds it.)
+  if (choice.font != video::layout::FontSource::Plugin) {
+    const char* key = choice.font == video::layout::FontSource::Custom ? kPickedFamilyKey : kUiFamilyKey;
+    store->setConfigString(key, to_utf8(choice.family_name()).c_str());
+  }
+  store->setConfigInt(kTextScaleKey, choice.text_sizes.scale);
+  for (std::size_t element = 0; element < kSizeKeys.size(); ++element) {
+    store->setConfigInt(kSizeKeys.at(element), choice.text_sizes.sizes.at(element));
+  }
   store->setConfigInt(kSizeKey, choice.size);
   store->setConfigInt(kAcrossKey, choice.across);
   store->setConfigInt(kDownKey, choice.down);

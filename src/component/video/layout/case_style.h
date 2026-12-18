@@ -34,6 +34,7 @@
 #include "core/video/layout/case_motion.h"
 #include "core/video/layout/case_thickness.h"
 #include "core/video/layout/case_view.h"
+#include "core/video/layout/cover_stack.h"
 #include "core/video/layout/inlay.h"
 #include "core/video/layout/jewel_case.h"
 
@@ -45,7 +46,7 @@ class CaseStyle final : public CoverStyle {
   // whose units are `scale` pixels. `fill`: the current cover fills the middle - drawn flat there
   // (a case cannot take the middle's shape); the releases around it are still cases.
   CaseStyle(ID3D11Device& device, const CaseLook& look, const video::layout::BandGeometry& geometry,
-            float scale, bool fill);
+            float scale, bool fill, const CoverLay& lay);
 
   void forget_target() noexcept override;
   void set_current(ID2D1DeviceContext& target, const CoverPixels& cover) override;
@@ -128,12 +129,21 @@ class CaseStyle final : public CoverStyle {
   void draw_case(const Spot& spot, const video::layout::CaseShape& shape, const video::layout::Box& tile,
                  const Mesh& mesh, const Textures& textures, const video::layout::CasePose& pose, float dim);
 
+  // A slot's case (its `at`) for the release `key`: its spot moved and turned by its own scatter. A
+  // tile widened to hold a case of a slot `side` wide wherever its scatter moves it.
+  [[nodiscard]] Spot scattered(const Spot& spot, std::size_t at, std::uint64_t key) const noexcept;
+  [[nodiscard]] video::layout::Box widened(const video::layout::Box& tile, float side) const noexcept;
+
   // Made at once: the places; each thickness's measures.
   CaseLook look_;
   std::array<Spot, video::layout::kMostSlots> history_spots_{};
   std::array<Spot, video::layout::kMostSlots> next_spots_{};
   Spot current_spot_{};
   video::layout::CasePose reach_;  // how far a case moves each way (Liveliness)
+  // The stack (cover_stack.h): scattered, a release's case turns and moves this far more each way
+  // (its tile holds it).
+  video::layout::StackLook stack_;
+  video::layout::CasePose scatter_reach_;
   std::array<Form, video::layout::kCaseThicknesses> forms_;
   float grid_side_ = 0.0F;  // a grid slot's side, pixels
   std::uint32_t slots_ = 0;

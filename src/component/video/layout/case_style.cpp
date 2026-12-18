@@ -61,8 +61,7 @@ constexpr float kShadowAcross = 0.035F;
 constexpr float kShadowDown = 0.05F;
 constexpr float kShadowSoft = 0.05F;
 constexpr float kShadowStrength = 0.55F;
-constexpr float kShadowCorner = 0.02F;
-constexpr float kShadowInset = 0.02F;  // (the bounds hold the spine's depth: a little inside them)
+constexpr float kShadowInset = 0.01F;  // (its edge a little inside the case's outline: under the case)
 constexpr float kShadowReach = 2.0F;   // the shadow's quad, past its box: softnesses
 // The inlay: pixels a millimetre as the print's, none over this a side; its colours.
 constexpr std::uint32_t kMostInlay = 1024;
@@ -103,8 +102,8 @@ struct CaseConstants {
 struct PlaceConstants {
   std::array<float, 4> rect{};
   std::array<float, 4> target{};
-  std::array<float, 4> shadow{};
   std::array<float, 4> shade{};
+  std::array<float, 2 * video::layout::CaseOutline::kMostPoints> outline{};  // two points a row
 };
 constexpr std::size_t kRow = 16;
 static_assert(sizeof(CaseConstants) % kRow == 0 && sizeof(PlaceConstants) % kRow == 0);
@@ -139,12 +138,14 @@ std::uint32_t steps_for(const video::layout::CaseShape& shape, float side) noexc
 }  // namespace
 
 CaseStyle::CaseStyle(ID3D11Device& device, const CaseLook& look, const video::layout::BandGeometry& geometry,
-                     float scale, bool fill)
+                     float scale, bool fill, const CoverLay& lay)
     : look_(look),
       reach_(video::layout::motion_reach(look.liveliness)),
+      stack_(video::layout::stack_look(lay.overlap, lay.scatter, lay.askew, lay.perspective)),
       slots_(geometry.slots),
       fill_(fill),
-      device_(&device) {
+      device_(&device),
+      flat_(lay) {
   // Each thickness's measures: the setting's, and a step more for each pair of discs past two.
   for (std::uint32_t steps = 0; steps < forms_.size(); ++steps) {
     forms_.at(steps).shape.thickness =
@@ -156,14 +157,48 @@ CaseStyle::CaseStyle(ID3D11Device& device, const CaseLook& look, const video::la
   const auto spot_for = [&shape](const Box& slot, const CasePose& rest) {
     return Spot{.frame = video::layout::case_frame(shape, slot), .slot = slot, .rest = rest};
   };
+  // The stack: turned further as the cases overlap (their spines side by side at the most), each
+  // askew its own way; scattered, a case moves as far as its tile allows.
+  const float turn = video::layout::stack_turn(tilt, stack_.overlap);
+  video::layout::StackLook askew_only = stack_;
+  askew_only.scatter = 0.0F;
+  scatter_reach_ = video::layout::CasePose{.roll = stack_.scatter * video::layout::kScatterRoll};
   for (std::uint32_t at = 0; at < std::min(slots_, video::layout::kMostSlots); ++at) {
-    history_spots_.at(at) =
-        spot_for(scaled(geometry.history.at(at), scale), video::layout::rest_pose(tilt, false));
-    next_spots_.at(at) = spot_for(scaled(geometry.next.at(at), scale), video::layout::rest_pose(tilt, true));
+    const float roll = video::layout::stack_pose(askew_only, at, geometry.rows, 0).roll;
+    CasePose before = video::layout::rest_pose(turn, false);
+    CasePose after = video::layout::rest_pose(turn, true);
+    before.roll = roll;
+    after.roll = -roll;  // (mirrored: the two sides lean as a pair)
+    history_spots_.at(at) = spot_for(scaled(geometry.history.at(at), scale), before);
+    next_spots_.at(at) = spot_for(scaled(geometry.next.at(at), scale), after);
   }
   grid_side_ = geometry.cell * scale;
   current_spot_ = spot_for(scaled(geometry.cover, scale), video::layout::rest_pose(tilt, false));
   broken_ = !ready_pipeline();
+}
+
+CaseStyle::Spot CaseStyle::scattered(const Spot& spot, std::size_t at, std::uint64_t key) const noexcept {
+  if (stack_.scatter <= 0.0F) {
+    return spot;
+  }
+  video::layout::StackLook scatter_only = stack_;
+  scatter_only.askew = 0.0F;
+  const video::layout::StackPose pose =
+      video::layout::stack_pose(scatter_only, static_cast<std::uint32_t>(at), 1, key);
+  Spot moved = spot;
+  moved.frame.centre_x += pose.across * spot.slot.width();
+  moved.frame.centre_y += pose.down * spot.slot.width();
+  moved.rest.roll += pose.roll;
+  return moved;
+}
+
+video::layout::Box CaseStyle::widened(const video::layout::Box& tile, float side) const noexcept {
+  const float across = std::ceil(stack_.scatter * video::layout::kScatterAcross * side);
+  const float down = std::ceil(stack_.scatter * video::layout::kScatterDown * side);
+  return video::layout::Box{.left = tile.left - across,
+                            .top = tile.top - down,
+                            .right = tile.right + across,
+                            .bottom = tile.bottom + down};
 }
 
 bool CaseStyle::moving() const noexcept {
@@ -353,8 +388,13 @@ bool CaseStyle::ready_form(Form& form) {
     for (std::uint32_t at = 0; at < std::min(slots_, video::layout::kMostSlots); ++at) {
       const Spot& before = history_spots_.at(at);
       const Spot& after = next_spots_.at(at);
-      form.history_tiles.at(at) = video::layout::case_tile(form.shape, before.frame, before.rest, reach_);
-      form.next_tiles.at(at) = video::layout::case_tile(form.shape, after.frame, after.rest, reach_);
+      const CasePose reach{.turn = reach_.turn + scatter_reach_.turn,
+                           .tip = reach_.tip + scatter_reach_.tip,
+                           .roll = reach_.roll + scatter_reach_.roll};
+      form.history_tiles.at(at) = widened(
+          video::layout::case_tile(form.shape, before.frame, before.rest, reach), before.slot.width());
+      form.next_tiles.at(at) =
+          widened(video::layout::case_tile(form.shape, after.frame, after.rest, reach), after.slot.width());
     }
     if (!fill_) {
       form.current_tile =
@@ -788,23 +828,33 @@ void CaseStyle::draw_case(const Spot& spot, const video::layout::CaseShape& shap
   context.VSSetShader(place_vertex_.Get(), nullptr, 0);
   context.VSSetConstantBuffers(1, 1, place_constants_.GetAddressOf());
   context.PSSetConstantBuffers(1, 1, place_constants_.GetAddressOf());
+  // The shadow: the case's outline as seen in this pose, moved down and right, softened.
   const float side = spot.slot.width();
-  const Box bounds = video::layout::case_bounds(shape, spot.frame, pose);
   const float soft = side * kShadowSoft;
-  const float inset = side * kShadowInset;
-  const Box shadow{.left = bounds.left + inset + (side * kShadowAcross),
-                   .top = bounds.top + inset + (side * kShadowDown),
-                   .right = bounds.right - inset + (side * kShadowAcross),
-                   .bottom = bounds.bottom - inset + (side * kShadowDown)};
+  const video::layout::CaseOutline outline = video::layout::case_outline(shape, spot.frame, pose);
   PlaceConstants place;
+  Box shadow{.left = output_width_, .top = output_height_, .right = 0.0F, .bottom = 0.0F};
+  for (std::size_t at = 0; at < outline.count; ++at) {
+    const float across = outline.points.at(at).x + (side * kShadowAcross);
+    const float down = outline.points.at(at).y + (side * kShadowDown);
+    place.outline.at(2 * at) = across;
+    place.outline.at((2 * at) + 1) = down;
+    shadow = Box{.left = std::min(shadow.left, across),
+                 .top = std::min(shadow.top, down),
+                 .right = std::max(shadow.right, across),
+                 .bottom = std::max(shadow.bottom, down)};
+  }
   const float reach = soft * kShadowReach;
   place.rect = {shadow.left - reach, shadow.top - reach, shadow.right + reach, shadow.bottom + reach};
   place.target = {output_width_, output_height_, tile.left, tile.top};
-  place.shadow = {shadow.left, shadow.top, shadow.right, shadow.bottom};
-  place.shade = {soft, kShadowStrength * (1.0F - dim), side * kShadowCorner, 0.0F};
-  write(context, *place_constants_.Get(), place);
-  context.PSSetShader(shadow_pixel_.Get(), nullptr, 0);
-  context.Draw(4, 0);
+  place.shade = {soft, kShadowStrength * (1.0F - dim), side * kShadowInset,
+                 static_cast<float>(outline.count)};
+  constexpr std::size_t kLeastOutline = 3;
+  if (outline.count >= kLeastOutline) {
+    write(context, *place_constants_.Get(), place);
+    context.PSSetShader(shadow_pixel_.Get(), nullptr, 0);
+    context.Draw(4, 0);
+  }
   place.rect = {tile.left, tile.top, tile.right, tile.bottom};
   write(context, *place_constants_.Get(), place);
   context.PSSetShader(tile_pixel_.Get(), nullptr, 0);
@@ -844,20 +894,21 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
   lock_->Enter();
   ComPtr<ID3DDeviceContextState> before;
   context_->SwapDeviceContextState(state_.Get(), before.GetAddressOf());
-  // Each case as thick as its release's discs (the setting's, where no release is kept).
-  for (std::size_t at = 0; at < history_slots; ++at) {
+  // Each case as thick as its release's discs (the setting's, where no release is kept); the furthest
+  // first (overlapped or scattered, the nearer lie over them).
+  for (std::size_t at = history_slots; at-- > 0;) {
     const Kept* kept = find(history[at]);
     const Form& form = forms_.at(kept != nullptr ? kept->form : 0);
-    const Spot& spot = history_spots_.at(at);
+    const Spot spot = scattered(history_spots_.at(at), at, history[at]);
     draw_case(spot, form.shape, form.history_tiles.at(at), form.grid_mesh,
               kept != nullptr ? kept->textures : empty,
               video::layout::case_pose(spot.rest, liveliness, static_cast<std::uint32_t>(at), seconds),
               kHistoryDim);
   }
-  for (std::size_t at = 0; at < next_slots; ++at) {
+  for (std::size_t at = next_slots; at-- > 0;) {
     const Kept* kept = find(next[at]);
     const Form& form = forms_.at(kept != nullptr ? kept->form : 0);
-    const Spot& spot = next_spots_.at(at);
+    const Spot spot = scattered(next_spots_.at(at), at, next[at]);
     draw_case(spot, form.shape, form.next_tiles.at(at), form.grid_mesh,
               kept != nullptr ? kept->textures : empty,
               video::layout::case_pose(spot.rest, liveliness,

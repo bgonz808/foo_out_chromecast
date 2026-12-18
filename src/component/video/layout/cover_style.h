@@ -24,6 +24,17 @@
 
 namespace foc::layout {
 
+// How the covers lie, either style: the Fill cover's edge (band_grid.h's fill_edge), and the covers
+// beside as a stack (band_grid.h's ranges): how much each hides of the next, how loosely they lie
+// (percent), turned in the picture's plane and away toward the current cover (degrees).
+struct CoverLay {
+  std::uint8_t fill_edge = video::layout::fill_edge::kRounded;
+  std::uint16_t overlap = 0;
+  std::uint16_t scatter = 0;
+  std::uint8_t askew = 0;
+  std::uint8_t perspective = 0;
+};
+
 class CoverStyle {
  public:
   using Clock = std::chrono::steady_clock;

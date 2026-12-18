@@ -20,6 +20,10 @@ add_executable(foc_tests
   test_case_thickness.cpp
   test_case_view.cpp
   test_contrast.cpp
+  test_art_accent.cpp
+  test_fill_mask.cpp
+  test_cover_stack.cpp
+  test_text_ground.cpp
   test_jewel_case.cpp
   test_litany.cpp
   test_release_runs.cpp

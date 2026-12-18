@@ -6,6 +6,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/case_motion.h"
@@ -42,6 +43,21 @@ struct Seen {
 
 // What the case covers in `pose` (target pixels): its bounding box's corners, seen.
 [[nodiscard]] Box case_bounds(const CaseShape& shape, const CaseFrame& frame, const CasePose& pose) noexcept;
+
+// The case's outline in `pose` (target pixels): the convex hull of its corners, seen, in order round
+// it (a box shows at most six of its eight). Its shadow is cast from this, so that the shadow turns,
+// tips and moves with the case.
+struct CaseOutline {
+  struct Point {
+    float x = 0.0F;
+    float y = 0.0F;
+  };
+  static constexpr std::size_t kMostPoints = 8;
+  std::array<Point, kMostPoints> points{};
+  std::size_t count = 0;
+};
+[[nodiscard]] CaseOutline case_outline(const CaseShape& shape, const CaseFrame& frame,
+                                       const CasePose& pose) noexcept;
 
 // The tile for a case at `rest` moving at most `reach` each way: every pose between projects inside
 // it (whole target pixels).

@@ -1,5 +1,5 @@
 // Text that reads on any cover (layout C): WCAG 2's relative luminance and contrast ratio; the
-// scrim a line of text needs to reach 4.5:1 against the brightest of what is under it; and a
+// scrim a line of text needs to reach a ratio against the brightest of what is under it; and a
 // coarse map of a picture's brightest pixels to look that up in. Colors are 0xRRGGBB, blended
 // as Direct2D blends an 8-bit target: on the sRGB values. Pure, unit tested.
 #pragma once
@@ -15,6 +15,18 @@ namespace foc::video::layout {
 
 // WCAG 2's least contrast for text (AA, normal size).
 inline constexpr double kReadable = 4.5;
+// And for large text: 18 pt (24 px) or more, or 14 pt (18.7 px) bold, as a desktop shows it. From a
+// couch 9 ft from a 55-inch TV a 1080p pixel spans about 0.62 of a desktop pixel's angle: of
+// layout C's lines only the title (50 px semibold) is large there.
+inline constexpr double kReadableLarge = 3.0;
+
+// A ratio with room for the encoder (4:2:0, limited range, quantized), which moves colors a few
+// levels: measured 4.36-4.69:1 on decoded frames when a scrim aimed at 4.5:1 exactly (2026-12-07,
+// C3 over a bright cover) - so 5:1 for 4.5:1, and the same share more for any other.
+[[nodiscard]] constexpr double aimed(double ratio) noexcept {
+  constexpr double kAimedReadable = 5.0;
+  return ratio * kAimedReadable / kReadable;
+}
 
 // An sRGB channel (0-1) as linear light.
 [[nodiscard]] double linear_light(double channel) noexcept;

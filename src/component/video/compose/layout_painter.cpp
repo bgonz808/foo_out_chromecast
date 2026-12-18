@@ -183,6 +183,8 @@ void decode_cover(IWICImagingFactory& imaging, std::span<const std::byte> file, 
                                        made->backdrop);
           video::layout::fill_bright_grid(decoded, scaled_width, scaled_height, scaled_width * kBytesPerPixel,
                                           made->bright);
+          made->accent =
+              video::layout::art_accent(decoded, scaled_width, scaled_height, scaled_width * kBytesPerPixel);
           out.ground = std::move(made);
         }
       }

@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <memory>
 
+#include "component/video/layout/layout_font.h"
+
 namespace foc {
 namespace {
 
@@ -32,6 +34,7 @@ class AccentFollows : public ui_config_callback_impl {
  public:
   void ui_fonts_changed() override {
     refresh_layout_fonts();
+    layout::follow_ui_font();
     tell_theme(false);
   }
   void ui_colors_changed() override {
@@ -45,6 +48,7 @@ class ReadAccent : public initquit {
   void on_init() override {
     refresh_layout_accent();
     refresh_layout_fonts();
+    layout::follow_ui_font();
     follows_ = std::make_unique<AccentFollows>();
   }
   void on_quit() override { follows_.reset(); }

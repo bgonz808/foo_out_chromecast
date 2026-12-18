@@ -624,6 +624,18 @@ class Canvas {
   [[nodiscard]] int right() const noexcept { return right_; }
   [[nodiscard]] int top() const noexcept { return y_; }
   void advance(int pixels) noexcept { y_ += pixels; }
+  // The labels' column (controls.h): this wide, in pixels - kLabelLines line heights unless a page
+  // asks otherwise.
+  [[nodiscard]] int labels() const noexcept { return labels_ > 0 ? labels_ : line_ * kLabelLines; }
+  void set_labels(int pixels) noexcept { labels_ = pixels; }
+  // Narrowed to [left, right) and back (controls side by side: controls.h's Pair), and back up to a
+  // row already drawn in.
+  void set_sides(int left, int right) noexcept {
+    left_ = left;
+    right_ = right;
+  }
+  void go_to(int top) noexcept { y_ = top; }
+  static constexpr int kLabelLines = 8;
 
   // A path as boxes in a row, an arrow between each two (a picture's route, the steps of
   // a pipeline). The boxes go on to further rows where the page is too narrow.
@@ -893,6 +905,7 @@ class Canvas {
   int left_ = 0;
   int right_ = 0;
   int y_ = 0;
+  int labels_ = 0;              // (none: kLabelLines line heights)
   RECT clip_{};                 // what is being painted, in the drawing's pixels
   HFONT small_font_ = nullptr;  // (small_font)
   int small_line_ = 0;

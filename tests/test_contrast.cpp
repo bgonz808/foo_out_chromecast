@@ -1,5 +1,6 @@
 // Text that reads on any cover (core/video/layout/contrast.h, backdrop.h): WCAG's luminance and
-// ratio, the least scrim for 4.5:1, the brightest pixel under a line, and the band's backdrop.
+// ratio, the least scrim for a ratio and the ratios aimed at (text_look.h), the brightest pixel under
+// a line, and the band's backdrop.
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -9,6 +10,7 @@
 
 #include "core/video/layout/backdrop.h"
 #include "core/video/layout/contrast.h"
+#include "core/video/layout/text_look.h"
 #include "testing.h"
 
 namespace {
@@ -18,9 +20,12 @@ using foc::video::layout::blend;
 using foc::video::layout::Box;
 using foc::video::layout::brightest_in;
 using foc::video::layout::BrightGrid;
+using foc::video::layout::Contrast;
 using foc::video::layout::contrast;
+using foc::video::layout::contrast_aim;
 using foc::video::layout::fill_bright_grid;
 using foc::video::layout::kReadable;
+using foc::video::layout::kReadableLarge;
 using foc::video::layout::luminance;
 using foc::video::layout::scrim_alpha;
 using foc::video::layout::share_of;
@@ -61,6 +66,30 @@ FOC_TEST(contrast_the_least_scrim_that_reads) {
   FOC_CHECK(scrim_alpha(kDim, kWhite, kScrim) > scrim_alpha(kBright, kWhite, kScrim));
   // Text no dark scrim can save (dark on black) says so.
   FOC_CHECK(scrim_alpha(0x303030, kBlack, kScrim) == 1.0F);
+}
+
+// Each aim is above its WCAG ratio by the same share (room for the encoder): Strong 4.5:1 and the
+// title 3:1, Light 3:1 throughout.
+FOC_TEST(contrast_aims) {
+  constexpr double kRoom = 5.0 / kReadable;
+  FOC_CHECK(contrast_aim(Contrast::Strong, false) == 5.0);
+  FOC_CHECK(std::fabs(contrast_aim(Contrast::Strong, true) - (kReadableLarge * kRoom)) < 1e-12);
+  FOC_CHECK(std::fabs(contrast_aim(Contrast::Light, false) - contrast_aim(Contrast::Strong, true)) < 1e-12);
+  FOC_CHECK(std::fabs(contrast_aim(Contrast::Light, true) - contrast_aim(Contrast::Light, false)) < 1e-12);
+  const double strong = contrast_aim(Contrast::Strong, false);
+  const double light = contrast_aim(Contrast::Light, false);
+  // Light: a lighter scrim than Strong wherever one is needed, and still 3:1 and more.
+  for (const std::uint32_t text : {kBright, 0xD6DAE2U, kDim}) {
+    for (const std::uint32_t ground : {kWhite, 0xF8D878U, 0x60A0E0U}) {
+      const float lighter = scrim_alpha(text, ground, kScrim, light);
+      FOC_CHECK(lighter < scrim_alpha(text, ground, kScrim, strong));
+      FOC_CHECK(contrast(luminance(text), luminance(blend(ground, kScrim, static_cast<double>(lighter)))) >=
+                kReadableLarge);
+    }
+  }
+  // A ground the bright title reads on at 3:1 already needs no Light scrim, but a Strong one.
+  FOC_CHECK(scrim_alpha(kBright, 0x707070, kScrim, light) == 0.0F);
+  FOC_CHECK(scrim_alpha(kBright, 0x707070, kScrim, strong) > 0.0F);
 }
 
 // A picture of `side` pixels a side, dark gray, with one white pixel at (x, y).

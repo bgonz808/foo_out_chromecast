@@ -729,8 +729,8 @@ class ResourcesContent : public PageContent {
       value_width = std::max(value_width, static_cast<int>(controls::text_size(canvas.dc(), widest).cx));
     }
     // (Its range is where the steps stop.)
-    const int words_left = canvas.left() + (canvas.line() * controls::kLabelLines) + (button * 2) +
-                           (controls::kGap * 2) + value_width + (canvas.line() * 2);
+    const int words_left = canvas.left() + canvas.labels() + (button * 2) + (controls::kGap * 2) +
+                           value_width + (canvas.line() * 2);
     cell(canvas, "Wait", canvas.left(), words_left, true);
     cell(canvas, "Decides", words_left, canvas.right(), true);
     canvas.advance(canvas.line());

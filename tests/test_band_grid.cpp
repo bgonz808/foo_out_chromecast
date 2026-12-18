@@ -1,6 +1,6 @@
 // Layout C's places (core/video/layout/band_grid.h): the numbers of the default shape, the side
-// covers' size and spacing, the grids mirrored either side, the middle kept wide enough, and the cover and
-// text for every place in both arrangements.
+// covers' size and spacing, the grids mirrored either side, the middle kept wide enough, the cover and
+// text for every place in both arrangements, and the seek bar at the bottom or the top.
 #include <cmath>
 #include <cstdint>
 
@@ -13,8 +13,11 @@ using foc::video::layout::Arrangement;
 using foc::video::layout::band_geometry;
 using foc::video::layout::BandGeometry;
 using foc::video::layout::BandShape;
+using foc::video::layout::BarFit;
+using foc::video::layout::BarPlace;
 using foc::video::layout::Box;
 using foc::video::layout::CoverPlace;
+using foc::video::layout::kCanvasHeight;
 using foc::video::layout::kCanvasWidth;
 using foc::video::layout::kLeastSize;
 using foc::video::layout::kMostColumns;
@@ -22,6 +25,7 @@ using foc::video::layout::kMostRows;
 using foc::video::layout::kMostSize;
 using foc::video::layout::kMostSpacing;
 using foc::video::layout::kUsualAcross;
+using foc::video::layout::TimesOn;
 
 constexpr float kNear = 0.01F;
 
@@ -49,11 +53,14 @@ FOC_TEST(band_default_shape) {
   FOC_CHECK(near(band.middle.left, 24.0F + (2.0F * kPitch) + 24.0F));
   FOC_CHECK(near(band.middle.right, kCanvasWidth - band.middle.left));
   // The nearest release: the column next to the middle, the top row; then down; then outward.
+  // (The band 368 high, over the times and the bar along the bottom: from 672.)
+  FOC_CHECK(near(band.band.top, 672.0F) && near(band.band.height(), 368.0F));
   const float outer = 24.0F + (kCell * 0.05F);
-  FOC_CHECK(near(band.history.at(0).left, outer + kPitch) && near(band.history.at(0).top, 724.0F));
+  const float first_row = band.band.top + 12.0F;
+  FOC_CHECK(near(band.history.at(0).left, outer + kPitch) && near(band.history.at(0).top, first_row));
   FOC_CHECK(near(band.history.at(1).left, outer + kPitch) &&
-            near(band.history.at(1).top, 724.0F + (kCell * 1.06F)));
-  FOC_CHECK(near(band.history.at(2).left, outer) && near(band.history.at(2).top, 724.0F));
+            near(band.history.at(1).top, first_row + (kCell * 1.06F)));
+  FOC_CHECK(near(band.history.at(2).left, outer) && near(band.history.at(2).top, first_row));
   FOC_CHECK(near(band.next.at(0).left, band.middle.right + 24.0F + (kCell * 0.05F)) &&
             near(band.next.at(2).left, band.next.at(0).left + kPitch));
   // C2, the cover left: a 300 square, the text after it.
@@ -61,10 +68,73 @@ FOC_TEST(band_default_shape) {
             near(band.cover.height(), 300.0F));
   FOC_CHECK(near(band.text.left, band.cover.right + 36.0F) && band.text.right <= band.middle.right);
   FOC_CHECK(!band.split());
-  // The visualizer and its bar: the same width.
-  FOC_CHECK(near(band.visualiser.left, band.bar.left) && near(band.visualiser.right, band.bar.right));
-  FOC_CHECK(band.bar.top >= band.visualiser.bottom && band.times.top >= band.bar.bottom &&
-            band.band.top >= band.times.bottom);
+  // The visualizer the whole width over the band; the times, then the bar, along the bottom.
+  FOC_CHECK(near(band.visualiser.left, 0.0F) && near(band.visualiser.right, kCanvasWidth) &&
+            near(band.visualiser.top, 0.0F) && near(band.visualiser.bottom, band.band.top));
+  FOC_CHECK(band.times.top >= band.band.bottom && band.bar.top >= band.times.bottom);
+}
+
+// Each of the bar's places and fits: the rows in order, nothing over anything else (but tight, the
+// times over what lies beside them), the canvas's whole height used; tight, the bar the whole width
+// against the edge, the times nearer the sides; padded, inset by the margin.
+// The rows in their order for the bar's place, top to bottom: visualizer, band, times, bar (Bottom);
+// visualizer, bar, times, band (Middle); bar, times, visualizer, band (Top).
+void check_order(const BandGeometry& band, BarPlace place, float inset) {
+  if (place == BarPlace::Bottom) {
+    FOC_CHECK(near(band.bar.bottom, kCanvasHeight - inset) && near(band.visualiser.top, 0.0F) &&
+              near(band.visualiser.bottom, band.band.top));
+    FOC_CHECK(band.times.top >= band.band.bottom - kNear && band.bar.top >= band.times.bottom);
+  } else if (place == BarPlace::Middle) {
+    FOC_CHECK(near(band.visualiser.top, 0.0F) && near(band.band.bottom, kCanvasHeight));
+    FOC_CHECK(band.bar.top >= band.visualiser.bottom && band.times.top >= band.bar.bottom &&
+              band.band.top >= band.times.bottom);
+  } else {
+    FOC_CHECK(near(band.bar.top, inset) && near(band.band.bottom, kCanvasHeight) &&
+              near(band.visualiser.bottom, band.band.top));
+    FOC_CHECK(band.times.top >= band.bar.bottom - kNear && band.visualiser.top >= band.times.bottom);
+  }
+}
+
+FOC_TEST(band_the_seek_bar_at_the_bottom_middle_or_top) {
+  for (const BarPlace place : {BarPlace::Bottom, BarPlace::Middle, BarPlace::Top}) {
+    for (const BarFit fit : {BarFit::Tight, BarFit::Padded}) {
+      const BandShape shape{.bar_place = place, .bar_fit = fit};
+      const BandGeometry band = band_geometry(shape);
+      const bool tight = fit == BarFit::Tight;
+      const float inset = tight ? 0.0F : 24.0F;
+      const float side = tight ? 12.0F : 24.0F;
+      FOC_CHECK((band.times_on == TimesOn::Ground) == (tight && place != BarPlace::Top));
+      FOC_CHECK(near(band.bar.left, inset) && near(band.bar.right, kCanvasWidth - inset) &&
+                near(band.bar.height(), 8.0F));
+      FOC_CHECK(near(band.times.left, side) && near(band.times.right, kCanvasWidth - side));
+      FOC_CHECK(near(band.band.height(), 368.0F) && near(band.visualiser.left, 0.0F) &&
+                near(band.visualiser.right, kCanvasWidth));
+      FOC_CHECK(inside(band.band, band.ground) && near(band.ground.left, 0.0F) &&
+                near(band.ground.right, kCanvasWidth));
+      check_order(band, place, inset);
+      // Tight beside the band: the times on its backdrop; else on their own strip. Never over the
+      // visualizer (one on the graphics card is set into its place after the layout is drawn).
+      FOC_CHECK(inside(band.times, band.ground) == (band.times_on == TimesOn::Ground));
+      FOC_CHECK(apart(band.bar, band.times) && apart(band.times, band.band) && apart(band.bar, band.band) &&
+                apart(band.bar, band.visualiser) && apart(band.times, band.visualiser));
+      const Box area = foc::video::layout::visualiser_area(shape);
+      FOC_CHECK(near(area.top, band.visualiser.top) && near(area.bottom, band.visualiser.bottom));
+      // Larger times: their row grows, the band keeps its height, the visualizer gives way.
+      BandShape larger = shape;
+      larger.times = 1.5F;
+      const BandGeometry grown = band_geometry(larger);
+      FOC_CHECK(near(grown.times.height(), 48.0F) && near(grown.band.height(), 368.0F) &&
+                near(grown.visualiser.height(), band.visualiser.height() - 16.0F));
+      // The covers' grids and the middle in the band, wherever it is.
+      FOC_CHECK(inside(band.middle, band.band) && inside(band.history.at(0), band.band));
+    }
+  }
+  // Padded in the middle: the rows as they were before the bar could move.
+  const BandGeometry before =
+      band_geometry(BandShape{.bar_place = BarPlace::Middle, .bar_fit = BarFit::Padded});
+  FOC_CHECK(near(before.visualiser.bottom, 640.0F) && near(before.bar.top, 654.0F) &&
+            near(before.bar.bottom, 662.0F) && near(before.times.top, 670.0F) &&
+            near(before.times.bottom, 702.0F) && near(before.band.top, 712.0F));
 }
 
 // Either side of the middle the same, nothing over anything else or out of the band.
@@ -115,6 +185,37 @@ FOC_TEST(band_spacing_is_a_share_of_a_cover_and_each_way_its_own) {
   const BandGeometry most = band_geometry(BandShape{.across = 1000, .down = 1000});
   const BandGeometry kept = band_geometry(BandShape{.across = kMostSpacing, .down = kMostSpacing});
   FOC_CHECK(near(most.cell, kept.cell) && near(most.middle.left, kept.middle.left));
+}
+
+// Overlapped: the columns after the outermost come nearer by its share of a column's pitch - every
+// cover still in its side's room, the nearest nearest the middle, and the cells grown where the
+// columns held them back.
+FOC_TEST(band_overlap_takes_a_share_of_the_pitch) {
+  const BandShape apart_shape{.columns = 4, .rows = 1};
+  const BandGeometry side_by_side = band_geometry(apart_shape);
+  FOC_CHECK(near(side_by_side.pitch, side_by_side.cell * 1.1F));
+  for (const std::uint32_t overlap : {25U, 50U, 90U}) {
+    BandShape shape = apart_shape;
+    shape.overlap = overlap;
+    const BandGeometry stacked = band_geometry(shape);
+    const float kept = 1.0F - (static_cast<float>(overlap) / 100.0F);
+    FOC_CHECK(near(stacked.pitch, stacked.cell * 1.1F * kept));
+    FOC_CHECK(stacked.cell >= side_by_side.cell - kNear);
+    FOC_CHECK(stacked.middle.width() >= 640.0F - kNear);
+    for (std::uint32_t slot = 0; slot + 1 < stacked.slots; ++slot) {
+      // (One row: each slot a column further out.)
+      FOC_CHECK(near(stacked.history.at(slot).left - stacked.history.at(slot + 1).left, stacked.pitch));
+      FOC_CHECK(near(stacked.next.at(slot + 1).left - stacked.next.at(slot).left, stacked.pitch));
+    }
+    const Box& nearest = stacked.history.at(0);
+    FOC_CHECK(nearest.right <= stacked.middle.left - 24.0F + kNear);
+    FOC_CHECK(stacked.history.at(stacked.slots - 1).left >= 24.0F - kNear);
+    FOC_CHECK(stacked.next.at(stacked.slots - 1).right <= kCanvasWidth - 24.0F + kNear);
+  }
+  // Over the most: taken as the most.
+  BandShape over = apart_shape;
+  over.overlap = 400;
+  FOC_CHECK(near(band_geometry(over).pitch, band_geometry(over).cell * 1.1F * 0.1F));
 }
 
 FOC_TEST(band_size_is_a_share_of_the_largest_and_gives_the_middle_the_rest) {
@@ -191,11 +292,11 @@ FOC_TEST(band_a_picture_fills_a_box_by_its_middle) {
 }
 
 FOC_TEST(band_the_classic_visualiser_place_is_todays) {
-  const Box classic = foc::video::layout::visualiser_area(Arrangement::Classic);
+  const Box classic = foc::video::layout::visualiser_area(BandShape{.arrangement = Arrangement::Classic});
   FOC_CHECK(near(classic.left, 60.0F) && near(classic.top, 60.0F) && near(classic.right, 1860.0F) &&
             near(classic.bottom, 700.0F));
-  const Box over = foc::video::layout::visualiser_area(Arrangement::Over);
-  FOC_CHECK(near(over.left, 24.0F) && near(over.right, 1896.0F) && near(over.bottom, 640.0F));
+  const Box over = foc::video::layout::visualiser_area(BandShape{.arrangement = Arrangement::Over});
+  FOC_CHECK(near(over.left, 0.0F) && near(over.right, 1920.0F) && near(over.bottom, 672.0F));
 }
 
 FOC_TEST(band_the_current_cover_is_decoded_as_large_as_it_is_shown) {

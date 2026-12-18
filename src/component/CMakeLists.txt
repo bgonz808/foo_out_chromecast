@@ -49,10 +49,14 @@ add_library(foo_out_chromecast SHARED
   video/layout/layout_c.h
   video/layout/layout_choice.cpp
   video/layout/layout_choice.h
+  video/layout/layout_font.cpp
+  video/layout/layout_font.h
   video/layout/layout_feed.cpp
   video/layout/layout_feed.h
   video/layout/release_watch.cpp
   video/layout/release_watch.h
+  video/layout/text_layer.cpp
+  video/layout/text_layer.h
   video/layout_colours.cpp
   video/picture_test.cpp
   video/capture/d2d_target_proxy.cpp
@@ -136,7 +140,8 @@ add_dependencies(foc_generated foc_component_shaders)
 set_source_files_properties("${FOC_CASE_HLSL}" PROPERTIES HEADER_FILE_ONLY TRUE)
 target_include_directories(foo_out_chromecast PRIVATE "${FOC_CASE_SHADER_DIR}")
 # d2d1, dwrite, windowscodecs: the preview is drawn with Direct2D, as the cast picture will be.
-target_link_libraries(foo_out_chromecast PRIVATE foc_core fb2k::client fb2k::sdk fb2k::pfc d2d1 dwrite windowscodecs dwmapi uxtheme d3d11 dxgi dxguid dcomp winmm)
+# comdlg32: the font dialog (Render > Layout > Font).
+target_link_libraries(foo_out_chromecast PRIVATE foc_core fb2k::client fb2k::sdk fb2k::pfc d2d1 dwrite windowscodecs dwmapi uxtheme d3d11 dxgi dxguid dcomp winmm comdlg32)
 if(FOC_COMPILER_IS_CLANG_CL)
   # foobar2000 services are reference-counted and destroyed through the SDK's own
   # most-derived wrapper (service_impl_t), never through a base pointer, so their

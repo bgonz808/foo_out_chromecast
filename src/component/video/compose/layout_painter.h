@@ -22,6 +22,7 @@ struct IWICImagingFactory;
 #include <vector>
 
 #include "core/attributes.h"
+#include "core/video/layout/art_accent.h"
 #include "core/video/layout/backdrop.h"
 #include "core/video/layout/contrast.h"
 
@@ -59,11 +60,13 @@ struct NowPlaying {
   bool paused = false;
 };
 
-// Layout C's look of a cover (layout/layout_c.h): the band's backdrop made from it, and where
-// its brightest pixels are (for the text's scrims). Made with the pixels, on their thread.
+// Layout C's look of a cover (layout/layout_c.h): the band's backdrop made from it, where its
+// brightest pixels are (for the text's scrims), the accent it suggests. Made with the pixels, on
+// their thread.
 struct CoverGround {
   video::layout::Backdrop backdrop;
   video::layout::BrightGrid bright;
+  video::layout::ArtAccent accent;
 };
 
 // A cover, decoded and scaled down: 32-bit pixels, blue first, premultiplied.

@@ -1,8 +1,9 @@
-// Layout C (the user, 2026-12-07): the visualizer the picture's width, a seek bar its width and
-// the times under it; along the bottom the band - the current cover blurred and darkened behind
-// it all, the releases played before (left) and to come (right), the current cover, and the
-// litany beside it (C2) or over it (C3) on one scrim shaped to its lines (scrim_shape.h), strong
-// enough for 4.5:1 against the brightest of what is under each, with a shadow. Drawn whole when the
+// Layout C (the user, 2026-12-07): the visualizer the picture's width; under it the band - the
+// current cover blurred and darkened behind it all, the releases played before (left) and to come
+// (right), the current cover, and the litany beside it (C2) or over it (C3), each line and badge
+// with the frost and edge chosen (text_layer.h), or all on one panel shaped to its lines
+// (scrim_shape.h), in the font and sizes chosen; the seek bar and the times along the picture's
+// bottom or top. Drawn whole when the
 // track, a cover, the band or the accent changes; the visualizer, the bar and the times alone as
 // they change, as the classic layout's are; the band alone for every picture while its covers
 // move (the 3D style's Liveliness). Where everything goes: core/video/layout/band_grid.h. The
@@ -28,12 +29,14 @@
 #include "component/video/layout/band_worker.h"
 #include "component/video/layout/cover_style.h"
 #include "component/video/layout/layout_choice.h"
+#include "component/video/layout/text_layer.h"
 #include "core/attributes.h"
+#include "core/video/layout/art_accent.h"
 #include "core/video/layout/backdrop.h"
 #include "core/video/layout/band_grid.h"
-#include "core/video/layout/contrast.h"
 #include "core/video/layout/litany.h"
 #include "core/video/layout/scrim_shape.h"
+#include "core/video/layout/text_look.h"
 
 namespace foc::layout {
 
@@ -53,6 +56,9 @@ class LayoutC {
   // Whatever was made on a target is let go: a new target follows.
   void forget_target();
   [[nodiscard]] D2D1_RECT_F visualiser_area() const noexcept;
+  // The accent drawn (the seek bar, the badges' outlines): the cover's if chosen and it has one, else
+  // foobar2000's.
+  [[nodiscard]] std::uint32_t accent() const noexcept;
 
   // The current cover (and the band's backdrop made from it); empty pixels: none.
   void set_cover(ID2D1DeviceContext& target, const CoverPixels& cover);
@@ -73,9 +79,9 @@ class LayoutC {
   [[nodiscard]] int bar_pixels(const NowPlaying& now, float scale) const noexcept;
 
  private:
-  // The text formats.
-  enum class Format : std::uint8_t { Title, Artist, Album, Small, Badge };
-  static constexpr std::size_t kFormats = 5;
+  // The text formats: one for each element (text_look.h's TextElement, in its order).
+  enum class Format : std::uint8_t { Title, Artist, Album, Track, Label, Badge, Times };
+  static constexpr std::size_t kFormats = video::layout::kTextElements;
   // Where each piece of text is kept (laid out once per change).
   static constexpr std::size_t kBadgePlace = video::layout::kTextLines;
   static constexpr std::size_t kElapsedPlace = kBadgePlace + video::layout::kBadges;
@@ -86,57 +92,99 @@ class LayoutC {
   struct Label {
     std::wstring text;
     Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-    float room = 0.0F;    // the width it was laid out in
-    float offset = 0.0F;  // where the text starts in it
-    float width = 0.0F;   // the text's own
-    float height = 0.0F;  // its lines' (a long title: smaller, or on two)
+    float room = 0.0F;       // the width it was laid out in
+    float offset = 0.0F;     // where the text starts in it
+    float width = 0.0F;      // the text's own
+    float height = 0.0F;     // its lines' (a long title: smaller, or on two)
+    float baseline = 0.0F;   // its first line's, from its top
+    float fit = 1.0F;        // its format's size times this: shrunk to fit its column
+    video::layout::Box ink;  // where its letters are, from where it is drawn
     DWRITE_TEXT_ALIGNMENT alignment = DWRITE_TEXT_ALIGNMENT_LEADING;
   };
-  // A text block's one scrim, its outline made once per change of its lines' boxes.
+  // A text block's one panel (Frost::Panel), its outline made once per change of its lines' boxes.
   struct Scrim {
     std::array<video::layout::Box, video::layout::kMostScrimRows> boxes{};
     Microsoft::WRL::ComPtr<ID2D1PathGeometry> shape;
     std::size_t count = 0;
+  };
+  // A badge's sizes (its pill, the spaces round it), as its text's size has them.
+  struct BadgeSize {
+    float height = 0.0F;
+    float pad = 0.0F;    // each side of its text
+    float gap = 0.0F;    // between two
+    float above = 0.0F;  // between the last line and the badges
   };
   // The badges a column has room for, and their row's width.
   struct Badges {
     std::array<const Label*, video::layout::kBadges> labels{};
     float width = 0.0F;
   };
-  static constexpr std::size_t kScrims = 2;  // a column each (C2 centered: two)
+  // A column's lines and badges as measured at `fit`: each line's row, and the block's height.
+  struct Block {
+    struct Row {
+      const Label* label = nullptr;
+      float height = 0.0F;
+      std::size_t line = 0;
+    };
+    std::array<Row, video::layout::kTextLines> rows{};
+    std::size_t row_count = 0;
+    Badges badges;
+    BadgeSize badge{};
+    float height = 0.0F;
+    float fit = 1.0F;
+  };
+  static constexpr std::size_t kColumns = 2;  // C2 centered: two
 
   [[nodiscard]] bool brush(ID2D1DeviceContext& canvas);
   // The label at `place` holds `text` laid out in `room` (made again only on a change).
+  // `fit`: its format's size times this (a column shrunk to fit).
   [[nodiscard]] Label* laid_out(std::size_t place, Format format, const std::wstring& text, float room,
-                                float height, DWRITE_TEXT_ALIGNMENT alignment) FOC_LIFETIMEBOUND;
-  // A title wider than `room`: smaller, down to a least size, then on two lines.
-  static void fit_title(Label& label, float room, float height);
+                                float height, DWRITE_TEXT_ALIGNMENT alignment,
+                                float fit = 1.0F) FOC_LIFETIMEBOUND;
+  // A title wider than `room` at its `size`: smaller, down to a share of it, then on two lines.
+  static void fit_title(Label& label, float room, float height, float size);
+  // A line's row (by Line), and a badge's sizes, at its size chosen times `fit`.
+  [[nodiscard]] float row_height(std::size_t line, float fit) const noexcept;
+  [[nodiscard]] BadgeSize badge_size(float fit) const noexcept;
   void fill(ID2D1DeviceContext& canvas, const D2D1_RECT_F& area, std::uint32_t colour, float alpha = 1.0F);
   void backdrop(ID2D1DeviceContext& canvas);
   // The band: its backdrop, the covers, the text over them.
   void band(ID2D1DeviceContext& canvas, const NowPlaying& now);
   void bar(ID2D1DeviceContext& canvas, const NowPlaying& now);
   void times(ID2D1DeviceContext& canvas, const NowPlaying& now);
-  // The litany in a column of the middle: `first` to `last` lines (Line order), and the badges,
-  // on one scrim (`scrim`: the column's).
+  // The litany in a column of the middle: `first` to `last` lines (Line order), and the badges
+  // (`which`: the column's panel and layer).
   void column(ID2D1DeviceContext& canvas, const video::layout::Box& area, std::size_t first, std::size_t last,
-              bool badges, bool right, Scrim& scrim);
+              bool badges, bool right, std::size_t which);
+  // "Nothing is playing", in the middle of the text's place.
+  void nothing(ID2D1DeviceContext& canvas);
+  // A line laid out as `label`, drawn from (left, top): its part, its card round its letters.
+  [[nodiscard]] static TextLayer::Part part_of(const Label& label, float left, float top,
+                                               std::size_t line) noexcept;
   // The scrim's outline for `boxes` (made again only when they changed), filled at `alpha`.
   void fill_scrim(ID2D1DeviceContext& canvas, Scrim& scrim, std::span<const video::layout::Box> boxes,
                   float alpha);
   [[nodiscard]] static bool outline(ID2D1DeviceContext& canvas, Scrim& scrim,
                                     std::span<const video::layout::Box> boxes);
-  // A line of text on its own scrim, with its shadow ("Nothing is playing").
-  void line(ID2D1DeviceContext& canvas, const Label& label, float left, float top, float height,
-            std::uint32_t colour);
-  // Text with its shadow.
-  void text(ID2D1DeviceContext& canvas, const Label& label, float left, float top, std::uint32_t colour);
-  [[nodiscard]] Badges measure_badges(float room);
-  void badge_row(ID2D1DeviceContext& canvas, const Badges& badges, float left, float top);
+  [[nodiscard]] Badges measure_badges(float room, float fit);
+  // A column's `first` to `last` lines and (`badges`) its badges, each at its size times `fit`.
+  [[nodiscard]] Block measure_block(const video::layout::Box& area, std::size_t first, std::size_t last,
+                                    bool badges, DWRITE_TEXT_ALIGNMENT alignment, float fit);
+  // One panel behind a column's lines and badges (Frost::Panel), the block's top at `top`.
+  void panel_under(ID2D1DeviceContext& canvas, const video::layout::Box& area, const Block& block, float top,
+                   bool right, std::size_t which);
+  // The text's finding, told as an event (the Video page; the picture test's file).
+  void tell_finding(Clock::duration band) const;
   // The brightest color under a box of the band (the backdrop's, and the cover's where it lies).
   [[nodiscard]] std::uint32_t ground_under(const video::layout::Box& box) const noexcept;
+  // The panel's alpha that text of `colour` in `box` needs for the contrast chosen (`large`: the
+  // title's).
+  [[nodiscard]] float scrim_needed(std::uint32_t colour, const video::layout::Box& box,
+                                   bool large) const noexcept;
 
   std::unique_ptr<CoverStyle> style_;
+  std::wstring family_;  // the font's
+  video::layout::TextSizes sizes_;
   video::layout::BandGeometry geometry_;
   video::layout::Litany litany_;
   video::layout::BrightGrid backdrop_bright_;  // where the backdrop's brightest pixels are
@@ -146,16 +194,32 @@ class LayoutC {
   std::array<std::uint64_t, video::layout::kMostSlots> history_{};
   std::array<std::uint64_t, video::layout::kMostSlots> next_{};
   std::array<Label, kPlaces> labels_;
-  std::array<Scrim, kScrims> scrims_;
+  std::array<Scrim, kColumns> scrims_;
+  std::array<TextLayer, kColumns> layers_;
+  EdgedText times_text_;  // tight beside the band: the times over its backdrop, edged
+  // Each column's text, of its sizes: under 1 where they were too tall for it (kept until its lines
+  // change, so that its labels are not laid out twice each picture).
+  std::array<float, kColumns> fits_{1.0F, 1.0F};
   std::array<Microsoft::WRL::ComPtr<IDWriteTextFormat>, kFormats> formats_;
   Microsoft::WRL::ComPtr<IDWriteFactory> text_factory_;
   Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
   Microsoft::WRL::ComPtr<ID2D1Bitmap> backdrop_;
   std::uint32_t history_count_ = 0;
   std::uint32_t next_count_ = 0;
-  std::uint32_t accent_ = 0;  // this paint's
-  bool fill_ = false;         // the current cover fills the middle
-  bool over_ = false;         // the text may lie over the cover
+  video::layout::Contrast contrast_;
+  video::layout::TextEdge times_edge_;  // the text's edge and color (Black, or else white) for them
+  bool times_black_ = false;
+  video::layout::AccentFrom accent_from_;
+  video::layout::ArtAccent art_accent_;  // the current cover's
+  std::uint32_t accent_ = 0;             // this paint's
+  float scale_ = 1.0F;                   // this paint's: DIPs to pixels
+  float badge_caps_ = 0.0F;              // the badges' capitals' height: a badge's text is centered on them
+  float times_caps_ = 0.0F;              // and the times' in their box
+  bool find_ = false;                    // this paint is whole: the text's frost is found again
+  bool fill_ = false;                    // the current cover fills the middle
+  bool over_ = false;                    // the text may lie over the cover
+  bool panel_ = false;                   // one panel behind the text (Frost::Panel)
+  bool tight_bar_ = false;  // the seek bar against the picture's edge, its whole width: square ends
 };
 
 }  // namespace foc::layout

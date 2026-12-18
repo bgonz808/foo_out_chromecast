@@ -1,18 +1,25 @@
 // The cast picture's layout as chosen on Render > Layout: Now playing (the default: the cover and
 // six lines under the visualizer) or the Timeline (layout C: the releases played before and to come
 // along the bottom, the current cover and its text in the middle) - its grids, the current cover's
-// place, the text beside it or over it, the lines; the side covers' size and spacing; and how the
-// covers are drawn: Flat or as Cases
-// (CD jewel cases: their thickness, tilt, gloss and motion). Kept in foobar2000's configuration
+// place, the text beside it or over it, the lines; the text's color, edge, frost and contrast, its
+// font and sizes; the seek bar's place; the side covers' size and spacing; and how the covers are drawn: Flat
+// or as Cases (CD jewel cases: their thickness, tilt, gloss and motion). Kept in foobar2000's configuration
 // store; read where a picture's composer is made (any thread).
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
 
+#include "core/attributes.h"
+#include "core/video/layout/art_accent.h"
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/case_motion.h"
 #include "core/video/layout/litany.h"
+#include "core/video/layout/text_look.h"
 
 namespace foc::layout {
 
@@ -44,16 +51,47 @@ struct LayoutChoice {
   video::layout::CoverPlace place = video::layout::CoverPlace::Left;
   // The covers as CD jewel cases; else flat.
   bool cases = false;
-  // The side covers' size and the spaces between them, percent (band_grid.h). (Here, after the
-  // one-byte members: 40 bytes in all - a multiple of 8, so the structs that carry it pad nothing on
-  // x86 either.)
+  // How the Timeline's text meets the picture under it (text_look.h).
+  video::layout::TextColour colour = video::layout::TextColour::Auto;
+  video::layout::TextEdge edge = video::layout::TextEdge::Halo;
+  video::layout::Frost frost = video::layout::Frost::Hug;
+  video::layout::Contrast contrast = video::layout::Contrast::Strong;
+  // The Timeline's seek bar and times: along the picture's bottom or top, tight or padded.
+  video::layout::BarPlace bar_place = video::layout::BarPlace::Bottom;
+  video::layout::BarFit bar_fit = video::layout::BarFit::Tight;
+  // The seek bar's and the badges' accent: the cover's (art_accent.h), or foobar2000's.
+  video::layout::AccentFrom accent = video::layout::AccentFrom::Art;
+  // The Fill cover's edge (band_grid.h's fill_edge, a mask).
+  std::uint8_t fill_edge = video::layout::fill_edge::kRounded;
+  // The covers beside: turned in the picture's plane, and away toward the current cover (degrees).
+  std::uint8_t askew = 0;
+  std::uint8_t perspective = 0;
+  // The text's font: whose, which of foobar2000's (text_look.h), and its family as found
+  // (`family`: empty for the component's own, Segoe UI); each element's size.
+  video::layout::FontSource font = video::layout::FontSource::Plugin;
+  video::layout::UiFont ui_font = video::layout::UiFont::Default;
+  video::layout::TextSizes text_sizes;
+  // The side covers' size and the spaces between them, percent (band_grid.h); the lines shown, a
+  // mask of video::layout::Line; how much each cover hides of the next, and how loosely they lie
+  // (percent). (Here, after the one-byte members; 124 bytes in all, none of them padding.)
   std::uint16_t size = video::layout::kMostSize;
   std::uint16_t across = video::layout::kUsualAcross;
   std::uint16_t down = video::layout::kUsualDown;
+  std::uint16_t lines = static_cast<std::uint16_t>(video::layout::kAllLines);
+  std::uint16_t overlap = 0;
+  std::uint16_t scatter = 0;
   std::uint32_t columns = 2;
   std::uint32_t rows = 2;
-  std::uint32_t lines = video::layout::kAllLines;  // a mask of video::layout::Line
+  static constexpr std::size_t kFamilyRoom = 32;  // a family's name and its end (GDI's LF_FACESIZE)
+  std::array<wchar_t, kFamilyRoom> family{};
   friend bool operator==(const LayoutChoice&, const LayoutChoice&) = default;
+
+  [[nodiscard]] std::wstring_view family_name() const noexcept FOC_LIFETIMEBOUND { return family.data(); }
+  // (Cut to the room there is.)
+  void set_family(std::wstring_view name) noexcept {
+    family.fill(L'\0');
+    name.copy(family.data(), std::min(name.size(), family.size() - 1));
+  }
 
   [[nodiscard]] bool layout_c() const noexcept { return timeline; }
   // The geometry's arrangement (band_grid.h): Classic for Now playing; Beside or Over for the
@@ -71,14 +109,19 @@ struct LayoutChoice {
   [[nodiscard]] video::layout::BandShape shape() const noexcept {
     return video::layout::BandShape{.arrangement = arrangement(),
                                     .place = place,
+                                    .bar_place = bar_place,
+                                    .bar_fit = bar_fit,
                                     .columns = columns,
                                     .rows = rows,
                                     .size = size,
                                     .across = across,
-                                    .down = down};
+                                    .down = down,
+                                    .overlap = overlap,
+                                    .times = text_sizes.share(video::layout::TextElement::Times)};
   }
 };
-static_assert(sizeof(LayoutChoice) % 8 == 0);
+inline constexpr std::size_t kLayoutChoiceBytes = 124;  // all of them its fields': no padding (x86's too)
+static_assert(sizeof(LayoutChoice) == kLayoutChoiceBytes);
 
 [[nodiscard]] LayoutChoice layout_choice();  // as kept
 [[nodiscard]] LayoutChoice default_layout_choice() noexcept;

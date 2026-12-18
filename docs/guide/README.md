@@ -37,9 +37,16 @@ A speaker without a screen gets sound only, whatever is ticked.
 - **Timeline:** the visualizer, and along the bottom what you played before on the left, the current
   release in the middle, and what comes next on the right.
 
-For the Timeline you can choose how many covers to show, their size and spacing, where the current
-cover sits, which lines of text show, and whether covers are flat or CD cases. Apply takes effect
-while you cast.
+For the Timeline you can choose:
+
+- **Covers:** how many, their size and spacing, flat or CD cases, and how they lie: side by side or
+  overlapping like CDs on a shelf, scattered, tilted. Where the current cover sits, or whether it fills
+  the middle.
+- **Text:** which lines show, their font and sizes, and how they stand out from the picture.
+- **Seek bar:** at the bottom, in the middle or at the top, edge to edge or inset, in the cover's color
+  or foobar2000's.
+
+Hover over a setting to see what it does. Apply takes effect while you cast.
 
 ## Get the best picture your PC can make
 

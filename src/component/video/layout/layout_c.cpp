@@ -9,20 +9,26 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "component/video/layout_colours.h"
+#include "component/video/video_board.h"
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/contrast.h"
 #include "core/video/layout/litany.h"
 #include "core/video/layout/scrim_shape.h"
+#include "core/video/layout/text_look.h"
 
 namespace foc::layout {
 namespace {
@@ -33,34 +39,22 @@ using video::layout::Line;
 
 constexpr std::uint32_t kBackground = 0x0E0F13;
 constexpr std::uint32_t kPanel = 0x16181F;  // the band, with no cover to make its backdrop of
-constexpr std::uint32_t kBright = 0xF2F4F8;
-constexpr std::uint32_t kText = 0xD6DAE2;
-constexpr std::uint32_t kDim = 0xA8AEBC;
+constexpr std::uint32_t kTimes = 0xD6DAE2;
 constexpr std::uint32_t kTrack = 0x2A2E39;
 constexpr std::uint32_t kScrim = 0x08080C;
-constexpr std::uint32_t kBlack = 0x000000;
-constexpr float kShadowAlpha = 0.63F;
-constexpr float kShadowOffset = 2.0F;
 constexpr float kScrimPad = 12.0F;
 constexpr float kScrimRadius = 8.0F;
-// The contrast a scrim aims at: WCAG's 4.5:1 and room for the encoder (4:2:0, limited range,
-// quantized), which moves colors a few levels - measured 4.36-4.69:1 on decoded frames when it
-// aimed at 4.5:1 exactly (2026-12-07, C3 over a bright cover).
-constexpr double kScrimAim = 5.0;
 constexpr float kBarRadius = 4.0F;
+// A badge at its usual size: its pill's height, the spaces round it (LayoutC::BadgeSize).
 constexpr float kBadgeHeight = 36.0F;
 constexpr float kBadgePad = 12.0F;
 constexpr float kBadgeGap = 10.0F;
-constexpr float kBadgeRadius = 9.0F;
-constexpr float kBadgeOutline = 2.0F;
-constexpr float kBadgeFill = 0.35F;
-constexpr float kBadgeAbove = 14.0F;            // between the last line and the badges
-constexpr float kBadgePads = 2.0F * kBadgePad;  // a badge's, both sides
+constexpr float kBadgeAbove = 14.0F;
+constexpr float kCapsShare = 0.7F;              // Segoe UI's capitals, of its size (if the font says nothing)
 constexpr float kScrimEnds = kScrimPad / 2.0F;  // the badges' scrim, past each end
 constexpr float kSameRoom = 0.5F;               // a label laid out in a width this near is not laid out again
-// A title too wide for its column: smaller down to this size, then on two lines at it.
-constexpr float kTitleSize = 50.0F;
-constexpr float kTitleLeast = 34.0F;
+// A title too wide for its column: smaller down to this share of its size, then on two lines at it.
+constexpr float kTitleLeast = 0.68F;
 constexpr float kTitleStep = 1.0F;
 constexpr int kTitleTries = 4;
 constexpr float kTitleLines = 2.0F;
@@ -68,9 +62,8 @@ constexpr float kNoLimit = 100000.0F;  // a width to measure a line's own in
 // A cover out of the band is kept on the card this long (the band worker hands it again only
 // after half that: band_worker.cpp).
 constexpr std::chrono::seconds kKeptOutOfBand{60};
-// The lines, by Line: their heights and colors.
+// The lines' rows at their usual sizes, by Line.
 constexpr std::array<float, video::layout::kTextLines> kHeights{66.0F, 48.0F, 44.0F, 32.0F, 32.0F};
-constexpr std::array<std::uint32_t, video::layout::kTextLines> kColours{kBright, kText, kText, kDim, kDim};
 // IDWriteFactory's identifier. Its header offers it only through a compiler extension.
 constexpr GUID kTextFactoryId = {
     0xb859ee5a, 0xd838, 0x4b5b, {0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48}};
@@ -90,15 +83,53 @@ constexpr std::size_t index_of(Line line) noexcept {
   return static_cast<std::size_t>(line);
 }
 
+// The height of `format`'s capitals, from its font's metrics.
+float caps_of(IDWriteFactory& factory, IDWriteTextFormat& format) {
+  const float guess = format.GetFontSize() * kCapsShare;
+  std::wstring name(static_cast<std::size_t>(format.GetFontFamilyNameLength()) + 1, L'\0');
+  ComPtr<IDWriteFontCollection> fonts;
+  UINT32 index = 0;
+  BOOL exists = FALSE;
+  ComPtr<IDWriteFontFamily> family;
+  ComPtr<IDWriteFont> font;
+  if (format.GetFontFamilyName(name.data(), static_cast<UINT32>(name.size())) < 0 ||
+      factory.GetSystemFontCollection(&fonts) < 0 ||
+      fonts->FindFamilyName(name.data(), &index, &exists) < 0 || exists == FALSE ||
+      fonts->GetFontFamily(index, &family) < 0 ||
+      family->GetFirstMatchingFont(format.GetFontWeight(), format.GetFontStretch(), format.GetFontStyle(),
+                                   &font) < 0) {
+    return guess;
+  }
+  DWRITE_FONT_METRICS metrics{};
+  font->GetMetrics(&metrics);
+  return metrics.designUnitsPerEm == 0 ? guess
+                                       : format.GetFontSize() * static_cast<float>(metrics.capHeight) /
+                                             static_cast<float>(metrics.designUnitsPerEm);
+}
+
+TextLayer::Look look_of(const LayoutChoice& choice) noexcept {
+  return TextLayer::Look{
+      .colour = choice.colour, .edge = choice.edge, .frost = choice.frost, .contrast = choice.contrast};
+}
+
 }  // namespace
 
 LayoutC::LayoutC(const LayoutChoice& choice, std::unique_ptr<CoverStyle> style)
     : style_(std::move(style)),
+      family_(choice.family_name().empty() ? video::layout::kPluginFont : choice.family_name()),
+      sizes_(choice.text_sizes),
       geometry_(video::layout::band_geometry(choice.shape())),
-      backdrop_crop_(video::layout::fill_crop(geometry_.band, 1.0F, 1.0F)),
+      backdrop_crop_(video::layout::fill_crop(geometry_.ground, 1.0F, 1.0F)),
       cover_crop_(video::layout::fill_crop(geometry_.cover, 1.0F, 1.0F)),
+      layers_{TextLayer(look_of(choice)), TextLayer(look_of(choice))},
+      contrast_(choice.contrast),
+      times_edge_(choice.edge),
+      times_black_(choice.colour == video::layout::TextColour::Black),
+      accent_from_(choice.accent),
       fill_(choice.place == video::layout::CoverPlace::Fill),
-      over_(choice.text_on_cover()) {}
+      over_(choice.text_on_cover()),
+      panel_(choice.frost == video::layout::Frost::Panel),
+      tight_bar_(choice.bar_fit == video::layout::BarFit::Tight) {}
 
 bool LayoutC::prepare_text() {
   if (text_factory_ != nullptr) {
@@ -109,13 +140,15 @@ bool LayoutC::prepare_text() {
       made.As(&text_factory_) < 0) {
     return false;
   }
-  constexpr std::array<float, kFormats> kSizes{50.0F, 36.0F, 30.0F, 24.0F, 21.0F};
   constexpr std::array<DWRITE_FONT_WEIGHT, kFormats> kWeights{
       DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-      DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD};
+      DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+      DWRITE_FONT_WEIGHT_NORMAL};
   for (std::size_t index = 0; index < formats_.size(); ++index) {
-    if (text_factory_->CreateTextFormat(L"Segoe UI", nullptr, kWeights.at(index), DWRITE_FONT_STYLE_NORMAL,
-                                        DWRITE_FONT_STRETCH_NORMAL, kSizes.at(index), L"",
+    // (A family the system lacks: DirectWrite's own fallback draws the text.)
+    if (text_factory_->CreateTextFormat(family_.c_str(), nullptr, kWeights.at(index),
+                                        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                        sizes_.of(static_cast<video::layout::TextElement>(index)), L"",
                                         &formats_.at(index)) < 0) {
       text_factory_.Reset();
       return false;
@@ -129,12 +162,18 @@ bool LayoutC::prepare_text() {
       formats_.at(index)->SetTrimming(&trimming, ellipsis.Get());
     }
   }
+  badge_caps_ = caps_of(*text_factory_.Get(), *formats_.at(static_cast<std::size_t>(Format::Badge)).Get());
+  times_caps_ = caps_of(*text_factory_.Get(), *formats_.at(static_cast<std::size_t>(Format::Times)).Get());
   return true;
 }
 
 void LayoutC::forget_target() {
   brush_.Reset();
   backdrop_.Reset();
+  for (TextLayer& layer : layers_) {
+    layer.forget_target();
+  }
+  times_text_.forget_target();
   style_->forget_target();
 }
 
@@ -142,12 +181,24 @@ D2D1_RECT_F LayoutC::visualiser_area() const noexcept {
   return rect(geometry_.visualiser);
 }
 
+std::uint32_t LayoutC::accent() const noexcept {
+  return accent_from_ == video::layout::AccentFrom::Art && art_accent_.known ? art_accent_.rgb
+                                                                             : as_rgb(layout_accent());
+}
+
 void LayoutC::set_cover(ID2D1DeviceContext& target, const CoverPixels& cover) {
   constexpr UINT kBytesPerPixel = 4;
   style_->set_current(target, cover);
+  // (New text is drawn over the cover before until its own arrives: Auto's color is not held to a
+  // choice made over that one. The covers beside that follow keep it, unless the other is clearly
+  // better: near ties would flip it back and forth as they land.)
+  for (TextLayer& layer : layers_) {
+    layer.choose_afresh();
+  }
   backdrop_.Reset();
   backdrop_bright_ = {};
   cover_bright_ = {};
+  art_accent_ = cover.ground != nullptr ? cover.ground->accent : video::layout::ArtAccent{};
   cover_crop_ = video::layout::fill_crop(geometry_.cover, static_cast<float>(cover.width),
                                          static_cast<float>(cover.height));
   if (cover.ground == nullptr || !cover.ground->backdrop.known) {
@@ -164,6 +215,12 @@ void LayoutC::set_cover(ID2D1DeviceContext& target, const CoverPixels& cover) {
 }
 
 void LayoutC::set_litany(const video::layout::Litany& litany) {
+  if (litany.lines != litany_.lines) {  // (a badge may change within a track: the bitrate)
+    for (TextLayer& layer : layers_) {
+      layer.choose_afresh();
+    }
+    fits_.fill(1.0F);
+  }
   litany_ = litany;
 }
 
@@ -199,40 +256,60 @@ void LayoutC::fill(ID2D1DeviceContext& canvas, const D2D1_RECT_F& area, std::uin
 }
 
 LayoutC::Label* LayoutC::laid_out(std::size_t place, Format format, const std::wstring& text, float room,
-                                  float height, DWRITE_TEXT_ALIGNMENT alignment) {
+                                  float height, DWRITE_TEXT_ALIGNMENT alignment, float fit) {
   if (text.empty() || text_factory_ == nullptr) {
     return nullptr;
   }
+  constexpr float kSameFit = 0.001F;
   Label& kept = labels_.at(place);
   if (kept.layout == nullptr || kept.text != text || std::fabs(kept.room - room) > kSameRoom ||
-      kept.alignment != alignment) {
+      kept.alignment != alignment || std::fabs(kept.fit - fit) > kSameFit) {
     kept.layout.Reset();
-    if (text_factory_->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
-                                        formats_.at(static_cast<std::size_t>(format)).Get(),
+    IDWriteTextFormat& chosen = *formats_.at(static_cast<std::size_t>(format)).Get();
+    if (text_factory_->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), &chosen,
                                         std::max(room, 1.0F), height, &kept.layout) < 0) {
       return nullptr;
     }
     kept.layout->SetTextAlignment(alignment);
-    if (format == Format::Badge) {
-      kept.layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    }
     kept.text = text;
+    const float size = chosen.GetFontSize() * fit;
+    if (std::fabs(fit - 1.0F) > kSameFit) {
+      (void)kept.layout->SetFontSize(
+          size, DWRITE_TEXT_RANGE{.startPosition = 0, .length = static_cast<UINT32>(text.size())});
+    }
     if (format == Format::Title) {
-      fit_title(kept, std::max(room, 1.0F), height);
+      fit_title(kept, std::max(room, 1.0F), height, size);
     }
     DWRITE_TEXT_METRICS metrics{};
     if (kept.layout->GetMetrics(&metrics) >= 0) {
       kept.offset = metrics.left;
       kept.width = metrics.width;
       kept.height = metrics.height;
+      // (A font whose lines are taller than the row: the layout as tall as they are, not cut.)
+      if (metrics.height > kept.layout->GetMaxHeight()) {
+        (void)kept.layout->SetMaxHeight(metrics.height);
+      }
     }
+    DWRITE_LINE_METRICS line{};
+    UINT32 lines = 0;
+    kept.baseline = kept.layout->GetLineMetrics(&line, 1, &lines) >= 0 ? line.baseline : 0.0F;
+    // (How far the letters reach past the layout's box each way; less than 0: short of it.)
+    DWRITE_OVERHANG_METRICS over{};
+    kept.ink =
+        kept.layout->GetOverhangMetrics(&over) >= 0
+            ? Box{.left = -over.left,
+                  .top = -over.top,
+                  .right = kept.layout->GetMaxWidth() + over.right,
+                  .bottom = kept.layout->GetMaxHeight() + over.bottom}
+            : Box{.left = kept.offset, .top = 0.0F, .right = kept.offset + kept.width, .bottom = kept.height};
     kept.room = room;
     kept.alignment = alignment;
+    kept.fit = fit;
   }
   return &kept;
 }
 
-void LayoutC::fit_title(Label& label, float room, float height) {
+void LayoutC::fit_title(Label& label, float room, float height, float size) {
   IDWriteTextLayout& layout = *label.layout.Get();
   // Its own width: measured without the room's limit (the ellipsis would cut it).
   const auto own_width = [&layout, room] {
@@ -248,14 +325,15 @@ void LayoutC::fit_title(Label& label, float room, float height) {
   }
   const DWRITE_TEXT_RANGE all{.startPosition = 0, .length = static_cast<UINT32>(label.text.size())};
   // Smaller, as far as it needs (text scales nearly as its size: a step or two more at most).
-  float size = std::max(kTitleLeast, std::floor(kTitleSize * room / width));
+  const float least = std::floor(size * kTitleLeast);
+  float smaller = std::max(least, std::floor(size * room / width));
   for (int tries = 0; tries < kTitleTries; ++tries) {
-    layout.SetFontSize(size, all);
+    layout.SetFontSize(smaller, all);
     width = own_width();
-    if (width <= room || size <= kTitleLeast) {
+    if (width <= room || smaller <= least) {
       break;
     }
-    size = std::max(kTitleLeast, size - kTitleStep);
+    smaller = std::max(least, smaller - kTitleStep);
   }
   layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
   if (width <= room) {
@@ -273,7 +351,7 @@ std::uint32_t LayoutC::ground_under(const Box& box) const noexcept {
   std::uint32_t ground = kPanel;
   if (backdrop_bright_.known) {
     ground = video::layout::brightest_in(backdrop_bright_,
-                                         video::layout::share_of(box, geometry_.band, backdrop_crop_));
+                                         video::layout::share_of(box, geometry_.ground, backdrop_crop_));
   }
   if (over_ && cover_bright_.known) {
     const Box on_cover = overlap(box, geometry_.cover);
@@ -288,109 +366,134 @@ std::uint32_t LayoutC::ground_under(const Box& box) const noexcept {
 
 void LayoutC::backdrop(ID2D1DeviceContext& canvas) {
   if (backdrop_ == nullptr) {
-    fill(canvas, rect(geometry_.band), kPanel);
+    fill(canvas, rect(geometry_.ground), kPanel);
     return;
   }
   const D2D1_SIZE_F size = backdrop_->GetSize();
   const D2D1_RECT_F source =
       D2D1::RectF(backdrop_crop_.left * size.width, backdrop_crop_.top * size.height,
                   backdrop_crop_.right * size.width, backdrop_crop_.bottom * size.height);
-  const D2D1_RECT_F place = rect(geometry_.band);
+  const D2D1_RECT_F place = rect(geometry_.ground);
   canvas.DrawBitmap(backdrop_.Get(), &place, 1.0F, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, &source,
                     nullptr);
 }
 
 void LayoutC::bar(ID2D1DeviceContext& canvas, const NowPlaying& now) {
   const Box& place = geometry_.bar;
+  const float radius = tight_bar_ ? 0.0F : kBarRadius;
   brush_->SetColor(D2D1::ColorF(kTrack));
-  canvas.FillRoundedRectangle(D2D1::RoundedRect(rect(place), kBarRadius, kBarRadius), brush_.Get());
+  canvas.FillRoundedRectangle(D2D1::RoundedRect(rect(place), radius, radius), brush_.Get());
   if (now.length > 0.0) {
     const auto share = static_cast<float>(std::clamp(now.position / now.length, 0.0, 1.0));
     brush_->SetColor(D2D1::ColorF(accent_));
     canvas.FillRoundedRectangle(
         D2D1::RoundedRect(
-            D2D1::RectF(place.left, place.top, place.left + (place.width() * share), place.bottom),
-            kBarRadius, kBarRadius),
+            D2D1::RectF(place.left, place.top, place.left + (place.width() * share), place.bottom), radius,
+            radius),
         brush_.Get());
   }
 }
 
 void LayoutC::times(ID2D1DeviceContext& canvas, const NowPlaying& now) {
   const Box& place = geometry_.times;
-  const D2D1_POINT_2F at = D2D1::Point2F(place.left, place.top);
-  brush_->SetColor(D2D1::ColorF(kText));
-  if (const Label* elapsed = laid_out(kElapsedPlace, Format::Small, now.elapsed, place.width(),
-                                      place.height(), DWRITE_TEXT_ALIGNMENT_LEADING);
-      elapsed != nullptr) {
-    canvas.DrawTextLayout(at, elapsed->layout.Get(), brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+  // (The digits in the box's middle: the baseline half their height under it.)
+  const float baseline = place.top + ((place.height() + times_caps_) / 2.0F);
+  std::array<EdgedText::Text, EdgedText::kMostTexts> texts{};
+  std::size_t count = 0;
+  const auto add = [&](std::size_t at, const std::wstring& text, DWRITE_TEXT_ALIGNMENT alignment) {
+    if (const Label* label = laid_out(at, Format::Times, text, place.width(), place.height(), alignment);
+        label != nullptr) {
+      texts.at(count++) = EdgedText::Text{.layout = label->layout.Get(),
+                                          .origin = D2D1::Point2F(place.left, baseline - label->baseline),
+                                          .key = std::hash<std::wstring>{}(text)};
+    }
+  };
+  add(kElapsedPlace, now.elapsed, DWRITE_TEXT_ALIGNMENT_LEADING);
+  add(kTotalPlace, now.total, DWRITE_TEXT_ALIGNMENT_TRAILING);
+  const std::span<const EdgedText::Text> shown = std::span(texts).first(count);
+  if (geometry_.times_on != video::layout::TimesOn::Strip) {
+    // Tight: over the band's backdrop, the letters edged as the band's text is.
+    const video::layout::TextColours& colours =
+        times_black_ ? video::layout::kBlackText : video::layout::kWhiteText;
+    times_text_.paint(canvas, scale_, shown, times_edge_, times_black_ ? colours.badge : kTimes, colours.edge,
+                      *brush_.Get());
+    return;
   }
-  if (const Label* total = laid_out(kTotalPlace, Format::Small, now.total, place.width(), place.height(),
-                                    DWRITE_TEXT_ALIGNMENT_TRAILING);
-      total != nullptr) {
-    canvas.DrawTextLayout(at, total->layout.Get(), brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+  brush_->SetColor(D2D1::ColorF(kTimes));
+  for (const EdgedText::Text& text : shown) {
+    canvas.DrawTextLayout(text.origin, text.layout, brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
   }
 }
 
-void LayoutC::text(ID2D1DeviceContext& canvas, const Label& label, float left, float top,
-                   std::uint32_t colour) {
-  brush_->SetColor(D2D1::ColorF(kBlack, kShadowAlpha));
-  canvas.DrawTextLayout(D2D1::Point2F(left + kShadowOffset, top + kShadowOffset), label.layout.Get(),
-                        brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-  brush_->SetColor(D2D1::ColorF(colour));
-  canvas.DrawTextLayout(D2D1::Point2F(left, top), label.layout.Get(), brush_.Get(),
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
+float LayoutC::row_height(std::size_t line, float fit) const noexcept {
+  return kHeights.at(line) * sizes_.share(static_cast<video::layout::TextElement>(line)) * fit;
 }
 
-void LayoutC::line(ID2D1DeviceContext& canvas, const Label& label, float left, float top, float height,
-                   std::uint32_t colour) {
-  // The scrim: as dark as the brightest of what lies under the text needs for 4.5:1.
-  const float text_left = left + label.offset;
-  const Box scrim{.left = text_left - kScrimPad,
-                  .top = top,
-                  .right = text_left + label.width + kScrimPad,
-                  .bottom = top + height};
-  const float alpha = video::layout::scrim_alpha(colour, ground_under(scrim), kScrim, kScrimAim);
-  if (alpha > 0.0F) {
-    brush_->SetColor(D2D1::ColorF(kScrim, alpha));
-    canvas.FillRoundedRectangle(D2D1::RoundedRect(rect(scrim), kScrimRadius, kScrimRadius), brush_.Get());
+LayoutC::BadgeSize LayoutC::badge_size(float fit) const noexcept {
+  const float share = sizes_.share(video::layout::TextElement::Badges) * fit;
+  return BadgeSize{.height = kBadgeHeight * share,
+                   .pad = kBadgePad * share,
+                   .gap = kBadgeGap * share,
+                   .above = kBadgeAbove * share};
+}
+
+float LayoutC::scrim_needed(std::uint32_t colour, const Box& box, bool large) const noexcept {
+  return video::layout::scrim_alpha(colour, ground_under(box), kScrim,
+                                    video::layout::contrast_aim(contrast_, large));
+}
+
+TextLayer::Part LayoutC::part_of(const Label& label, float left, float top, std::size_t line) noexcept {
+  return TextLayer::Part{.layout = label.layout.Get(),
+                         .origin = D2D1::Point2F(left, top),
+                         .card = Box{.left = left + label.ink.left - video::layout::kCardPadAcross,
+                                     .top = top + label.ink.top - video::layout::kCardPadDown,
+                                     .right = left + label.ink.right + video::layout::kCardPadAcross,
+                                     .bottom = top + label.ink.bottom + video::layout::kCardPadDown},
+                         .line = static_cast<std::uint8_t>(line)};
+}
+
+void LayoutC::nothing(ID2D1DeviceContext& canvas) {
+  static const std::wstring words = L"Nothing is playing";
+  const Box& area = geometry_.text;
+  constexpr std::size_t kArtist = index_of(Line::Artist);
+  const float height = row_height(kArtist, 1.0F);
+  const Label* label =
+      laid_out(kNothingPlace, Format::Artist, words, area.width(), height, DWRITE_TEXT_ALIGNMENT_LEADING);
+  if (label == nullptr) {
+    return;
   }
-  text(canvas, label, left, top, colour);
+  const float top = area.top + ((area.height() - height) / 2.0F);
+  if (panel_) {
+    const float text_left = area.left + label->offset;
+    const Box panel{.left = text_left - kScrimPad,
+                    .top = top,
+                    .right = text_left + label->width + kScrimPad,
+                    .bottom = top + height};
+    const float alpha = scrim_needed(video::layout::kWhiteText.lines.at(kArtist), panel, false);
+    if (alpha > 0.0F) {
+      brush_->SetColor(D2D1::ColorF(kScrim, alpha));
+      canvas.FillRoundedRectangle(D2D1::RoundedRect(rect(panel), kScrimRadius, kScrimRadius), brush_.Get());
+    }
+  }
+  const std::array<TextLayer::Part, 1> part{part_of(*label, area.left, top, kArtist)};
+  layers_.at(0).paint(canvas, scale_, part, accent_, find_, *brush_.Get());
 }
 
-LayoutC::Badges LayoutC::measure_badges(float room) {
+LayoutC::Badges LayoutC::measure_badges(float room, float fit) {
   // As many badges as the column has room for, in order; the rest are left out.
+  const BadgeSize size = badge_size(fit);
   Badges made;
   for (std::size_t at = 0; at < made.labels.size(); ++at) {
-    const Label* badge = laid_out(kBadgePlace + at, Format::Badge, litany_.badges.at(at), room, kBadgeHeight,
-                                  DWRITE_TEXT_ALIGNMENT_LEADING);
+    const Label* badge = laid_out(kBadgePlace + at, Format::Badge, litany_.badges.at(at), room, size.height,
+                                  DWRITE_TEXT_ALIGNMENT_LEADING, fit);
     const float wider =
-        badge == nullptr ? 0.0F : (made.width > 0.0F ? kBadgeGap : 0.0F) + badge->width + kBadgePads;
+        badge == nullptr ? 0.0F : (made.width > 0.0F ? size.gap : 0.0F) + badge->width + (2.0F * size.pad);
     if (badge != nullptr && made.width + wider <= room) {
       made.labels.at(at) = badge;
       made.width += wider;
     }
   }
   return made;
-}
-
-void LayoutC::badge_row(ID2D1DeviceContext& canvas, const Badges& badges, float left, float top) {
-  float place = left;
-  for (const Label* badge : badges.labels) {
-    if (badge == nullptr) {
-      continue;
-    }
-    const float width = badge->width + kBadgePads;
-    const D2D1_ROUNDED_RECT shape = D2D1::RoundedRect(
-        D2D1::RectF(place, top, place + width, top + kBadgeHeight), kBadgeRadius, kBadgeRadius);
-    brush_->SetColor(D2D1::ColorF(kBlack, kBadgeFill));
-    canvas.FillRoundedRectangle(shape, brush_.Get());
-    brush_->SetColor(D2D1::ColorF(accent_));
-    canvas.DrawRoundedRectangle(shape, brush_.Get(), kBadgeOutline);
-    brush_->SetColor(D2D1::ColorF(kText));
-    canvas.DrawTextLayout(D2D1::Point2F(place + kBadgePad - badge->offset, top), badge->layout.Get(),
-                          brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-    place += width + kBadgeGap;
-  }
 }
 
 void LayoutC::fill_scrim(ID2D1DeviceContext& canvas, Scrim& scrim, std::span<const Box> boxes, float alpha) {
@@ -458,87 +561,114 @@ bool LayoutC::outline(ID2D1DeviceContext& canvas, Scrim& scrim, std::span<const 
   return true;
 }
 
-void LayoutC::column(ID2D1DeviceContext& canvas, const Box& area, std::size_t first, std::size_t last,
-                     bool badges, bool right, Scrim& scrim) {
-  // The lines laid out first (a long title may take two), then the block centred in the column.
-  struct Row {
-    const Label* label = nullptr;
-    float height = 0.0F;
-    std::uint32_t colour = 0;
-  };
-  std::array<Row, video::layout::kTextLines> rows{};
-  std::size_t row_count = 0;
-  float block = 0.0F;
-  const DWRITE_TEXT_ALIGNMENT alignment =
-      right ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING;
+LayoutC::Block LayoutC::measure_block(const Box& area, std::size_t first, std::size_t last, bool badges,
+                                      DWRITE_TEXT_ALIGNMENT alignment, float fit) {
+  Block block;
+  block.fit = fit;
   for (std::size_t at = first; at <= last && at < video::layout::kTextLines; ++at) {
     const std::wstring& words = litany_.lines.at(at);
-    if (words.empty()) {
-      continue;
-    }
-    Format format = Format::Small;
-    if (at == index_of(Line::Title)) {
-      format = Format::Title;
-    } else if (at == index_of(Line::Artist)) {
-      format = Format::Artist;
-    } else if (at == index_of(Line::Album)) {
-      format = Format::Album;
-    }
-    const Label* label = laid_out(at, format, words, area.width(), kHeights.at(at), alignment);
+    // (A line's format is its element's: the same order.)
+    const float usual = row_height(at, fit);
+    const Label* label =
+        words.empty() ? nullptr
+                      : laid_out(at, static_cast<Format>(at), words, area.width(), usual, alignment, fit);
     if (label == nullptr) {
       continue;
     }
-    // (A title on two lines takes their height; any other line its own row's.)
-    const float height = label->height > kHeights.at(at) + 1.0F ? label->height : kHeights.at(at);
-    rows.at(row_count++) = Row{.label = label, .height = height, .colour = kColours.at(at)};
-    block += height;
+    // (A title on two lines takes their height, as does a font with taller lines; any other line its
+    // own row's.)
+    const float height = label->height > usual + 1.0F ? label->height : usual;
+    block.rows.at(block.row_count++) = Block::Row{.label = label, .height = height, .line = at};
+    block.height += height;
   }
-  const bool any_line = row_count > 0;
-  const bool some_badge =
-      badges && std::ranges::any_of(litany_.badges, [](const std::wstring& badge) { return !badge.empty(); });
-  const Badges row = some_badge ? measure_badges(area.width()) : Badges{};
-  const bool any_badge = row.width > 0.0F;
-  if (any_badge) {
-    block += (any_line ? kBadgeAbove : 0.0F) + kBadgeHeight;
+  block.badge = badge_size(fit);
+  if (badges && std::ranges::any_of(litany_.badges, [](const std::wstring& one) { return !one.empty(); })) {
+    block.badges = measure_badges(area.width(), fit);
   }
-  // The scrim: one shape behind the lines and the badges, each part as wide as its text; as dark
-  // as the most demanding of them needs against the brightest of what lies under it.
+  if (block.badges.width > 0.0F) {
+    block.height += (block.row_count > 0 ? block.badge.above : 0.0F) + block.badge.height;
+  }
+  return block;
+}
+
+void LayoutC::column(ID2D1DeviceContext& canvas, const Box& area, std::size_t first, std::size_t last,
+                     bool badges, bool right, std::size_t which) {
+  // The lines laid out first (a long title may take two), then the block centred in the column. Too
+  // tall for it (large sizes chosen): all of it smaller, as far as it needs.
+  const DWRITE_TEXT_ALIGNMENT alignment =
+      right ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING;
+  float& fit = fits_.at(which);
+  Block block = measure_block(area, first, last, badges, alignment, fit);
+  if (block.height > area.height()) {
+    fit *= area.height() / block.height;
+    block = measure_block(area, first, last, badges, alignment, fit);
+  }
+  // Each line and badge a part: its letters, its card or pill.
+  std::array<TextLayer::Part, video::layout::kMostParts> parts{};
+  std::size_t part_count = 0;
+  const float block_top = area.top + ((area.height() - block.height) / 2.0F);
+  float top = block_top;
+  for (const Block::Row& row : std::span(block.rows).first(block.row_count)) {
+    parts.at(part_count++) = part_of(*row.label, area.left, top, row.line);
+    top += row.height;
+  }
+  const BadgeSize& badge = block.badge;
+  const float badges_top = top + (block.row_count > 0 ? badge.above : 0.0F);
+  float place = right ? area.right - block.badges.width : area.left;
+  // (Their capitals in the pills' middle: the baseline half their height under it.)
+  const float badge_baseline = badges_top + ((badge.height + (badge_caps_ * fit)) / 2.0F);
+  for (const Label* label : block.badges.labels) {
+    if (label == nullptr) {
+      continue;
+    }
+    const float width = label->width + (2.0F * badge.pad);
+    parts.at(part_count++) = TextLayer::Part{
+        .layout = label->layout.Get(),
+        .origin = D2D1::Point2F(place + badge.pad - label->offset, badge_baseline - label->baseline),
+        .card = Box{.left = place,
+                    .top = badges_top,
+                    .right = place + width,
+                    .bottom = badges_top + badge.height},
+        .line = video::layout::kBadgePart};
+    place += width + badge.gap;
+  }
+  if (panel_) {
+    panel_under(canvas, area, block, block_top, right, which);
+  }
+  layers_.at(which).paint(canvas, scale_, std::span(parts).first(part_count), accent_, find_, *brush_.Get());
+}
+
+void LayoutC::panel_under(ID2D1DeviceContext& canvas, const Box& area, const Block& block, float top,
+                          bool right, std::size_t which) {
+  // Each part as wide as its text; as dark as the most demanding of them needs against the brightest of
+  // what lies under it (its text is white).
+  const video::layout::TextColours& white = video::layout::kWhiteText;
   std::array<Box, video::layout::kMostScrimRows> boxes{};
   std::size_t box_count = 0;
   float alpha = 0.0F;
-  const float block_top = area.top + ((area.height() - block) / 2.0F);
-  float top = block_top;
-  for (std::size_t at = 0; at < row_count; ++at) {
-    const Row& line_row = rows.at(at);
-    const float text_left = area.left + line_row.label->offset;
+  float row_top = top;
+  for (const Block::Row& row : std::span(block.rows).first(block.row_count)) {
+    const float text_left = area.left + row.label->offset;
     const Box box{.left = text_left - kScrimPad,
-                  .top = top,
-                  .right = text_left + line_row.label->width + kScrimPad,
-                  .bottom = top + line_row.height};
+                  .top = row_top,
+                  .right = text_left + row.label->width + kScrimPad,
+                  .bottom = row_top + row.height};
     boxes.at(box_count++) = box;
-    alpha =
-        std::max(alpha, video::layout::scrim_alpha(line_row.colour, ground_under(box), kScrim, kScrimAim));
-    top += line_row.height;
+    alpha = std::max(alpha, scrim_needed(white.lines.at(row.line), box, row.line == index_of(Line::Title)));
+    row_top += row.height;
   }
-  const float badges_top = top + (any_line ? kBadgeAbove : 0.0F);
-  const float badges_left = right ? area.right - row.width : area.left;
-  if (any_badge) {
+  if (block.badges.width > 0.0F) {
+    const float badges_top = row_top + (block.row_count > 0 ? block.badge.above : 0.0F);
+    const float badges_left = right ? area.right - block.badges.width : area.left;
     const Box box{.left = badges_left - kScrimEnds,
                   .top = badges_top,
-                  .right = badges_left + row.width + kScrimEnds,
-                  .bottom = badges_top + kBadgeHeight};
+                  .right = badges_left + block.badges.width + kScrimEnds,
+                  .bottom = badges_top + block.badge.height};
     boxes.at(box_count++) = box;
-    alpha = std::max(alpha, video::layout::scrim_alpha(kText, ground_under(box), kScrim, kScrimAim));
+    alpha = std::max(alpha, scrim_needed(white.badge, box, false));
   }
-  fill_scrim(canvas, scrim, std::span(boxes).first(box_count), alpha);
-  top = block_top;
-  for (std::size_t at = 0; at < row_count; ++at) {
-    const Row& line_row = rows.at(at);
-    text(canvas, *line_row.label, area.left, top, line_row.colour);
-    top += line_row.height;
-  }
-  if (any_badge) {
-    badge_row(canvas, row, badges_left, badges_top);
+  if (alpha > 0.0F) {
+    fill_scrim(canvas, scrims_.at(which), std::span(boxes).first(box_count), alpha);
   }
 }
 
@@ -547,23 +677,14 @@ void LayoutC::band(ID2D1DeviceContext& canvas, const NowPlaying& now) {
   style_->draw(canvas, geometry_, fill_, std::span(history_).first(history_count_),
                std::span(next_).first(next_count_), now.clock);
   if (!now.playing) {
-    static const std::wstring nothing = L"Nothing is playing";
-    const Box& area = geometry_.text;
-    constexpr std::size_t kArtist = 1;
-    if (const Label* label = laid_out(kNothingPlace, Format::Artist, nothing, area.width(),
-                                      kHeights.at(kArtist), DWRITE_TEXT_ALIGNMENT_LEADING);
-        label != nullptr) {
-      const float spare = (area.height() - kHeights.at(kArtist)) / 2.0F;
-      line(canvas, *label, area.left, area.top + spare, kHeights.at(kArtist), kDim);
-    }
+    nothing(canvas);
     return;
   }
   if (geometry_.split()) {
-    column(canvas, geometry_.text, index_of(Line::Title), index_of(Line::Album), false, true, scrims_[0]);
-    column(canvas, geometry_.text_after, index_of(Line::Numbers), index_of(Line::Label), true, false,
-           scrims_[1]);
+    column(canvas, geometry_.text, index_of(Line::Title), index_of(Line::Album), false, true, 0);
+    column(canvas, geometry_.text_after, index_of(Line::Numbers), index_of(Line::Label), true, false, 1);
   } else {
-    column(canvas, geometry_.text, index_of(Line::Title), index_of(Line::Label), true, false, scrims_[0]);
+    column(canvas, geometry_.text, index_of(Line::Title), index_of(Line::Label), true, false, 0);
   }
 }
 
@@ -572,12 +693,51 @@ void LayoutC::paint(ID2D1DeviceContext& canvas, const NowPlaying& now,
   if (!brush(canvas)) {
     return;
   }
-  accent_ = as_rgb(layout_accent());
-  fill(canvas, D2D1::RectF(0.0F, 0.0F, video::layout::kCanvasWidth, geometry_.band.top), kBackground);
+  accent_ = accent();
+  D2D1::Matrix3x2F transform;
+  canvas.GetTransform(&transform);
+  // (How far one unit across lands: the canvas's scale, read without the transform's union.)
+  scale_ =
+      transform.TransformPoint(D2D1::Point2F(1.0F, 0.0F)).x - transform.TransformPoint(D2D1::Point2F()).x;
+  // (Over the band's ground and under it: the bar and its times may be either side. The times last:
+  // tight, they lie over the ground or the visualizer.)
+  fill(canvas, D2D1::RectF(0.0F, 0.0F, video::layout::kCanvasWidth, geometry_.ground.top), kBackground);
+  fill(canvas,
+       D2D1::RectF(0.0F, geometry_.ground.bottom, video::layout::kCanvasWidth, video::layout::kCanvasHeight),
+       kBackground);
   visualiser(visualiser_area());
+  find_ = true;
+  const auto started = Clock::now();
+  band(canvas, now);
+  const auto drawn = Clock::now();
+  find_ = false;
   bar(canvas, now);
   times(canvas, now);
-  band(canvas, now);
+  tell_finding(drawn - started);
+}
+
+void LayoutC::tell_finding(Clock::duration band) const {
+  // (Each whole paint's: what the text's frost cost, the card's part and the weighing.)
+  const auto ms = [](Clock::duration time) {
+    return std::chrono::duration<double, std::milli>(time).count();
+  };
+  std::string told;
+  for (std::size_t at = 0; at < layers_.size(); ++at) {
+    const TextLayer::Finding& found = layers_.at(at).finding();
+    if (found.found) {
+      std::format_to(std::back_inserter(told),
+                     "{}column {}: {} of {} frosted, {} text{}, card {:.2f} ms, {} {:.2f} ms",
+                     told.empty() ? "" : "; ", at + 1, found.frosted, found.parts,
+                     found.black ? "black" : "white", found.afresh ? " (chosen afresh)" : "", ms(found.read),
+                     found.again ? "the same, known in" : "weighed", ms(found.weighed));
+    }
+  }
+  if (!told.empty()) {
+    // (The picture's height tells the cast picture's from the preview's: both tell theirs.)
+    VideoBoard::instance().add_event(std::format("Text, {} lines: {} (the band {:.2f} ms)",
+                                                 std::lround(video::layout::kCanvasHeight * scale_), told,
+                                                 ms(band)));
+  }
 }
 
 int LayoutC::bar_pixels(const NowPlaying& now, float scale) const noexcept {
@@ -608,12 +768,18 @@ void LayoutC::paint_part(ID2D1DeviceContext& canvas, float scale, Painter::Part 
   const D2D1_RECT_F whole = D2D1::RectF(out(place.left), out(place.top), in(place.right), in(place.bottom));
   canvas.PushAxisAlignedClip(whole, D2D1_ANTIALIAS_MODE_ALIASED);
   fill(canvas, whole, kBackground);
-  accent_ = as_rgb(layout_accent());
+  accent_ = accent();
+  scale_ = scale;
+  find_ = false;
   switch (part) {
     case Painter::Part::Visualiser:
       visualiser(visualiser_area());
       break;
     case Painter::Part::Times:
+      // (Tight beside the band, they lie over its backdrop: drawn again under them.)
+      if (geometry_.times_on == video::layout::TimesOn::Ground) {
+        backdrop(canvas);
+      }
       times(canvas, now);
       break;
     case Painter::Part::Bar:

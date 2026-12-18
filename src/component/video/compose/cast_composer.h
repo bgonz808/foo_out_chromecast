@@ -48,7 +48,7 @@ class CastComposer {
   // The visualizer's place at an output of this size, in pixels (it is hosted at that size,
   // or smaller and scaled up into it: draw_scale.h).
   [[nodiscard]] static SIZE visualiser_size(std::uint32_t width, std::uint32_t height,
-                                            video::layout::Arrangement arrangement);
+                                            const video::layout::BandShape& shape);
 
   void set_cover(const layout::CoverPixels& cover);
   // Layout C's (nothing in the classic layout): the track's text, and the releases around it.

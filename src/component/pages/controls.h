@@ -6,6 +6,7 @@
 
 #include <SDK/foobar2000.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -14,11 +15,13 @@
 #include <string_view>
 
 #include "charts.h"
+#include "core/attributes.h"
 
 namespace foc::controls {
 
-inline constexpr int kLabelLines = 8;  // the labels' column, in line heights
-inline constexpr int kGap = 4;         // between pills, in pixels
+inline constexpr int kLabelLines = Canvas::kLabelLines;  // the labels' column, in line heights (unless a
+                                                         // page asks otherwise: Canvas::set_labels)
+inline constexpr int kGap = 4;                           // between pills, in pixels
 
 [[nodiscard]] inline SIZE text_size(HDC dc, std::wstring_view text) {
   SIZE extent{};
@@ -49,10 +52,49 @@ inline void pill(const Canvas& canvas, const RECT& place, std::wstring_view text
 inline void label(const Canvas& canvas, std::string_view name, bool enabled) {
   const WideLine text(name);
   SetTextColor(canvas.dc(), enabled ? canvas.theme().text : canvas.theme().dim);
-  const RECT place{canvas.left(), canvas.top(), canvas.left() + (canvas.line() * kLabelLines),
+  const RECT place{canvas.left(), canvas.top(), canvas.left() + canvas.labels(),
                    canvas.top() + row_height(canvas)};
   draw_line(canvas.dc(), text.data(), text.size(), place,
             DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+}
+
+// A pill's width for `text`: the text and half a line each side.
+[[nodiscard]] inline int pill_width(const Canvas& canvas, std::wstring_view text) {
+  return static_cast<int>(text_size(canvas.dc(), text).cx) + canvas.line();
+}
+
+// Pills for `options` from `left` in this row - `chosen` filled (none if it is past the end), or with
+// `switches`, each filled while its bit of `chosen` is set. Each option's place is handed to `placed`
+// (index, place) as it is drawn. Returns where the last one ends: a row may hold more than one group.
+template <typename Placed>
+int pills(Canvas& canvas, int left, std::span<const std::string_view> options, std::uint32_t chosen,
+          bool switches, bool enabled, const Placed& placed) {
+  for (std::size_t index = 0; index < options.size(); ++index) {
+    const WideLine text(options[index]);
+    const int width = pill_width(canvas, text.view());
+    const RECT place{left, canvas.top(), left + width, canvas.top() + row_height(canvas)};
+    const bool on = switches ? ((chosen >> index) & 1U) != 0 : index == chosen;
+    pill(canvas, place, text.view(), on, enabled);
+    placed(index, place);
+    left += width + kGap;
+  }
+  return left - kGap;
+}
+
+// A label within a row, at `left` (a second group's, after the first): returns where what follows it
+// starts.
+inline int inline_label(const Canvas& canvas, int left, std::string_view name, bool enabled) {
+  const WideLine text(name);
+  SetTextColor(canvas.dc(), enabled ? canvas.theme().text : canvas.theme().dim);
+  const int width = static_cast<int>(text_size(canvas.dc(), text.view()).cx);
+  const RECT place{left, canvas.top(), left + width, canvas.top() + row_height(canvas)};
+  draw_line(canvas.dc(), text.data(), text.size(), place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+  return left + width + (canvas.line() / 2);
+}
+
+// The row's end: the next one goes under it.
+inline void end_row(Canvas& canvas) {
+  canvas.advance(row_height(canvas) + kGap);
 }
 
 // Pills for `options` after the label, `chosen` filled (none if it is past the end).
@@ -61,17 +103,9 @@ template <typename Placed>
 void choices(Canvas& canvas, std::string_view name, std::span<const std::string_view> options,
              std::size_t chosen, bool enabled, const Placed& placed) {
   label(canvas, name, enabled);
-  const int padding = canvas.line() / 2;
-  int left = canvas.left() + (canvas.line() * kLabelLines);
-  for (std::size_t index = 0; index < options.size(); ++index) {
-    const WideLine text(options[index]);
-    const int width = static_cast<int>(text_size(canvas.dc(), text.view()).cx) + (padding * 2);
-    const RECT place{left, canvas.top(), left + width, canvas.top() + row_height(canvas)};
-    pill(canvas, place, text.view(), index == chosen, enabled);
-    placed(index, place);
-    left += width + kGap;
-  }
-  canvas.advance(row_height(canvas) + kGap);
+  (void)pills(canvas, canvas.left() + canvas.labels(), options, static_cast<std::uint32_t>(chosen), false,
+              enabled, placed);
+  end_row(canvas);
 }
 
 // Pills for `options` after the label, each a switch of its own: filled while its bit of `on`
@@ -80,17 +114,8 @@ template <typename Placed>
 void switches(Canvas& canvas, std::string_view name, std::span<const std::string_view> options,
               std::uint32_t on, bool enabled, const Placed& placed) {
   label(canvas, name, enabled);
-  const int padding = canvas.line() / 2;
-  int left = canvas.left() + (canvas.line() * kLabelLines);
-  for (std::size_t index = 0; index < options.size(); ++index) {
-    const WideLine text(options[index]);
-    const int width = static_cast<int>(text_size(canvas.dc(), text.view()).cx) + (padding * 2);
-    const RECT place{left, canvas.top(), left + width, canvas.top() + row_height(canvas)};
-    pill(canvas, place, text.view(), ((on >> index) & 1U) != 0, enabled);
-    placed(index, place);
-    left += width + kGap;
-  }
-  canvas.advance(row_height(canvas) + kGap);
+  (void)pills(canvas, canvas.left() + canvas.labels(), options, on, true, enabled, placed);
+  end_row(canvas);
 }
 
 // A switch: a box (filled when on) and its text after the label. Returns its place.
@@ -99,7 +124,7 @@ inline RECT toggle(Canvas& canvas, std::string_view name, std::string_view text,
                    bool enabled = true) {
   label(canvas, name, enabled);
   const int box = canvas.line() * 3 / 4;
-  const int left = canvas.left() + (canvas.line() * kLabelLines);
+  const int left = canvas.left() + canvas.labels();
   const int middle = canvas.top() + (row_height(canvas) / 2);
   const RECT square{left, middle - (box / 2), left + box, middle - (box / 2) + box};
   fill(canvas.dc(), square, on && enabled ? canvas.theme().accent : canvas.theme().track);
@@ -122,7 +147,7 @@ inline std::array<RECT, 3> stepper(Canvas& canvas, std::string_view name, std::s
                                    bool enabled, int value_width = 0) {
   label(canvas, name, enabled);
   const int button = row_height(canvas);
-  const int left = canvas.left() + (canvas.line() * kLabelLines);
+  const int left = canvas.left() + canvas.labels();
   const WideLine text(value);
   const int width =
       std::max(static_cast<int>(text_size(canvas.dc(), text.view()).cx) + canvas.line(), value_width);
@@ -143,10 +168,65 @@ inline std::array<RECT, 3> stepper(Canvas& canvas, std::string_view name, std::s
 inline void note(Canvas& canvas, std::string_view text) {
   const WideLine words(text);
   SetTextColor(canvas.dc(), canvas.theme().dim);
-  const RECT place{canvas.left() + (canvas.line() * kLabelLines), canvas.top(), canvas.right(),
+  const RECT place{canvas.left() + canvas.labels(), canvas.top(), canvas.right(),
                    canvas.top() + canvas.line()};
   draw_line(canvas.dc(), words.data(), words.size(), place, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
   canvas.advance(canvas.line() + kGap);
 }
+
+// Two controls side by side in one row: from its making, the canvas narrowed to the row's first half
+// - its label in the page's labels' column; second(), to the other half, its labels `labels` wide.
+// The row ends (with it) under the taller, the canvas as it was. A page too narrow for both side by
+// side: one under the other, as any two rows.
+class Pair {
+ public:
+  Pair(Canvas& canvas FOC_LIFETIMEBOUND, int labels)
+      : canvas_(&canvas),
+        left_(canvas.left()),
+        right_(canvas.right()),
+        labels_(canvas.labels()),
+        second_labels_(labels),
+        top_(canvas.top()) {
+    const int gap = canvas.line();
+    const int room = (right_ - left_ - labels_ - second_labels_ - gap) / 2;  // each one's controls
+    side_by_side_ = room >= canvas.line() * kLeastLines;
+    split_ = left_ + labels_ + room + gap;
+    if (side_by_side_) {
+      canvas.set_sides(left_, split_ - gap);
+    }
+  }
+  ~Pair() {
+    if (side_by_side_) {
+      canvas_->go_to(std::max(first_bottom_, canvas_->top()));
+      canvas_->set_sides(left_, right_);
+      canvas_->set_labels(labels_);
+    }
+  }
+  Pair(const Pair&) = delete;
+  Pair& operator=(const Pair&) = delete;
+  Pair(Pair&&) = delete;
+  Pair& operator=(Pair&&) = delete;
+
+  void second() {
+    if (side_by_side_) {
+      first_bottom_ = canvas_->top();
+      canvas_->go_to(top_);
+      canvas_->set_sides(split_, right_);
+      canvas_->set_labels(second_labels_);
+    }
+  }
+
+ private:
+  static constexpr int kLeastLines = 6;  // each one's controls at least (a stepper's)
+  Canvas* canvas_;
+  int left_;
+  int right_;
+  int labels_;
+  int second_labels_;
+  int top_;
+  int split_ = 0;
+  int first_bottom_ = 0;
+  bool side_by_side_ = false;
+};
 
 }  // namespace foc::controls

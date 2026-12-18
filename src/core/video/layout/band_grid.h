@@ -1,7 +1,7 @@
-// Layout C's places on the cast picture's 1920x1080 canvas: the visualizer and its seek bar
-// above; along the bottom the band - the releases played before (left), the current cover and
-// its text (the middle), the releases to come (right). Pure arithmetic, the same for any style
-// of drawing the covers (flat now; jewel cases later), unit tested.
+// Layout C's places on the cast picture's 1920x1080 canvas: the visualizer, the whole width; under
+// it the band - the releases played before (left), the current cover and its text (the middle), the
+// releases to come (right); the seek bar and the times along the picture's bottom or its top. Pure
+// arithmetic, the same for any style of drawing the covers (flat or jewel cases), unit tested.
 //
 // Two arrangements: the text beside the current cover (C2) or over it (C3). The current
 // cover's place in the middle: left of the text, centered (C2: the text on both sides of it),
@@ -36,6 +36,38 @@ enum class Arrangement : std::uint8_t {
 };
 // Where the current cover is in the band's middle.
 enum class CoverPlace : std::uint8_t { Left, Middle, Right, Fill };
+// The seek bar and the times: along the picture's bottom, between the visualizer and the band, or
+// along its top; tight (the bar the picture's whole width, against its edge, the times on what lies
+// beside them) or padded (the bar inset by the margin, its ends rounded, the times on a strip).
+enum class BarPlace : std::uint8_t { Bottom, Middle, Top };
+enum class BarFit : std::uint8_t { Tight, Padded };
+// The Fill cover's edge: any mix of these (a mask).
+namespace fill_edge {
+inline constexpr std::uint8_t kSoft = 1U << 0U;     // feathered all round
+inline constexpr std::uint8_t kFade = 1U << 1U;     // fading toward the text's side
+inline constexpr std::uint8_t kRounded = 1U << 2U;  // its corners rounded
+inline constexpr std::uint8_t kFrost = 1U << 3U;    // the art blurring toward its edge
+inline constexpr std::uint8_t kShadow = 1U << 4U;   // lifted, a shadow under it
+inline constexpr std::uint8_t kAll = 0x1FU;
+inline constexpr std::size_t kCount = 5;
+}  // namespace fill_edge
+
+// The covers beside the current one as a stack: how much of each the next hides (percent of a cover;
+// the most: in 3D, the cases' spines side by side, as on a shelf), how loosely they lie (percent);
+// each turned in the picture's plane (askew, degrees, one way then the other) and away from the
+// viewer toward the current cover (perspective, degrees; the flat covers).
+inline constexpr std::uint16_t kMostOverlap = 90;
+inline constexpr std::uint16_t kOverlapStep = 5;
+inline constexpr std::uint16_t kMostScatter = 100;
+inline constexpr std::uint16_t kScatterStep = 10;
+inline constexpr std::uint8_t kMostAskew = 15;
+inline constexpr std::uint8_t kMostPerspective = 60;
+inline constexpr std::uint8_t kPerspectiveStep = 5;
+
+// What lies under the times: their own strip, or tight beside the band (the bar at the bottom or in
+// the middle), the band's backdrop. (Never the visualizer: a visualizer drawn on the graphics card is
+// set into its place after the layout is drawn - cast_composer.h's fold_visualiser.)
+enum class TimesOn : std::uint8_t { Strip, Ground };
 
 inline constexpr std::uint32_t kMostColumns = 4;
 inline constexpr std::uint32_t kMostRows = 3;
@@ -58,18 +90,24 @@ inline constexpr std::uint32_t kUsualDown = 6;
 struct BandShape {
   Arrangement arrangement = Arrangement::Beside;
   CoverPlace place = CoverPlace::Left;
+  BarPlace bar_place = BarPlace::Bottom;
+  BarFit bar_fit = BarFit::Tight;
   std::uint32_t columns = 2;            // 0 - kMostColumns
   std::uint32_t rows = 2;               // 1 - kMostRows
   std::uint32_t size = kMostSize;       // kLeastSize - kMostSize
   std::uint32_t across = kUsualAcross;  // 0 - kMostSpacing: between the columns
   std::uint32_t down = kUsualDown;      // 0 - kMostSpacing: between the rows
+  std::uint32_t overlap = 0;            // 0 - kMostOverlap: of a column's pitch, taken away
+  float times = 1.0F;                   // the times' size, of their usual (text_look.h's TextSizes)
 };
 
 struct BandGeometry {
-  Box visualiser;  // the visualizer's place
-  Box bar;         // the seek bar: the visualizer's width
-  Box times;       // elapsed (left) and total (right), under the bar
-  Box band;        // the band along the bottom
+  Box visualiser;  // the visualizer's place: the whole width
+  Box bar;         // the seek bar
+  Box times;       // elapsed (left) and total (right), on the bar's inner side
+  Box band;        // the band, under the visualizer
+  Box ground;      // the band's backdrop: the band, and tight, the times beside it
+  TimesOn times_on = TimesOn::Strip;
   Box middle;      // between the grids
   Box cover;       // the current cover: a square, or the whole middle (Fill)
   Box text;        // the text; C2 with the cover centered: its first lines, right-aligned
@@ -77,7 +115,9 @@ struct BandGeometry {
   std::array<Box, kMostSlots> history{};  // the releases before: slot 0 the nearest
   std::array<Box, kMostSlots> next{};     // the releases to come: slot 0 the nearest
   std::uint32_t slots = 0;                // a side's slots in use (columns x rows)
+  std::uint32_t rows = 0;                 // a column's slots
   float cell = 0.0F;                      // a slot's side
+  float pitch = 0.0F;                     // from one column to the next (less than a cell: overlapped)
   bool narrowed = false;                  // the columns hold the covers' size back, not the rows
   // The text is split either side of the cover (C2, the cover centered).
   [[nodiscard]] constexpr bool split() const noexcept { return !text_after.empty(); }
@@ -85,12 +125,15 @@ struct BandGeometry {
 
 namespace band {
 inline constexpr float kMargin = 24.0F;
-inline constexpr float kVisualiserBottom = 640.0F;
-inline constexpr float kBarTop = 654.0F;
-inline constexpr float kBarBottom = 662.0F;
-inline constexpr float kTimesTop = 670.0F;
-inline constexpr float kTimesBottom = 702.0F;
-inline constexpr float kTop = 712.0F;
+inline constexpr float kBandHeight = 368.0F;
+inline constexpr float kBarHeight = 8.0F;
+inline constexpr float kTimesHeight = 32.0F;      // their box, at their usual size (the digits in its middle)
+inline constexpr float kTightTimesInset = 12.0F;  // tight: the times nearer the picture's sides
+// Padded, between the visualizer and the band (as before the bar could move): the gaps from the
+// visualizer to the bar, the bar to the times, the times to the band.
+inline constexpr float kMiddleBarGap = 14.0F;
+inline constexpr float kBarTimesGap = 8.0F;
+inline constexpr float kTimesBandGap = 10.0F;
 inline constexpr float kGridInset = 12.0F;           // above and below the grids, at least
 inline constexpr float kMiddleGap = 24.0F;           // between a grid and the middle: as the margin
 inline constexpr float kMiddleInset = 16.0F;         // the middle, from the band's top and bottom
@@ -125,15 +168,69 @@ inline constexpr Box kClassicVisualiser{.left = 60.0F, .top = 60.0F, .right = 18
   return Box{.left = 0.0F, .top = cut, .right = 1.0F, .bottom = cut + kept};
 }
 
-// The visualizer's place in an arrangement.
-[[nodiscard]] constexpr Box visualiser_area(Arrangement arrangement) noexcept {
-  if (arrangement == Arrangement::Classic) {
+// Layout C's rows: the visualizer, the band under it, and the seek bar with its times at the
+// picture's top, between the two, or at its bottom.
+// `ground`: where the band's backdrop goes - the band, and tight, the times beside it too: then they
+// have no strip of their own, but lie over the band's backdrop.
+struct Rows {
+  Box visualiser;
+  Box bar;
+  Box times;
+  Box band;
+  Box ground;
+  TimesOn times_on = TimesOn::Strip;
+};
+[[nodiscard]] constexpr Rows rows_of(const BandShape& shape) noexcept {
+  using namespace band;
+  const bool tight = shape.bar_fit == BarFit::Tight;
+  const float inset = tight ? 0.0F : kMargin;
+  const float side = tight ? kTightTimesInset : kMargin;
+  const float times = kTimesHeight * shape.times;
+  const auto across = [](float top, float bottom, float from_side) {
+    return Box{.left = from_side, .top = top, .right = kCanvasWidth - from_side, .bottom = bottom};
+  };
+  Rows rows;
+  rows.times_on = tight ? TimesOn::Ground : TimesOn::Strip;
+  switch (shape.bar_place) {
+    case BarPlace::Top:
+      rows.times_on = TimesOn::Strip;
+      rows.bar = across(inset, inset + kBarHeight, inset);
+      rows.times = across(rows.bar.bottom, rows.bar.bottom + times, side);
+      rows.band = across(kCanvasHeight - kBandHeight, kCanvasHeight, 0.0F);
+      rows.ground = rows.band;
+      rows.visualiser = across(rows.times.bottom, rows.band.top, 0.0F);
+      return rows;
+    case BarPlace::Middle:
+      rows.band = across(kCanvasHeight - kBandHeight, kCanvasHeight, 0.0F);
+      if (tight) {
+        rows.times = across(rows.band.top - times, rows.band.top, side);
+        rows.bar = across(rows.times.top - kBarHeight, rows.times.top, 0.0F);
+        rows.ground = across(rows.times.top, rows.band.bottom, 0.0F);
+        rows.visualiser = across(0.0F, rows.bar.top, 0.0F);
+      } else {
+        rows.times = across(rows.band.top - kTimesBandGap - times, rows.band.top - kTimesBandGap, side);
+        rows.bar = across(rows.times.top - kBarTimesGap - kBarHeight, rows.times.top - kBarTimesGap, inset);
+        rows.ground = rows.band;
+        rows.visualiser = across(0.0F, rows.bar.top - kMiddleBarGap, 0.0F);
+      }
+      return rows;
+    case BarPlace::Bottom:
+      break;
+  }
+  rows.bar = across(kCanvasHeight - inset - kBarHeight, kCanvasHeight - inset, inset);
+  rows.times = across(rows.bar.top - times, rows.bar.top, side);
+  rows.band = across(rows.times.top - kBandHeight, rows.times.top, 0.0F);
+  rows.ground = tight ? across(rows.band.top, kCanvasHeight, 0.0F) : rows.band;
+  rows.visualiser = across(0.0F, rows.band.top, 0.0F);
+  return rows;
+}
+
+// The visualizer's place in a layout.
+[[nodiscard]] constexpr Box visualiser_area(const BandShape& shape) noexcept {
+  if (shape.arrangement == Arrangement::Classic) {
     return band::kClassicVisualiser;
   }
-  return Box{.left = band::kMargin,
-             .top = band::kMargin,
-             .right = kCanvasWidth - band::kMargin,
-             .bottom = band::kVisualiserBottom};
+  return rows_of(shape).visualiser;
 }
 
 // Every place of layout C for `shape` (an arrangement of Classic is taken as C2).
@@ -142,16 +239,19 @@ inline constexpr Box kClassicVisualiser{.left = 60.0F, .top = 60.0F, .right = 18
   BandGeometry geometry;
   const std::uint32_t columns = std::min(shape.columns, kMostColumns);
   const std::uint32_t rows = std::clamp(shape.rows, 1U, kMostRows);
-  geometry.visualiser = visualiser_area(Arrangement::Beside);
-  geometry.bar = Box{.left = kMargin, .top = kBarTop, .right = kCanvasWidth - kMargin, .bottom = kBarBottom};
-  geometry.times =
-      Box{.left = kMargin, .top = kTimesTop, .right = kCanvasWidth - kMargin, .bottom = kTimesBottom};
-  geometry.band = Box{.left = 0.0F, .top = kTop, .right = kCanvasWidth, .bottom = kCanvasHeight};
+  const Rows placed = rows_of(shape);
+  geometry.visualiser = placed.visualiser;
+  geometry.bar = placed.bar;
+  geometry.times = placed.times;
+  geometry.band = placed.band;
+  geometry.ground = placed.ground;
+  geometry.times_on = placed.times_on;
 
   // The grids: cells as large as the rows allow, smaller where the columns would leave the
   // middle too narrow; then the size's share of that. A column is a cell and its space wide, the
-  // space half on each side; what the covers leave is the middle's.
-  float pitch = 0.0F;
+  // space half on each side - overlapped, the columns after the outermost come nearer by the
+  // overlap's share of that; what the covers leave is the middle's.
+  float grid_width = 0.0F;
   if (columns != 0) {
     const auto row_count = static_cast<float>(rows);
     const auto column_count = static_cast<float>(columns);
@@ -159,21 +259,27 @@ inline constexpr Box kClassicVisualiser{.left = 60.0F, .top = 60.0F, .right = 18
     const float across = static_cast<float>(std::min(shape.across, kMostSpacing)) / kPercent;
     const float down = static_cast<float>(std::min(shape.down, kMostSpacing)) / kPercent;
     const float size = static_cast<float>(std::clamp(shape.size, kLeastSize, kMostSize)) / kPercent;
+    const float kept =
+        1.0F - (static_cast<float>(std::min<std::uint32_t>(shape.overlap, kMostOverlap)) / kPercent);
     const float tallest = geometry.band.height() - (2.0F * kGridInset);
     const float by_rows = tallest / (row_count + ((row_count - 1.0F) * down));
     const bool split = shape.arrangement != Arrangement::Over && shape.place == CoverPlace::Middle;
     const float least = split ? kLeastSplitMiddle : kLeastMiddle;
     const float side_room = (kCanvasWidth - (2.0F * kMargin) - (2.0F * kMiddleGap) - least) / 2.0F;
-    const float by_columns = side_room / (column_count * (1.0F + across));
+    const float columns_wide = (1.0F + across) * (1.0F + ((column_count - 1.0F) * kept));  // in cells
+    const float by_columns = side_room / columns_wide;
     geometry.narrowed = by_columns < by_rows;
     geometry.cell = std::min(by_rows, by_columns) * size;
-    pitch = geometry.cell * (1.0F + across);
+    geometry.pitch = geometry.cell * (1.0F + across) * kept;
+    grid_width = geometry.cell * columns_wide;
     const float row_pitch = geometry.cell * (1.0F + down);
     const float grid_height = geometry.cell + ((row_count - 1.0F) * row_pitch);
     const float grid_top = geometry.band.top + ((geometry.band.height() - grid_height) / 2.0F);
     const float beside = (geometry.cell * across) / 2.0F;  // the square, centered in its column
+    const float pitch = geometry.pitch;
     geometry.slots = columns * rows;
-    const float next_left = kCanvasWidth - kMargin - (column_count * pitch);
+    geometry.rows = rows;
+    const float next_left = kCanvasWidth - kMargin - grid_width;
     for (std::uint32_t slot = 0; slot < geometry.slots; ++slot) {
       const std::uint32_t column_out = slot / rows;  // columns away from the middle
       const auto outward = static_cast<float>(column_out);
@@ -190,7 +296,6 @@ inline constexpr Box kClassicVisualiser{.left = 60.0F, .top = 60.0F, .right = 18
                                    .bottom = top + geometry.cell};
     }
   }
-  const float grid_width = static_cast<float>(columns) * pitch;
   geometry.middle = Box{.left = kMargin + grid_width + kMiddleGap,
                         .top = geometry.band.top + kMiddleInset,
                         .right = kCanvasWidth - kMargin - grid_width - kMiddleGap,

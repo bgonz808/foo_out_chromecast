@@ -143,10 +143,11 @@ float4 lid_ps(CaseOut input) : SV_Target {
 // ---------------------------------------------------------------- the tile, into the picture
 
 cbuffer Place : register(b1) {
-  float4 rect;    // where the quad goes on the picture (pixels): left, top, right, bottom
-  float4 target;  // xy: the picture's size (pixels); zw: the tile's corner on the picture
-  float4 shadow;  // the shadow's box (pixels): left, top, right, bottom
-  float4 shade;   // x: its softness (pixels); y: its strength (0-1); z: its corners' radius
+  float4 rect;        // where the quad goes on the picture (pixels): left, top, right, bottom
+  float4 target;      // xy: the picture's size (pixels); zw: the tile's corner on the picture
+  float4 shade;       // x: the shadow's softness (pixels); y: its strength (0-1); z: how far inside its
+                      // outline its edge lies (pixels); w: the outline's points
+  float4 outline[4];  // the shadow's outline (pixels): the case's, seen and moved; two points a row
 };
 
 Texture2DMS<float4, 4> tile4 : register(t0);
@@ -168,12 +169,38 @@ float4 tile1_ps(float4 position : SV_Position) : SV_Target {
   return tile1.Load(int3(int2(position.xy - target.zw), 0));
 }
 
-// A soft rounded box of shade (premultiplied black).
+float2 outline_point(uint at) {
+  float4 row = outline[at >> 1];
+  return (at & 1) != 0 ? row.zw : row.xy;
+}
+
+// How far a pixel is from the outline (pixels; less than 0 inside): the nearest of its edges, the sign
+// by how many of them a line from it crosses.
+float outline_distance(float2 at) {
+  uint count = (uint)shade.w;
+  float2 first = outline_point(0);
+  float nearest = dot(at - first, at - first);
+  float inside = 1.0;
+  uint before = count - 1;
+  [loop] for (uint corner = 0; corner < count; ++corner) {
+    float2 here = outline_point(corner);
+    float2 edge = outline_point(before) - here;
+    float2 from = at - here;
+    float2 off = from - (edge * saturate(dot(from, edge) / dot(edge, edge)));
+    nearest = min(nearest, dot(off, off));
+    bool3 crossing = bool3(at.y >= here.y, at.y < here.y + edge.y, edge.x * from.y > edge.y * from.x);
+    if (all(crossing) || all(!crossing)) {
+      inside = -inside;
+    }
+    before = corner;
+  }
+  return inside * sqrt(nearest);
+}
+
+// The case's shade (premultiplied black): its outline as seen, moved and softened - it turns, tips
+// and moves with the case.
 float4 shadow_ps(float4 position : SV_Position) : SV_Target {
-  float2 middle = (shadow.xy + shadow.zw) * 0.5;
-  float2 half_size = (shadow.zw - shadow.xy) * 0.5;
-  float2 outside = abs(position.xy - middle) - half_size + shade.z;
-  float distance = length(max(outside, 0.0)) + min(max(outside.x, outside.y), 0.0) - shade.z;
+  float distance = outline_distance(position.xy) + shade.z;
   float alpha = shade.y * (1.0 - smoothstep(-shade.x, shade.x, distance));
   return float4(0.0, 0.0, 0.0, alpha);
 }

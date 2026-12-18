@@ -42,6 +42,55 @@ FOC_TEST(scope_the_least_a_change_needs) {
   FOC_CHECK(picture_scope(kept, layout) == Scope::Composer);
   layout.layout_choice.cases_look.gloss = 0;  // (the cases' look is the layout's too)
   FOC_CHECK(picture_scope(kept, layout) == Scope::Composer);
+  PictureFormat text = kept;  // the Timeline's text style
+  text.layout_choice.colour = foc::video::layout::TextColour::Black;
+  FOC_CHECK(picture_scope(kept, text) == Scope::Composer);
+  text = kept;
+  text.layout_choice.edge = foc::video::layout::TextEdge::Shadow;
+  FOC_CHECK(picture_scope(kept, text) == Scope::Composer);
+  text = kept;
+  text.layout_choice.frost = foc::video::layout::Frost::Card;
+  FOC_CHECK(picture_scope(kept, text) == Scope::Composer);
+  text = kept;
+  text.layout_choice.contrast = foc::video::layout::Contrast::Light;
+  FOC_CHECK(picture_scope(kept, text) == Scope::Composer);
+  PictureFormat bar = kept;  // the seek bar moved: the visualizer's place with it
+  bar.layout_choice.bar_place = foc::video::layout::BarPlace::Top;
+  FOC_CHECK(picture_scope(kept, bar) == Scope::Composer);
+  bar = kept;
+  bar.layout_choice.bar_fit = foc::video::layout::BarFit::Padded;
+  FOC_CHECK(picture_scope(kept, bar) == Scope::Composer);
+  bar = kept;
+  bar.layout_choice.bar_place = foc::video::layout::BarPlace::Middle;
+  FOC_CHECK(picture_scope(kept, bar) == Scope::Composer);
+  bar = kept;  // the accent, the Fill cover's edge, the covers' stack
+  bar.layout_choice.accent = foc::video::layout::AccentFrom::Theme;
+  FOC_CHECK(picture_scope(kept, bar) == Scope::Composer);
+  PictureFormat covers = kept;
+  covers.layout_choice.fill_edge = foc::video::layout::fill_edge::kSoft;
+  FOC_CHECK(picture_scope(kept, covers) == Scope::Composer);
+  covers = kept;
+  covers.layout_choice.overlap = 40;
+  FOC_CHECK(picture_scope(kept, covers) == Scope::Composer);
+  covers = kept;
+  covers.layout_choice.scatter = 30;
+  FOC_CHECK(picture_scope(kept, covers) == Scope::Composer);
+  covers = kept;
+  covers.layout_choice.askew = 5;
+  FOC_CHECK(picture_scope(kept, covers) == Scope::Composer);
+  covers = kept;
+  covers.layout_choice.perspective = 30;
+  FOC_CHECK(picture_scope(kept, covers) == Scope::Composer);
+  PictureFormat font = kept;  // the text's font and sizes
+  font.layout_choice.font = foc::video::layout::FontSource::Custom;
+  font.layout_choice.set_family(L"Bahnschrift");
+  FOC_CHECK(picture_scope(kept, font) == Scope::Composer);
+  font = kept;
+  font.layout_choice.text_sizes.scale = 120;
+  FOC_CHECK(picture_scope(kept, font) == Scope::Composer);
+  font = kept;
+  font.layout_choice.text_sizes.sizes.at(0) = 60;
+  FOC_CHECK(picture_scope(kept, font) == Scope::Composer);
 
   PictureFormat bitrate = kept;
   bitrate.kbps = kept.kbps + 1000;

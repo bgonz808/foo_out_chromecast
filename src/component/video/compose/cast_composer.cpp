@@ -39,10 +39,10 @@ constexpr GUID kFactory1Id = {0xbb12d362, 0xdaee, 0x4b9a, {0xaa, 0x1d, 0x14, 0xb
 }  // namespace
 
 SIZE CastComposer::visualiser_size(std::uint32_t width, std::uint32_t height,
-                                   video::layout::Arrangement arrangement) {
+                                   const video::layout::BandShape& shape) {
   static_cast<void>(width);  // 16:9: the height says the scale
   const float scale = static_cast<float>(height) / layout::kCanvasHeight;
-  const video::layout::Box area = video::layout::visualiser_area(arrangement);
+  const video::layout::Box area = video::layout::visualiser_area(shape);
   return SIZE{.cx = std::lround(area.width() * scale), .cy = std::lround(area.height() * scale)};
 }
 
@@ -54,18 +54,23 @@ CastComposer::CastComposer(ID3D11Device& device, std::uint32_t width, std::uint3
                            const layout::LayoutChoice& choice)
     : device_(&device),
       scale_(static_cast<float>(height) / layout::kCanvasHeight),
-      place_(visualiser_size(width, height, choice.arrangement())) {
-  const video::layout::Box area = video::layout::visualiser_area(choice.arrangement());
+      place_(visualiser_size(width, height, choice.shape())) {
+  const video::layout::Box area = video::layout::visualiser_area(choice.shape());
   area_ = D2D1::RectF(area.left, area.top, area.right, area.bottom);
   if (choice.layout_c()) {
     // The covers flat (2D), or as jewel cases drawn on this same device (3D).
     std::unique_ptr<layout::CoverStyle> style;
+    const layout::CoverLay lay{.fill_edge = choice.fill_edge,
+                               .overlap = choice.overlap,
+                               .scatter = choice.scatter,
+                               .askew = choice.askew,
+                               .perspective = choice.perspective};
     if (choice.cases) {
       style = std::make_unique<layout::CaseStyle>(device, choice.cases_look,
                                                   video::layout::band_geometry(choice.shape()), scale_,
-                                                  choice.place == video::layout::CoverPlace::Fill);
+                                                  choice.place == video::layout::CoverPlace::Fill, lay);
     } else {
-      style = std::make_unique<layout::FlatStyle>();
+      style = std::make_unique<layout::FlatStyle>(lay);
     }
     layout_c_ = std::make_unique<layout::LayoutC>(choice, std::move(style));
   }
@@ -334,7 +339,7 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
   // Only what changed is drawn again: the text, the cover and the colours are drawn
   // once per change, the visualizer's place per picture, the times per second, the bar
   // when its filled part grows by a pixel.
-  const std::uint32_t accent = as_rgb(layout_accent());
+  const std::uint32_t accent = layout_c_ != nullptr ? layout_c_->accent() : as_rgb(layout_accent());
   const int bar = bar_pixels(now);
   const bool whole =
       whole_ || now.lines != drawn_lines_ || now.playing != drawn_playing_ || accent != drawn_accent_;

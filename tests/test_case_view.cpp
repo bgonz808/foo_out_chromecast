@@ -24,10 +24,12 @@ using foc::video::layout::Box;
 using foc::video::layout::case_bounds;
 using foc::video::layout::case_frame;
 using foc::video::layout::case_matrices;
+using foc::video::layout::case_outline;
 using foc::video::layout::case_pose;
 using foc::video::layout::case_tile;
 using foc::video::layout::CaseFrame;
 using foc::video::layout::CaseMatrices;
+using foc::video::layout::CaseOutline;
 using foc::video::layout::CasePose;
 using foc::video::layout::CaseShape;
 using foc::video::layout::kRadiansPerDegree;
@@ -201,6 +203,60 @@ FOC_TEST(case_turned_shows_its_spine) {
   // Twice the turn, more than twice the spine.
   const CasePose more = rest_pose(40.0F * kRadiansPerDegree, false);
   FOC_CHECK(spine_width(more, 0.0F) > 2.0F * spine_width(hinge, 0.0F));
+}
+
+// The shadow's outline: the case's own shape as seen, not its bounding box - a turned, rolled case's
+// outline is no box, holds every corner seen, and stays within the bounds.
+FOC_TEST(case_outline_follows_the_pose) {
+  const CaseShape shape;
+  const Box slot{.left = 470.0F, .top = 746.0F, .right = 770.0F, .bottom = 1046.0F};
+  const CaseFrame frame = case_frame(shape, slot);
+  const auto area = [](const CaseOutline& outline) {
+    float twice = 0.0F;
+    for (std::size_t at = 0; at < outline.count; ++at) {
+      const CaseOutline::Point& one = outline.points.at(at);
+      const CaseOutline::Point& next = outline.points.at((at + 1) % outline.count);
+      twice += (one.x * next.y) - (next.x * one.y);
+    }
+    return std::fabs(twice) / 2.0F;
+  };
+  const auto holds = [](const CaseOutline& outline, const Seen& point) {
+    // (Inside a convex outline: on the same side of every edge.)
+    bool left = false;
+    bool right = false;
+    for (std::size_t at = 0; at < outline.count; ++at) {
+      const CaseOutline::Point& one = outline.points.at(at);
+      const CaseOutline::Point& next = outline.points.at((at + 1) % outline.count);
+      const float side = ((next.x - one.x) * (point.y - one.y)) - ((next.y - one.y) * (point.x - one.x));
+      left = left || side > 0.01F;
+      right = right || side < -0.01F;
+    }
+    return !(left && right);
+  };
+  // Unturned: the front's square (the back, further, is inside it).
+  const CaseOutline square = case_outline(shape, frame, CasePose{});
+  const Box bounds = case_bounds(shape, frame, CasePose{});
+  FOC_CHECK(square.count == 4);
+  FOC_CHECK(std::fabs(area(square) - (bounds.width() * bounds.height())) < 1.0F);
+  // Turned, tipped and rolled: no box, every corner inside, within the bounds.
+  const CasePose pose{
+      .turn = 20.0F * kRadiansPerDegree, .tip = 6.0F * kRadiansPerDegree, .roll = 8.0F * kRadiansPerDegree};
+  const CaseOutline turned = case_outline(shape, frame, pose);
+  const Box turned_bounds = case_bounds(shape, frame, pose);
+  FOC_CHECK(turned.count >= 4 && turned.count <= 6);
+  FOC_CHECK(area(turned) < 0.9F * turned_bounds.width() * turned_bounds.height());
+  for (std::size_t at = 0; at < turned.count; ++at) {
+    const CaseOutline::Point& point = turned.points.at(at);
+    FOC_CHECK(point.x >= turned_bounds.left - 0.01F && point.x <= turned_bounds.right + 0.01F &&
+              point.y >= turned_bounds.top - 0.01F && point.y <= turned_bounds.bottom + 0.01F);
+  }
+  for (const float across : {0.0F, shape.width}) {
+    for (const float down : {0.0F, shape.height}) {
+      for (const float deep : {0.0F, shape.thickness}) {
+        FOC_CHECK(holds(turned, project(shape, frame, pose, Vec3{.x = across, .y = down, .z = deep})));
+      }
+    }
+  }
 }
 
 FOC_TEST(case_motion_stays_within_its_reach) {

@@ -379,8 +379,8 @@ class Preview {
     if (chosen_ != pfc::guid_null && as_cast_) {
       // Drawn as the cast will: at the size of its place in the picture.
       const SIZE size = preview::picture_size(height_, client);
-      const SIZE place = CastComposer::visualiser_size(
-          static_cast<std::uint32_t>(size.cx), static_cast<std::uint32_t>(size.cy), choice_.arrangement());
+      const SIZE place = CastComposer::visualiser_size(static_cast<std::uint32_t>(size.cx),
+                                                       static_cast<std::uint32_t>(size.cy), choice_.shape());
       offline_.start(chosen_, place.cx, place.cy);
       offline_.set_track(track_);
       setup.place = preview::Place::Copy;
@@ -431,7 +431,7 @@ class Preview {
   // The hosted visualizer's window over its place in the picture, as the window fits it.
   void place_children(SIZE client) {
     const RECT picture = preview::fitted(client);
-    const video::layout::Box area = video::layout::visualiser_area(choice_.arrangement());
+    const video::layout::Box area = video::layout::visualiser_area(choice_.shape());
     const float scale = static_cast<float>(picture.right - picture.left) / video::layout::kCanvasWidth;
     visualiser_.place(RECT{.left = picture.left + std::lround(area.left * scale),
                            .top = picture.top + std::lround(area.top * scale),

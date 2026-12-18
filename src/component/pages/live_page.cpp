@@ -143,6 +143,7 @@ struct PageState {
   PaintCost cost;                           // what its paints cost the UI thread
   UINT tick_ms = kRefreshMs;                // its tick's interval now (refresh_ms)
   const char* name = "";                    // the page's (a literal)
+  bool hovering = false;                    // told when the pointer leaves (TrackMouseEvent)
 };
 
 // An edit: paint again, and tell the dialog (its Apply button follows).
@@ -334,9 +335,31 @@ void double_clicked(HWND window, const PageState& state, LPARAM lparam) {
   }
 }
 
-// A click of any kind: a left one, a right one (the page's menu), a double one.
-void on_click(HWND window, const PageState& state, UINT message, LPARAM lparam) {
-  if (message == WM_LBUTTONDBLCLK) {
+// The pointer over the page at `lparam` (WM_MOUSEMOVE), or gone from it (WM_MOUSELEAVE): what the
+// page shows of it - a control's note - painted again where it changed.
+void hovered(HWND window, PageState& state, UINT message, LPARAM lparam) {
+  std::optional<POINT> where;
+  if (message == WM_MOUSEMOVE) {
+    where = POINT{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)};
+    if (!state.hovering) {
+      TRACKMOUSEEVENT track{
+          .cbSize = sizeof(TRACKMOUSEEVENT), .dwFlags = TME_LEAVE, .hwndTrack = window, .dwHoverTime = 0};
+      state.hovering = TrackMouseEvent(&track) != FALSE;
+    }
+  } else {
+    state.hovering = false;
+  }
+  for (const RECT& place : state.page->hover(where)) {
+    InvalidateRect(window, &place, FALSE);
+  }
+}
+
+// The pointer: moved or gone (hovered), or a click of any kind - a left one, a right one (the page's
+// menu), a double one.
+void on_pointer(HWND window, PageState& state, UINT message, LPARAM lparam) {
+  if (message == WM_MOUSEMOVE || message == WM_MOUSELEAVE) {
+    hovered(window, state, message, lparam);
+  } else if (message == WM_LBUTTONDBLCLK) {
     double_clicked(window, state, lparam);
   } else {
     clicked(window, state, lparam, message == WM_RBUTTONUP);
@@ -413,8 +436,10 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
     case WM_LBUTTONDOWN:
     case WM_RBUTTONUP:      // (a right click: the page's own menu there, if any - Visualizers' rows)
     case WM_LBUTTONDBLCLK:  // (a double click: applied at once, if the page says so)
+    case WM_MOUSEMOVE:      // (the pointer over a control: its note)
+    case WM_MOUSELEAVE:
       if (state != nullptr) {
-        on_click(window, *state, message, lparam);
+        on_pointer(window, *state, message, lparam);
         return 0;
       }
       break;

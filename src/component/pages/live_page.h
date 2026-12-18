@@ -64,6 +64,9 @@ class PageContent {
   virtual bool wheel(POINT /*where*/, int /*notches*/) { return false; }
   // Something under `where` answers a click (the pointer becomes a hand).
   virtual bool over_control(POINT /*where*/) { return false; }
+  // The pointer is over `where` now (nothing: it left the page). The places to paint again, in the
+  // window's coordinates (the page's own, kept until the next call): none if what it shows is the same.
+  [[nodiscard]] virtual std::span<const RECT> hover(std::optional<POINT> /*where*/) { return {}; }
   // For the preferences dialog (preferences_state flags), and its buttons.
   virtual t_uint32 state() { return preferences_state::dark_mode_supported; }
   virtual void apply() {}

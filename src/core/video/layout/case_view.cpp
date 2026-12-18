@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <tuple>
 
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/case_motion.h"
@@ -103,6 +104,43 @@ Box case_bounds(const CaseShape& shape, const CaseFrame& frame, const CasePose& 
     widen(bounds, project(shape, frame, pose, corner));
   }
   return bounds;
+}
+
+CaseOutline case_outline(const CaseShape& shape, const CaseFrame& frame, const CasePose& pose) noexcept {
+  // The corners seen, then their hull (Andrew's monotone chain): the lower chain, then the upper.
+  using Point = CaseOutline::Point;
+  std::array<Point, CaseOutline::kMostPoints> seen{};
+  const std::array<Vec3, 8> all = corners(shape);
+  for (std::size_t at = 0; at < all.size(); ++at) {
+    const Seen point = project(shape, frame, pose, all.at(at));
+    seen.at(at) = Point{.x = point.x, .y = point.y};
+  }
+  std::ranges::sort(seen, [](const Point& one, const Point& other) {
+    return std::tie(one.x, one.y) < std::tie(other.x, other.y);
+  });
+  // (> 0: a, b, c turn one way; the hull keeps only those turns.)
+  const auto turn = [](const Point& first, const Point& second, const Point& third) {
+    return ((second.x - first.x) * (third.y - first.y)) - ((second.y - first.y) * (third.x - first.x));
+  };
+  std::array<Point, (2 * CaseOutline::kMostPoints) + 1> hull{};
+  std::size_t count = 0;
+  for (const Point& point : seen) {  // the lower chain
+    while (count >= 2 && turn(hull.at(count - 2), hull.at(count - 1), point) <= 0.0F) {
+      --count;
+    }
+    hull.at(count++) = point;
+  }
+  const std::size_t lower = count + 1;
+  for (std::size_t at = seen.size() - 1; at-- > 0;) {  // the upper chain
+    while (count >= lower && turn(hull.at(count - 2), hull.at(count - 1), seen.at(at)) <= 0.0F) {
+      --count;
+    }
+    hull.at(count++) = seen.at(at);
+  }
+  CaseOutline outline;
+  outline.count = std::min(count - 1, CaseOutline::kMostPoints);  // (the last is the first again)
+  std::copy_n(hull.begin(), outline.count, outline.points.begin());
+  return outline;
 }
 
 Box case_tile(const CaseShape& shape, const CaseFrame& frame, const CasePose& rest,

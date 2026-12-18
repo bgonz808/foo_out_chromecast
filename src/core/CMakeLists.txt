@@ -109,7 +109,13 @@ add_library(foc_core STATIC
   video/gpu/gpu_nv12.h
   video/gpu/shared_pictures.cpp
   video/gpu/shared_pictures.h
+  video/layout/art_accent.cpp
+  video/layout/art_accent.h
   video/layout/backdrop.cpp
+  video/layout/cover_stack.cpp
+  video/layout/cover_stack.h
+  video/layout/fill_mask.cpp
+  video/layout/fill_mask.h
   video/layout/backdrop.h
   video/layout/band_grid.h
   video/layout/case_light.h
@@ -128,6 +134,9 @@ add_library(foc_core STATIC
   video/layout/release_runs.h
   video/layout/scrim_shape.cpp
   video/layout/scrim_shape.h
+  video/layout/text_ground.cpp
+  video/layout/text_ground.h
+  video/layout/text_look.h
   video/route/inventory.cpp
   video/route/inventory.h
   video/route/route_plan.cpp
@@ -142,8 +151,10 @@ add_library(foc_core STATIC
   video/stream/video_frames.h)
 
 # The per-sample loops: sample conversion and FLAC encoding. Optimised for speed,
-# unlike everything else (measured: 1.6 to 1.8 times slower at /O1).
-set(FOC_SPEED_SOURCES pcm_stream.cpp flac/encoder.cpp video/encode/nv12.cpp)
+# unlike everything else (measured: 1.6 to 1.8 times slower at /O1). And the per-pixel
+# ones: color conversion, and weighing the ground under the Timeline's text (2 times
+# slower at /O1).
+set(FOC_SPEED_SOURCES pcm_stream.cpp flac/encoder.cpp video/encode/nv12.cpp video/layout/text_ground.cpp)
 set_source_files_properties(${FOC_SPEED_SOURCES} PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:/O2>")
 
 target_include_directories(foc_core PUBLIC "${CMAKE_SOURCE_DIR}/src")
