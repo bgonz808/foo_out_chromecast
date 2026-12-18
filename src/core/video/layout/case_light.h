@@ -16,8 +16,15 @@ namespace foc::video::layout {
 // Ribs at fewer pixels a pitch than this show nothing; they come in fully over the next kRibFade.
 inline constexpr float kRibLeast = 2.0F;
 inline constexpr float kRibFade = 4.0F;
-// The plastic's reflectance seen straight on (Schlick's F0 for a refractive index of ~1.5).
-inline constexpr float kStraightOn = 0.04F;
+// The cases' plastic is polystyrene: refractive index about 1.59.
+inline constexpr float kPolystyrene = 1.59F;
+// The share of light a surface of refractive index `index` reflects seen straight on (Schlick's F0).
+[[nodiscard]] constexpr float straight_on(float index) noexcept {
+  const float ratio = (index - 1.0F) / (index + 1.0F);
+  return ratio * ratio;
+}
+// The plastic's (about 0.052).
+inline constexpr float kStraightOn = straight_on(kPolystyrene);
 
 // The ribs' slope (height over distance) at `along` millimetres across the edge - `pitch` and
 // `depth` the ribs', `footprint` the millimetres one pixel covers there.

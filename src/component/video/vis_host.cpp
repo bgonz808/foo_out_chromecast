@@ -21,6 +21,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -1193,13 +1194,50 @@ std::string utf8(const std::wstring& text) {
 
 // Deletes the copies earlier runs left in the temporary folder. One still in use (by
 // this run or another foobar2000) cannot be deleted, and stays.
+constexpr std::wstring_view kCopyPrefix = L"foc-vis-copy-";
+
+// The process a copy's file was made by (its name: foc-vis-copy-<process>-<serial>.dll), or 0.
+DWORD maker_of(std::wstring_view name) noexcept {
+  if (!name.starts_with(kCopyPrefix)) {
+    return 0;
+  }
+  name.remove_prefix(kCopyPrefix.size());
+  constexpr DWORD kTen = 10;
+  DWORD process = 0;
+  for (const wchar_t digit : name) {
+    if (digit < L'0' || digit > L'9') {
+      return digit == L'-' ? process : 0;
+    }
+    process = (process * kTen) + static_cast<DWORD>(digit - L'0');
+  }
+  return 0;
+}
+
+// Whether `process` is still running (as far as can be told: one that cannot be asked counts as running).
+bool running(DWORD process) noexcept {
+  HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process);
+  if (handle == nullptr) {
+    return GetLastError() == ERROR_ACCESS_DENIED;
+  }
+  DWORD code = 0;
+  const bool alive = GetExitCodeProcess(handle, &code) == 0 || code == STILL_ACTIVE;
+  CloseHandle(handle);
+  return alive;
+}
+
+// The copies left by processes that have ended. Only theirs: a running one's copy may be made and not
+// loaded yet (two hosts starting at once lost one that way, 2026-12-17), and its loaded ones are in use.
 void remove_old_copies(const std::wstring& folder) {
   WIN32_FIND_DATAW found{};
-  HANDLE search = FindFirstFileW((folder + L"foc-vis-copy-*.dll").c_str(), &found);
+  HANDLE search = FindFirstFileW((folder + std::wstring(kCopyPrefix) + L"*.dll").c_str(), &found);
   if (search == INVALID_HANDLE_VALUE) {
     return;
   }
   for (bool more = true; more; more = FindNextFileW(search, &found) != 0) {
+    const DWORD maker = maker_of(static_cast<const wchar_t*>(found.cFileName));
+    if (maker == 0 || maker == GetCurrentProcessId() || running(maker)) {
+      continue;
+    }
     DeleteFileW((folder + static_cast<const wchar_t*>(found.cFileName)).c_str());
   }
   FindClose(search);
@@ -1286,8 +1324,8 @@ class LoadedCopy {
     static std::atomic<unsigned> serial{0};
     std::wstring folder(MAX_PATH + 1, L'\0');
     folder.resize(GetTempPathW(static_cast<DWORD>(folder.size()), folder.data()));
-    const std::wstring copy = folder + L"foc-vis-copy-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
-                              std::to_wstring(serial.fetch_add(1)) + L".dll";
+    const std::wstring copy = folder + std::wstring(kCopyPrefix) + std::to_wstring(GetCurrentProcessId()) +
+                              L"-" + std::to_wstring(serial.fetch_add(1)) + L".dll";
     remove_old_copies(folder);
     // Noted on disk first: if the copy takes foobar2000 down, the next start knows whose it was.
     visualizer_guard::note_copy(copy, original_);

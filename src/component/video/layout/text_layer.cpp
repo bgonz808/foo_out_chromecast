@@ -88,6 +88,18 @@ std::uint64_t mixed(std::uint64_t hash, std::span<const std::byte> bytes) noexce
   return hash;
 }
 
+// The parts' text and places: which text a finding is for.
+std::uint64_t text_key(std::span<const TextLayer::Part> parts) noexcept {
+  std::uint64_t hash = 0;
+  for (const TextLayer::Part& part : parts) {
+    const std::array<std::uintptr_t, 4> facts{std::bit_cast<std::uintptr_t>(part.layout),
+                                              std::bit_cast<std::uint32_t>(part.origin.x),
+                                              std::bit_cast<std::uint32_t>(part.origin.y), part.line};
+    hash = mixed(hash, std::as_bytes(std::span(facts)));
+  }
+  return hash;
+}
+
 bool made(ID2D1DeviceContext& canvas, ComPtr<ID2D1Effect>& slot, REFCLSID kind) {
   return slot != nullptr || canvas.CreateEffect(kind, &slot) >= 0;
 }
@@ -166,6 +178,9 @@ ComPtr<ID2D1CommandList> recorded(ID2D1DeviceContext& canvas, const D2D1_MATRIX_
 
 void TextLayer::forget_target() noexcept {
   known_ = false;
+  pending_ = {};
+  found_text_ = 0;
+  news_ = false;
   found_hash_ = 0;
   found_parts_ = 0;
   recorded_ = false;
@@ -431,12 +446,40 @@ void TextLayer::find_frost(ID2D1DeviceContext& canvas, float scale, std::span<co
   canvas.SetTextAntialiasMode(antialias);
   canvas.SetTarget(target.Get());
   canvas.SetTransform(kept);
-  // Read back at once (the card finishes what it was given so far: one wait per change).
+  // Copied for the CPU now, read a few pictures later: by then the card has done it, so the picture
+  // thread never waits for the card (waiting cost 13-18 ms per change at 2160p, 2026-12-17). (What was
+  // drawn so far handed to the card first: the planes as drawn from this paint's ground.)
   (void)canvas.Flush();
+  if (planes_read_->CopyFromBitmap(nullptr, planes_.Get(), nullptr) < 0 ||
+      alphas_read_->CopyFromBitmap(nullptr, alphas_.Get(), nullptr) < 0) {
+    broken_ = true;
+    return;
+  }
+  pending_.parts = parts.size();
+  for (std::size_t at = 0; at < parts.size(); ++at) {
+    const Box& card = parts[at].card;
+    pending_.weighed.at(at) = video::layout::TextPart{
+        .card = video::layout::PixelBox{.left = static_cast<int>(std::lround(card.left - solve.left)),
+                                        .top = static_cast<int>(std::lround(card.top - solve.top)),
+                                        .right = static_cast<int>(std::lround(card.right - solve.left)),
+                                        .bottom = static_cast<int>(std::lround(card.bottom - solve.top))},
+        .line = parts[at].line};
+  }
+  pending_.width = width;
+  pending_.height = height;
+  pending_.text = text_key(parts);
+  pending_.started = started;
+  pending_.drawn = Clock::now() - started;
+  pending_.paints = 0;
+  pending_.waiting = true;
+}
+
+void TextLayer::take_frost() {
+  pending_.waiting = false;
+  const Clock::time_point mapping = Clock::now();
   D2D1_MAPPED_RECT colours{};
   D2D1_MAPPED_RECT alphas{};
-  if (planes_read_->CopyFromBitmap(nullptr, planes_.Get(), nullptr) < 0 ||
-      alphas_read_->CopyFromBitmap(nullptr, alphas_.Get(), nullptr) < 0 ||
+  if (planes_read_ == nullptr || alphas_read_ == nullptr ||
       planes_read_->Map(D2D1_MAP_OPTIONS_READ, &colours) < 0) {
     broken_ = true;
     return;
@@ -447,11 +490,26 @@ void TextLayer::find_frost(ID2D1DeviceContext& canvas, float scale, std::span<co
     return;
   }
   const Clock::time_point read = Clock::now();
+  const std::uint32_t width = pending_.width;
+  const std::uint32_t height = pending_.height;
+  const std::size_t count = pending_.parts;
   const std::size_t colour_row = colours.pitch;
   const std::size_t alpha_row = alphas.pitch;
-  const std::span<const std::byte> colour_bytes =
-      std::as_bytes(std::span<const BYTE>(colours.bits, colour_row * plane_height_ * kCells));
-  const std::span<const std::uint8_t> alpha_bytes(alphas.bits, alpha_row * plane_height_ * 2);
+  // Copied out once, in order, and let go: the mapped memory is slow to read (weighing it there took
+  // 8-15 ms at 2160p, 2026-12-17), our copy is not.
+  const std::size_t colour_size = colour_row * plane_height_ * kCells;
+  const std::size_t alpha_size = alpha_row * plane_height_ * 2;
+  if (read_copy_.size() < colour_size + alpha_size) {
+    read_copy_.resize(colour_size + alpha_size);
+  }
+  const std::span<std::uint8_t> copy = std::span<std::uint8_t>(read_copy_).first(colour_size + alpha_size);
+  std::memcpy(copy.data(), colours.bits, colour_size);
+  std::memcpy(copy.subspan(colour_size).data(), alphas.bits, alpha_size);
+  (void)planes_read_->Unmap();
+  (void)alphas_read_->Unmap();
+  const Clock::time_point copied = Clock::now();
+  const std::span<const std::byte> colour_bytes = std::as_bytes(copy.first(colour_size));
+  const std::span<const std::uint8_t> alpha_bytes = copy.subspan(colour_size, alpha_size);
   video::layout::GroundPlanes planes{
       .grounds = {},
       .letters = alpha_bytes.first(alpha_row * height),
@@ -463,21 +521,12 @@ void TextLayer::find_frost(ID2D1DeviceContext& canvas, float scale, std::span<co
   for (std::size_t cell = 0; cell < kCells; ++cell) {
     planes.grounds.at(cell) = colour_bytes.subspan(colour_row * plane_height_ * cell, colour_row * height);
   }
-  std::array<video::layout::TextPart, video::layout::kMostParts> weighed{};
-  for (std::size_t at = 0; at < parts.size(); ++at) {
-    const Box& card = parts[at].card;
-    weighed.at(at) = video::layout::TextPart{
-        .card = video::layout::PixelBox{.left = static_cast<int>(std::lround(card.left - solve.left)),
-                                        .top = static_cast<int>(std::lround(card.top - solve.top)),
-                                        .right = static_cast<int>(std::lround(card.right - solve.left)),
-                                        .bottom = static_cast<int>(std::lround(card.bottom - solve.top))},
-        .line = parts[at].line};
-  }
+  const std::span<const video::layout::TextPart> weighed = std::span(pending_.weighed).first(count);
   // The same ground, letters and places as the last finding (a whole paint again, for a change
   // elsewhere): the same frost.
   std::array<std::int32_t, video::layout::kMostParts * 5> places{};
-  for (std::size_t at = 0; at < parts.size(); ++at) {
-    const video::layout::TextPart& part = weighed.at(at);
+  for (std::size_t at = 0; at < count; ++at) {
+    const video::layout::TextPart& part = weighed[at];
     const std::array<std::int32_t, 5> place{part.card.left, part.card.top, part.card.right, part.card.bottom,
                                             part.line};
     std::ranges::copy(place, places.begin() + static_cast<std::ptrdiff_t>(at * place.size()));
@@ -487,40 +536,32 @@ void TextLayer::find_frost(ID2D1DeviceContext& canvas, float scale, std::span<co
     hash = mixed(hash, planes.grounds.at(0).subspan(colour_row * row, std::size_t{width} * 4));
     hash = mixed(hash, std::as_bytes(planes.letters.subspan(alpha_row * row, width)));
   }
-  if (hash == found_hash_ && found_parts_ == parts.size()) {
-    (void)planes_read_->Unmap();
-    (void)alphas_read_->Unmap();
-    known_ = true;
-    finding_ = Finding{.read = read - started,
-                       .weighed = Clock::now() - read,
-                       .frosted = finding_frosted(parts.size()),
-                       .parts = parts.size(),
-                       .black = found_.black,
-                       .afresh = finding_.afresh,
-                       .found = true,
-                       .again = true};
-    return;
+  const bool again = hash == found_hash_ && found_parts_ == count;
+  const bool afresh = !again && showing_ == video::layout::TextColour::Auto;
+  if (!again) {
+    const video::layout::GroundAsk ask{.colour = look_.colour,
+                                       .edge = look_.edge,
+                                       .contrast = look_.contrast,
+                                       .frost = frosted(look_.frost),
+                                       .showing = showing_};
+    found_ = video::layout::choose_ground(planes, weighed, ask, scratch_);
+    showing_ = found_.black ? video::layout::TextColour::Black : video::layout::TextColour::White;
+    found_hash_ = hash;
+    found_parts_ = count;
   }
-  const video::layout::GroundAsk ask{.colour = look_.colour,
-                                     .edge = look_.edge,
-                                     .contrast = look_.contrast,
-                                     .frost = frosted(look_.frost),
-                                     .showing = showing_};
-  found_ = video::layout::choose_ground(planes, std::span(weighed).first(parts.size()), ask, scratch_);
   known_ = true;
-  const bool afresh = showing_ == video::layout::TextColour::Auto;
-  showing_ = found_.black ? video::layout::TextColour::Black : video::layout::TextColour::White;
-  (void)planes_read_->Unmap();
-  (void)alphas_read_->Unmap();
-  found_hash_ = hash;
-  found_parts_ = parts.size();
-  finding_ = Finding{.read = read - started,
-                     .weighed = Clock::now() - read,
-                     .frosted = finding_frosted(parts.size()),
-                     .parts = parts.size(),
+  found_text_ = pending_.text;
+  news_ = true;
+  finding_ = Finding{.read = pending_.drawn + (read - mapping),
+                     .copied = copied - read,
+                     .weighed = Clock::now() - copied,
+                     .frosted = finding_frosted(count),
+                     .parts = count,
+                     .waited = pending_.paints,
                      .black = found_.black,
                      .afresh = afresh,
-                     .found = true};
+                     .found = true,
+                     .again = again};
 }
 
 std::size_t TextLayer::finding_frosted(std::size_t parts) const noexcept {
@@ -550,13 +591,19 @@ bool TextLayer::take_ground(ID2D1DeviceContext& canvas, float scale, std::span<c
                            .bottom = at(reach.bottom, pixels.height, true)};
   origin_ = D2D1::Point2U(region.left, region.top);
   const bool sized = region.right > region.left && region.bottom > region.top;
+  const Clock::time_point began = Clock::now();
   const bool ground = sized && (copy || (find && weigh)) && copy_ground(canvas, *target.Get(), region);
+  const Clock::time_point copied = Clock::now();
   // (Recorded and found only in a whole paint: nothing is clipped then, and the target may change.)
   if (find && sized) {
     recorded_ = record(canvas, scale, parts);
+    const Clock::time_point recorded = Clock::now();
     if (weigh && ground && recorded_) {
       find_frost(canvas, scale, parts);
     }
+    steps_.copy = copied - began;
+    steps_.record = recorded - copied;
+    steps_.find = Clock::now() - recorded;
   }
   return ground;
 }
@@ -619,12 +666,22 @@ void TextLayer::draw_edges(ID2D1DeviceContext& canvas, float scale, std::span<co
     return;
   }
   const float edge_opacity = edge.opacity * colours.edge_strength;
+  const std::array<std::uint32_t, 4> look{colours.edge, std::bit_cast<std::uint32_t>(edge_opacity),
+                                          std::bit_cast<std::uint32_t>(scale),
+                                          static_cast<std::uint32_t>(look_.edge)};
+  const std::uint64_t key = mixed(0, std::as_bytes(std::span(look)));
   for (std::size_t at = 0; at < parts.size(); ++at) {
     PartEffects& part = parts_.at(at);
-    const Image shaped =
-        effects ? letter_shape(canvas, part.letters.Get(), edge, scale, colours.edge, edge_opacity,
-                               part.edge_grow, part.edge_blur, part.edge_gain, &part.edge_colour)
-                : nullptr;
+    if (effects && (part.edge == nullptr || part.edge_of != part.letters.Get() || part.edge_key != key)) {
+      part.edge = letter_shape(canvas, part.letters.Get(), edge, scale, colours.edge, edge_opacity,
+                               part.edge_grow, part.edge_blur, part.edge_gain, &part.edge_colour);
+      part.edge_of = part.letters.Get();
+      part.edge_key = key;
+      if (part.edge != nullptr) {
+        (void)part.edge_colour->SetValue(D2D1_PROPERTY_CACHED, TRUE);
+      }
+    }
+    const Image shaped = effects ? part.edge : nullptr;
     if (shaped != nullptr) {
       canvas.DrawImage(shaped.Get(), D2D1::Point2F(corner.pixels.x + (edge.dx * scale),
                                                    corner.pixels.y + (edge.dy * scale)));
@@ -700,12 +757,24 @@ void TextLayer::paint(ID2D1DeviceContext& canvas, float scale, std::span<const P
   const bool panel = look_.frost == Frost::Panel;
   // (Weighed: where a frost is found, or the color; the panel's text is white, its scrim its own.)
   const bool weigh = frost || (look_.colour == video::layout::TextColour::Auto && !panel);
+  steps_ = {};
   if (find) {
-    known_ = false;
-    recorded_ = false;
-    finding_ = {};
+    recorded_ = false;  // (a finding under way is let go: this paint starts the next)
+    pending_.waiting = false;
+  } else if (pending_.waiting && ++pending_.paints >= kPaintsToWait) {
+    const Clock::time_point taking = Clock::now();
+    take_frost();
+    steps_.take = Clock::now() - taking;
   }
   const bool ground = take_ground(canvas, scale, parts, frost, find, weigh);
+  if (find && !pending_.waiting) {
+    known_ = false;  // (none could be asked for: the text as it is without one)
+  }
+  // While a finding is under way, the one before stands for the same text; new text waits for its
+  // own (a few pictures) rather than flash in the other color.
+  if (pending_.waiting && (!known_ || found_text_ != text_key(parts))) {
+    return;
+  }
   const bool black = known_ ? found_.black : look_.colour == video::layout::TextColour::Black && !panel;
   const TextColours& colours = black ? video::layout::kBlackText : video::layout::kWhiteText;
   const bool effects = recorded_ && !broken_;
@@ -714,16 +783,19 @@ void TextLayer::paint(ID2D1DeviceContext& canvas, float scale, std::span<const P
   Corner corner{.pixels = D2D1::Point2F(static_cast<float>(origin_.x), static_cast<float>(origin_.y))};
   canvas.GetTransform(&corner.kept);
   const bool frosting = frost && known_ && ground && effects;
+  const Clock::time_point began = Clock::now();
   if (frosting) {
     canvas.SetTransform(D2D1::Matrix3x2F::Identity());
     draw_frost(canvas, scale, parts, colours, corner.pixels);
     canvas.SetTransform(corner.kept);
   }
+  const Clock::time_point frosted = Clock::now();
   // The badges' fills where no frost is found, and their outlines; the edges; every part's letters.
   draw_pills(canvas, parts, colours, accent, !frosting, brush);
   canvas.SetTransform(D2D1::Matrix3x2F::Identity());
   draw_edges(canvas, scale, parts, colours, corner, effects, brush);
   canvas.SetTransform(corner.kept);
+  const Clock::time_point edged = Clock::now();
   for (const Part& part : parts) {
     const std::uint32_t colour =
         part.line == kBadgePart
@@ -732,6 +804,9 @@ void TextLayer::paint(ID2D1DeviceContext& canvas, float scale, std::span<const P
     brush.SetColor(D2D1::ColorF(colour));
     canvas.DrawTextLayout(part.origin, part.layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
   }
+  steps_.frost = frosted - began;
+  steps_.edges = edged - frosted;
+  steps_.letters = Clock::now() - edged;
 }
 
 }  // namespace foc::layout

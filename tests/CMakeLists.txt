@@ -25,6 +25,7 @@ add_executable(foc_tests
   test_cover_stack.cpp
   test_text_ground.cpp
   test_jewel_case.cpp
+  test_spine.cpp
   test_litany.cpp
   test_release_runs.cpp
   test_remembered.cpp

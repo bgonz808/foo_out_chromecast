@@ -14,6 +14,7 @@ using foc::video::layout::band_geometry;
 using foc::video::layout::BandGeometry;
 using foc::video::layout::BandShape;
 using foc::video::layout::BarFit;
+using foc::video::layout::BarLook;
 using foc::video::layout::BarPlace;
 using foc::video::layout::Box;
 using foc::video::layout::CoverPlace;
@@ -135,6 +136,28 @@ FOC_TEST(band_the_seek_bar_at_the_bottom_middle_or_top) {
   FOC_CHECK(near(before.visualiser.bottom, 640.0F) && near(before.bar.top, 654.0F) &&
             near(before.bar.bottom, 662.0F) && near(before.times.top, 670.0F) &&
             near(before.times.bottom, 702.0F) && near(before.band.top, 712.0F));
+}
+
+// A waveform for the seek bar: a taller strip in the bar's place (its height a share of the usual), the
+// band as tall as ever, the visualizer giving way; nothing overlaps, wherever the bar is.
+FOC_TEST(band_a_waveform_bar_is_a_taller_strip) {
+  for (const BarPlace place : {BarPlace::Bottom, BarPlace::Middle, BarPlace::Top}) {
+    for (const BarFit fit : {BarFit::Tight, BarFit::Padded}) {
+      const BandShape drawn{.bar_place = place, .bar_fit = fit};
+      for (const float wave : {0.5F, 1.0F, 2.0F}) {
+        const BandShape shape{
+            .bar_place = place, .bar_fit = fit, .bar_look = BarLook::Waveform, .wave = wave};
+        const BandGeometry bar = band_geometry(drawn);
+        const BandGeometry strip = band_geometry(shape);
+        const float height = foc::video::layout::band::kWaveHeight * wave;
+        FOC_CHECK(near(strip.bar.height(), height) && near(strip.bar.width(), bar.bar.width()));
+        FOC_CHECK(near(strip.band.height(), 368.0F) &&
+                  near(strip.visualiser.height(), bar.visualiser.height() - (height - 8.0F)));
+        FOC_CHECK(apart(strip.bar, strip.times) && apart(strip.bar, strip.band) &&
+                  apart(strip.bar, strip.visualiser));
+      }
+    }
+  }
 }
 
 // Either side of the middle the same, nothing over anything else or out of the band.

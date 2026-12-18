@@ -49,6 +49,9 @@ constexpr const char* kFrostKey = "foo_out_chromecast.layout.text_frost";
 constexpr const char* kContrastKey = "foo_out_chromecast.layout.text_contrast";
 constexpr const char* kBarPlaceKey = "foo_out_chromecast.layout.bar_place";
 constexpr const char* kBarFitKey = "foo_out_chromecast.layout.bar_fit";
+constexpr const char* kBarLookKey = "foo_out_chromecast.layout.bar_look";
+constexpr const char* kBarGroundKey = "foo_out_chromecast.layout.bar_ground";
+constexpr const char* kWaveHeightKey = "foo_out_chromecast.layout.wave_height";
 constexpr const char* kAccentKey = "foo_out_chromecast.layout.accent";
 constexpr const char* kFillEdgeKey = "foo_out_chromecast.layout.fill_edge";
 constexpr const char* kOverlapKey = "foo_out_chromecast.layout.cover_overlap";
@@ -67,14 +70,61 @@ constexpr std::array<const char*, video::layout::kTextElements> kSizeKeys{
     "foo_out_chromecast.layout.size_album", "foo_out_chromecast.layout.size_track",
     "foo_out_chromecast.layout.size_label", "foo_out_chromecast.layout.size_badges",
     "foo_out_chromecast.layout.size_times"};
+// The spines': which way they read, their ground, each part's title formatting (strings).
+constexpr const char* kSpineReadsKey = "foo_out_chromecast.layout.spine_reads";
+constexpr const char* kSpineGroundKey = "foo_out_chromecast.layout.spine_ground";
+constexpr const char* kTrayKey = "foo_out_chromecast.layout.case_tray";
+constexpr std::array<const char*, video::layout::kSpineParts> kSpineScriptKeys{
+    "foo_out_chromecast.layout.spine_start", "foo_out_chromecast.layout.spine_middle",
+    "foo_out_chromecast.layout.spine_end"};
 // Every key save_layout_choice writes (layout_keys).
-constexpr std::array<const char*, 38> kKeys{
-    kFontKey,     kUiFontKey,     kPickedFamilyKey, kUiFamilyKey, kTextScaleKey, kSizeKeys[0],  kSizeKeys[1],
-    kSizeKeys[2], kSizeKeys[3],   kSizeKeys[4],     kSizeKeys[5], kSizeKeys[6],  kTimelineKey,  kTextOverKey,
-    kPlaceKey,    kColumnsKey,    kRowsKey,         kLinesKey,    kCasesKey,     kThicknessKey, kTiltKey,
-    kGlossKey,    kLivelinessKey, kSizeKey,         kAcrossKey,   kDownKey,      kColourKey,    kEdgeKey,
-    kFrostKey,    kContrastKey,   kBarPlaceKey,     kBarFitKey,   kAccentKey,    kFillEdgeKey,  kOverlapKey,
-    kScatterKey,  kAskewKey,      kPerspectiveKey};
+constexpr std::array<const char*, 47> kKeys{kFontKey,
+                                            kUiFontKey,
+                                            kPickedFamilyKey,
+                                            kUiFamilyKey,
+                                            kTextScaleKey,
+                                            kSizeKeys[0],
+                                            kSizeKeys[1],
+                                            kSizeKeys[2],
+                                            kSizeKeys[3],
+                                            kSizeKeys[4],
+                                            kSizeKeys[5],
+                                            kSizeKeys[6],
+                                            kTimelineKey,
+                                            kTextOverKey,
+                                            kPlaceKey,
+                                            kColumnsKey,
+                                            kRowsKey,
+                                            kLinesKey,
+                                            kCasesKey,
+                                            kThicknessKey,
+                                            kTiltKey,
+                                            kGlossKey,
+                                            kLivelinessKey,
+                                            kSizeKey,
+                                            kAcrossKey,
+                                            kDownKey,
+                                            kColourKey,
+                                            kEdgeKey,
+                                            kFrostKey,
+                                            kContrastKey,
+                                            kBarPlaceKey,
+                                            kBarFitKey,
+                                            kAccentKey,
+                                            kFillEdgeKey,
+                                            kOverlapKey,
+                                            kScatterKey,
+                                            kAskewKey,
+                                            kPerspectiveKey,
+                                            kBarLookKey,
+                                            kBarGroundKey,
+                                            kWaveHeightKey,
+                                            kSpineReadsKey,
+                                            kSpineGroundKey,
+                                            kSpineScriptKeys[0],
+                                            kSpineScriptKeys[1],
+                                            kSpineScriptKeys[2],
+                                            kTrayKey};
 
 std::int64_t kept(const char* key, std::int64_t fallback, std::int64_t least, std::int64_t most) {
   return std::clamp<std::int64_t>(fb2k::configStore::get()->getConfigInt(key, fallback), least, most);
@@ -128,6 +178,10 @@ LayoutChoice layout_choice() {
   choice.contrast = kept_enum(kContrastKey, fallback.contrast, video::layout::Contrast::Light);
   choice.bar_place = kept_enum(kBarPlaceKey, fallback.bar_place, video::layout::BarPlace::Top);
   choice.bar_fit = kept_enum(kBarFitKey, fallback.bar_fit, video::layout::BarFit::Padded);
+  choice.bar_look = kept_enum(kBarLookKey, fallback.bar_look, video::layout::BarLook::Waveform);
+  choice.bar_ground = kept_enum(kBarGroundKey, fallback.bar_ground, video::layout::BarGround::Drop);
+  choice.wave_height = static_cast<std::uint16_t>(
+      kept(kWaveHeightKey, fallback.wave_height, video::layout::kLeastWave, video::layout::kMostWave));
   choice.accent = kept_enum(kAccentKey, fallback.accent, video::layout::AccentFrom::Theme);
   choice.fill_edge =
       static_cast<std::uint8_t>(kept(kFillEdgeKey, fallback.fill_edge, 0, video::layout::fill_edge::kAll));
@@ -166,6 +220,17 @@ LayoutChoice layout_choice() {
   constexpr auto kLastLiveliness = static_cast<std::int64_t>(video::layout::Liveliness::Lively);
   look.liveliness = static_cast<video::layout::Liveliness>(
       kept(kLivelinessKey, static_cast<std::int64_t>(fallback.cases_look.liveliness), 0, kLastLiveliness));
+  look.spine_reads =
+      kept_enum(kSpineReadsKey, fallback.cases_look.spine_reads, video::layout::SpineReads::Up);
+  look.spine_ground =
+      kept_enum(kSpineGroundKey, fallback.cases_look.spine_ground, video::layout::SpineGround::Plain);
+  look.tray = kept_enum(kTrayKey, fallback.cases_look.tray, video::layout::CaseTray::Clear);
+  for (std::size_t part = 0; part < kSpineScriptKeys.size(); ++part) {
+    choice.set_spine_script(part, fb2k::configStore::get()
+                                      ->getConfigString(kSpineScriptKeys.at(part),
+                                                        std::string(fallback.spine_script(part)).c_str())
+                                      ->c_str());
+  }
   return choice;
 }
 
@@ -187,6 +252,9 @@ void save_layout_choice(const LayoutChoice& choice) {
   store->setConfigInt(kContrastKey, static_cast<std::int64_t>(choice.contrast));
   store->setConfigInt(kBarPlaceKey, static_cast<std::int64_t>(choice.bar_place));
   store->setConfigInt(kBarFitKey, static_cast<std::int64_t>(choice.bar_fit));
+  store->setConfigInt(kBarLookKey, static_cast<std::int64_t>(choice.bar_look));
+  store->setConfigInt(kBarGroundKey, static_cast<std::int64_t>(choice.bar_ground));
+  store->setConfigInt(kWaveHeightKey, choice.wave_height);
   store->setConfigInt(kAccentKey, static_cast<std::int64_t>(choice.accent));
   store->setConfigInt(kFillEdgeKey, choice.fill_edge);
   store->setConfigInt(kOverlapKey, choice.overlap);
@@ -211,6 +279,12 @@ void save_layout_choice(const LayoutChoice& choice) {
   store->setConfigInt(kTiltKey, choice.cases_look.tilt);
   store->setConfigInt(kGlossKey, choice.cases_look.gloss);
   store->setConfigInt(kLivelinessKey, static_cast<std::int64_t>(choice.cases_look.liveliness));
+  store->setConfigInt(kSpineReadsKey, static_cast<std::int64_t>(choice.cases_look.spine_reads));
+  store->setConfigInt(kSpineGroundKey, static_cast<std::int64_t>(choice.cases_look.spine_ground));
+  store->setConfigInt(kTrayKey, static_cast<std::int64_t>(choice.cases_look.tray));
+  for (std::size_t part = 0; part < kSpineScriptKeys.size(); ++part) {
+    store->setConfigString(kSpineScriptKeys.at(part), std::string(choice.spine_script(part)).c_str());
+  }
 }
 
 }  // namespace foc::layout

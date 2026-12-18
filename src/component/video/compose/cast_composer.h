@@ -18,6 +18,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "component/video/compose/layout_painter.h"
 #include "component/video/layout/band_worker.h"
@@ -49,6 +50,9 @@ class CastComposer {
   // or smaller and scaled up into it: draw_scale.h).
   [[nodiscard]] static SIZE visualiser_size(std::uint32_t width, std::uint32_t height,
                                             const video::layout::BandShape& shape);
+  // The seek bar's place at an output of this size, in pixels (a waveform is hosted at that size).
+  [[nodiscard]] static SIZE bar_size(std::uint32_t width, std::uint32_t height,
+                                     const video::layout::BandShape& shape);
 
   void set_cover(const layout::CoverPixels& cover);
   // Layout C's (nothing in the classic layout): the track's text, and the releases around it.
@@ -92,7 +96,9 @@ class CastComposer {
 
   // The picture with `now` and the visualizer's `picture` (none yet: number 0); null if
   // it could not be drawn (problem() says why).
-  [[nodiscard]] ID3D11Texture2D* compose(const layout::NowPlaying& now, const HostedFrame& picture);
+  // `wave`: the seek bar's waveform (Bar style: Waveform), drawn in the bar's place; none: the bar.
+  [[nodiscard]] ID3D11Texture2D* compose(const layout::NowPlaying& now, const HostedFrame& picture,
+                                         const HostedFrame* wave = nullptr);
 
   // The visualizer's picture is left for the conversion to set into the layout
   // (GpuNv12::convert with a visual) when it came on the graphics card: Direct2D never
@@ -124,6 +130,8 @@ class CastComposer {
   [[nodiscard]] bool open(Opened& opened, std::size_t slot);
   void let_go() noexcept;
   [[nodiscard]] ID2D1Bitmap1* uploaded_bitmap(const HostedFrame& picture);
+  // The waveform's newest picture uploaded (none: let go), and handed to layout C.
+  void take_wave(const HostedFrame* wave);
   // The layout chosen: its bar's filled pixels; drawn whole or one part of it (inside BeginDraw).
   [[nodiscard]] int bar_pixels(const layout::NowPlaying& now) const noexcept;
   void paint_whole(const layout::NowPlaying& now, const std::function<void(D2D1_RECT_F)>& visualiser);
@@ -153,6 +161,11 @@ class CastComposer {
   std::array<Opened, video::kSharedSlots> opened_;
   Microsoft::WRL::ComPtr<ID2D1Bitmap1> uploaded_;
   std::uint64_t uploaded_number_ = 0;
+  // The seek bar's waveform: its picture, which it is, and its background's color (its top row's).
+  Microsoft::WRL::ComPtr<ID2D1Bitmap1> wave_;
+  std::uint64_t wave_number_ = 0;
+  std::uint32_t wave_key_ = 0;
+  std::vector<std::uint32_t> wave_opaque_;  // the strip's pixels, made opaque (as large as the strip)
   // The latest shared picture: read where it is, its texture held (the visualizer's
   // ring has others to write the next pictures into) until a newer one is taken, so that
   // the layout can be drawn again with it. Nothing is copied.
@@ -175,6 +188,7 @@ class CastComposer {
   std::wstring drawn_total_;
   std::uint32_t drawn_accent_ = 0;
   int drawn_bar_ = -1;
+  std::uint64_t drawn_wave_ = 0;
   ID2D1Bitmap1* drawn_visual_ = nullptr;  // (compared only, never used)
   std::uint64_t drawn_number_ = 0;
   bool drawn_playing_ = false;

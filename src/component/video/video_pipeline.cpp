@@ -31,6 +31,7 @@
 #include "component/video/layout/cover_worker.h"
 #include "component/video/layout/layout_choice.h"
 #include "component/video/layout/layout_feed.h"
+#include "component/video/visualizers/waveform_bar.h"
 #include "copy_graphics.h"
 #include "core/attributes.h"
 #include "core/diagnostics/holdings.h"
@@ -378,6 +379,7 @@ class VideoPipeline::Worker {
     {
       const life_stages::Timed timed(Part::Host, Way::LetGo);
       host_.stop();
+      stop_wave();
     }
     layout_feed_.reset();  // (its band worker's thread ends)
     if (composer_ != nullptr) {
@@ -1110,6 +1112,9 @@ class VideoPipeline::Worker {
         return;  // a stream this thread has not taken yet
       }
       host_.set_track(mark.track);
+      if (wave_on_) {
+        wave_host_.set_track(mark.track);
+      }
       learn_track(mark.track);
       marks_.pop_front();
     }
@@ -1128,6 +1133,9 @@ class VideoPipeline::Worker {
     if (second != told_second_) {
       told_second_ = second;
       host_.set_position(at);
+      if (wave_on_) {
+        wave_host_.set_position(at);
+      }
     }
   }
 
@@ -1185,6 +1193,9 @@ class VideoPipeline::Worker {
       keys_.stream_started();
       clock_.begin(seconds(Clock::now()), follows_song);
       host_.restart_clock(0.0);
+      if (wave_on_) {
+        wave_host_.restart_clock(0.0);
+      }
       stream_began_ = Clock::now();
       apply_marks();  // tracks named while the stream before was written apply from here
       if (failed_.load() && active_.frames != nullptr) {
@@ -1197,6 +1208,9 @@ class VideoPipeline::Worker {
     last_sound_ = Clock::now();
     if (std::exchange(idle_, false)) {
       host_.set_idle(false);  // sound again: the visualizer draws in earnest
+      if (wave_on_) {
+        wave_host_.set_idle(false);
+      }
       resumed_at_ = Clock::now();
       holdings::set(holdings::Part::Visualizer, holdings::State::InUse, "sound again");
     }
@@ -1797,9 +1811,11 @@ class VideoPipeline::Worker {
     tell_position();
     FramePicture shows;
     shows.fresh = take_latest();
-    // The layout's own changes (the elapsed time's second; its band's covers, while they move)
-    // make a new picture too.
-    const bool would_change = refresh_times() || shows.fresh || (composer_ != nullptr && composer_->moving());
+    const bool wave = take_wave();
+    // The layout's own changes (the elapsed time's second; its band's covers, while they move; the
+    // waveform's pictures) make a new picture too.
+    const bool would_change =
+        refresh_times() || shows.fresh || wave || (composer_ != nullptr && composer_->moving());
     shows.changed = kept_for_weight(would_change);
     shows.heavy = would_change && !shows.changed;
     if (shows.changed) {
@@ -2014,7 +2030,8 @@ class VideoPipeline::Worker {
   // picture before stays).
   [[nodiscard]] bool convert_picture() {
     if (composer_ != nullptr) {
-      ID3D11Texture2D* composed = composer_->compose(now_, picture_);
+      ID3D11Texture2D* composed = composer_->compose(
+          now_, picture_, wave_on_ && wave_picture_.number != 0 ? &wave_picture_ : nullptr);
       const Clock::time_point converting = Clock::now();
       ID3D11Texture2D* converted = nullptr;
       if (composed != nullptr) {
@@ -2425,6 +2442,9 @@ class VideoPipeline::Worker {
     if (!idle_ && Clock::now() - last_sound_ >= delays::get(delays::Delay::VisualizerQuiet)) {
       idle_ = true;
       host_.set_idle(true);
+      if (wave_on_) {
+        wave_host_.set_idle(true);
+      }
       holdings::set(holdings::Part::Visualizer, holdings::State::Kept, "no sound: it idles");
     }
   }
@@ -2467,6 +2487,71 @@ class VideoPipeline::Worker {
     for (std::size_t index = 0; index < layout::kScripts.size(); ++index) {
       titleformat_compiler::get()->compile_safe(scripts_.at(index), layout::kScripts.at(index));
     }
+    start_wave();
+  }
+
+  // The seek bar's waveform (Layout: Bar style, Waveform): the first waveform seekbar installed, hosted
+  // live at the bar's size beside the visualizer (start_layout, and the layout made again: kept, resized
+  // or stopped as it asks). None installed, or it fails: the bar is drawn, and that is said once.
+  void start_wave() {
+    const layout::LayoutChoice& choice = setup_.layout_choice;
+    if (composer_ == nullptr || !choice.layout_c() || choice.bar_look != video::layout::BarLook::Waveform) {
+      stop_wave();
+      return;
+    }
+    const std::optional<GUID> element = visualizers::installed_waveform_bar();
+    if (!element) {
+      if (!std::exchange(wave_told_, true)) {
+        VideoBoard::instance().add_event(
+            "Seek bar: no waveform seekbar is installed (the Waveform Minibar): the bar instead");
+      }
+      return;
+    }
+    const SIZE size = CastComposer::bar_size(setup_.width, setup_.height, choice.shape());
+    if (wave_on_) {
+      if (size.cx != wave_size_.cx || size.cy != wave_size_.cy) {
+        wave_host_.resize(size.cx, size.cy);
+        wave_size_ = size;
+      }
+      return;
+    }
+    wave_host_.start(*element, size.cx, size.cy, kWavePicturesPerSecond);
+    wave_on_ = true;
+    wave_size_ = size;
+    wave_told_ = false;
+    if (learned_.is_valid()) {
+      wave_host_.set_track(learned_);
+    }
+    wave_host_.set_position(track_seconds());
+    wave_host_.set_idle(idle_);
+    pfc::string8 name;
+    (void)ui_element::g_get_name(name, *element);
+    VideoBoard::instance().add_event(std::format("Seek bar: {} at {}x{}", name.c_str(), size.cx, size.cy));
+  }
+
+  void stop_wave() {
+    if (!wave_on_) {
+      return;
+    }
+    wave_host_.stop();
+    wave_on_ = false;
+    wave_picture_.number = 0;
+  }
+
+  // The waveform's newest picture (true: a new one, or it went). Its host failing: the bar is drawn,
+  // and why is said once.
+  [[nodiscard]] bool take_wave() {
+    if (!wave_on_) {
+      return false;
+    }
+    if (wave_host_.state() == VisualiserHost::State::Failed) {
+      if (!std::exchange(wave_told_, true)) {
+        VideoBoard::instance().add_event(
+            std::format("Seek bar: the waveform failed ({}): the bar instead", wave_host_.problem()));
+      }
+      return std::exchange(wave_picture_.number, 0) != 0;
+    }
+    return wave_host_.latest(wave_picture_.number, wave_picture_);
   }
 
   // What the layout shows about the track: its text (the title-formatting scripts) and
@@ -3085,6 +3170,13 @@ class VideoPipeline::Worker {
 
   // The thread's own:
   VisualiserHost host_;
+  // The seek bar's waveform (start_wave): its host, its latest picture, its size; said why not.
+  static constexpr int kWavePicturesPerSecond = 30;
+  VisualiserHost wave_host_;
+  HostedFrame wave_picture_;
+  SIZE wave_size_{};
+  bool wave_on_ = false;
+  bool wave_told_ = false;
   // Zero copy: pictures left on the encoder's card are converted there; the newest such
   // picture, when it is the one to encode (else nv12_ is).
   std::unique_ptr<video::GpuNv12> on_card_;

@@ -51,7 +51,9 @@ UINT cover_side(float cell, float scale) {
 
 LayoutFeed::LayoutFeed(const LayoutChoice& choice, float scale)
     : band_(video::layout::band_geometry(choice.shape()).slots,
-            cover_side(video::layout::band_geometry(choice.shape()).cell, scale), choice.cases),
+            cover_side(video::layout::band_geometry(choice.shape()).cell, scale), choice.cases,
+            BandWorker::SpineScripts{std::string(choice.spine_script(0)), std::string(choice.spine_script(1)),
+                                     std::string(choice.spine_script(2))}),
       lines_(choice.lines) {
   for (std::size_t index = 0; index < kFieldScripts.size(); ++index) {
     titleformat_compiler::get()->compile_safe(scripts_.at(index), kFieldScripts.at(index));

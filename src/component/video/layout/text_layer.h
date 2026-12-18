@@ -15,6 +15,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <utility>
+#include <vector>
 
 #include "core/attributes.h"
 #include "core/video/layout/band_grid.h"
@@ -59,15 +61,31 @@ class TextLayer {
   // before) and the weighing; how many parts got frost. Counted anew by each whole paint.
   struct Finding {
     Clock::duration read{};
+    Clock::duration copied{};  // the planes copied out of the mapped memory
     Clock::duration weighed{};
     std::size_t frosted = 0;
     std::size_t parts = 0;
+    std::uint32_t waited = 0;  // pictures between asking the card and reading
     bool black = false;
     bool afresh = false;  // Auto chose with none shown (new text or its cover), not kept one
     bool found = false;
     bool again = false;  // the same as the one before: not weighed again
   };
   [[nodiscard]] const Finding& finding() const noexcept FOC_LIFETIMEBOUND { return finding_; }
+  // A finding is under way (the layout is drawn again until it is taken); one was taken since last asked.
+  [[nodiscard]] bool finding_pending() const noexcept { return pending_.waiting; }
+  [[nodiscard]] bool take_news() noexcept { return std::exchange(news_, false); }
+  // The last paint's steps, by time (where its cost goes).
+  struct Steps {
+    Clock::duration copy{};    // the ground under the text copied
+    Clock::duration record{};  // the letters and shapes recorded
+    Clock::duration find{};    // the planes drawn and copied for the CPU
+    Clock::duration take{};    // a finding read and weighed
+    Clock::duration frost{};
+    Clock::duration edges{};  // the pills and the edges
+    Clock::duration letters{};
+  };
+  [[nodiscard]] const Steps& steps() const noexcept FOC_LIFETIMEBOUND { return steps_; }
 
   using Effect = Microsoft::WRL::ComPtr<ID2D1Effect>;
   using Image = Microsoft::WRL::ComPtr<ID2D1Image>;
@@ -92,13 +110,21 @@ class TextLayer {
     Effect edge_blur;
     Effect edge_gain;
     Effect edge_colour;
+    // The edge as last made (draw_edges), kept by the card: drawn again as it is while its letters
+    // and its look stay the same (made again each picture, it cost the card more than the rest of
+    // the text; the machine slowed down to its power limit, 2026-12-17).
+    Image edge;
+    const ID2D1CommandList* edge_of = nullptr;  // the letters it was made of
+    std::uint64_t edge_key = 0;                 // and its look
   };
   // Each part's letters and frost shape as command lists, in the copied ground's pixels.
   [[nodiscard]] bool record(ID2D1DeviceContext& canvas, float scale, std::span<const Part> parts);
   // The target's pixels in `region` into ground_ (made again only when its size changes).
   [[nodiscard]] bool copy_ground(ID2D1DeviceContext& canvas, ID2D1Bitmap1& target, const D2D1_RECT_U& region);
-  // The frost each part needs (and Auto's color), into found_: the planes drawn, read back, weighed.
+  // The frost each part needs (and Auto's color): the planes drawn and copied for the CPU (find_frost),
+  // then, kPaintsToWait paints later, read and weighed into found_ (take_frost).
   void find_frost(ID2D1DeviceContext& canvas, float scale, std::span<const Part> parts);
+  void take_frost();
   void draw_planes(ID2D1DeviceContext& canvas, float scale, std::span<const Part> parts,
                    const video::layout::Box& solve, std::uint32_t width, std::uint32_t height);
   [[nodiscard]] bool fit_planes(ID2D1DeviceContext& canvas, std::uint32_t width, std::uint32_t height);
@@ -151,6 +177,24 @@ class TextLayer {
   std::array<PartEffects, video::layout::kMostParts> parts_;
   video::layout::GroundScratch scratch_;
   Finding finding_;
+  // A finding under way: what take_frost needs of the paint that asked.
+  struct Pending {
+    std::array<video::layout::TextPart, video::layout::kMostParts> weighed{};
+    std::size_t parts = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint64_t text = 0;  // the parts' text and places
+    Clock::time_point started;
+    Clock::duration drawn{};  // drawing the planes and asking for the copy
+    std::uint32_t paints = 0;
+    bool waiting = false;
+  };
+  static constexpr std::uint32_t kPaintsToWait = 2;
+  Pending pending_;
+  std::uint64_t found_text_ = 0;  // the text found_ is for
+  bool news_ = false;             // a finding taken since take_news
+  Steps steps_;
+  std::vector<std::uint8_t> read_copy_;  // the planes, read back (as large as the planes have been)
 };
 
 // A few short texts with the look's edge and no frost: the seek bar's times, tight, over the band's

@@ -126,6 +126,7 @@ add_library(foc_core STATIC
   video/layout/contrast.cpp
   video/layout/contrast.h
   video/layout/inlay.cpp
+  video/layout/spine.cpp
   video/layout/inlay.h
   video/layout/jewel_case.cpp
   video/layout/jewel_case.h

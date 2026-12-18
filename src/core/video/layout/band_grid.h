@@ -41,6 +41,16 @@ enum class CoverPlace : std::uint8_t { Left, Middle, Right, Fill };
 // beside them) or padded (the bar inset by the margin, its ends rounded, the times on a strip).
 enum class BarPlace : std::uint8_t { Bottom, Middle, Top };
 enum class BarFit : std::uint8_t { Tight, Padded };
+// The seek bar drawn as a bar, or a waveform seekbar's own picture (a taller strip; the bar where none
+// is installed or it fails).
+enum class BarLook : std::uint8_t { Bar, Waveform };
+// A waveform's own background: kept, or left out (its color keyed out: the band shows through).
+enum class BarGround : std::uint8_t { Keep, Drop };
+// A waveform's strip, percent of its usual height.
+inline constexpr std::uint16_t kLeastWave = 50;
+inline constexpr std::uint16_t kUsualWave = 100;
+inline constexpr std::uint16_t kMostWave = 200;
+inline constexpr std::uint16_t kWaveStep = 10;
 // The Fill cover's edge: any mix of these (a mask).
 namespace fill_edge {
 inline constexpr std::uint8_t kSoft = 1U << 0U;     // feathered all round
@@ -69,7 +79,7 @@ inline constexpr std::uint8_t kPerspectiveStep = 5;
 // set into its place after the layout is drawn - cast_composer.h's fold_visualiser.)
 enum class TimesOn : std::uint8_t { Strip, Ground };
 
-inline constexpr std::uint32_t kMostColumns = 4;
+inline constexpr std::uint32_t kMostColumns = 10;
 inline constexpr std::uint32_t kMostRows = 3;
 inline constexpr std::uint32_t kMostSlots = kMostColumns * kMostRows;  // a side's
 
@@ -92,6 +102,7 @@ struct BandShape {
   CoverPlace place = CoverPlace::Left;
   BarPlace bar_place = BarPlace::Bottom;
   BarFit bar_fit = BarFit::Tight;
+  BarLook bar_look = BarLook::Bar;
   std::uint32_t columns = 2;            // 0 - kMostColumns
   std::uint32_t rows = 2;               // 1 - kMostRows
   std::uint32_t size = kMostSize;       // kLeastSize - kMostSize
@@ -99,6 +110,7 @@ struct BandShape {
   std::uint32_t down = kUsualDown;      // 0 - kMostSpacing: between the rows
   std::uint32_t overlap = 0;            // 0 - kMostOverlap: of a column's pitch, taken away
   float times = 1.0F;                   // the times' size, of their usual (text_look.h's TextSizes)
+  float wave = 1.0F;                    // a waveform's strip, of its usual height
 };
 
 struct BandGeometry {
@@ -127,6 +139,7 @@ namespace band {
 inline constexpr float kMargin = 24.0F;
 inline constexpr float kBandHeight = 368.0F;
 inline constexpr float kBarHeight = 8.0F;
+inline constexpr float kWaveHeight = 48.0F;       // a waveform's strip
 inline constexpr float kTimesHeight = 32.0F;      // their box, at their usual size (the digits in its middle)
 inline constexpr float kTightTimesInset = 12.0F;  // tight: the times nearer the picture's sides
 // Padded, between the visualizer and the band (as before the bar could move): the gaps from the
@@ -186,6 +199,7 @@ struct Rows {
   const float inset = tight ? 0.0F : kMargin;
   const float side = tight ? kTightTimesInset : kMargin;
   const float times = kTimesHeight * shape.times;
+  const float bar_height = shape.bar_look == BarLook::Waveform ? kWaveHeight * shape.wave : kBarHeight;
   const auto across = [](float top, float bottom, float from_side) {
     return Box{.left = from_side, .top = top, .right = kCanvasWidth - from_side, .bottom = bottom};
   };
@@ -194,7 +208,7 @@ struct Rows {
   switch (shape.bar_place) {
     case BarPlace::Top:
       rows.times_on = TimesOn::Strip;
-      rows.bar = across(inset, inset + kBarHeight, inset);
+      rows.bar = across(inset, inset + bar_height, inset);
       rows.times = across(rows.bar.bottom, rows.bar.bottom + times, side);
       rows.band = across(kCanvasHeight - kBandHeight, kCanvasHeight, 0.0F);
       rows.ground = rows.band;
@@ -204,12 +218,12 @@ struct Rows {
       rows.band = across(kCanvasHeight - kBandHeight, kCanvasHeight, 0.0F);
       if (tight) {
         rows.times = across(rows.band.top - times, rows.band.top, side);
-        rows.bar = across(rows.times.top - kBarHeight, rows.times.top, 0.0F);
+        rows.bar = across(rows.times.top - bar_height, rows.times.top, 0.0F);
         rows.ground = across(rows.times.top, rows.band.bottom, 0.0F);
         rows.visualiser = across(0.0F, rows.bar.top, 0.0F);
       } else {
         rows.times = across(rows.band.top - kTimesBandGap - times, rows.band.top - kTimesBandGap, side);
-        rows.bar = across(rows.times.top - kBarTimesGap - kBarHeight, rows.times.top - kBarTimesGap, inset);
+        rows.bar = across(rows.times.top - kBarTimesGap - bar_height, rows.times.top - kBarTimesGap, inset);
         rows.ground = rows.band;
         rows.visualiser = across(0.0F, rows.bar.top - kMiddleBarGap, 0.0F);
       }
@@ -217,7 +231,7 @@ struct Rows {
     case BarPlace::Bottom:
       break;
   }
-  rows.bar = across(kCanvasHeight - inset - kBarHeight, kCanvasHeight - inset, inset);
+  rows.bar = across(kCanvasHeight - inset - bar_height, kCanvasHeight - inset, inset);
   rows.times = across(rows.bar.top - times, rows.bar.top, side);
   rows.band = across(rows.times.top - kBandHeight, rows.times.top, 0.0F);
   rows.ground = tight ? across(rows.band.top, kCanvasHeight, 0.0F) : rows.band;

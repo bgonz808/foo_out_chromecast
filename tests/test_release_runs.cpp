@@ -60,13 +60,15 @@ FOC_TEST(release_tracks_known_by_nothing_are_each_a_slot) {
 }
 
 FOC_TEST(release_as_many_as_wanted_and_never_past_the_grid) {
-  std::array<ReleaseKey, 40> timeline{};
+  // (More tracks either side than a side's slots: every slot could be filled.)
+  constexpr std::size_t kMiddle = foc::video::layout::kMostSlots + 8;
+  std::array<ReleaseKey, (2 * kMiddle) + 1> timeline{};
   for (std::size_t track = 0; track < timeline.size(); ++track) {
     timeline.at(track) = ReleaseKey{.cover = track + 1, .text = 0};
   }
-  const Releases two = releases_around(timeline, 20, 2);
+  const Releases two = releases_around(timeline, kMiddle, 2);
   FOC_CHECK(two.before_count == 2U && two.after_count == 2U);
-  const Releases most = releases_around(timeline, 20, 100);
+  const Releases most = releases_around(timeline, kMiddle, 1000);
   FOC_CHECK(most.before_count == foc::video::layout::kMostSlots &&
             most.after_count == foc::video::layout::kMostSlots);
   const Releases past = releases_around(timeline, timeline.size(), 4);

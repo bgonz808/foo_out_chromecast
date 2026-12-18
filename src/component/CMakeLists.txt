@@ -33,6 +33,8 @@ add_library(foo_out_chromecast SHARED
   video/host/copy_reads.h
   video/visualizers/visualizer_choices.cpp
   video/visualizers/visualizer_choices.h
+  video/visualizers/waveform_bar.cpp
+  video/visualizers/waveform_bar.h
   video/host/stand_in_playlists.h
   video/layout/band_worker.cpp
   video/layout/band_worker.h
@@ -82,6 +84,8 @@ add_library(foo_out_chromecast SHARED
   pages/page_ids.h
   pages/render_page.cpp
   pages/resources_page.cpp
+  pages/spine_dialog.cpp
+  pages/spine_dialog.h
   pages/video_page.cpp
   resume.cpp
   session/session_keeper.cpp

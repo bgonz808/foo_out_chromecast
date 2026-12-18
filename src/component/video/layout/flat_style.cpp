@@ -37,8 +37,8 @@ constexpr float kNextDim = 0.2F;
 constexpr float kFillRadius = 16.0F;
 // The Fill cover's edge, at 1080p: Soft's feather, its corners' radius (a feathered edge reads smaller:
 // a little rounder), how far Frost's blur reaches in past the edge, and how blurred the art is there.
-constexpr float kFillFeather = 36.0F;
-constexpr float kFillMaskRound = 24.0F;
+constexpr float kFillFeather = 16.0F;
+constexpr float kFillMaskRound = 20.0F;
 constexpr float kFrostDepth = 72.0F;
 constexpr float kFrostSigma = 14.0F;
 constexpr float kLeastScale = 0.01F;  // (a cover drawn this small: as small as is reckoned with)

@@ -156,6 +156,7 @@ class PreviewPicture::Work {
   void choose_source();
   [[nodiscard]] bool take_picture();
   void feed_copy();
+  void follow_wave(bool moving);
   [[nodiscard]] bool show(ID3D11Texture2D& picture);
   void lost(std::string_view what);
   void pace(bool moving);
@@ -186,6 +187,7 @@ class PreviewPicture::Work {
   layout::NowPlaying now_;
   metadb_handle_ptr learned_;  // the track the layout shows
   HostedFrame frame_;          // the visualizer's latest picture (none yet: number 0)
+  HostedFrame wave_frame_;     // the seek bar's waveform's (none: number 0)
   audio_chunk_impl chunk_;     // the copy's sound, kept between feeds
   std::vector<float> samples_;
   RECT placed_{};  // where the visual is, in the window's pixels
@@ -434,7 +436,8 @@ void PreviewPicture::Work::picture(Clock::time_point started, bool moving) {
   if (rebuild_) {
     return;
   }
-  ID3D11Texture2D* made = composer_->compose(now_, frame_);
+  follow_wave(moving);
+  ID3D11Texture2D* made = composer_->compose(now_, frame_, wave_frame_.number != 0 ? &wave_frame_ : nullptr);
   if (made == nullptr) {
     lost("the picture could not be composed");
     return;
@@ -606,6 +609,23 @@ void PreviewPicture::Work::feed_copy() {
   setup_.copy->feed(samples_, chunk_.get_srate(), static_cast<std::uint32_t>(channels), fed_until_);
   setup_.copy->set_position(given_.playing.position);
   fed_until_ += static_cast<double>(frames) / chunk_.get_srate();
+}
+
+// The seek bar's waveform, hosted as the cast's is: told where the track is, idle as the copy is, and its
+// newest picture taken. Failed: the bar is drawn.
+void PreviewPicture::Work::follow_wave(bool moving) {
+  if (setup_.wave == nullptr) {
+    return;
+  }
+  if (setup_.wave->state() == VisualiserHost::State::Failed) {
+    wave_frame_.number = 0;
+    return;
+  }
+  if (given_.playing.playing) {
+    setup_.wave->set_position(given_.playing.position);
+  }
+  setup_.wave->set_idle(!moving && Clock::now() - last_moved_ >= kCopyIdleAfter);
+  (void)setup_.wave->latest(wave_frame_.number, wave_frame_);
 }
 
 // The composed picture into the swap chain, and shown (the compositor scales it into place).

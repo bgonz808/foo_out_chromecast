@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <thread>
 
 #include "component/video/compose/layout_painter.h"
@@ -25,6 +26,7 @@
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/inlay.h"
 #include "core/video/layout/release_runs.h"
+#include "core/video/layout/spine.h"
 
 struct IWICImagingFactory;
 
@@ -54,9 +56,12 @@ class BandWorker {
  public:
   using Clock = std::chrono::steady_clock;
 
+  // The spines' parts' title formatting (start, middle, end).
+  using SpineScripts = std::array<std::string, video::layout::kSpineParts>;
+
   // `slots` a side; covers decoded at most `side` pixels a side; with `texts`, each release's text
-  // for a jewel case's inlay too.
-  BandWorker(std::uint32_t slots, UINT side, bool texts);
+  // for a jewel case's inlay too, its spines' as `spine` formats it.
+  BandWorker(std::uint32_t slots, UINT side, bool texts, SpineScripts spine = {});
   ~BandWorker();
   BandWorker(const BandWorker&) = delete;
   BandWorker& operator=(const BandWorker&) = delete;
@@ -122,6 +127,8 @@ class BandWorker {
   // The inlay's: album artist, album, label, catalog number, a track's line; the case's
   // thickness: a track's disc number and the total.
   std::array<titleformat_object::ptr, 7> text_scripts_;
+  SpineScripts spine_texts_;  // as given; compiled on the worker's thread:
+  std::array<titleformat_object::ptr, video::layout::kSpineParts> spine_scripts_;
   BandPlan last_;  // as last published (keys only)
   // What the plan being made cost: told with it, as an event (plan()).
   struct Cost {

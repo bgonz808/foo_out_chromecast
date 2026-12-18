@@ -26,8 +26,10 @@
 #include "core/video/layout/case_motion.h"
 #include "core/video/layout/case_thickness.h"
 #include "core/video/layout/case_view.h"
+#include "core/video/layout/contrast.h"
 #include "core/video/layout/inlay.h"
 #include "core/video/layout/jewel_case.h"
+#include "core/video/layout/spine.h"
 
 // Bytecode fxc made from case_shaders.hlsl when the component was built.
 #include "jewel_case_ps.h"
@@ -53,7 +55,10 @@ constexpr float kAmbient = 0.68F;
 constexpr std::array<float, 3> kTowardLight{-0.2F, -0.45F,
                                             -0.87F};           // in front, above, a little left (y down)
 constexpr std::array<float, 3> kBlank{0.165F, 0.18F, 0.224F};  // a print with no cover
-constexpr float kPaperGrey = 0.72F;                            // an inlay not drawn
+constexpr std::array<float, 3> kBlackTray{0.022F, 0.023F, 0.027F};
+constexpr float kThroughClearTray = 0.3F;  // the inlay's share seen through a clear tray's front
+constexpr float kThroughBlackTray = 0.02F;
+constexpr float kPaperGrey = 0.72F;   // an inlay not drawn
 constexpr float kHistoryDim = 0.35F;  // the releases played before: further back in the picture
 constexpr float kNextDim = 0.15F;
 // The drop shadow, by a slot's side: its offset (right, down), softness, strength, corners.
@@ -98,6 +103,8 @@ struct CaseConstants {
   std::array<float, 4> print_crop{};
   std::array<float, 4> look{};
   std::array<float, 4> blank{};
+  std::array<float, 4> tray{};
+  std::array<float, 4> tray_seen{};
 };
 struct PlaceConstants {
   std::array<float, 4> rect{};
@@ -133,6 +140,45 @@ std::uint32_t steps_for(const video::layout::CaseShape& shape, float side) noexc
   const float corner_pixels = shape.corner * side / shape.width;
   const auto quarter = corner_pixels * kQuarterCircle / kSegmentPixels;
   return std::clamp(static_cast<std::uint32_t>(std::ceil(quarter)), kLeastSteps, kMostSteps);
+}
+
+// A spine's ground, and the ink on it: the cover's edge stretched across (its colors down the length),
+// ink black or white by the worst contrast along it and a band behind the text where even that is
+// short (`band`: its opacity); else plain.
+struct SpineInk {
+  std::uint32_t ink = kSpineText;
+  std::uint32_t quiet = kLabelText;
+  std::uint32_t band_colour = 0;
+  float band = 0.0F;
+};
+
+SpineInk spine_ground(ID2D1DeviceContext& target, const D2D1_RECT_F& place,
+                      std::span<const std::uint32_t> strip, ID2D1SolidColorBrush& brush) {
+  constexpr std::uint32_t kInkWhite = 0xF2F2F0;
+  constexpr std::uint32_t kInkBlack = 0x16171C;
+  constexpr std::uint32_t kOpaque = 0xFF000000U;
+  std::array<std::uint32_t, video::layout::SpineArt::kSteps> pixels{};
+  for (std::size_t at = 0; at < pixels.size() && at < strip.size(); ++at) {
+    pixels.at(at) = kOpaque | strip[at];
+  }
+  ComPtr<ID2D1Bitmap> ground;
+  if (strip.empty() || target.CreateBitmap(D2D1::SizeU(1, static_cast<UINT32>(pixels.size())), pixels.data(),
+                                           sizeof(std::uint32_t),
+                                           D2D1::BitmapProperties(D2D1::PixelFormat(
+                                               DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
+                                           &ground) < 0) {
+    brush.SetColor(D2D1::ColorF(kSpineColour));
+    target.FillRectangle(place, &brush);
+    return SpineInk{};
+  }
+  target.DrawBitmap(ground.Get(), &place, 1.0F, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+  const bool black = video::layout::spine_ink_black(strip);
+  const std::uint32_t ink = black ? kInkBlack : kInkWhite;
+  const std::uint32_t under = black ? kInkWhite : kInkBlack;
+  return SpineInk{.ink = ink,
+                  .quiet = ink,
+                  .band_colour = under,
+                  .band = video::layout::spine_scrim(strip, ink, under, video::layout::kReadableLarge)};
 }
 
 }  // namespace
@@ -558,7 +604,7 @@ bool CaseStyle::ready_text() {
 
 // The inlay's panels and text, drawn with Direct2D into its target (its own BeginDraw).
 void CaseStyle::draw_inlay(ID2D1DeviceContext& target, const video::layout::InlayLayout& inlay,
-                           const video::layout::ReleaseText& text) {
+                           const video::layout::ReleaseText& text, const video::layout::SpineArt& art) {
   ComPtr<ID2D1SolidColorBrush> brush;
   if (target.CreateSolidColorBrush(D2D1::ColorF(kPaper), &brush) < 0) {
     return;
@@ -613,9 +659,6 @@ void CaseStyle::draw_inlay(ID2D1DeviceContext& target, const video::layout::Inla
   }
   target.BeginDraw();
   target.Clear(D2D1::ColorF(kPaper));
-  brush->SetColor(D2D1::ColorF(kSpineColour));
-  target.FillRectangle(rect(inlay.left_spine), brush.Get());
-  target.FillRectangle(rect(inlay.right_spine), brush.Get());
   ComPtr<ID2D1Effect> blur;
   if (list != nullptr && target.CreateEffect(CLSID_D2D1GaussianBlur, &blur) >= 0) {
     blur->SetInput(0, list.Get());
@@ -623,19 +666,92 @@ void CaseStyle::draw_inlay(ID2D1DeviceContext& target, const video::layout::Inla
                          std::max(kLeastBlur, inlay.row_height * kBlur));
     target.DrawImage(blur.Get());
   }
-  // Both spines: the text down their length (turned a quarter clockwise), centred across.
+  // Both spines: the hinge's from the cover's left edge, the opening's from its right (Art), centred
+  // across the narrower's width.
   const float narrower = std::min(inlay.left_spine.width(), inlay.right_spine.width());
-  for (const Box& spine : {inlay.left_spine, inlay.right_spine}) {
-    const float across = (spine.width() - narrower) / 2.0F;
-    target.SetTransform(D2D1::Matrix3x2F::Rotation(kQuarterTurn) *
-                        D2D1::Matrix3x2F::Translation(spine.right - across, 0.0F));
-    line(text.spine, *spine_format_.Get(), inlay.spine_text, inlay.spine_size, DWRITE_TEXT_ALIGNMENT_LEADING,
-         kSpineText);
-    line(text.label, *row_format_.Get(), inlay.label_text, inlay.spine_size * kLabelSize,
-         DWRITE_TEXT_ALIGNMENT_TRAILING, kLabelText);
-  }
+  const bool wrapped = art.known && look_.spine_ground == video::layout::SpineGround::Art;
+  draw_spine(target, inlay, inlay.left_spine, narrower, text,
+             wrapped ? std::span(art.left) : std::span<const std::uint32_t>{}, *brush.Get());
+  draw_spine(target, inlay, inlay.right_spine, narrower, text,
+             wrapped ? std::span(art.right) : std::span<const std::uint32_t>{}, *brush.Get());
   target.SetTransform(D2D1::Matrix3x2F::Identity());
   (void)target.EndDraw();
+}
+
+void CaseStyle::draw_spine(ID2D1DeviceContext& target, const video::layout::InlayLayout& inlay,
+                           const Box& spine, float narrower, const video::layout::ReleaseText& text,
+                           std::span<const std::uint32_t> strip, ID2D1SolidColorBrush& brush) {
+  constexpr float kBandHeight = 1.45F;  // a scrim's band behind the text, of its size
+  constexpr float kLeastScale = 0.7F;   // the parts smaller to fit, down to this
+  constexpr float kPartGap = 1.2F;      // between parts, of the text's size
+  constexpr float kHalf = 0.5F;
+  target.SetTransform(D2D1::Matrix3x2F::Identity());
+  const SpineInk inked = spine_ground(target, rect(spine), strip, brush);
+  // The text along the length, from its start (the top reading down, the bottom reading up), its
+  // letters' tops toward the opening's side reading down (a quarter turn clockwise), the hinge's up.
+  const float across = (spine.width() - narrower) * kHalf;
+  const bool up = look_.spine_reads == video::layout::SpineReads::Up;
+  const auto length = static_cast<float>(inlay.height);
+  target.SetTransform(up ? D2D1::Matrix3x2F::Rotation(-kQuarterTurn) *
+                               D2D1::Matrix3x2F::Translation(spine.left + across, length)
+                         : D2D1::Matrix3x2F::Rotation(kQuarterTurn) *
+                               D2D1::Matrix3x2F::Translation(spine.right - across, 0.0F));
+  const Box& line_box = inlay.spine_text;  // (its top and size across; its start along)
+  const float ends = line_box.left;
+  const float size = inlay.spine_size;
+  if (inked.band > 0.0F) {
+    const float middle = (line_box.top + line_box.bottom) * kHalf;
+    const float half = size * kBandHeight * kHalf;
+    brush.SetColor(D2D1::ColorF(inked.band_colour, inked.band));
+    target.FillRectangle(D2D1::RectF(0.0F, middle - half, length, middle + half), &brush);
+  }
+  // Each part laid out at its size, measured; placed (spine.h), then drawn in its room.
+  const std::array<IDWriteTextFormat*, video::layout::kSpineParts> formats{
+      spine_format_.Get(), spine_format_.Get(), row_format_.Get()};
+  const std::array<float, video::layout::kSpineParts> sizes{size, size, size * kLabelSize};
+  std::array<ComPtr<IDWriteTextLayout>, video::layout::kSpineParts> laid;
+  std::array<float, video::layout::kSpineParts> widths{};
+  for (std::size_t part = 0; part < laid.size(); ++part) {
+    const std::wstring& words = text.spine_parts.at(part);
+    if (words.empty() ||
+        text_factory_->CreateTextLayout(words.c_str(), static_cast<UINT32>(words.size()), formats.at(part),
+                                        length, line_box.height(), laid.at(part).GetAddressOf()) < 0) {
+      laid.at(part).Reset();
+      continue;
+    }
+    const DWRITE_TEXT_RANGE all{.startPosition = 0, .length = static_cast<UINT32>(words.size())};
+    laid.at(part)->SetFontSize(sizes.at(part), all);
+    DWRITE_TEXT_METRICS metrics{};
+    if (laid.at(part)->GetMetrics(&metrics) >= 0) {
+      widths.at(part) = metrics.widthIncludingTrailingWhitespace;
+    }
+  }
+  const video::layout::SpineSpans spans =
+      video::layout::spine_spans(widths, std::max(length - ends - ends, 1.0F), size * kPartGap, kLeastScale);
+  for (std::size_t part = 0; part < laid.size(); ++part) {
+    auto* const layout = laid.at(part).Get();
+    const video::layout::SpineSpan& span = spans.parts.at(part);
+    if (layout == nullptr || span.room <= 0.0F) {
+      continue;
+    }
+    const DWRITE_TEXT_RANGE all{.startPosition = 0,
+                                .length = static_cast<UINT32>(text.spine_parts.at(part).size())};
+    layout->SetFontSize(sizes.at(part) * spans.scale, all);
+    // (One pixel of slack: measured widths are fractional.)
+    (void)layout->SetMaxWidth(span.room + 1.0F);
+    brush.SetColor(D2D1::ColorF(part + 1 == video::layout::kSpineParts ? inked.quiet : inked.ink));
+    target.DrawTextLayout(D2D1::Point2F(ends + span.start, line_box.top), layout, &brush,
+                          D2D1_DRAW_TEXT_OPTIONS_CLIP);
+  }
+}
+
+video::layout::SpineArt CaseStyle::spine_art(const CoverPixels& cover, const Box& crop) const noexcept {
+  video::layout::SpineArt art;
+  if (look_.spine_ground == video::layout::SpineGround::Art) {
+    video::layout::make_spine_art(std::as_bytes(std::span(cover.pixels)), cover.width, cover.height, crop,
+                                  art);
+  }
+  return art;
 }
 
 // A release's inlay as a texture with its smaller sizes, for its case's `shape`: drawn with
@@ -643,7 +759,8 @@ void CaseStyle::draw_inlay(ID2D1DeviceContext& target, const video::layout::Inla
 // drawing.
 ComPtr<ID3D11ShaderResourceView> CaseStyle::inlay_texture(ID2D1DeviceContext& target,
                                                           const video::layout::ReleaseText& text,
-                                                          const video::layout::CaseShape& shape, float side) {
+                                                          const video::layout::CaseShape& shape, float side,
+                                                          const video::layout::SpineArt& art) {
   constexpr float kPlainDpi = 96.0F;
   ComPtr<ID3D11ShaderResourceView> made;
   if (broken_ || !ready_text()) {
@@ -686,7 +803,7 @@ ComPtr<ID3D11ShaderResourceView> CaseStyle::inlay_texture(ID2D1DeviceContext& ta
   target.GetTransform(&transform);
   target.SetTarget(bitmap.Get());
   target.SetTransform(D2D1::Matrix3x2F::Identity());
-  draw_inlay(target, inlay, text);
+  draw_inlay(target, inlay, text, art);
   target.SetTarget(before.Get());
   target.SetTransform(transform);
   context_->CopySubresourceRegion(texture.Get(), 0, 0, 0, 0, drawn.Get(), 0, nullptr);
@@ -704,6 +821,12 @@ void CaseStyle::set_current(ID2D1DeviceContext& target, const CoverPixels& cover
   current_.cover = cover_texture(cover);
   current_.crop = video::layout::fill_crop(Box{.left = 0.0F, .top = 0.0F, .right = 1.0F, .bottom = 1.0F},
                                            static_cast<float>(cover.width), static_cast<float>(cover.height));
+  // (Its text came first: its inlay drawn again, its spines from this cover.)
+  current_art_ = spine_art(cover, current_.crop);
+  if (current_text_key_ != 0 && current_art_.known) {
+    current_.inlay = inlay_texture(target, current_text_, forms_.at(current_form_).shape,
+                                   current_spot_.slot.width(), current_art_);
+  }
 }
 
 void CaseStyle::set_current_text(ID2D1DeviceContext& target, const video::layout::ReleaseText& text) {
@@ -714,7 +837,9 @@ void CaseStyle::set_current_text(ID2D1DeviceContext& target, const video::layout
   current_text_key_ = key;
   // Its case as thick as its discs (drawn so from the next picture), its inlay laid out for it.
   current_form_ = std::min(video::layout::disc_steps(text.discs), video::layout::kMostDiscSteps);
-  current_.inlay = inlay_texture(target, text, forms_.at(current_form_).shape, current_spot_.slot.width());
+  current_text_ = text;
+  current_.inlay =
+      inlay_texture(target, text, forms_.at(current_form_).shape, current_spot_.slot.width(), current_art_);
 }
 
 void CaseStyle::keep(ID2D1DeviceContext& target, std::uint64_t key, const CoverPixels& cover,
@@ -743,14 +868,15 @@ void CaseStyle::keep(ID2D1DeviceContext& target, std::uint64_t key, const CoverP
   // Its case as thick as its discs; its inlay laid out for that case.
   const std::uint32_t form =
       text != nullptr ? std::min(video::layout::disc_steps(text->discs), video::layout::kMostDiscSteps) : 0;
+  const Box crop =
+      video::layout::fill_crop(Box{.left = 0.0F, .top = 0.0F, .right = 1.0F, .bottom = 1.0F},
+                               static_cast<float>(cover.width), static_cast<float>(cover.height));
   *place =
       Kept{.textures = Textures{.cover = cover_texture(cover),
-                                .inlay = text != nullptr
-                                             ? inlay_texture(target, *text, forms_.at(form).shape, grid_side_)
-                                             : nullptr,
-                                .crop = video::layout::fill_crop(
-                                    Box{.left = 0.0F, .top = 0.0F, .right = 1.0F, .bottom = 1.0F},
-                                    static_cast<float>(cover.width), static_cast<float>(cover.height))},
+                                .inlay = text != nullptr ? inlay_texture(target, *text, forms_.at(form).shape,
+                                                                         grid_side_, spine_art(cover, crop))
+                                                         : nullptr,
+                                .crop = crop},
            .left_at = Clock::now(),
            .key = key,
            .form = form,
@@ -774,6 +900,10 @@ void CaseStyle::draw_case(const Spot& spot, const video::layout::CaseShape& shap
   constants.look = {dim, textures.cover != nullptr ? 1.0F : 0.0F, textures.inlay != nullptr ? 1.0F : 0.0F,
                     0.0F};
   constants.blank = {kBlank[0], kBlank[1], kBlank[2], kPaperGrey};
+  const bool black = look_.tray == video::layout::CaseTray::Black;
+  constants.tray = {black ? kBlackTray[0] : kTint[0], black ? kBlackTray[1] : kTint[1],
+                    black ? kBlackTray[2] : kTint[2], video::layout::tray_from(shape)};
+  constants.tray_seen = {black ? kThroughBlackTray : kThroughClearTray, 0.0F, 0.0F, 0.0F};
   write(context, *case_constants_.Get(), constants);
 
   // Into the tile: cleared, the case's solid parts, then its clear lid over them.

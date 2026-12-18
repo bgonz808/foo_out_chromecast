@@ -32,6 +32,7 @@
 #include "core/video/layout/text_look.h"
 #include "live_page.h"
 #include "page_ids.h"
+#include "spine_dialog.h"
 
 namespace foc {
 namespace {
@@ -40,12 +41,17 @@ using layout::CaseLook;
 using layout::LayoutChoice;
 using video::layout::AccentFrom;
 using video::layout::BarFit;
+using video::layout::BarGround;
+using video::layout::BarLook;
 using video::layout::BarPlace;
+using video::layout::CaseTray;
 using video::layout::Contrast;
 using video::layout::CoverPlace;
 using video::layout::FontSource;
 using video::layout::Frost;
 using video::layout::Liveliness;
+using video::layout::SpineGround;
+using video::layout::SpineReads;
 using video::layout::TextColour;
 using video::layout::TextEdge;
 using video::layout::TextElement;
@@ -64,6 +70,9 @@ enum class Topic : std::uint8_t {
   Lines,
   BarPlace,
   BarFit,
+  BarLook,
+  BarGround,
+  WaveHeight,
   Accent,
   // Text style
   Colour,
@@ -88,6 +97,10 @@ enum class Topic : std::uint8_t {
   Thickness,
   Gloss,
   Motion,
+  Tray,
+  SpineGround,
+  SpineReads,
+  SpineText,
 };
 constexpr std::size_t kSections = 4;  // Common, Text style, Font, Covers
 constexpr std::array<Topic, kSections> kFirsts{Topic::Layout, Topic::Colour, Topic::Font, Topic::Style};
@@ -117,6 +130,11 @@ constexpr std::array<std::string_view, 5> kFrostNotes{
 constexpr std::array<std::string_view, 2> kContrastNotes{
     "The frost's aim: 4.5:1, the title 3:1 - readable across a room",
     "The frost's aim: 3:1 throughout - more of the cover shows"};
+constexpr std::array<std::string_view, 2> kBarLookNotes{
+    "A thin bar, the played part in the accent color",
+    "The Waveform Minibar's picture of the track; the bar where it isn't installed"};
+constexpr std::array<std::string_view, 2> kBarGroundNotes{
+    "The waveform on its own background", "The waveform alone: its background color left out"};
 constexpr std::array<std::string_view, 3> kBarPlaceNotes{"Under the band, at the screen's bottom",
                                                          "Between the visualizer and the band",
                                                          "Over the visualizer, at the screen's top"};
@@ -316,6 +334,14 @@ class LayoutContent final : public PageContent {
         return kBarPlaceNotes.at(static_cast<std::size_t>(edited_.bar_place));
       case Topic::BarFit:
         return bar_fit_note();
+      case Topic::BarLook:
+        return kBarLookNotes.at(static_cast<std::size_t>(edited_.bar_look));
+      case Topic::BarGround:
+        return edited_.bar_look == BarLook::Waveform
+                   ? kBarGroundNotes.at(static_cast<std::size_t>(edited_.bar_ground))
+                   : "With the waveform: its background kept or left out"sv;
+      case Topic::WaveHeight:
+        return "The waveform's strip; the visualizer gives way"sv;
       case Topic::Accent:
         return edited_.accent == AccentFrom::Art
                    ? "The seek bar and badges: the cover's main color, else foobar2000's"sv
@@ -354,6 +380,10 @@ class LayoutContent final : public PageContent {
       case Topic::Thickness:
       case Topic::Gloss:
       case Topic::Motion:
+      case Topic::Tray:
+      case Topic::SpineGround:
+      case Topic::SpineReads:
+      case Topic::SpineText:
         return covers_note(topic);
     }
     return timeline ? "Releases before and after along the bottom, the current one between"sv
@@ -381,12 +411,34 @@ class LayoutContent final : public PageContent {
                                               : "The screen's whole width, against its top";
   }
 
+  // The cases' own rows' notes: their motion, tray and spines.
+  [[nodiscard]] std::string_view case_look_note(Topic topic) const noexcept {
+    const CaseLook& look = edited_.cases_look;
+    if (topic == Topic::Motion) {
+      return look.liveliness == Liveliness::Off ? "Still; turned by the tilt"
+                                                : "The cases turn gently: the band is new in every picture";
+    }
+    if (topic == Topic::Tray) {
+      return look.tray == CaseTray::Black ? "Black, as most CD trays are"
+                                          : "Clear, like the rest of the case";
+    }
+    if (topic == Topic::SpineGround) {
+      return look.spine_ground == SpineGround::Art ? "The cover's edges wrapped round onto the spines"
+                                                   : "Dark spines";
+    }
+    if (topic == Topic::SpineReads) {
+      return look.spine_reads == SpineReads::Down ? "Top to bottom, as printed in the US, the UK and Japan"
+                                                  : "Bottom to top, as printed in much of Europe";
+    }
+    return "Title formatting at the spines' start, middle and end";
+  }
+
   // A Covers row's note.
   [[nodiscard]] Line covers_note(Topic topic) {
     using namespace std::string_view_literals;
     const bool cases = edited_.cases;
     if (!cases && (topic == Topic::Tilt || topic == Topic::Thickness || topic == Topic::Gloss ||
-                   topic == Topic::Motion)) {
+                   topic == Topic::Motion || topic >= Topic::Tray)) {
       return topic == Topic::Tilt ? "Cases only; flat covers turn by Perspective"sv : "Cases only"sv;
     }
     if (edited_.columns == 0 && topic != Topic::Style && topic != Topic::FillEdge) {
@@ -421,9 +473,11 @@ class LayoutContent final : public PageContent {
       case Topic::Gloss:
         return "The shine on the cases"sv;
       case Topic::Motion:
-        return edited_.cases_look.liveliness == Liveliness::Off
-                   ? "Still; turned by the tilt"sv
-                   : "The cases turn gently: the band is new in every picture"sv;
+      case Topic::Tray:
+      case Topic::SpineGround:
+      case Topic::SpineReads:
+      case Topic::SpineText:
+        return case_look_note(topic);
       case Topic::None:
       case Topic::Layout:
       case Topic::Grid:
@@ -432,6 +486,9 @@ class LayoutContent final : public PageContent {
       case Topic::Lines:
       case Topic::BarPlace:
       case Topic::BarFit:
+      case Topic::BarLook:
+      case Topic::BarGround:
+      case Topic::WaveHeight:
       case Topic::Accent:
       case Topic::Colour:
       case Topic::Edge:
@@ -453,6 +510,8 @@ class LayoutContent final : public PageContent {
     constexpr std::array<std::string_view, 2> kLayouts{"Now playing", "Timeline"};
     constexpr std::array<std::string_view, 3> kBarPlaces{"Bottom", "Middle", "Top"};
     constexpr std::array<std::string_view, 2> kBarFits{"Tight", "Padded"};
+    constexpr std::array<std::string_view, 2> kBarLooks{"Bar", "Waveform"};
+    constexpr std::array<std::string_view, 2> kBarGrounds{"Keep", "Drop"};
     constexpr std::array<std::string_view, 2> kAccents{"Album art", "foobar2000"};
     constexpr std::array<std::string_view, 4> kPlaces{"Left", "Middle", "Right", "Fill"};
     constexpr std::array<std::string_view, 2> kTexts{"Beside", "Over"};
@@ -517,6 +576,27 @@ class LayoutContent final : public PageContent {
                   .pick = [](LayoutContent& page,
                              std::size_t index) { page.edited_.bar_fit = static_cast<BarFit>(index); },
                   .enabled = timeline});
+    const bool wave = timeline && edited_.bar_look == BarLook::Waveform;
+    choices(canvas, "Bar style",
+            Group{.topic = Topic::BarLook,
+                  .options = kBarLooks,
+                  .chosen = static_cast<std::uint32_t>(edited_.bar_look),
+                  .pick = [](LayoutContent& page,
+                             std::size_t index) { page.edited_.bar_look = static_cast<BarLook>(index); },
+                  .enabled = timeline},
+            "Ground",
+            Group{.topic = Topic::BarGround,
+                  .options = kBarGrounds,
+                  .chosen = static_cast<std::uint32_t>(edited_.bar_ground),
+                  .pick = [](LayoutContent& page,
+                             std::size_t index) { page.edited_.bar_ground = static_cast<BarGround>(index); },
+                  .enabled = wave});
+    stepper(canvas, Topic::WaveHeight, "Wave height", say("{}%", edited_.wave_height), wave,
+            [](LayoutContent& page, int direction) {
+              page.edited_.wave_height = static_cast<std::uint16_t>(
+                  stepped(page.edited_.wave_height, direction, video::layout::kWaveStep,
+                          video::layout::kLeastWave, video::layout::kMostWave));
+            });
     choice(canvas, "Accent",
            Group{.topic = Topic::Accent,
                  .options = kAccents,
@@ -815,6 +895,86 @@ class LayoutContent final : public PageContent {
                        page.edited_.cases_look.liveliness = static_cast<Liveliness>(index);
                      },
                  .enabled = cases});
+    spines(canvas, cases);
+  }
+
+  // The cases' spines: their ground and which way they read; their text's title formatting (a dialog).
+  void spines(Canvas& canvas, bool cases) {
+    constexpr std::array<std::string_view, 2> kGrounds{"Art", "Plain"};
+    constexpr std::array<std::string_view, 2> kReads{"Down", "Up"};
+    constexpr std::array<std::string_view, 1> kEdit{"Edit"};
+    constexpr std::array<std::string_view, 2> kTrays{"Black", "Clear"};
+    const CaseLook& look = edited_.cases_look;
+    choice(
+        canvas, "Tray",
+        Group{.topic = Topic::Tray,
+              .options = kTrays,
+              .chosen = static_cast<std::uint32_t>(look.tray),
+              .pick = [](LayoutContent& page,
+                         std::size_t index) { page.edited_.cases_look.tray = static_cast<CaseTray>(index); },
+              .enabled = cases});
+    choices(canvas, "Spine",
+            Group{.topic = Topic::SpineGround,
+                  .options = kGrounds,
+                  .chosen = static_cast<std::uint32_t>(look.spine_ground),
+                  .pick =
+                      [](LayoutContent& page, std::size_t index) {
+                        page.edited_.cases_look.spine_ground = static_cast<SpineGround>(index);
+                      },
+                  .enabled = cases},
+            "Reads",
+            Group{.topic = Topic::SpineReads,
+                  .options = kReads,
+                  .chosen = static_cast<std::uint32_t>(look.spine_reads),
+                  .pick =
+                      [](LayoutContent& page, std::size_t index) {
+                        page.edited_.cases_look.spine_reads = static_cast<SpineReads>(index);
+                      },
+                  .enabled = cases});
+    const int top = canvas.top();
+    controls::label(canvas, "Spine text", cases);
+    const int end = pills(canvas, canvas.left() + canvas.labels(),
+                          Group{.topic = Topic::SpineText,
+                                .options = kEdit,
+                                .chosen = 0,
+                                .pick = [](LayoutContent& page, std::size_t /*index*/) { page.edit_spine(); },
+                                .enabled = cases,
+                                .switches = true});
+    const WideLine shown(spine_shown());
+    SetTextColor(canvas.dc(), canvas.theme().dim);
+    const RECT place{end + canvas.line(), top, canvas.right(), top + controls::row_height(canvas)};
+    draw_line(canvas.dc(), shown.data(), shown.size(), place,
+              DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    controls::end_row(canvas);
+    areas_.push_back(
+        Area{.place = RECT{canvas.left(), top, canvas.right(), canvas.top()}, .topic = Topic::SpineText});
+  }
+
+  // Spine text's dialog (cancelled: as it was).
+  void edit_spine() {
+    std::array<std::string, video::layout::kSpineParts> scripts;
+    for (std::size_t part = 0; part < scripts.size(); ++part) {
+      scripts.at(part) = edited_.spine_script(part);
+    }
+    if (pages::edit_spine_scripts(GetActiveWindow(), scripts)) {
+      for (std::size_t part = 0; part < scripts.size(); ++part) {
+        edited_.set_spine_script(part, scripts.at(part));
+      }
+    }
+  }
+
+  // The spines' scripts as the page shows them, one after another: made again only when they change.
+  std::string_view spine_shown() FOC_LIFETIMEBOUND {
+    if (spine_shown_for_ != edited_.spine_scripts) {
+      spine_shown_for_ = edited_.spine_scripts;
+      spine_shown_.clear();
+      for (std::size_t part = 0; part < video::layout::kSpineParts; ++part) {
+        spine_shown_ += part == 0 ? "" : "   |   ";
+        const std::string_view script = edited_.spine_script(part);
+        spine_shown_ += script.empty() ? "(none)" : script;
+      }
+    }
+    return spine_shown_;
   }
 
   std::vector<Hit> hits_;                      // (its room kept from one painting to the next)
@@ -826,6 +986,8 @@ class LayoutContent final : public PageContent {
   LayoutChoice edited_;
   std::array<wchar_t, LayoutChoice::kFamilyRoom> shown_for_{};  // the family shown_ was made for
   std::string shown_ = "Segoe UI";                              // (no family: the component's own)
+  std::array<LayoutChoice::Script, video::layout::kSpineParts> spine_shown_for_{};  // spine_shown_'s
+  std::string spine_shown_;
 };
 
 class LayoutPage : public preferences_page_v3 {

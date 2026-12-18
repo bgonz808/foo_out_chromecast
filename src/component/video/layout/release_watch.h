@@ -11,14 +11,17 @@
 
 #include <SDK/foobar2000.h>
 
+#include "core/video/layout/band_grid.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
 
 namespace foc::layout {
 
-inline constexpr std::size_t kMostPlayed = 48;
-inline constexpr std::size_t kMostComing = 48;
+// Enough tracks for every slot of a side, as albums of ten tracks.
+inline constexpr std::size_t kMostPlayed = std::size_t{10} * video::layout::kMostSlots;
+inline constexpr std::size_t kMostComing = std::size_t{10} * video::layout::kMostSlots;
 
 struct Neighborhood {
   std::array<metadb_handle_ptr, kMostPlayed + 1 + kMostComing> tracks;  // in play order

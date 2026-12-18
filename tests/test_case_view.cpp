@@ -322,7 +322,13 @@ FOC_TEST(case_ribs_bend_the_edge_normal) {
   // The gloss: rising toward grazing angles, at most the gloss itself.
   using foc::video::layout::sheen;
   FOC_CHECK(sheen(1.0F, 1.0F) < sheen(0.5F, 1.0F) && sheen(0.5F, 1.0F) < sheen(0.0F, 1.0F));
-  FOC_CHECK(near(sheen(0.0F, 0.6F), 0.6F, 1e-6F) && near(sheen(1.0F, 1.0F), 0.04F, 1e-6F));
+  FOC_CHECK(near(sheen(0.0F, 0.6F), 0.6F, 1e-6F) &&
+            near(sheen(1.0F, 1.0F), foc::video::layout::kStraightOn, 1e-6F));
+  // Polystyrene's: ((1.59 - 1) / (1.59 + 1))^2; glass's (1.5) a little less.
+  FOC_CHECK(near(foc::video::layout::kStraightOn, 0.0519F, 1e-4F));
+  FOC_CHECK(near(foc::video::layout::straight_on(1.5F), 0.04F, 1e-6F));
+  // The tray from the gap's middle: behind the lid's plate and lip (1.2 + 1.2 + 0.3 mm).
+  FOC_CHECK(near(foc::video::layout::tray_from(foc::video::layout::CaseShape{}), 2.7F, 1e-6F));
   FOC_CHECK(same(sheen(0.3F, 0.0F), 0.0F));
 }
 

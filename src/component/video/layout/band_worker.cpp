@@ -29,6 +29,7 @@
 #include "core/video/layout/inlay.h"
 #include "core/video/layout/litany.h"
 #include "core/video/layout/release_runs.h"
+#include "core/video/layout/spine.h"
 
 namespace foc::layout {
 namespace {
@@ -85,8 +86,9 @@ bool BandPlan::same_slots(const BandPlan& other) const noexcept {
          same_keys(std::span(next).first(next_count), std::span(other.next).first(other.next_count));
 }
 
-BandWorker::BandWorker(std::uint32_t slots, UINT side, bool texts)
-    : slots_(std::min(slots, video::layout::kMostSlots)),
+BandWorker::BandWorker(std::uint32_t slots, UINT side, bool texts, SpineScripts spine)
+    : spine_texts_(std::move(spine)),
+      slots_(std::min(slots, video::layout::kMostSlots)),
       side_(side),
       texts_(texts),
       thread_([this] { run(); }) {}
@@ -226,6 +228,12 @@ void BandWorker::compile_scripts() {
     for (std::size_t at = 0; texts_ && at < kTextScripts.size(); ++at) {
       titleformat_compiler::get()->compile_safe(text_scripts_.at(at), kTextScripts.at(at));
     }
+    // (A script that does not compile: that part empty.)
+    for (std::size_t at = 0; texts_ && at < spine_scripts_.size(); ++at) {
+      if (!spine_texts_.at(at).empty()) {
+        titleformat_compiler::get()->compile_safe(spine_scripts_.at(at), spine_texts_.at(at).c_str());
+      }
+    }
   } catch (const std::exception&) {
     release_script_.release();  // releases known by their covers alone
   }
@@ -300,8 +308,9 @@ void BandWorker::fetch(Read& place) {
 
 void BandWorker::key_tracks(std::size_t current) {
   const std::size_t count = hood_.count;
+  pfc::string8 text;  // (one, reused)
   for (std::size_t at = 0; at < count; ++at) {
-    pfc::string8 text;
+    text.reset();
     if (release_script_.is_valid()) {
       hood_.tracks.at(at)->format_title(nullptr, text, release_script_, nullptr);
     }
@@ -349,12 +358,15 @@ std::shared_ptr<const video::layout::ReleaseText> BandWorker::release_text(std::
   if (!texts_ || place >= hood_.count) {
     return nullptr;
   }
-  const auto format = [this](std::size_t at, std::size_t script, std::wstring& out) {
+  const auto format_with = [this](std::size_t at, const titleformat_object::ptr& script, std::wstring& out) {
     pfc::string8 text;
-    if (text_scripts_.at(script).is_valid()) {
-      hood_.tracks.at(at)->format_title(nullptr, text, text_scripts_.at(script), nullptr);
+    if (script.is_valid()) {
+      hood_.tracks.at(at)->format_title(nullptr, text, script, nullptr);
     }
     out = wide(std::string_view(text.c_str(), text.length()));
+  };
+  const auto format = [this, &format_with](std::size_t at, std::size_t script, std::wstring& out) {
+    format_with(at, text_scripts_.at(script), out);
   };
   // The run: back to its first track, then its tracks in order.
   std::size_t first = place;
@@ -370,6 +382,10 @@ std::shared_ptr<const video::layout::ReleaseText> BandWorker::release_text(std::
   format(first, kLabelScript, one);
   format(first, kCatalogScript, other);
   joined(one, video::layout::kSeparator, other, made->label);
+  for (std::size_t part = 0; part < spine_scripts_.size(); ++part) {
+    format_with(first, spine_scripts_.at(part), one);
+    made->spine_parts.at(part) = video::layout::spine_trimmed(one);
+  }
   // Its tracks: the first ones' lines; its discs, the most any of the run's tracks tells (a track
   // on disc 3 means three, where the files carry no total).
   for (std::size_t at = first; at < hood_.count; ++at) {

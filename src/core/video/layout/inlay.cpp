@@ -32,6 +32,9 @@ std::uint64_t release_text_key(const ReleaseText& text) noexcept {
   constexpr std::uint64_t kPrime = 1099511628211ULL;
   std::uint64_t key = release_hash(text.spine);
   key = (key * kPrime) ^ release_hash(text.label);
+  for (const std::wstring& part : text.spine_parts) {
+    key = (key * kPrime) ^ release_hash(part);
+  }
   for (std::uint32_t at = 0; at < std::min<std::size_t>(text.track_count, text.tracks.size()); ++at) {
     key = (key * kPrime) ^ release_hash(text.tracks.at(at));
   }

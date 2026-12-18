@@ -18,7 +18,9 @@
 #include "core/video/layout/art_accent.h"
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/case_motion.h"
+#include "core/video/layout/jewel_case.h"
 #include "core/video/layout/litany.h"
+#include "core/video/layout/spine.h"
 #include "core/video/layout/text_look.h"
 
 namespace foc::layout {
@@ -39,6 +41,10 @@ struct CaseLook {
   std::uint32_t gloss = kSomeGloss;
   // Motion. Off until the encoder's cost of a moving band is measured.
   video::layout::Liveliness liveliness = video::layout::Liveliness::Off;
+  // The spines: which way their text reads, their ground (core/video/layout/spine.h).
+  video::layout::SpineReads spine_reads = video::layout::SpineReads::Down;
+  video::layout::SpineGround spine_ground = video::layout::SpineGround::Art;
+  video::layout::CaseTray tray = video::layout::CaseTray::Black;
   friend bool operator==(const CaseLook&, const CaseLook&) = default;
 };
 
@@ -59,6 +65,8 @@ struct LayoutChoice {
   // The Timeline's seek bar and times: along the picture's bottom or top, tight or padded.
   video::layout::BarPlace bar_place = video::layout::BarPlace::Bottom;
   video::layout::BarFit bar_fit = video::layout::BarFit::Tight;
+  video::layout::BarLook bar_look = video::layout::BarLook::Bar;
+  video::layout::BarGround bar_ground = video::layout::BarGround::Keep;
   // The seek bar's and the badges' accent: the cover's (art_accent.h), or foobar2000's.
   video::layout::AccentFrom accent = video::layout::AccentFrom::Art;
   // The Fill cover's edge (band_grid.h's fill_edge, a mask).
@@ -80,11 +88,44 @@ struct LayoutChoice {
   std::uint16_t lines = static_cast<std::uint16_t>(video::layout::kAllLines);
   std::uint16_t overlap = 0;
   std::uint16_t scatter = 0;
+  std::uint16_t wave_height = video::layout::kUsualWave;
   std::uint32_t columns = 2;
   std::uint32_t rows = 2;
   static constexpr std::size_t kFamilyRoom = 32;  // a family's name and its end (GDI's LF_FACESIZE)
   std::array<wchar_t, kFamilyRoom> family{};
+  // The spines' text: each part's title formatting (UTF-8, ended; empty: none), the Cases' own.
+  static constexpr std::size_t kScriptRoom = 256;
+  using Script = std::array<char, kScriptRoom>;
+  std::array<Script, video::layout::kSpineParts> spine_scripts = default_scripts();
   friend bool operator==(const LayoutChoice&, const LayoutChoice&) = default;
+
+  [[nodiscard]] std::string_view spine_script(std::size_t part) const noexcept FOC_LIFETIMEBOUND {
+    return spine_scripts.at(part).data();
+  }
+  // (Cut to the room there is.)
+  void set_spine_script(std::size_t part, std::string_view script) noexcept {
+    spine_scripts.at(part) = held(script);
+  }
+  // (Cut where a character begins: UTF-8's following bytes are 10xxxxxx.)
+  [[nodiscard]] static constexpr Script held(std::string_view script) noexcept {
+    constexpr unsigned kFollowingMask = 0xC0U;
+    constexpr unsigned kFollowing = 0x80U;
+    Script made{};
+    std::size_t kept = std::min(script.size(), made.size() - 1);
+    while (kept > 0 && kept < script.size() &&
+           (static_cast<unsigned char>(script[kept]) & kFollowingMask) == kFollowing) {
+      --kept;
+    }
+    std::copy_n(script.begin(), kept, made.begin());
+    return made;
+  }
+  [[nodiscard]] static constexpr std::array<Script, video::layout::kSpineParts> default_scripts() noexcept {
+    std::array<Script, video::layout::kSpineParts> made{};
+    for (std::size_t part = 0; part < made.size(); ++part) {
+      made.at(part) = held(video::layout::kSpineScripts.at(part));
+    }
+    return made;
+  }
 
   [[nodiscard]] std::wstring_view family_name() const noexcept FOC_LIFETIMEBOUND { return family.data(); }
   // (Cut to the room there is.)
@@ -107,20 +148,23 @@ struct LayoutChoice {
     return text_over || place == video::layout::CoverPlace::Fill;
   }
   [[nodiscard]] video::layout::BandShape shape() const noexcept {
-    return video::layout::BandShape{.arrangement = arrangement(),
-                                    .place = place,
-                                    .bar_place = bar_place,
-                                    .bar_fit = bar_fit,
-                                    .columns = columns,
-                                    .rows = rows,
-                                    .size = size,
-                                    .across = across,
-                                    .down = down,
-                                    .overlap = overlap,
-                                    .times = text_sizes.share(video::layout::TextElement::Times)};
+    return video::layout::BandShape{
+        .arrangement = arrangement(),
+        .place = place,
+        .bar_place = bar_place,
+        .bar_fit = bar_fit,
+        .bar_look = bar_look,
+        .columns = columns,
+        .rows = rows,
+        .size = size,
+        .across = across,
+        .down = down,
+        .overlap = overlap,
+        .times = text_sizes.share(video::layout::TextElement::Times),
+        .wave = static_cast<float>(wave_height) / static_cast<float>(video::layout::kUsualWave)};
   }
 };
-inline constexpr std::size_t kLayoutChoiceBytes = 124;  // all of them its fields': no padding (x86's too)
+inline constexpr std::size_t kLayoutChoiceBytes = 896;  // all of them its fields': no padding (x86's too)
 static_assert(sizeof(LayoutChoice) == kLayoutChoiceBytes);
 
 [[nodiscard]] LayoutChoice layout_choice();  // as kept

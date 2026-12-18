@@ -16,12 +16,14 @@
 #include <dwrite.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -69,7 +71,10 @@ class LayoutC {
   // Covers out of the band for a while are let go.
   void let_go_unused(Clock::time_point now) noexcept;
   // The band is drawn again for every picture (its covers move).
-  [[nodiscard]] bool moving() const noexcept { return style_->moving(); }
+  // Its covers move, or a text's finding is under way (drawn again until it is taken).
+  [[nodiscard]] bool moving() const noexcept {
+    return style_->moving() || std::ranges::any_of(layers_, &TextLayer::finding_pending);
+  }
 
   // As Painter's (layout_painter.h): the whole picture, or one part of one painted whole before.
   void paint(ID2D1DeviceContext& canvas, const NowPlaying& now,
@@ -77,6 +82,14 @@ class LayoutC {
   void paint_part(ID2D1DeviceContext& canvas, float scale, Painter::Part part, const NowPlaying& now,
                   const std::function<void(D2D1_RECT_F)>& visualiser);
   [[nodiscard]] int bar_pixels(const NowPlaying& now, float scale) const noexcept;
+  // The seek bar's waveform (Bar style: Waveform): its picture, made at the bar's size in pixels, drawn
+  // in the bar's place; null: the bar drawn. `key`: its background's color (0xRRGGBB), left out.
+  void set_wave(ID2D1Bitmap1* wave, std::optional<std::uint32_t> key) noexcept {
+    wave_ = wave;
+    wave_key_ = key;
+  }
+  // Its background is to be left out (Ground: Drop).
+  [[nodiscard]] bool wave_drops() const noexcept { return drop_wave_; }
 
  private:
   // The text formats: one for each element (text_look.h's TextElement, in its order).
@@ -148,9 +161,13 @@ class LayoutC {
   [[nodiscard]] BadgeSize badge_size(float fit) const noexcept;
   void fill(ID2D1DeviceContext& canvas, const D2D1_RECT_F& area, std::uint32_t colour, float alpha = 1.0F);
   void backdrop(ID2D1DeviceContext& canvas);
+  // The backdrop stretched smoothly to a share of the band's pixels (made once per cover and
+  // picture size, on a drawing context of its own); null if it cannot be made.
+  [[nodiscard]] ID2D1Bitmap1* stretched(ID2D1DeviceContext& canvas);
   // The band: its backdrop, the covers, the text over them.
   void band(ID2D1DeviceContext& canvas, const NowPlaying& now);
   void bar(ID2D1DeviceContext& canvas, const NowPlaying& now);
+  void wave(ID2D1DeviceContext& canvas);
   void times(ID2D1DeviceContext& canvas, const NowPlaying& now);
   // The litany in a column of the middle: `first` to `last` lines (Line order), and the badges
   // (`which`: the column's panel and layer).
@@ -174,7 +191,14 @@ class LayoutC {
   void panel_under(ID2D1DeviceContext& canvas, const video::layout::Box& area, const Block& block, float top,
                    bool right, std::size_t which);
   // The text's finding, told as an event (the Video page; the picture test's file).
-  void tell_finding(Clock::duration band) const;
+  void tell_finding(Clock::duration band);
+  // A whole paint's band, by step (said when it took long: where its cost goes).
+  struct BandSteps {
+    Clock::duration backdrop{};
+    Clock::duration covers{};
+    Clock::duration text{};
+  };
+  void tell_band(const BandSteps& steps) const;
   // The brightest color under a box of the band (the backdrop's, and the cover's where it lies).
   [[nodiscard]] std::uint32_t ground_under(const video::layout::Box& box) const noexcept;
   // The panel's alpha that text of `colour` in `box` needs for the contrast chosen (`large`: the
@@ -204,6 +228,9 @@ class LayoutC {
   Microsoft::WRL::ComPtr<IDWriteFactory> text_factory_;
   Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
   Microsoft::WRL::ComPtr<ID2D1Bitmap> backdrop_;
+  Microsoft::WRL::ComPtr<ID2D1Bitmap1> stretched_;  // the backdrop stretched (stretched())
+  D2D1_SIZE_U stretched_size_{};
+  const ID2D1Bitmap* stretched_from_ = nullptr;  // (compared only: the backdrop it was made from)
   std::uint32_t history_count_ = 0;
   std::uint32_t next_count_ = 0;
   video::layout::Contrast contrast_;
@@ -219,7 +246,12 @@ class LayoutC {
   bool fill_ = false;                    // the current cover fills the middle
   bool over_ = false;                    // the text may lie over the cover
   bool panel_ = false;                   // one panel behind the text (Frost::Panel)
-  bool tight_bar_ = false;  // the seek bar against the picture's edge, its whole width: square ends
+  bool tight_bar_ = false;        // the seek bar against the picture's edge, its whole width: square ends
+  bool drop_wave_ = false;        // the waveform's background left out
+  BandSteps band_steps_;          // the last band's
+  ID2D1Bitmap1* wave_ = nullptr;  // the waveform's picture (the composer's), or none
+  std::optional<std::uint32_t> wave_key_;       // its background's color
+  Microsoft::WRL::ComPtr<ID2D1Effect> chroma_;  // leaves that out
 };
 
 }  // namespace foc::layout

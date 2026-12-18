@@ -13,6 +13,7 @@
 
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/jewel_case.h"
+#include "core/video/layout/spine.h"
 
 namespace foc::video::layout {
 
@@ -22,6 +23,8 @@ inline constexpr std::size_t kInlayTracks = 16;
 struct ReleaseText {
   std::wstring spine;  // album artist - album (either alone when the other is missing)
   std::wstring label;  // label - catalog number (either alone)
+  // The spines' text: start, middle, end (spine.h), as the user's title formatting gives them.
+  std::array<std::wstring, kSpineParts> spine_parts;
   std::array<std::wstring, kInlayTracks> tracks;  // "3  Title", in order
   std::uint32_t track_count = 0;
   // Its discs as its tracks' tags tell (case_thickness.h's discs_told, the most of them); 0: not

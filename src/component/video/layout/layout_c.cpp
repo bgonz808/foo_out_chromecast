@@ -3,6 +3,7 @@
 #include <SDK/foobar2000.h>
 
 #include <d2d1_1.h>
+#include <d2d1effects_2.h>
 #include <d2d1helper.h>
 #include <dwrite.h>
 #include <wrl/client.h>
@@ -129,7 +130,8 @@ LayoutC::LayoutC(const LayoutChoice& choice, std::unique_ptr<CoverStyle> style)
       fill_(choice.place == video::layout::CoverPlace::Fill),
       over_(choice.text_on_cover()),
       panel_(choice.frost == video::layout::Frost::Panel),
-      tight_bar_(choice.bar_fit == video::layout::BarFit::Tight) {}
+      tight_bar_(choice.bar_fit == video::layout::BarFit::Tight),
+      drop_wave_(choice.bar_ground == video::layout::BarGround::Drop) {}
 
 bool LayoutC::prepare_text() {
   if (text_factory_ != nullptr) {
@@ -170,11 +172,14 @@ bool LayoutC::prepare_text() {
 void LayoutC::forget_target() {
   brush_.Reset();
   backdrop_.Reset();
+  stretched_.Reset();
   for (TextLayer& layer : layers_) {
     layer.forget_target();
   }
   times_text_.forget_target();
   style_->forget_target();
+  chroma_.Reset();
+  wave_ = nullptr;  // (the composer's: set again)
 }
 
 D2D1_RECT_F LayoutC::visualiser_area() const noexcept {
@@ -196,6 +201,7 @@ void LayoutC::set_cover(ID2D1DeviceContext& target, const CoverPixels& cover) {
     layer.choose_afresh();
   }
   backdrop_.Reset();
+  stretched_.Reset();
   backdrop_bright_ = {};
   cover_bright_ = {};
   art_accent_ = cover.ground != nullptr ? cover.ground->accent : video::layout::ArtAccent{};
@@ -369,16 +375,74 @@ void LayoutC::backdrop(ID2D1DeviceContext& canvas) {
     fill(canvas, rect(geometry_.ground), kPanel);
     return;
   }
+  const D2D1_RECT_F place = rect(geometry_.ground);
+  if (ID2D1Bitmap1* wash = stretched(canvas); wash != nullptr) {
+    canvas.DrawBitmap(wash, &place, 1.0F, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+    return;
+  }
   const D2D1_SIZE_F size = backdrop_->GetSize();
   const D2D1_RECT_F source =
       D2D1::RectF(backdrop_crop_.left * size.width, backdrop_crop_.top * size.height,
                   backdrop_crop_.right * size.width, backdrop_crop_.bottom * size.height);
-  const D2D1_RECT_F place = rect(geometry_.ground);
   canvas.DrawBitmap(backdrop_.Get(), &place, 1.0F, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, &source,
                     nullptr);
 }
 
+// The backdrop's few dozen pixels stretched over the whole band, smoothly (cubic), cost the card
+// more than anything else in a moving band: 2.4 of a 2160p picture's 4.6 ms (Intel's, 2026-12-18).
+// Stretched once to a quarter of the band's pixels each way, then that drawn stretched the rest of
+// the way (linear) for every picture: the same to the eye (a wash this smooth differs by under a
+// tenth of a level), and a texture read a pixel.
+ID2D1Bitmap1* LayoutC::stretched(ID2D1DeviceContext& canvas) {
+  static constexpr float kShare = 4.0F;    // the band's pixels to one of the stretched backdrop's, each way
+  static constexpr float kMost = 4096.0F;  // (a bitmap's side, at most)
+  const Box& ground = geometry_.ground;
+  const auto pixels = [this](float units) {
+    return static_cast<UINT32>(std::clamp(std::ceil(units * scale_ / kShare), 1.0F, kMost));
+  };
+  const D2D1_SIZE_U size = D2D1::SizeU(pixels(ground.width()), pixels(ground.height()));
+  if (stretched_ != nullptr && stretched_from_ == backdrop_.Get() && stretched_size_.width == size.width &&
+      stretched_size_.height == size.height) {
+    return stretched_.Get();
+  }
+  stretched_.Reset();
+  // (Drawn on a context of its own: this one may be mid-paint, clipped.)
+  ComPtr<ID2D1Device> device;
+  canvas.GetDevice(device.GetAddressOf());
+  ComPtr<ID2D1DeviceContext> side;
+  ComPtr<ID2D1Bitmap1> made;
+  if (device == nullptr || device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &side) < 0 ||
+      side->CreateBitmap(size, nullptr, 0,
+                         D2D1::BitmapProperties1(
+                             D2D1_BITMAP_OPTIONS_TARGET,
+                             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
+                         &made) < 0) {
+    return nullptr;
+  }
+  const D2D1_SIZE_F from = backdrop_->GetSize();
+  const D2D1_RECT_F source =
+      D2D1::RectF(backdrop_crop_.left * from.width, backdrop_crop_.top * from.height,
+                  backdrop_crop_.right * from.width, backdrop_crop_.bottom * from.height);
+  const D2D1_RECT_F place =
+      D2D1::RectF(0.0F, 0.0F, static_cast<float>(size.width), static_cast<float>(size.height));
+  side->SetTarget(made.Get());
+  side->BeginDraw();
+  side->DrawBitmap(backdrop_.Get(), &place, 1.0F, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, &source,
+                   nullptr);
+  if (side->EndDraw() < 0) {
+    return nullptr;
+  }
+  stretched_ = std::move(made);
+  stretched_size_ = size;
+  stretched_from_ = backdrop_.Get();
+  return stretched_.Get();
+}
+
 void LayoutC::bar(ID2D1DeviceContext& canvas, const NowPlaying& now) {
+  if (wave_ != nullptr) {
+    wave(canvas);
+    return;
+  }
   const Box& place = geometry_.bar;
   const float radius = tight_bar_ ? 0.0F : kBarRadius;
   brush_->SetColor(D2D1::ColorF(kTrack));
@@ -392,6 +456,36 @@ void LayoutC::bar(ID2D1DeviceContext& canvas, const NowPlaying& now) {
             radius),
         brush_.Get());
   }
+}
+
+// The waveform's picture in the bar's place, pixel for pixel; its background left out if asked (a chroma
+// key on the card: the band's backdrop, drawn first, shows through).
+void LayoutC::wave(ID2D1DeviceContext& canvas) {
+  const D2D1_RECT_F place = rect(geometry_.bar);
+  if (!drop_wave_ || !wave_key_ ||
+      (chroma_ == nullptr && canvas.CreateEffect(CLSID_D2D1ChromaKey, &chroma_) < 0)) {
+    canvas.DrawBitmap(wave_, place, 1.0F, D2D1_INTERPOLATION_MODE_LINEAR, nullptr);
+    return;
+  }
+  constexpr float kTolerance = 0.12F;
+  constexpr float kChannel = 255.0F;
+  constexpr unsigned kRed = 16U;
+  constexpr unsigned kGreen = 8U;
+  constexpr std::uint32_t kByte = 0xFFU;
+  const std::uint32_t key = *wave_key_;
+  chroma_->SetInput(0, wave_);
+  (void)chroma_->SetValue(D2D1_CHROMAKEY_PROP_COLOR,
+                          D2D1::Vector3F(static_cast<float>((key >> kRed) & kByte) / kChannel,
+                                         static_cast<float>((key >> kGreen) & kByte) / kChannel,
+                                         static_cast<float>(key & kByte) / kChannel));
+  (void)chroma_->SetValue(D2D1_CHROMAKEY_PROP_TOLERANCE, kTolerance);
+  (void)chroma_->SetValue(D2D1_CHROMAKEY_PROP_FEATHER, TRUE);
+  D2D1_MATRIX_3X2_F kept{};
+  canvas.GetTransform(&kept);
+  canvas.SetTransform(
+      D2D1::Matrix3x2F::Translation(std::round(place.left * scale_), std::round(place.top * scale_)));
+  canvas.DrawImage(chroma_.Get());
+  canvas.SetTransform(kept);
 }
 
 void LayoutC::times(ID2D1DeviceContext& canvas, const NowPlaying& now) {
@@ -673,19 +767,39 @@ void LayoutC::panel_under(ID2D1DeviceContext& canvas, const Box& area, const Blo
 }
 
 void LayoutC::band(ID2D1DeviceContext& canvas, const NowPlaying& now) {
+  const Clock::time_point began = Clock::now();
   backdrop(canvas);
+  const Clock::time_point backed = Clock::now();
   style_->draw(canvas, geometry_, fill_, std::span(history_).first(history_count_),
                std::span(next_).first(next_count_), now.clock);
+  const Clock::time_point covered = Clock::now();
   if (!now.playing) {
     nothing(canvas);
-    return;
-  }
-  if (geometry_.split()) {
+  } else if (geometry_.split()) {
     column(canvas, geometry_.text, index_of(Line::Title), index_of(Line::Album), false, true, 0);
     column(canvas, geometry_.text_after, index_of(Line::Numbers), index_of(Line::Label), true, false, 1);
   } else {
     column(canvas, geometry_.text, index_of(Line::Title), index_of(Line::Label), true, false, 0);
   }
+  band_steps_ =
+      BandSteps{.backdrop = backed - began, .covers = covered - backed, .text = Clock::now() - covered};
+}
+
+void LayoutC::tell_band(const BandSteps& steps) const {
+  constexpr Clock::duration kLong = std::chrono::milliseconds(4);
+  if (steps.backdrop + steps.covers + steps.text < kLong) {
+    return;
+  }
+  const auto ms = [](Clock::duration time) {
+    return std::chrono::duration<double, std::milli>(time).count();
+  };
+  const TextLayer::Steps& text = layers_.at(0).steps();
+  VideoBoard::instance().add_event(std::format(
+      "Band{}, {} lines: backdrop {:.2f}, covers {:.2f}, text {:.2f} ms (copy {:.2f}, record {:.2f}, finding "
+      "{:.2f}, taken {:.2f}, frost {:.2f}, edges {:.2f}, letters {:.2f})",
+      find_ ? "" : " (part)", std::lround(video::layout::kCanvasHeight * scale_), ms(steps.backdrop),
+      ms(steps.covers), ms(steps.text), ms(text.copy), ms(text.record), ms(text.find), ms(text.take),
+      ms(text.frost), ms(text.edges), ms(text.letters)));
 }
 
 void LayoutC::paint(ID2D1DeviceContext& canvas, const NowPlaying& now,
@@ -710,13 +824,14 @@ void LayoutC::paint(ID2D1DeviceContext& canvas, const NowPlaying& now,
   const auto started = Clock::now();
   band(canvas, now);
   const auto drawn = Clock::now();
+  tell_band(band_steps_);
   find_ = false;
   bar(canvas, now);
   times(canvas, now);
   tell_finding(drawn - started);
 }
 
-void LayoutC::tell_finding(Clock::duration band) const {
+void LayoutC::tell_finding(Clock::duration band) {
   // (Each whole paint's: what the text's frost cost, the card's part and the weighing.)
   const auto ms = [](Clock::duration time) {
     return std::chrono::duration<double, std::milli>(time).count();
@@ -724,12 +839,14 @@ void LayoutC::tell_finding(Clock::duration band) const {
   std::string told;
   for (std::size_t at = 0; at < layers_.size(); ++at) {
     const TextLayer::Finding& found = layers_.at(at).finding();
-    if (found.found) {
-      std::format_to(std::back_inserter(told),
-                     "{}column {}: {} of {} frosted, {} text{}, card {:.2f} ms, {} {:.2f} ms",
-                     told.empty() ? "" : "; ", at + 1, found.frosted, found.parts,
-                     found.black ? "black" : "white", found.afresh ? " (chosen afresh)" : "", ms(found.read),
-                     found.again ? "the same, known in" : "weighed", ms(found.weighed));
+    if (layers_.at(at).take_news() && found.found) {
+      std::format_to(
+          std::back_inserter(told),
+          "{}column {}: {} of {} frosted, {} text{}, card {:.2f} ms (read {} pictures later, copied out in "
+          "{:.2f} ms), {} {:.2f} ms",
+          told.empty() ? "" : "; ", at + 1, found.frosted, found.parts, found.black ? "black" : "white",
+          found.afresh ? " (chosen afresh)" : "", ms(found.read), found.waited, ms(found.copied),
+          found.again ? "the same, known in" : "weighed", ms(found.weighed));
     }
   }
   if (!told.empty()) {
@@ -783,11 +900,20 @@ void LayoutC::paint_part(ID2D1DeviceContext& canvas, float scale, Painter::Part 
       times(canvas, now);
       break;
     case Painter::Part::Bar:
+      // (A waveform without its background: over the band's backdrop where that lies under it.)
+      if (wave_ != nullptr && drop_wave_ && geometry_.ground.top <= geometry_.bar.top &&
+          geometry_.bar.bottom <= geometry_.ground.bottom) {
+        backdrop(canvas);
+      }
       bar(canvas, now);
       break;
-    case Painter::Part::Band:
+    case Painter::Part::Band: {
+      const auto started = Clock::now();
       band(canvas, now);
+      tell_band(band_steps_);
+      tell_finding(Clock::now() - started);
       break;
+    }
   }
   canvas.PopAxisAlignedClip();
 }

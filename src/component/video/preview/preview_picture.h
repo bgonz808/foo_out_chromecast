@@ -54,6 +54,7 @@ struct PictureSetup {
   visualisation_stream::ptr stream;  // the sound: the stand-in's spectrum, the copy's feed
   std::wstring problem;              // said in the place (StandIn); empty: none
   VisualiserHost* copy = nullptr;    // Copy: fed and read on the picture's thread
+  VisualiserHost* wave = nullptr;    // the seek bar's waveform (Bar style: Waveform), told and read there too
   HWND window = nullptr;
   SIZE client{};
   GUID visualizer{};                             // Copy: the copy's (a cast of it is shown instead: CastTap)

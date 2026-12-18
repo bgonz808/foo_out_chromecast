@@ -37,6 +37,7 @@
 #include "core/video/layout/cover_stack.h"
 #include "core/video/layout/inlay.h"
 #include "core/video/layout/jewel_case.h"
+#include "core/video/layout/spine.h"
 
 namespace foc::layout {
 
@@ -117,11 +118,19 @@ class CaseStyle final : public CoverStyle {
   // The form of the release kept under `key`; the setting's own for one not kept.
   [[nodiscard]] std::uint32_t form_of(std::uint64_t key) noexcept;
   [[nodiscard]] Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> cover_texture(const CoverPixels& cover);
+  // `art`: the cover's edges for the spines' ground (Spine: Art), if known.
   [[nodiscard]] Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> inlay_texture(
       ID2D1DeviceContext& target, const video::layout::ReleaseText& text,
-      const video::layout::CaseShape& shape, float side);
+      const video::layout::CaseShape& shape, float side, const video::layout::SpineArt& art);
   void draw_inlay(ID2D1DeviceContext& target, const video::layout::InlayLayout& inlay,
-                  const video::layout::ReleaseText& text);
+                  const video::layout::ReleaseText& text, const video::layout::SpineArt& art);
+  // One spine: its ground, then its parts along it as the reading way puts them.
+  void draw_spine(ID2D1DeviceContext& target, const video::layout::InlayLayout& inlay,
+                  const video::layout::Box& spine, float narrower, const video::layout::ReleaseText& text,
+                  std::span<const std::uint32_t> strip, ID2D1SolidColorBrush& brush);
+  // A cover's edges, when its spines' ground is the art (else unknown).
+  [[nodiscard]] video::layout::SpineArt spine_art(const CoverPixels& cover,
+                                                  const video::layout::Box& crop) const noexcept;
   // The kept releases and the thicknesses in the band now (`current`: with the current's case).
   [[nodiscard]] Shown mark_shown(std::span<const std::uint64_t> history, std::span<const std::uint64_t> next,
                                  bool current);
@@ -182,6 +191,9 @@ class CaseStyle final : public CoverStyle {
   std::array<Kept, kKept> kept_;
   Textures current_;
   FlatStyle flat_;  // the current cover when it fills the middle
+  // The current release's text and its cover's edges: its inlay drawn again when either arrives.
+  video::layout::ReleaseText current_text_;
+  video::layout::SpineArt current_art_;
   std::uint64_t current_text_key_ = 0;
   float output_width_ = 0.0F;
   float output_height_ = 0.0F;

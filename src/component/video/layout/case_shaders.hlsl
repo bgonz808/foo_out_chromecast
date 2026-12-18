@@ -15,6 +15,8 @@ cbuffer Case : register(b0) {
   float4 print_crop;           // the cover's part on the print: left, top, width, height (0-1)
   float4 look;                 // x: dim (0-1 of black over it all); y: 1 with a cover; z: 1 with an inlay
   float4 blank;                // rgb: the print with no cover; a: the paper's grey with no inlay
+  float4 tray;                 // rgb: the tray's colour (black, or clear as the lid); a: its depth from (mm)
+  float4 tray_seen;            // x: the inlay's share seen through the tray's front (clear: some; black: none)
 };
 
 Texture2D<float4> cover : register(t0);
@@ -32,7 +34,7 @@ static const uint kGap = 5;
 // case_light.h's twins.
 static const float kRibLeast = 2.0;
 static const float kRibFade = 4.0;
-static const float kStraightOn = 0.04;
+static const float kStraightOn = 0.0519;  // polystyrene's (refractive index 1.59)
 
 float rib_slope(float along, float pitch, float depth, float footprint) {
   if (!(pitch > 1e-4)) {
@@ -117,14 +119,15 @@ float4 case_ps(CaseOut input) : SV_Target {
   } else if (input.surface == kInlay || input.surface == kTrayFront) {
     float3 paper = look.z > 0.5 ? inlaid : blank.aaa;
     if (input.surface == kTrayFront) {
-      colour = lit(lerp(tint.rgb * 0.2, paper, 0.3), seen);  // through the dark tray, behind the lid's clear strip
+      colour = lit(lerp(min(tray.rgb, tint.rgb * 0.2), paper, tray_seen.x), seen);  // the tray, behind the lid's clear strip
     } else {
       colour = lit(paper, seen) + (coat(seen, to_eye, gloss) * 0.6);  // behind the tray's clear wall
     }
   } else if (input.surface == kGap) {
-    colour = lit(tint.rgb * 0.35, seen);
-  } else {  // the plastic, ribbed or plain
-    colour = lit(tint.rgb, seen) + coat(seen, to_eye, gloss);
+    colour = lit(lerp(tray.rgb, tint.rgb, 0.3) * 0.35, seen);
+  } else {  // the plastic, ribbed or plain: the lid's clear edge in front, the tray seen through the sides behind
+    float3 base = input.model.z < tray.a ? tint.rgb : tray.rgb;
+    colour = lit(base, seen) + coat(seen, to_eye, gloss);
   }
   return float4(saturate(colour) * (1.0 - look.x), 1.0);
 }

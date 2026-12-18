@@ -44,6 +44,7 @@
 #include "component/video/layout/layout_choice.h"
 #include "component/video/preview/preview_picture.h"
 #include "component/video/preview/ui_cost.h"
+#include "component/video/visualizers/waveform_bar.h"
 #include "core/attributes.h"
 #include "core/video/layout/band_grid.h"
 #include "layout_colours.h"
@@ -392,16 +393,36 @@ class Preview {
         setup.problem = L"The chosen visualizer could not be started: showing the built-in spectrum.";
       }
     }
+    host_wave(client, setup);
     picture_ = std::make_unique<preview::PreviewPicture>(std::move(setup));
     place_children(client);
     InvalidateRect(window, nullptr, FALSE);
   }
 
+  // The seek bar's waveform (Layout: Bar style, Waveform), hosted as the cast's is: at the bar's size in
+  // the picture. None installed: the bar is drawn.
+  void host_wave(SIZE client, preview::PictureSetup& setup) {
+    if (!choice_.layout_c() || choice_.bar_look != video::layout::BarLook::Waveform) {
+      return;
+    }
+    const std::optional<GUID> element = visualizers::installed_waveform_bar();
+    if (!element) {
+      return;
+    }
+    const SIZE size = preview::picture_size(height_, client);
+    const SIZE bar = CastComposer::bar_size(static_cast<std::uint32_t>(size.cx),
+                                            static_cast<std::uint32_t>(size.cy), choice_.shape());
+    wave_.start(*element, bar.cx, bar.cy, kPicturesPerSecond);
+    wave_.set_track(track_);
+    setup.wave = &wave_;
+  }
+
   // Takes the picture and the visualizer down; they are started again at the next tick.
   void restart_hosted() {
-    picture_.reset();  // (before the copy it feeds and reads is stopped)
+    picture_.reset();  // (before the copies it feeds and reads are stopped)
     visualiser_.close();
     offline_.stop();
+    wave_.stop();
     hosted_tried_ = false;
   }
 
@@ -421,6 +442,7 @@ class Preview {
     if (playing.track != track_) {
       track_ = playing.track;
       offline_.set_track(track_);
+      wave_.set_track(track_);
     }
     if (picture_ != nullptr) {
       picture_->set_playing(playing);
@@ -454,7 +476,8 @@ class Preview {
   // Drawing the visualiser as the cast will: by a private copy, fed by the picture's thread.
   bool as_cast_ = false;
   VisualiserHost offline_;
-  // The picture, made on its own thread (declared after the copy: let go before it).
+  VisualiserHost wave_;  // the seek bar's waveform (host_wave)
+  // The picture, made on its own thread (declared after the copies: let go before it).
   std::unique_ptr<preview::PreviewPicture> picture_;
   // Set when foobar2000 tells of a change (follow_settings).
   std::atomic<bool> visualiser_told_{false};

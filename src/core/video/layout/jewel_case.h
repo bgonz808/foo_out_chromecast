@@ -63,6 +63,16 @@ struct CaseShape {
   std::uint32_t knuckle_sides = 8;
 };
 
+// The tray inside the case: black, as most CD trays are, or clear like the rest.
+enum class CaseTray : std::uint8_t { Black, Clear };
+
+// How deep (millimetres from the lid's face) the tray begins: the case's sides and edges in front of
+// this are the lid's clear plastic; behind it, the tray shows through them (the gap's middle).
+[[nodiscard]] constexpr float tray_from(const CaseShape& shape) noexcept {
+  constexpr float kHalf = 0.5F;
+  return shape.lid + shape.lip + (shape.gap * kHalf);
+}
+
 // What a triangle shows: the shader's material (case_shaders.hlsl's Surface).
 enum class CaseSurface : std::uint8_t {
   Print,      // the cover, under the lid

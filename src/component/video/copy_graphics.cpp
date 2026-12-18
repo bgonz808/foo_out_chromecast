@@ -360,7 +360,9 @@ class Registry {
   // When no picture is captured any more: the devices go after delays' CardDevice wait
   // (they were kept for the process's life, and the driver's buffers with them).
   LetGoTimer device_wait{[] { let_go_idle_devices(); }};
-  HWND main_window FOC_GUARDED_BY(mutex) = nullptr;
+  // Each copy's stand-in for foobar2000's main window (a copy per hosted element: the visualizer,
+  // the seek bar's), told to be on show. Copies are never let go: nor are these.
+  std::vector<HWND> main_windows FOC_GUARDED_BY(mutex);
 };
 
 // The sink of a hosted window, `window` or one of its ancestors.
@@ -1826,8 +1828,13 @@ HRESULT WINAPI create_device_and_chain(IDXGIAdapter* adapter, D3D_DRIVER_TYPE ty
 // Whether the copy is asking about a window it is to believe is on show: its hosted
 // window (or a window inside it), or foobar2000's main window.
 bool shown(Registry& registry, HWND window) FOC_REQUIRES(registry.mutex) {
-  return window != nullptr && (sink_of(registry, window) != nullptr || window == registry.main_window ||
-                               GetAncestor(window, GA_ROOT) == registry.main_window);
+  if (window == nullptr) {
+    return false;
+  }
+  auto* const root = GetAncestor(window, GA_ROOT);
+  return sink_of(registry, window) != nullptr ||
+         std::ranges::find(registry.main_windows, window) != registry.main_windows.end() ||
+         std::ranges::find(registry.main_windows, root) != registry.main_windows.end();
 }
 
 // The copy's DwmGetWindowAttribute: such a window is "not cloaked".
@@ -2195,7 +2202,8 @@ BOOL WINAPI end_paint(HWND window, const PAINTSTRUCT* paint) {
         }
       } else {
         due = sink != nullptr && sink->sink != nullptr && now - sink->last_drawn >= kDrawnLasts &&
-              now - found->second->last_taken() >= registry.every - kEarly;
+              now - found->second->last_taken() >=
+                  (sink->every > Clock::duration::zero() ? sink->every : registry.every) - kEarly;
       }
       if (due) {
         found->second->set_last_taken(now);
@@ -2646,7 +2654,9 @@ void watch_copy_graphics(HMODULE copy, HWND main_window) {
   {
     Registry& registry = Registry::instance();
     const MutexLock lock(registry.mutex);
-    registry.main_window = main_window;
+    if (std::ranges::find(registry.main_windows, main_window) == registry.main_windows.end()) {
+      registry.main_windows.push_back(main_window);
+    }
   }
   // The functions' addresses, as an import table holds them.
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
@@ -2768,6 +2778,20 @@ void let_go_idle_devices() {
   holdings::set(holdings::Part::CardDevice, holdings::State::None);
 }
 
+// The most frequent of the sinks' rates (none: sixty a second) - what a wait not told whose picture
+// it is for paces by.
+void refresh_every(Registry& registry) FOC_REQUIRES(registry.mutex) {
+  Clock::duration most = kSixtyAsecond;
+  bool any = false;
+  for (const auto& [window, sink] : registry.sinks) {
+    if (sink.every > Clock::duration::zero()) {
+      most = any ? std::min(most, sink.every) : sink.every;
+      any = true;
+    }
+  }
+  registry.every = most;
+}
+
 // A window's sink set or (null) removed, under the registry's locks.
 void set_sink_locked(Registry& registry, HWND window, std::uint32_t width, std::uint32_t height,
                      PictureSink* sink, std::chrono::microseconds every) FOC_REQUIRES(registry.mutex) {
@@ -2788,8 +2812,8 @@ void set_sink_locked(Registry& registry, HWND window, std::uint32_t width, std::
                                                  .every = std::chrono::duration_cast<Clock::duration>(every),
                                                  .next_due = {},
                                                  .last_drawn = {}});
-    registry.every = every;
   }
+  refresh_every(registry);
 }
 
 }  // namespace

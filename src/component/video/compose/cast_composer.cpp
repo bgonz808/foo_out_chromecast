@@ -9,11 +9,15 @@
 #include <dxgi.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -44,6 +48,14 @@ SIZE CastComposer::visualiser_size(std::uint32_t width, std::uint32_t height,
   const float scale = static_cast<float>(height) / layout::kCanvasHeight;
   const video::layout::Box area = video::layout::visualiser_area(shape);
   return SIZE{.cx = std::lround(area.width() * scale), .cy = std::lround(area.height() * scale)};
+}
+
+SIZE CastComposer::bar_size(std::uint32_t width, std::uint32_t height,
+                            const video::layout::BandShape& shape) {
+  static_cast<void>(width);  // 16:9: the height says the scale
+  const float scale = static_cast<float>(height) / layout::kCanvasHeight;
+  const video::layout::Box bar = video::layout::band_geometry(shape).bar;
+  return SIZE{.cx = std::lround(bar.width() * scale), .cy = std::lround(bar.height() * scale)};
 }
 
 POINT CastComposer::visualiser_origin() const noexcept {
@@ -248,6 +260,60 @@ ID2D1Bitmap1* CastComposer::uploaded_bitmap(const HostedFrame& picture) {
   return uploaded_.Get();
 }
 
+void CastComposer::take_wave(const HostedFrame* wave) {
+  if (layout_c_ == nullptr) {
+    return;
+  }
+  if (wave == nullptr || wave->number == 0 || wave->shared || wave->width <= 0 || wave->height <= 0) {
+    wave_.Reset();
+    wave_number_ = 0;
+    layout_c_->set_wave(nullptr, std::nullopt);
+    return;
+  }
+  if (wave->number != wave_number_) {
+    constexpr UINT32 kBytesPerPixel = 4;
+    const D2D1_SIZE_U size = D2D1::SizeU(static_cast<UINT32>(wave->width), static_cast<UINT32>(wave->height));
+    if (wave_ != nullptr &&
+        (wave_->GetPixelSize().width != size.width || wave_->GetPixelSize().height != size.height)) {
+      wave_.Reset();
+    }
+    const D2D1_BITMAP_PROPERTIES1 properties{
+        .pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        .dpiX = kPlainDpi,
+        .dpiY = kPlainDpi,
+        .bitmapOptions = D2D1_BITMAP_OPTIONS_NONE,
+        .colorContext = nullptr};
+    const std::size_t count = static_cast<std::size_t>(size.width) * size.height;
+    const std::span<const std::uint32_t> pixels(wave->pixels);
+    if ((wave_ == nullptr && context_->CreateBitmap(size, nullptr, 0, &properties, &wave_) < 0) ||
+        pixels.size() < count) {
+      wave_.Reset();
+      layout_c_->set_wave(nullptr, std::nullopt);
+      return;
+    }
+    // Made opaque: a captured picture's alpha says nothing (GDI leaves it 0), and the key that drops its
+    // background reads it (the strip came out empty, 2026-12-17).
+    constexpr std::uint32_t kOpaque = 0xFF000000U;
+    wave_opaque_.resize(count);
+    std::ranges::transform(pixels.first(count), wave_opaque_.begin(),
+                           [](std::uint32_t pixel) { return pixel | kOpaque; });
+    (void)wave_->CopyFromMemory(nullptr, wave_opaque_.data(), size.width * kBytesPerPixel);
+    wave_number_ = wave->number;
+    // Its background: the color most of its top row has (a waveform rarely reaches its top).
+    std::uint32_t candidate = 0;
+    std::uint32_t votes = 0;
+    constexpr std::uint32_t kColour = 0xFFFFFFU;
+    for (const std::uint32_t pixel : pixels.first(size.width)) {
+      if (votes == 0) {
+        candidate = pixel & kColour;
+      }
+      votes = (pixel & kColour) == candidate ? votes + 1 : votes - 1;
+    }
+    wave_key_ = candidate;
+  }
+  layout_c_->set_wave(wave_.Get(), layout_c_->wave_drops() ? std::optional(wave_key_) : std::nullopt);
+}
+
 // A new picture of the visualizer's is taken; otherwise (the layout alone changed) the one
 // taken last is drawn again.
 void CastComposer::take_new(const HostedFrame& picture) {
@@ -303,7 +369,8 @@ void CastComposer::paint_part(layout::Painter::Part part, const layout::NowPlayi
   }
 }
 
-ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const HostedFrame& picture) {
+ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const HostedFrame& picture,
+                                       const HostedFrame* wave) {
   if (!ready()) {
     return nullptr;
   }
@@ -315,6 +382,7 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
   const Clock::time_point started = Clock::now();
   drew_ = false;
   take_new(picture);
+  take_wave(wave);
   ID2D1Bitmap1* visual = visual_;
   const bool overlay_changed = overlay_ != nullptr && overlay_->changed();
   const bool new_visual = visual != drawn_visual_ || taken_number_ != drawn_number_ || overlay_changed;
@@ -344,7 +412,7 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
   const bool whole =
       whole_ || now.lines != drawn_lines_ || now.playing != drawn_playing_ || accent != drawn_accent_;
   const bool times = now.elapsed != drawn_elapsed_ || now.total != drawn_total_;
-  const bool bar_moved = bar != drawn_bar_;
+  const bool bar_moved = bar != drawn_bar_ || wave_number_ != drawn_wave_;
   const bool band = moving();  // (its covers move: drawn for every picture)
   drawn_visual_ = visual;
   drawn_number_ = taken_number_;
@@ -369,6 +437,7 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
   drawn_elapsed_ = now.elapsed;
   drawn_total_ = now.total;
   drawn_bar_ = bar;
+  drawn_wave_ = wave_number_;
   const Clock::time_point painted = Clock::now();
   const HRESULT drawn = context_->EndDraw();
   timing_ = Timing{.acquire_us = micros(started, acquired),
