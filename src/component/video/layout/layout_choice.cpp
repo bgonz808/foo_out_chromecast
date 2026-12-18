@@ -74,11 +74,12 @@ constexpr std::array<const char*, video::layout::kTextElements> kSizeKeys{
 constexpr const char* kSpineReadsKey = "foo_out_chromecast.layout.spine_reads";
 constexpr const char* kSpineGroundKey = "foo_out_chromecast.layout.spine_ground";
 constexpr const char* kTrayKey = "foo_out_chromecast.layout.case_tray";
+constexpr const char* kShadowScaleKey = "foo_out_chromecast.layout.shadow_scale";  // (unlisted)
 constexpr std::array<const char*, video::layout::kSpineParts> kSpineScriptKeys{
     "foo_out_chromecast.layout.spine_start", "foo_out_chromecast.layout.spine_middle",
     "foo_out_chromecast.layout.spine_end"};
 // Every key save_layout_choice writes (layout_keys).
-constexpr std::array<const char*, 47> kKeys{kFontKey,
+constexpr std::array<const char*, 48> kKeys{kFontKey,
                                             kUiFontKey,
                                             kPickedFamilyKey,
                                             kUiFamilyKey,
@@ -124,7 +125,8 @@ constexpr std::array<const char*, 47> kKeys{kFontKey,
                                             kSpineScriptKeys[0],
                                             kSpineScriptKeys[1],
                                             kSpineScriptKeys[2],
-                                            kTrayKey};
+                                            kTrayKey,
+                                            kShadowScaleKey};
 
 std::int64_t kept(const char* key, std::int64_t fallback, std::int64_t least, std::int64_t most) {
   return std::clamp<std::int64_t>(fb2k::configStore::get()->getConfigInt(key, fallback), least, most);
@@ -225,6 +227,8 @@ LayoutChoice layout_choice() {
   look.spine_ground =
       kept_enum(kSpineGroundKey, fallback.cases_look.spine_ground, video::layout::SpineGround::Plain);
   look.tray = kept_enum(kTrayKey, fallback.cases_look.tray, video::layout::CaseTray::Clear);
+  constexpr std::int64_t kMostShadowScale = 4;
+  look.shadow_scale = static_cast<std::uint32_t>(kept(kShadowScaleKey, 0, 0, kMostShadowScale));
   for (std::size_t part = 0; part < kSpineScriptKeys.size(); ++part) {
     choice.set_spine_script(part, fb2k::configStore::get()
                                       ->getConfigString(kSpineScriptKeys.at(part),

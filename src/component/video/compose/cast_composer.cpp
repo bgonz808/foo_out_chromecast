@@ -451,4 +451,19 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
   return output_.Get();
 }
 
+CastComposer::BandCard CastComposer::take_band_card() {
+  if (layout_c_ == nullptr) {
+    return BandCard{};
+  }
+  return BandCard{.sample = layout_c_->take_band_sample(),
+                  .shadows = layout_c_->shadow_state(),
+                  .text_reused = layout_c_->take_text_reused()};
+}
+
+void CastComposer::set_frame_interval(std::uint32_t micros) {
+  if (layout_c_ != nullptr) {
+    layout_c_->set_frame_interval(micros);
+  }
+}
+
 }  // namespace foc

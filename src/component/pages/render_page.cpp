@@ -7,6 +7,7 @@
 #include <SDK/foobar2000.h>
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -135,15 +136,44 @@ void draw_budget(Canvas& canvas, const VideoStatus& status) {
                   (static_cast<std::uint64_t>(sum) * kPercent) / frame));
 }
 
+// What the band does to cost the card less: its shadows' scale (and why it changed), and its text laid
+// from the copy kept of it. Nothing before a band is timed.
+void draw_band_levers(Canvas& canvas, const VideoStatus& status) {
+  if (status.card_shadows.kept() == 0) {
+    return;
+  }
+  if (status.shadow_fixed) {
+    canvas.text(say("Band shadows: 1 pixel to {} each way (set)", status.shadow_scale), true);
+  } else if (status.shadow_why.empty()) {
+    canvas.text(
+        say("Band shadows: 1 pixel to {} each way (as fine as their softness shows)", status.shadow_scale),
+        true);
+  } else {
+    const auto since = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() -
+                                                                        status.shadow_changed);
+    canvas.text(say("Band shadows: 1 pixel to {} each way: {}, {} s ago", status.shadow_scale,
+                    status.shadow_why, since.count()),
+                true);
+  }
+  if (status.text_reused > 0) {
+    canvas.text(say("Band text reused in {} pictures", status.text_reused), true);
+  }
+}
+
 void draw_steps(Canvas& canvas, const VideoStatus& status) {
   canvas.heading("Steps (last ~2000 pictures)");
   canvas.row("", {"median", "99th", "thread"}, true);
-  const std::array<Step, 9> steps{
+  const std::array<Step, 14> steps{
       Step{.name = "Ask to picture (on demand)", .thread = "picture", .timing = &status.ask},
       Step{.name = "Taking the picture", .thread = "visualizer", .timing = &status.take},
       Step{.name = "Layout: picture in", .thread = "picture", .timing = &status.compose_take},
       Step{.name = "Layout: drawing", .thread = "picture", .timing = &status.compose_draw},
       Step{.name = "Layout: finishing", .thread = "picture", .timing = &status.compose_end},
+      Step{.name = "Band: backdrop", .thread = "card", .timing = &status.card_backdrop},
+      Step{.name = "Band: shadows", .thread = "card", .timing = &status.card_shadows},
+      Step{.name = "Band: cases", .thread = "card", .timing = &status.card_cases},
+      Step{.name = "Band: cover fill", .thread = "card", .timing = &status.card_fill},
+      Step{.name = "Band: text", .thread = "card", .timing = &status.card_text},
       Step{.name = "Conversion to NV12", .thread = "picture", .timing = &status.convert},
       Step{.name = "Handing to the encoder's thread", .thread = "picture", .timing = &status.encode},
       Step{.name = "Encoder: waiting to be asked", .thread = "encoder", .timing = &status.encode_wait},
@@ -155,6 +185,7 @@ void draw_steps(Canvas& canvas, const VideoStatus& status) {
     canvas.row(step.name,
                {ms(step.timing->percentile(kMedian)), ms(step.timing->percentile(kNinetyNine)), step.thread});
   }
+  draw_band_levers(canvas, status);
 }
 
 // What setting each part up and letting it go took (the last time, and the longest

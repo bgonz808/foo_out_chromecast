@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -92,6 +93,16 @@ class CastComposer {
     std::uint32_t paint_us = 0;     // the drawing calls
     std::uint32_t end_draw_us = 0;  // Direct2D carrying them out
   };
+  // Layout C's band as the card took it (one band in a few is timed: none, mostly), how coarse its
+  // shadows are drawn, and the pictures whose text was laid from the one kept (since asked).
+  struct BandCard {
+    std::optional<layout::BandClock::Sample> sample;
+    layout::LayoutC::ShadowState shadows;
+    std::uint32_t text_reused = 0;
+  };
+  [[nodiscard]] BandCard take_band_card();
+  // A frame's time (microseconds): what the band's card time is judged against.
+  void set_frame_interval(std::uint32_t micros);
   [[nodiscard]] Timing timing() const noexcept { return timing_; }
 
   // The picture with `now` and the visualizer's `picture` (none yet: number 0); null if

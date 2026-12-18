@@ -131,7 +131,15 @@ LayoutC::LayoutC(const LayoutChoice& choice, std::unique_ptr<CoverStyle> style)
       over_(choice.text_on_cover()),
       panel_(choice.frost == video::layout::Frost::Panel),
       tight_bar_(choice.bar_fit == video::layout::BarFit::Tight),
-      drop_wave_(choice.bar_ground == video::layout::BarGround::Drop) {}
+      drop_wave_(choice.bar_ground == video::layout::BarGround::Drop),
+      shadows_(choice.cases_look.shadow_scale == 0
+                   ? video::layout::ShadowScale::from(style_->finest_shadow_scale())
+                   : video::layout::ShadowScale::fixed_at(choice.cases_look.shadow_scale)) {
+  style_->set_clock(&clock_);
+  style_->set_shadow_scale(shadows_.scale());
+  shadow_state_.scale = shadows_.scale();
+  shadow_state_.fixed = shadows_.fixed();
+}
 
 bool LayoutC::prepare_text() {
   if (text_factory_ != nullptr) {
@@ -178,6 +186,10 @@ void LayoutC::forget_target() {
   }
   times_text_.forget_target();
   style_->forget_target();
+  clock_.forget();
+  for (KeptText& kept : kept_text_) {
+    kept = KeptText{};
+  }
   chroma_.Reset();
   wave_ = nullptr;  // (the composer's: set again)
 }
@@ -194,6 +206,9 @@ std::uint32_t LayoutC::accent() const noexcept {
 void LayoutC::set_cover(ID2D1DeviceContext& target, const CoverPixels& cover) {
   constexpr UINT kBytesPerPixel = 4;
   style_->set_current(target, cover);
+  for (KeptText& kept : kept_text_) {
+    kept.valid = false;  // (its ground changes)
+  }
   // (New text is drawn over the cover before until its own arrives: Auto's color is not held to a
   // choice made over that one. The covers beside that follow keep it, unless the other is clearly
   // better: near ties would flip it back and forth as they land.)
@@ -227,6 +242,11 @@ void LayoutC::set_litany(const video::layout::Litany& litany) {
     }
     fits_.fill(1.0F);
   }
+  if (litany != litany_) {
+    for (KeptText& kept : kept_text_) {
+      kept.valid = false;
+    }
+  }
   litany_ = litany;
 }
 
@@ -241,6 +261,9 @@ void LayoutC::set_band(ID2D1DeviceContext& target, const BandPlan& plan) {
   };
   if (plan.current != nullptr) {
     style_->set_current_text(target, *plan.current);
+  }
+  for (KeptText& kept : kept_text_) {
+    kept.valid = false;  // (the cases under it may change)
   }
   history_count_ = std::min(plan.history_count, geometry_.slots);
   next_count_ = std::min(plan.next_count, geometry_.slots);
@@ -768,21 +791,144 @@ void LayoutC::panel_under(ID2D1DeviceContext& canvas, const Box& area, const Blo
 
 void LayoutC::band(ID2D1DeviceContext& canvas, const NowPlaying& now) {
   const Clock::time_point began = Clock::now();
+  clock_.begin(canvas);
   backdrop(canvas);
+  clock_.mark(BandClock::Step::Backdrop, &canvas);
   const Clock::time_point backed = Clock::now();
   style_->draw(canvas, geometry_, fill_, std::span(history_).first(history_count_),
                std::span(next_).first(next_count_), now.clock);
+  // (A style that marks none: all its covers are the cases'. The current filling the middle, flat,
+  // after them.)
+  clock_.mark(BandClock::Step::Cases, &canvas);
+  clock_.mark(BandClock::Step::Fill, &canvas);
   const Clock::time_point covered = Clock::now();
   if (!now.playing) {
+    for (KeptText& kept : kept_text_) {
+      kept.valid = false;
+    }
     nothing(canvas);
   } else if (geometry_.split()) {
-    column(canvas, geometry_.text, index_of(Line::Title), index_of(Line::Album), false, true, 0);
-    column(canvas, geometry_.text_after, index_of(Line::Numbers), index_of(Line::Label), true, false, 1);
+    text_column(canvas, 0, [&] {
+      column(canvas, geometry_.text, index_of(Line::Title), index_of(Line::Album), false, true, 0);
+    });
+    text_column(canvas, 1, [&] {
+      column(canvas, geometry_.text_after, index_of(Line::Numbers), index_of(Line::Label), true, false, 1);
+    });
   } else {
-    column(canvas, geometry_.text, index_of(Line::Title), index_of(Line::Label), true, false, 0);
+    text_column(canvas, 0, [&] {
+      column(canvas, geometry_.text, index_of(Line::Title), index_of(Line::Label), true, false, 0);
+    });
   }
+  clock_.mark(BandClock::Step::Text, &canvas);
+  clock_.end();
   band_steps_ =
       BandSteps{.backdrop = backed - began, .covers = covered - backed, .text = Clock::now() - covered};
+  if (std::optional<BandClock::Sample> sample = clock_.take(); sample) {
+    band_sample_ = sample;
+    judge_shadows(*sample);
+  }
+}
+
+void LayoutC::text_column(ID2D1DeviceContext& canvas, std::size_t which, const std::function<void()>& draw) {
+  KeptText& kept = kept_text_.at(which);
+  const auto pixels = [](const D2D1_RECT_U& region) {
+    return Box{.left = static_cast<float>(region.left),
+               .top = static_cast<float>(region.top),
+               .right = static_cast<float>(region.right),
+               .bottom = static_cast<float>(region.bottom)};
+  };
+  // (A whole paint draws it: that is where its frost is found.)
+  constexpr float kSameScale = 1.0e-4F;
+  if (kept.valid && !find_ && kept.accent == accent_ && std::fabs(kept.scale - scale_) < kSameScale &&
+      !style_->moving_over(pixels(kept.region))) {
+    D2D1::Matrix3x2F transform;
+    canvas.GetTransform(&transform);
+    canvas.SetTransform(D2D1::Matrix3x2F::Identity());
+    // (Opaque, its own pixels exactly. Not DrawImage's source copy: that clears the rest of the clip.)
+    const D2D1_RECT_F place =
+        D2D1::RectF(static_cast<float>(kept.region.left), static_cast<float>(kept.region.top),
+                    static_cast<float>(kept.region.right), static_cast<float>(kept.region.bottom));
+    canvas.DrawBitmap(kept.pixels.Get(), &place, 1.0F, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, nullptr,
+                      nullptr);
+    canvas.SetTransform(transform);
+    ++text_reused_;
+    return;
+  }
+  draw();
+  kept.valid = false;
+  // Kept when what it shows is settled (no finding under way) and nothing that moves reaches under it:
+  // then the next band's would be the same pixels.
+  const TextLayer& layer = layers_.at(which);
+  ComPtr<ID2D1Image> image;
+  canvas.GetTarget(&image);
+  ComPtr<ID2D1Bitmap1> target;
+  if (!style_->moving() || layer.finding_pending() || image == nullptr || image.As(&target) < 0) {
+    return;
+  }
+  D2D1_RECT_U region = layer.reach();
+  if (panel_) {  // (its panel too: the scrims past the text)
+    const D2D1_SIZE_U size = target->GetPixelSize();
+    const auto past = static_cast<std::uint32_t>(std::ceil((kScrimPad + kScrimEnds) * scale_));
+    region = D2D1_RECT_U{.left = region.left > past ? region.left - past : 0,
+                         .top = region.top > past ? region.top - past : 0,
+                         .right = std::min(region.right + past, size.width),
+                         .bottom = std::min(region.bottom + past, size.height)};
+  }
+  if (region.right <= region.left || region.bottom <= region.top || style_->moving_over(pixels(region))) {
+    return;
+  }
+  const D2D1_SIZE_U size = D2D1::SizeU(region.right - region.left, region.bottom - region.top);
+  if (kept.pixels == nullptr || kept.pixels->GetPixelSize().width != size.width ||
+      kept.pixels->GetPixelSize().height != size.height) {
+    kept.pixels.Reset();
+    const D2D1_BITMAP_PROPERTIES1 properties =
+        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, target->GetPixelFormat());
+    if (canvas.CreateBitmap(size, nullptr, 0, &properties, &kept.pixels) < 0) {
+      return;
+    }
+  }
+  (void)canvas.Flush();
+  const D2D1_POINT_2U at = D2D1::Point2U(0, 0);
+  if (kept.pixels->CopyFromBitmap(&at, target.Get(), &region) < 0) {
+    return;
+  }
+  kept.region = region;
+  kept.accent = accent_;
+  kept.scale = scale_;
+  kept.valid = true;
+}
+
+void LayoutC::judge_shadows(const BandClock::Sample& sample) {
+  std::uint32_t band = 0;
+  for (const std::uint32_t step : sample.micros) {
+    band += step;
+  }
+  const std::uint32_t shadows = sample.micros.at(static_cast<std::size_t>(BandClock::Step::Shadows));
+  const std::optional<video::layout::ShadowScale::Change> change = shadows_.sample(band, shadows, share_us_);
+  if (!change) {
+    return;
+  }
+  style_->set_shadow_scale(change->scale);
+  shadow_state_.scale = change->scale;
+  shadow_state_.change = change;
+  shadow_state_.changed = Clock::now();
+  constexpr double kMillis = 1000.0;
+  const auto ms = [](std::uint32_t micros) { return static_cast<double>(micros) / kMillis; };
+  const char* why = "back over";
+  switch (change->why) {
+    case video::layout::ShadowScale::Why::Over:
+      why = "over";
+      break;
+    case video::layout::ShadowScale::Why::Room:
+      why = "room under";
+      break;
+    case video::layout::ShadowScale::Why::BackDown:
+      break;
+  }
+  VideoBoard::instance().add_event(
+      std::format("Band shadows at 1/{} each way: the band's card time {:.2f} ms (shadows {:.2f}), {} its "
+                  "{:.2f} ms share",
+                  change->scale, ms(change->band_us), ms(change->shadows_us), why, ms(share_us_)));
 }
 
 void LayoutC::tell_band(const BandSteps& steps) const {
@@ -865,6 +1011,30 @@ int LayoutC::bar_pixels(const NowPlaying& now, float scale) const noexcept {
   return static_cast<int>(share * static_cast<double>(geometry_.bar.width() * scale));
 }
 
+void LayoutC::fill_around_ground(ID2D1DeviceContext& canvas, const D2D1_RECT_F& whole) {
+  // The ground's pixels it covers entirely (its edges' partly covered ones are blended over the fill).
+  const Box& ground = geometry_.ground;
+  const auto in_up = [this](float units) { return std::ceil(units * scale_) / scale_; };
+  const auto in_down = [this](float units) { return std::floor(units * scale_) / scale_; };
+  const D2D1_RECT_F inner = D2D1::RectF(
+      std::max(whole.left, in_up(ground.left)), std::max(whole.top, in_up(ground.top)),
+      std::min(whole.right, in_down(ground.right)), std::min(whole.bottom, in_down(ground.bottom)));
+  if (inner.right <= inner.left || inner.bottom <= inner.top) {
+    fill(canvas, whole, kBackground);
+    return;
+  }
+  // Above, below, then either side between.
+  const std::array<D2D1_RECT_F, 4> around{D2D1::RectF(whole.left, whole.top, whole.right, inner.top),
+                                          D2D1::RectF(whole.left, inner.bottom, whole.right, whole.bottom),
+                                          D2D1::RectF(whole.left, inner.top, inner.left, inner.bottom),
+                                          D2D1::RectF(inner.right, inner.top, whole.right, inner.bottom)};
+  for (const D2D1_RECT_F& area : around) {
+    if (area.right > area.left && area.bottom > area.top) {
+      fill(canvas, area, kBackground);
+    }
+  }
+}
+
 void LayoutC::paint_part(ID2D1DeviceContext& canvas, float scale, Painter::Part part, const NowPlaying& now,
                          const std::function<void(D2D1_RECT_F)>& visualiser) {
   if (!brush(canvas)) {
@@ -884,10 +1054,20 @@ void LayoutC::paint_part(ID2D1DeviceContext& canvas, float scale, Painter::Part 
   const auto in = [scale](float units) { return std::ceil(units * scale) / scale; };
   const D2D1_RECT_F whole = D2D1::RectF(out(place.left), out(place.top), in(place.right), in(place.bottom));
   canvas.PushAxisAlignedClip(whole, D2D1_ANTIALIAS_MODE_ALIASED);
-  fill(canvas, whole, kBackground);
   accent_ = accent();
   scale_ = scale;
   find_ = false;
+  // (Under the band's opaque ground the background would be drawn over at once: filled only around it.)
+  const bool grounded =
+      part == Painter::Part::Band ||
+      (part == Painter::Part::Times && geometry_.times_on == video::layout::TimesOn::Ground) ||
+      (part == Painter::Part::Bar && wave_ != nullptr && drop_wave_ &&
+       geometry_.ground.top <= geometry_.bar.top && geometry_.bar.bottom <= geometry_.ground.bottom);
+  if (grounded) {
+    fill_around_ground(canvas, whole);
+  } else {
+    fill(canvas, whole, kBackground);
+  }
   switch (part) {
     case Painter::Part::Visualiser:
       visualiser(visualiser_area());

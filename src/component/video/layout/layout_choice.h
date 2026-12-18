@@ -45,6 +45,9 @@ struct CaseLook {
   video::layout::SpineReads spine_reads = video::layout::SpineReads::Down;
   video::layout::SpineGround spine_ground = video::layout::SpineGround::Art;
   video::layout::CaseTray tray = video::layout::CaseTray::Black;
+  // The shadows' buffer: a pixel to this many of the picture's each way (1, 2, 4); 0: as the card keeps
+  // up. Unlisted (foo_out_chromecast.layout.shadow_scale): a test aid.
+  std::uint32_t shadow_scale = 0;
   friend bool operator==(const CaseLook&, const CaseLook&) = default;
 };
 
@@ -164,7 +167,7 @@ struct LayoutChoice {
         .wave = static_cast<float>(wave_height) / static_cast<float>(video::layout::kUsualWave)};
   }
 };
-inline constexpr std::size_t kLayoutChoiceBytes = 896;  // all of them its fields': no padding (x86's too)
+inline constexpr std::size_t kLayoutChoiceBytes = 900;  // all of them its fields': no padding (x86's too)
 static_assert(sizeof(LayoutChoice) == kLayoutChoiceBytes);
 
 [[nodiscard]] LayoutChoice layout_choice();  // as kept

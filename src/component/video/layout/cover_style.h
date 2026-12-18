@@ -19,6 +19,7 @@
 #include <span>
 
 #include "component/video/compose/layout_painter.h"
+#include "component/video/layout/band_clock.h"
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/inlay.h"
 
@@ -72,6 +73,19 @@ class CoverStyle {
   // The covers look different from one frame to the next (they move): the band is drawn again for
   // every picture.
   [[nodiscard]] virtual bool moving() const noexcept { return false; }
+  // Something moving (a case, its shadow) may reach into `pixels` (the picture's): what lies there
+  // changes from one picture to the next.
+  [[nodiscard]] virtual bool moving_over(const video::layout::Box& pixels) const noexcept {
+    static_cast<void>(pixels);
+    return false;
+  }
+  // The band's steps timed on the card: the style marks those it draws there itself.
+  virtual void set_clock(BandClock* clock) noexcept { static_cast<void>(clock); }
+  // Its shadows drawn at one pixel to `scale` of the picture's each way (1, 2 or 4), if it draws them
+  // so.
+  virtual void set_shadow_scale(std::uint32_t scale) noexcept { static_cast<void>(scale); }
+  // The finest such scale worth drawing its shadows at (shadow_scale.h's finest_for).
+  [[nodiscard]] virtual std::uint32_t finest_shadow_scale() const noexcept { return 1; }
 };
 
 }  // namespace foc::layout

@@ -36,6 +36,8 @@ add_library(foo_out_chromecast SHARED
   video/visualizers/waveform_bar.cpp
   video/visualizers/waveform_bar.h
   video/host/stand_in_playlists.h
+  video/layout/band_clock.cpp
+  video/layout/band_clock.h
   video/layout/band_worker.cpp
   video/layout/band_worker.h
   video/layout/case_style.cpp
@@ -123,7 +125,7 @@ set(FOC_CASE_HLSL "${CMAKE_CURRENT_SOURCE_DIR}/video/layout/case_shaders.hlsl")
 set(FOC_CASE_SHADERS)
 foreach(_shader "case_vs;vs_4_0;kCaseVertexShader" "case_ps;ps_4_0;kCasePixelShader" "lid_ps;ps_4_0;kLidShader"
                 "place_vs;vs_4_0;kPlaceShader" "tile4_ps;ps_4_0;kTile4Shader" "tile1_ps;ps_4_0;kTile1Shader"
-                "shadow_ps;ps_4_0;kShadowShader")
+                "shadow_ps;ps_4_0;kShadowShader" "shades_ps;ps_4_0;kShadesShader")
   list(GET _shader 0 _entry)
   list(GET _shader 1 _profile)
   list(GET _shader 2 _name)

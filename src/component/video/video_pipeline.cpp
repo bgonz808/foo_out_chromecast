@@ -28,6 +28,7 @@
 #include "component/video/compose/cast_composer.h"
 #include "component/video/compose/cast_tap.h"
 #include "component/video/compose/layout_painter.h"
+#include "component/video/layout/band_clock.h"
 #include "component/video/layout/cover_worker.h"
 #include "component/video/layout/layout_choice.h"
 #include "component/video/layout/layout_feed.h"
@@ -506,6 +507,45 @@ class VideoPipeline::Worker {
     VideoBoard::instance().add_event("Picture too heavy: " + told);
   }
 
+  // Layout C's band as the card took it (when this picture's was timed), its shadows' scale and why.
+  void note_band_card(const CastComposer::BandCard& card) {
+    using Step = layout::BandClock::Step;
+    if (card.sample) {
+      const auto at = [&card](Step step) { return card.sample->micros.at(static_cast<std::size_t>(step)); };
+      ++card_second_.bands;
+      for (std::size_t step = 0; step < card_second_.sums.size(); ++step) {
+        card_second_.sums.at(step) += card.sample->micros.at(step);
+      }
+      timings_.card_backdrop.record(at(Step::Backdrop));
+      timings_.card_shadows.record(at(Step::Shadows));
+      timings_.card_cases.record(at(Step::Cases));
+      timings_.card_fill.record(at(Step::Fill));
+      timings_.card_text.record(at(Step::Text));
+    }
+    status_.text_reused += card.text_reused;
+    status_.shadow_scale = card.shadows.scale;
+    status_.shadow_fixed = card.shadows.fixed;
+    if (const auto& change = card.shadows.change; change && card.shadows.changed != status_.shadow_changed) {
+      using Why = video::layout::ShadowScale::Why;
+      constexpr double kMillis = 1000.0;
+      status_.shadow_changed = card.shadows.changed;
+      const char* why = "back over at";
+      switch (change->why) {
+        case Why::Over:
+          why = "band over its share at";
+          break;
+        case Why::Room:
+          why = "room at";
+          break;
+        case Why::BackDown:
+          break;
+      }
+      status_.shadow_why =
+          std::format("{} {:.1f} ms (shadows {:.1f})", why, static_cast<double>(change->band_us) / kMillis,
+                      static_cast<double>(change->shadows_us) / kMillis);
+    }
+  }
+
   // The record as the pages are to see it, handed to their board: with what is shown of
   // every timing (its digest) as of now. At every change of state, and every second
   // while a page looks.
@@ -515,6 +555,11 @@ class VideoPipeline::Worker {
     status_.compose_take = timings_.compose_take.digest();
     status_.compose_draw = timings_.compose_draw.digest();
     status_.compose_end = timings_.compose_end.digest();
+    status_.card_backdrop = timings_.card_backdrop.digest();
+    status_.card_shadows = timings_.card_shadows.digest();
+    status_.card_cases = timings_.card_cases.digest();
+    status_.card_fill = timings_.card_fill.digest();
+    status_.card_text = timings_.card_text.digest();
     status_.convert = timings_.convert.digest();
     status_.readback = timings_.readback.digest();
     status_.encode = timings_.encode.digest();
@@ -562,12 +607,17 @@ class VideoPipeline::Worker {
       std::string_view name;
       const video::StageDigest* timing;
     };
-    const std::array<Stage, 13> stages{{
+    const std::array<Stage, 18> stages{{
         {.name = "between", .timing = &status_.between},
         {.name = "take", .timing = &status_.take},
         {.name = "compose_take", .timing = &status_.compose_take},
         {.name = "compose_draw", .timing = &status_.compose_draw},
         {.name = "compose_end", .timing = &status_.compose_end},
+        {.name = "card_backdrop", .timing = &status_.card_backdrop},
+        {.name = "card_shadows", .timing = &status_.card_shadows},
+        {.name = "card_cases", .timing = &status_.card_cases},
+        {.name = "card_fill", .timing = &status_.card_fill},
+        {.name = "card_text", .timing = &status_.card_text},
         {.name = "convert", .timing = &status_.convert},
         {.name = "readback", .timing = &status_.readback},
         {.name = "encode", .timing = &status_.encode},
@@ -601,7 +651,8 @@ class VideoPipeline::Worker {
            "convert_us,share_refused,acquire_us,paint_us,end_draw_us,vp_us,presents,past_end,past_end_ms,"
            "before_start,reach_ms,reach_back_ms,given_up_late,given_up_gone,made_late,sound_pages,sound_lost,"
            "played,kept_time,without_video,held_unchanged,held_late,held_heavy,held_passed,new_pictures,"
-           "still_ms,held_paced,stride,ahead_ms,encoder_pace,draw_us,encoder_us\n";
+           "still_ms,held_paced,stride,ahead_ms,encoder_pace,draw_us,encoder_us,text_reused,shadow_scale,"
+           "card_bands,card_backdrop_us,card_shadows_us,card_cases_us,card_fill_us,card_text_us\n";
   }
 
   // What there is to route the picture over (core/video/route): the cards and their
@@ -2053,6 +2104,7 @@ class VideoPipeline::Worker {
         timings_.compose_draw.record(timing.paint_us);
         timings_.compose_end.record(timing.end_draw_us);
         timings_.convert.record(vp);
+        note_band_card(composer_->take_band_card());
       }
       if (converted == nullptr) {
         return false;
@@ -2466,6 +2518,8 @@ class VideoPipeline::Worker {
       composer_.reset();
       return;
     }
+    constexpr std::uint32_t kMicrosPerSecond = 1'000'000;
+    composer_->set_frame_interval(kMicrosPerSecond / std::max<std::uint32_t>(setup_.frames_per_second, 1));
     hosted_ = CastComposer::visualiser_size(setup_.width, setup_.height, choice.shape());
     {
       const MutexLock lock(cover_->mutex);
@@ -2978,6 +3032,16 @@ class VideoPipeline::Worker {
     }
   }
 
+  // The second's band steps on the card (seconds file): how many were timed, each step's mean. A new
+  // second's begun.
+  void write_card_second() {
+    *seconds_file_ << card_second_.bands;
+    for (const std::uint64_t sum : card_second_.sums) {
+      *seconds_file_ << ',' << (card_second_.bands == 0 ? 0 : sum / card_second_.bands);
+    }
+    card_second_ = CardSecond{};
+  }
+
   // Once a second: the second's figures into the histories, the board and the trace.
   void publish_second() {
     constexpr std::chrono::seconds kSitesFrom{10};
@@ -3076,7 +3140,10 @@ class VideoPipeline::Worker {
         *seconds_file_ << second_.ahead_ms;
       }
       *seconds_file_ << ',' << second_.encoder_pace << ',' << stage_second_.draw_mean_us() << ','
-                     << stage_second_.encode_mean_us() << '\n';
+                     << stage_second_.encode_mean_us() << ',' << status_.text_reused << ','
+                     << status_.shadow_scale << ',';
+      write_card_second();
+      *seconds_file_ << '\n';
       seconds_file_->flush();
       compose_longest_ = CastComposer::Timing{};
       vp_longest_us_ = 0;
@@ -3106,9 +3173,10 @@ class VideoPipeline::Worker {
       }
       for (video::StageTiming* stage :
            {&timings_.between, &timings_.take, &timings_.compose_take, &timings_.compose_draw,
-            &timings_.compose_end, &timings_.convert, &timings_.encode, &timings_.ask, &timings_.encode_wrap,
-            &timings_.encode_wait, &timings_.encode_give, &timings_.encode_give_kcycles,
-            &timings_.encode_take}) {
+            &timings_.compose_end, &timings_.card_backdrop, &timings_.card_shadows, &timings_.card_cases,
+            &timings_.card_fill, &timings_.card_text, &timings_.convert, &timings_.encode, &timings_.ask,
+            &timings_.encode_wrap, &timings_.encode_wait, &timings_.encode_give,
+            &timings_.encode_give_kcycles, &timings_.encode_take}) {
         stage->rotate();
       }
     }
@@ -3143,7 +3211,8 @@ class VideoPipeline::Worker {
   // What the output handed over, waiting for this thread: the two lists - this and the
   // one the thread takes them into - change places, each keeping its memory.
   std::vector<Piece> incoming_ FOC_GUARDED_BY(mutex_);
-  Piece writing_ FOC_GUARDED_BY(mutex_);  // the stream the output is writing (its samples unused)
+  std::vector<video::HandOver> hand_overs_;  // (not guarded, this thread's: here for the 32-bit layout)
+  Piece writing_ FOC_GUARDED_BY(mutex_);     // the stream the output is writing (its samples unused)
   video::VideoParameters parameters_ FOC_GUARDED_BY(mutex_);  // the encoder's, once known
   std::uint64_t streams_ FOC_GUARDED_BY(mutex_) = 0;
   std::deque<TrackMark> marks_in_ FOC_GUARDED_BY(mutex_);     // named by the output, not yet taken
@@ -3207,11 +3276,17 @@ class VideoPipeline::Worker {
   std::chrono::milliseconds next_wait_{kIdleWait};  // until the next frame is due (until_next_frame)
   CastComposer::Timing compose_longest_;            // this second's longest, by step
   std::uint32_t vp_longest_us_ = 0;
-  SIZE hosted_{};                        // the visualizer's place (its whole size)
-  SIZE drawn_{};                         // the size it draws at: its place, or smaller (draw_scale_)
-  SIZE drawn_before_{};                  // the size before the last resize
-  SIZE awaited_{};                       // a resize's size whose first picture has not come (cx 0: none)
-  video::StageSecond stage_second_;      // this second's drawing and hand-overs (tend_draw_scale)
+  SIZE hosted_{};                    // the visualizer's place (its whole size)
+  SIZE drawn_{};                     // the size it draws at: its place, or smaller (draw_scale_)
+  SIZE drawn_before_{};              // the size before the last resize
+  SIZE awaited_{};                   // a resize's size whose first picture has not come (cx 0: none)
+  video::StageSecond stage_second_;  // this second's drawing and hand-overs (tend_draw_scale)
+  // This second's timed bands on the card (the test aid's figures): how many, each step's sum.
+  struct CardSecond {
+    std::uint32_t bands = 0;
+    std::array<std::uint64_t, layout::BandClock::kSteps> sums{};
+  };
+  CardSecond card_second_;
   Clock::time_point resized_at_;         // when it was resized last
   Clock::time_point nudged_at_;          // when its window was last painted again for it
   std::uint32_t shared_taken_ = 0;       // pictures taken on the card this second
@@ -3223,7 +3298,6 @@ class VideoPipeline::Worker {
   Clock::time_point first_sound_;   // and its first sound came
   std::vector<std::byte> nv12_;     // the same, as the encoder takes it (made when wanted)
   std::vector<video::EncodedFrame> encoded_;
-  std::vector<video::HandOver> hand_overs_;
   video::VideoParameters found_;    // a keyframe's parameter sets, read in (the memory kept)
   Piece active_;                    // the stream frames are being made for (its samples unused)
   std::uint64_t sound_frames_ = 0;  // of that stream's sound taken so far
@@ -3311,6 +3385,11 @@ class VideoPipeline::Worker {
     video::StageTiming compose_take;
     video::StageTiming compose_draw;
     video::StageTiming compose_end;
+    video::StageTiming card_backdrop;
+    video::StageTiming card_shadows;
+    video::StageTiming card_cases;
+    video::StageTiming card_fill;
+    video::StageTiming card_text;
     video::StageTiming convert;
     video::StageTiming readback;
     video::StageTiming encode;

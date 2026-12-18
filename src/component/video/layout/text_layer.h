@@ -86,6 +86,10 @@ class TextLayer {
     Clock::duration letters{};
   };
   [[nodiscard]] const Steps& steps() const noexcept FOC_LIFETIMEBOUND { return steps_; }
+  // The pixels the last paint could touch (its parts and as far as anything drawn for them reaches: the
+  // frost's ground where frost was drawn, else their outlines and the letters' edge; within the target);
+  // empty before one.
+  [[nodiscard]] D2D1_RECT_U reach() const noexcept { return reach_; }
 
   using Effect = Microsoft::WRL::ComPtr<ID2D1Effect>;
   using Image = Microsoft::WRL::ComPtr<ID2D1Image>;
@@ -159,6 +163,7 @@ class TextLayer {
   bool recorded_ = false;   // the parts' command lists hold this block's
   bool broken_ = false;     // a bitmap could not be made or read: the text without frost, until a new target
   D2D1_POINT_2U origin_{};  // the copied ground's place on the canvas (pixels)
+  D2D1_RECT_U reach_{};     // reach()'s
   std::uint32_t plane_width_ = 0;  // the planes' room (each blur's cell, the alpha planes')
   std::uint32_t plane_height_ = 0;
   Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> white_;  // for recording (never changed)

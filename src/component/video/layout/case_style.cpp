@@ -29,6 +29,7 @@
 #include "core/video/layout/contrast.h"
 #include "core/video/layout/inlay.h"
 #include "core/video/layout/jewel_case.h"
+#include "core/video/layout/shadow_scale.h"
 #include "core/video/layout/spine.h"
 
 // Bytecode fxc made from case_shaders.hlsl when the component was built.
@@ -36,6 +37,7 @@
 #include "jewel_case_vs.h"
 #include "jewel_lid_ps.h"
 #include "jewel_place_vs.h"
+#include "jewel_shades_ps.h"
 #include "jewel_shadow_ps.h"
 #include "jewel_tile1_ps.h"
 #include "jewel_tile4_ps.h"
@@ -68,6 +70,7 @@ constexpr float kShadowSoft = 0.05F;
 constexpr float kShadowStrength = 0.55F;
 constexpr float kShadowInset = 0.01F;  // (its edge a little inside the case's outline: under the case)
 constexpr float kShadowReach = 2.0F;   // the shadow's quad, past its box: softnesses
+constexpr std::uint32_t kMostShadowScale = 4;  // the shadows' buffer: at most a pixel to 4 each way
 // The inlay: pixels a millimetre as the print's, none over this a side; its colours.
 constexpr std::uint32_t kMostInlay = 1024;
 constexpr std::uint32_t kSpineColour = 0x1C1E26;
@@ -111,6 +114,8 @@ struct PlaceConstants {
   std::array<float, 4> target{};
   std::array<float, 4> shade{};
   std::array<float, 2 * video::layout::CaseOutline::kMostPoints> outline{};  // two points a row
+  std::array<float, 4>
+      grid{};  // x: the picture's pixels to the shadows' buffer's; yz: its corner on the picture
 };
 constexpr std::size_t kRow = 16;
 static_assert(sizeof(CaseConstants) % kRow == 0 && sizeof(PlaceConstants) % kRow == 0);
@@ -219,6 +224,7 @@ CaseStyle::CaseStyle(ID3D11Device& device, const CaseLook& look, const video::la
     next_spots_.at(at) = spot_for(scaled(geometry.next.at(at), scale), after);
   }
   grid_side_ = geometry.cell * scale;
+  scale_ = scale;
   current_spot_ = spot_for(scaled(geometry.cover, scale), video::layout::rest_pose(tilt, false));
   broken_ = !ready_pipeline();
 }
@@ -249,6 +255,38 @@ video::layout::Box CaseStyle::widened(const video::layout::Box& tile, float side
 
 bool CaseStyle::moving() const noexcept {
   return !broken_ && look_.liveliness != video::layout::Liveliness::Off;
+}
+
+std::uint32_t CaseStyle::finest_shadow_scale() const noexcept {
+  // The smallest case's: its shadow's edge fades over its softness on each side of the edge.
+  constexpr float kFadeSides = 2.0F;
+  const float side = slots_ > 0 ? grid_side_ : current_spot_.slot.width();
+  return video::layout::ShadowScale::finest_for(kFadeSides * kShadowSoft * side);
+}
+
+bool CaseStyle::moving_over(const Box& pixels) const noexcept {
+  if (!moving()) {
+    return false;
+  }
+  // Any tile a case may be drawn in (it holds the case in every pose), and past it as far as the case's
+  // shadow falls: moved down and right, softened all round (its slot's side the measure).
+  const auto reaches = [&pixels](const Box& tile, float side) {
+    const float soft = side * kShadowSoft * kShadowReach;
+    const Box shade{.left = tile.left + std::min(0.0F, (side * kShadowAcross) - soft),
+                    .top = tile.top + std::min(0.0F, (side * kShadowDown) - soft),
+                    .right = tile.right + (side * kShadowAcross) + soft,
+                    .bottom = tile.bottom + (side * kShadowDown) + soft};
+    return !tile.empty() && shade.left < pixels.right && pixels.left < shade.right &&
+           shade.top < pixels.bottom && pixels.top < shade.bottom;
+  };
+  const std::uint32_t slots = std::min(slots_, video::layout::kMostSlots);
+  const float current = current_spot_.slot.width();
+  return std::ranges::any_of(forms_, [&](const Form& form) {
+    const auto in_grid = [&](const Box& tile) { return reaches(tile, grid_side_); };
+    return form.placed && (std::ranges::any_of(std::span(form.history_tiles).first(slots), in_grid) ||
+                           std::ranges::any_of(std::span(form.next_tiles).first(slots), in_grid) ||
+                           (!fill_ && reaches(form.current_tile, current)));
+  });
 }
 
 bool CaseStyle::ready_pipeline() {
@@ -285,7 +323,7 @@ bool CaseStyle::ready_pipeline() {
       device_->CreateVertexShader(place_vertex.data(), place_vertex.size(), nullptr,
                                   place_vertex_.GetAddressOf()) < 0 ||
       !pixel(kCasePixelShader, case_pixel_) || !pixel(kLidShader, lid_pixel_) ||
-      !pixel(kShadowShader, shadow_pixel_) ||
+      !pixel(kShadowShader, shadow_pixel_) || !pixel(kShadesShader, shades_pixel_) ||
       device_->CreateInputLayout(inputs.data(), static_cast<UINT>(inputs.size()), case_vertex.data(),
                                  case_vertex.size(), input_.GetAddressOf()) < 0) {
     return false;
@@ -342,6 +380,30 @@ bool CaseStyle::ready_pipeline() {
   const D3D11_BLEND_DESC over{.AlphaToCoverageEnable = FALSE,
                               .IndependentBlendEnable = FALSE,
                               .RenderTarget = {kOver, kOver, kOver, kOver, kOver, kOver, kOver, kOver}};
+  // The shadows gathered in one channel: each over those before (a + b - ab), as they were over the
+  // picture.
+  constexpr D3D11_RENDER_TARGET_BLEND_DESC kGather{.BlendEnable = TRUE,
+                                                   .SrcBlend = D3D11_BLEND_ONE,
+                                                   .DestBlend = D3D11_BLEND_INV_SRC_COLOR,
+                                                   .BlendOp = D3D11_BLEND_OP_ADD,
+                                                   .SrcBlendAlpha = D3D11_BLEND_ONE,
+                                                   .DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA,
+                                                   .BlendOpAlpha = D3D11_BLEND_OP_ADD,
+                                                   .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED};
+  const D3D11_BLEND_DESC gather{
+      .AlphaToCoverageEnable = FALSE,
+      .IndependentBlendEnable = FALSE,
+      .RenderTarget = {kGather, kGather, kGather, kGather, kGather, kGather, kGather, kGather}};
+  const D3D11_SAMPLER_DESC even{.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                                .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                .MipLODBias = 0.0F,
+                                .MaxAnisotropy = 1,
+                                .ComparisonFunc = D3D11_COMPARISON_NEVER,
+                                .BorderColor = {0.0F, 0.0F, 0.0F, 0.0F},
+                                .MinLOD = 0.0F,
+                                .MaxLOD = D3D11_FLOAT32_MAX};
   const D3D11_SAMPLER_DESC sampler{.Filter = D3D11_FILTER_ANISOTROPIC,
                                    .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                    .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -366,7 +428,9 @@ bool CaseStyle::ready_pipeline() {
          device_->CreateDepthStencilState(&tested, depth_test_.GetAddressOf()) >= 0 &&
          device_->CreateDepthStencilState(&none, no_depth_.GetAddressOf()) >= 0 &&
          device_->CreateBlendState(&over, over_.GetAddressOf()) >= 0 &&
+         device_->CreateBlendState(&gather, gather_.GetAddressOf()) >= 0 &&
          device_->CreateSamplerState(&sampler, sampler_.GetAddressOf()) >= 0 &&
+         device_->CreateSamplerState(&even, even_.GetAddressOf()) >= 0 &&
          constants(sizeof(CaseConstants), case_constants_) &&
          constants(sizeof(PlaceConstants), place_constants_);
 }
@@ -521,6 +585,11 @@ void CaseStyle::forget_target() noexcept {
   tile_depth_.Reset();
   tile_width_ = 0;
   tile_height_ = 0;
+  shades_target_.Reset();
+  shades_view_.Reset();
+  shades_width_ = 0;
+  shades_height_ = 0;
+  shades_scale_ = 0;
   for (Form& form : forms_) {
     form.grid_mesh = Mesh{};
     form.current_mesh = Mesh{};
@@ -883,10 +952,13 @@ void CaseStyle::keep(ID2D1DeviceContext& target, std::uint64_t key, const CoverP
            .shown = false};
 }
 
-void CaseStyle::draw_case(const Spot& spot, const video::layout::CaseShape& shape, const Box& tile,
-                          const Mesh& mesh, const Textures& textures, const CasePose& pose, float dim) {
+void CaseStyle::draw_case(const Drawn& drawn) {
   ID3D11DeviceContext1& context = *context_.Get();
-  const video::layout::CaseMatrices matrices = video::layout::case_matrices(shape, spot.frame, pose, tile);
+  const video::layout::CaseShape& shape = *drawn.shape;
+  const Textures& textures = *drawn.textures;
+  const Box& tile = drawn.tile;
+  const video::layout::CaseMatrices matrices =
+      video::layout::case_matrices(shape, drawn.spot.frame, drawn.pose, tile);
   const float length = std::hypot(kTowardLight[0], kTowardLight[1], kTowardLight[2]);
   CaseConstants constants;
   constants.to_clip = matrices.to_clip;
@@ -897,8 +969,8 @@ void CaseStyle::draw_case(const Spot& spot, const video::layout::CaseShape& shap
                       shape.rib_depth};
   constants.print_crop = {textures.crop.left, textures.crop.top, textures.crop.width(),
                           textures.crop.height()};
-  constants.look = {dim, textures.cover != nullptr ? 1.0F : 0.0F, textures.inlay != nullptr ? 1.0F : 0.0F,
-                    0.0F};
+  constants.look = {drawn.dim, textures.cover != nullptr ? 1.0F : 0.0F,
+                    textures.inlay != nullptr ? 1.0F : 0.0F, 0.0F};
   constants.blank = {kBlank[0], kBlank[1], kBlank[2], kPaperGrey};
   const bool black = look_.tray == video::layout::CaseTray::Black;
   constants.tray = {black ? kBlackTray[0] : kTint[0], black ? kBlackTray[1] : kTint[1],
@@ -922,8 +994,8 @@ void CaseStyle::draw_case(const Spot& spot, const video::layout::CaseShape& shap
   constexpr UINT kOffset = 0;
   context.IASetInputLayout(input_.Get());
   context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-  context.IASetVertexBuffers(0, 1, mesh.vertices.GetAddressOf(), &kStride, &kOffset);
-  context.IASetIndexBuffer(mesh.indices.Get(), DXGI_FORMAT_R16_UINT, 0);
+  context.IASetVertexBuffers(0, 1, drawn.mesh->vertices.GetAddressOf(), &kStride, &kOffset);
+  context.IASetIndexBuffer(drawn.mesh->indices.Get(), DXGI_FORMAT_R16_UINT, 0);
   context.VSSetShader(case_vertex_.Get(), nullptr, 0);
   context.VSSetConstantBuffers(0, 1, case_constants_.GetAddressOf());
   context.PSSetConstantBuffers(0, 1, case_constants_.GetAddressOf());
@@ -934,13 +1006,13 @@ void CaseStyle::draw_case(const Spot& spot, const video::layout::CaseShape& shap
   context.OMSetBlendState(nullptr, nullptr, D3D11_DEFAULT_SAMPLE_MASK);
   context.OMSetDepthStencilState(depth_.Get(), 0);
   context.PSSetShader(case_pixel_.Get(), nullptr, 0);
-  context.DrawIndexed(mesh.lid_first, 0, 0);
+  context.DrawIndexed(drawn.mesh->lid_first, 0, 0);
   context.PSSetShader(lid_pixel_.Get(), nullptr, 0);
   context.OMSetBlendState(over_.Get(), nullptr, D3D11_DEFAULT_SAMPLE_MASK);
   context.OMSetDepthStencilState(depth_test_.Get(), 0);
-  context.DrawIndexed(mesh.count - mesh.lid_first, mesh.lid_first, 0);
+  context.DrawIndexed(drawn.mesh->count - drawn.mesh->lid_first, drawn.mesh->lid_first, 0);
 
-  // Into the picture: the shadow, then the tile's samples over it.
+  // Into the picture: the tile's samples over what lies there.
   const D3D11_VIEWPORT whole{.TopLeftX = 0.0F,
                              .TopLeftY = 0.0F,
                              .Width = output_width_,
@@ -958,38 +1030,145 @@ void CaseStyle::draw_case(const Spot& spot, const video::layout::CaseShape& shap
   context.VSSetShader(place_vertex_.Get(), nullptr, 0);
   context.VSSetConstantBuffers(1, 1, place_constants_.GetAddressOf());
   context.PSSetConstantBuffers(1, 1, place_constants_.GetAddressOf());
-  // The shadow: the case's outline as seen in this pose, moved down and right, softened.
-  const float side = spot.slot.width();
-  const float soft = side * kShadowSoft;
-  const video::layout::CaseOutline outline = video::layout::case_outline(shape, spot.frame, pose);
   PlaceConstants place;
-  Box shadow{.left = output_width_, .top = output_height_, .right = 0.0F, .bottom = 0.0F};
-  for (std::size_t at = 0; at < outline.count; ++at) {
-    const float across = outline.points.at(at).x + (side * kShadowAcross);
-    const float down = outline.points.at(at).y + (side * kShadowDown);
-    place.outline.at(2 * at) = across;
-    place.outline.at((2 * at) + 1) = down;
-    shadow = Box{.left = std::min(shadow.left, across),
-                 .top = std::min(shadow.top, down),
-                 .right = std::max(shadow.right, across),
-                 .bottom = std::max(shadow.bottom, down)};
-  }
-  const float reach = soft * kShadowReach;
-  place.rect = {shadow.left - reach, shadow.top - reach, shadow.right + reach, shadow.bottom + reach};
-  place.target = {output_width_, output_height_, tile.left, tile.top};
-  place.shade = {soft, kShadowStrength * (1.0F - dim), side * kShadowInset,
-                 static_cast<float>(outline.count)};
-  constexpr std::size_t kLeastOutline = 3;
-  if (outline.count >= kLeastOutline) {
-    write(context, *place_constants_.Get(), place);
-    context.PSSetShader(shadow_pixel_.Get(), nullptr, 0);
-    context.Draw(4, 0);
-  }
   place.rect = {tile.left, tile.top, tile.right, tile.bottom};
+  place.target = {output_width_, output_height_, tile.left, tile.top};
   write(context, *place_constants_.Get(), place);
   context.PSSetShader(tile_pixel_.Get(), nullptr, 0);
   context.PSSetShaderResources(0, 1, tile_view_.GetAddressOf());
   context.Draw(4, 0);
+  context.PSSetShaderResources(0, 1, none.data());
+}
+
+bool CaseStyle::ready_shades(const Box& band) {
+  const std::uint32_t scale = std::clamp<std::uint32_t>(shadow_scale_, 1, kMostShadowScale);
+  const auto across = static_cast<std::uint32_t>(std::max(band.width(), 1.0F));
+  const auto down = static_cast<std::uint32_t>(std::max(band.height(), 1.0F));
+  const std::uint32_t width = (across + scale - 1) / scale;
+  const std::uint32_t height = (down + scale - 1) / scale;
+  if (shades_target_ != nullptr && shades_width_ == width && shades_height_ == height &&
+      shades_scale_ == scale) {
+    return true;
+  }
+  shades_target_.Reset();
+  shades_view_.Reset();
+  D3D11_TEXTURE2D_DESC description{};
+  description.Width = width;
+  description.Height = height;
+  description.MipLevels = 1;
+  description.ArraySize = 1;
+  description.Format = DXGI_FORMAT_R8_UNORM;
+  description.SampleDesc.Count = 1;
+  description.Usage = D3D11_USAGE_DEFAULT;
+  description.BindFlags =
+      static_cast<UINT>(D3D11_BIND_RENDER_TARGET) | static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE);
+  ComPtr<ID3D11Texture2D> made;
+  if (device_->CreateTexture2D(&description, nullptr, made.GetAddressOf()) < 0 ||
+      device_->CreateRenderTargetView(made.Get(), nullptr, shades_target_.GetAddressOf()) < 0 ||
+      device_->CreateShaderResourceView(made.Get(), nullptr, shades_view_.GetAddressOf()) < 0) {
+    shades_target_.Reset();
+    shades_view_.Reset();
+    return false;
+  }
+  shades_width_ = width;
+  shades_height_ = height;
+  shades_scale_ = scale;
+  return true;
+}
+
+void CaseStyle::draw_shadows(std::span<const Drawn> drawn, const Box& band) {
+  if (drawn.empty() || band.empty() || !ready_shades(band)) {
+    return;
+  }
+  ID3D11DeviceContext1& context = *context_.Get();
+  const auto scale = static_cast<float>(shades_scale_);
+  // Into the buffer: each shadow's quad, in the band's pixels (the buffer's viewport scales them down).
+  const D3D11_VIEWPORT in_buffer{.TopLeftX = 0.0F,
+                                 .TopLeftY = 0.0F,
+                                 .Width = static_cast<float>(shades_width_),
+                                 .Height = static_cast<float>(shades_height_),
+                                 .MinDepth = 0.0F,
+                                 .MaxDepth = 1.0F};
+  constexpr std::array<float, 4> kClear{0.0F, 0.0F, 0.0F, 0.0F};
+  context.OMSetRenderTargets(1, shades_target_.GetAddressOf(), nullptr);
+  context.ClearRenderTargetView(shades_target_.Get(), kClear.data());
+  context.RSSetViewports(1, &in_buffer);
+  context.RSSetState(plain_.Get());
+  context.OMSetDepthStencilState(no_depth_.Get(), 0);
+  context.OMSetBlendState(gather_.Get(), nullptr, D3D11_DEFAULT_SAMPLE_MASK);
+  context.IASetInputLayout(nullptr);
+  context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+  context.VSSetShader(place_vertex_.Get(), nullptr, 0);
+  context.VSSetConstantBuffers(1, 1, place_constants_.GetAddressOf());
+  context.PSSetConstantBuffers(1, 1, place_constants_.GetAddressOf());
+  context.PSSetShader(shadow_pixel_.Get(), nullptr, 0);
+  constexpr std::size_t kLeastOutline = 3;
+  Box shaded{
+      .left = band.right, .top = band.bottom, .right = band.left, .bottom = band.top};  // (all of them)
+  for (const Drawn& one : drawn) {
+    // The case's outline as seen in this pose, moved down and right, softened.
+    const float side = one.spot.slot.width();
+    const float soft = side * kShadowSoft;
+    const video::layout::CaseOutline outline =
+        video::layout::case_outline(*one.shape, one.spot.frame, one.pose);
+    if (outline.count < kLeastOutline) {
+      continue;
+    }
+    PlaceConstants place;
+    Box shadow{.left = output_width_, .top = output_height_, .right = 0.0F, .bottom = 0.0F};
+    for (std::size_t at = 0; at < outline.count; ++at) {
+      const float across = outline.points.at(at).x + (side * kShadowAcross);
+      const float down = outline.points.at(at).y + (side * kShadowDown);
+      place.outline.at(2 * at) = across;
+      place.outline.at((2 * at) + 1) = down;
+      shadow = Box{.left = std::min(shadow.left, across),
+                   .top = std::min(shadow.top, down),
+                   .right = std::max(shadow.right, across),
+                   .bottom = std::max(shadow.bottom, down)};
+    }
+    const float reach = soft * kShadowReach;
+    shaded = Box{.left = std::min(shaded.left, shadow.left - reach),
+                 .top = std::min(shaded.top, shadow.top - reach),
+                 .right = std::max(shaded.right, shadow.right + reach),
+                 .bottom = std::max(shaded.bottom, shadow.bottom + reach)};
+    place.rect = {shadow.left - reach - band.left, shadow.top - reach - band.top,
+                  shadow.right + reach - band.left, shadow.bottom + reach - band.top};
+    place.target = {static_cast<float>(shades_width_) * scale, static_cast<float>(shades_height_) * scale,
+                    0.0F, 0.0F};
+    place.shade = {soft, kShadowStrength * (1.0F - one.dim), side * kShadowInset,
+                   static_cast<float>(outline.count)};
+    place.grid = {scale, band.left, band.top, 0.0F};
+    write(context, *place_constants_.Get(), place);
+    context.Draw(4, 0);
+  }
+  // Over the band where they fell: the buffer stretched back to the band's pixels (smoothly: the shade is
+  // soft).
+  shaded = Box{.left = std::max(band.left, std::floor(shaded.left)),
+               .top = std::max(band.top, std::floor(shaded.top)),
+               .right = std::min(band.right, std::ceil(shaded.right)),
+               .bottom = std::min(band.bottom, std::ceil(shaded.bottom))};
+  if (shaded.empty()) {
+    return;
+  }
+  const D3D11_VIEWPORT whole{.TopLeftX = 0.0F,
+                             .TopLeftY = 0.0F,
+                             .Width = output_width_,
+                             .Height = output_height_,
+                             .MinDepth = 0.0F,
+                             .MaxDepth = 1.0F};
+  context.OMSetRenderTargets(1, output_.GetAddressOf(), nullptr);
+  context.RSSetViewports(1, &whole);
+  context.OMSetBlendState(over_.Get(), nullptr, D3D11_DEFAULT_SAMPLE_MASK);
+  PlaceConstants place;
+  place.rect = {shaded.left, shaded.top, shaded.right, shaded.bottom};
+  place.target = {output_width_, output_height_, 0.0F, 0.0F};
+  place.grid = {scale, band.left, band.top, 0.0F};
+  write(context, *place_constants_.Get(), place);
+  context.PSSetShader(shades_pixel_.Get(), nullptr, 0);
+  context.PSSetShaderResources(0, 1, shades_view_.GetAddressOf());
+  context.PSSetSamplers(1, 1, even_.GetAddressOf());
+  context.Draw(4, 0);
+  const std::array<ID3D11ShaderResourceView*, 1> none{nullptr};
   context.PSSetShaderResources(0, 1, none.data());
 }
 
@@ -1017,38 +1196,64 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
   if (!ready_tile(shown)) {
     return;
   }
-  // What Direct2D was asked to draw so far (the backdrop) goes onto the card first.
-  (void)target.Flush();
+  // This picture's cases, the furthest first (overlapped or scattered, the nearer lie over them); each
+  // as thick as its release's discs (the setting's, where no release is kept).
   const Textures empty;
   const video::layout::Liveliness liveliness = look_.liveliness;
-  lock_->Enter();
-  ComPtr<ID3DDeviceContextState> before;
-  context_->SwapDeviceContextState(state_.Get(), before.GetAddressOf());
-  // Each case as thick as its release's discs (the setting's, where no release is kept); the furthest
-  // first (overlapped or scattered, the nearer lie over them).
+  std::size_t count = 0;
+  const auto add = [this, &count](const Spot& spot, const Form& form, const Box& tile, const Mesh& mesh,
+                                  const Textures& textures, const CasePose& pose, float dim) {
+    drawn_.at(count++) = Drawn{.spot = spot,
+                               .pose = pose,
+                               .tile = tile,
+                               .shape = &form.shape,
+                               .mesh = &mesh,
+                               .textures = &textures,
+                               .dim = dim};
+  };
   for (std::size_t at = history_slots; at-- > 0;) {
     const Kept* kept = find(history[at]);
     const Form& form = forms_.at(kept != nullptr ? kept->form : 0);
     const Spot spot = scattered(history_spots_.at(at), at, history[at]);
-    draw_case(spot, form.shape, form.history_tiles.at(at), form.grid_mesh,
-              kept != nullptr ? kept->textures : empty,
-              video::layout::case_pose(spot.rest, liveliness, static_cast<std::uint32_t>(at), seconds),
-              kHistoryDim);
+    add(spot, form, form.history_tiles.at(at), form.grid_mesh, kept != nullptr ? kept->textures : empty,
+        video::layout::case_pose(spot.rest, liveliness, static_cast<std::uint32_t>(at), seconds),
+        kHistoryDim);
   }
   for (std::size_t at = next_slots; at-- > 0;) {
     const Kept* kept = find(next[at]);
     const Form& form = forms_.at(kept != nullptr ? kept->form : 0);
     const Spot spot = scattered(next_spots_.at(at), at, next[at]);
-    draw_case(spot, form.shape, form.next_tiles.at(at), form.grid_mesh,
-              kept != nullptr ? kept->textures : empty,
-              video::layout::case_pose(spot.rest, liveliness,
-                                       video::layout::kMostSlots + static_cast<std::uint32_t>(at), seconds),
-              kNextDim);
+    add(spot, form, form.next_tiles.at(at), form.grid_mesh, kept != nullptr ? kept->textures : empty,
+        video::layout::case_pose(spot.rest, liveliness,
+                                 video::layout::kMostSlots + static_cast<std::uint32_t>(at), seconds),
+        kNextDim);
   }
   if (current_case) {
     const Form& form = forms_.at(current_form_);
-    draw_case(current_spot_, form.shape, form.current_tile, form.current_mesh, current_,
-              video::layout::case_pose(current_spot_.rest, liveliness, kCurrentPhase, seconds), 0.0F);
+    add(current_spot_, form, form.current_tile, form.current_mesh, current_,
+        video::layout::case_pose(current_spot_.rest, liveliness, kCurrentPhase, seconds), 0.0F);
+  }
+  const std::span<const Drawn> cases = std::span(drawn_).first(count);
+  // The band's whole pixels: the shadows stay in it.
+  const Box band = scaled(geometry.band, scale_);
+  const Box whole{.left = std::floor(band.left),
+                  .top = std::floor(band.top),
+                  .right = std::ceil(band.right),
+                  .bottom = std::ceil(band.bottom)};
+  // What Direct2D was asked to draw so far (the backdrop) goes onto the card first.
+  (void)target.Flush();
+  lock_->Enter();
+  ComPtr<ID3DDeviceContextState> before;
+  context_->SwapDeviceContextState(state_.Get(), before.GetAddressOf());
+  draw_shadows(cases, whole);
+  if (clock_ != nullptr) {
+    clock_->mark(BandClock::Step::Shadows, nullptr);
+  }
+  for (const Drawn& one : cases) {
+    draw_case(one);
+  }
+  if (clock_ != nullptr) {
+    clock_->mark(BandClock::Step::Cases, nullptr);
   }
   context_->SwapDeviceContextState(before.Get(), nullptr);
   lock_->Leave();

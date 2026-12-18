@@ -31,6 +31,7 @@ add_executable(foc_tests
   test_remembered.cpp
   test_draw_rate.cpp
   test_draw_scale.cpp
+  test_shadow_scale.cpp
   test_visualizer_defaults.cpp
   test_visualizer_summary.cpp
   test_upscale_cost.cpp

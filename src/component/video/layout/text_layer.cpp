@@ -56,6 +56,19 @@ bool frosted(Frost frost) noexcept {
   return frost == Frost::Hug || frost == Frost::Card || frost == Frost::Soft;
 }
 
+// How far the letters' edge reaches past their cards (DIPs): moved, grown and blurred (three sigmas: past
+// that a Gaussian adds under a hundredth).
+float edge_reach(TextEdge edge) noexcept {
+  const video::layout::LetterShape shape = video::layout::edge_shape(edge);
+  if (shape.opacity <= 0.0F) {
+    return 0.0F;
+  }
+  constexpr float kSigmas = 3.0F;
+  constexpr float kRounding = 1.0F;
+  return std::max(std::fabs(shape.dx), std::fabs(shape.dy)) + static_cast<float>(shape.grow) +
+         (kSigmas * shape.sigma) + kRounding;
+}
+
 // The box round all of the parts' cards, `reach` wider each way.
 Box around(std::span<const TextLayer::Part> parts, float reach) noexcept {
   Box box{.left = kFar, .top = kFar, .right = -kFar, .bottom = -kFar};
@@ -590,6 +603,7 @@ bool TextLayer::take_ground(ID2D1DeviceContext& canvas, float scale, std::span<c
                            .right = at(reach.right, pixels.width, true),
                            .bottom = at(reach.bottom, pixels.height, true)};
   origin_ = D2D1::Point2U(region.left, region.top);
+  reach_ = region;
   const bool sized = region.right > region.left && region.bottom > region.top;
   const Clock::time_point began = Clock::now();
   const bool ground = sized && (copy || (find && weigh)) && copy_ground(canvas, *target.Get(), region);
@@ -807,6 +821,19 @@ void TextLayer::paint(ID2D1DeviceContext& canvas, float scale, std::span<const P
   steps_.frost = frosted - began;
   steps_.edges = edged - frosted;
   steps_.letters = Clock::now() - edged;
+  // With no frost drawn, nothing reached past the cards but their outlines and the letters' edge.
+  if (!frosting || finding_frosted(parts.size()) == 0) {
+    const Box close = around(parts, edge_reach(look_.edge) + kBadgeOutline);
+    reach_ = D2D1_RECT_U{
+        .left =
+            std::max(reach_.left, static_cast<std::uint32_t>(std::max(0.0F, std::floor(close.left * scale)))),
+        .top =
+            std::max(reach_.top, static_cast<std::uint32_t>(std::max(0.0F, std::floor(close.top * scale)))),
+        .right = std::min(reach_.right,
+                          static_cast<std::uint32_t>(std::max(0.0F, std::ceil(close.right * scale)))),
+        .bottom = std::min(reach_.bottom,
+                           static_cast<std::uint32_t>(std::max(0.0F, std::ceil(close.bottom * scale))))};
+  }
 }
 
 }  // namespace foc::layout

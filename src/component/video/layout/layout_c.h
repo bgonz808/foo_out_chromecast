@@ -26,6 +26,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 
 #include "component/video/compose/layout_painter.h"
 #include "component/video/layout/band_worker.h"
@@ -38,6 +39,7 @@
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/litany.h"
 #include "core/video/layout/scrim_shape.h"
+#include "core/video/layout/shadow_scale.h"
 #include "core/video/layout/text_look.h"
 
 namespace foc::layout {
@@ -90,6 +92,23 @@ class LayoutC {
   }
   // Its background is to be left out (Ground: Drop).
   [[nodiscard]] bool wave_drops() const noexcept { return drop_wave_; }
+
+  // A frame's time (microseconds): the band's share of it is what its shadows are judged against.
+  void set_frame_interval(std::uint32_t micros) noexcept { share_us_ = micros / kBandShare; }
+  // The card's time over the band's steps, timed one band in a few: the last since asked, if any.
+  [[nodiscard]] std::optional<BandClock::Sample> take_band_sample() noexcept {
+    return std::exchange(band_sample_, std::nullopt);
+  }
+  // How coarse the shadows are drawn now, and the last change: why, and when (none: as started).
+  struct ShadowState {
+    std::uint32_t scale = video::layout::ShadowScale::kFinest;
+    bool fixed = false;
+    std::optional<video::layout::ShadowScale::Change> change;
+    Clock::time_point changed;
+  };
+  [[nodiscard]] const ShadowState& shadow_state() const noexcept FOC_LIFETIMEBOUND { return shadow_state_; }
+  // Pictures whose band text was laid from the one kept, not drawn again (since asked).
+  [[nodiscard]] std::uint32_t take_text_reused() noexcept { return std::exchange(text_reused_, 0U); }
 
  private:
   // The text formats: one for each element (text_look.h's TextElement, in its order).
@@ -199,6 +218,12 @@ class LayoutC {
     Clock::duration text{};
   };
   void tell_band(const BandSteps& steps) const;
+  // A column's text: as kept from the band before when nothing that changes reaches under it, else
+  // drawn (`draw`) and kept if it can be.
+  void text_column(ID2D1DeviceContext& canvas, std::size_t which, const std::function<void()>& draw);
+  // The parts of `whole` the ground's opaque backdrop does not cover entirely, filled with the background.
+  void fill_around_ground(ID2D1DeviceContext& canvas, const D2D1_RECT_F& whole);
+  void judge_shadows(const BandClock::Sample& sample);
   // The brightest color under a box of the band (the backdrop's, and the cover's where it lies).
   [[nodiscard]] std::uint32_t ground_under(const video::layout::Box& box) const noexcept;
   // The panel's alpha that text of `colour` in `box` needs for the contrast chosen (`large`: the
@@ -246,10 +271,27 @@ class LayoutC {
   bool fill_ = false;                    // the current cover fills the middle
   bool over_ = false;                    // the text may lie over the cover
   bool panel_ = false;                   // one panel behind the text (Frost::Panel)
-  bool tight_bar_ = false;        // the seek bar against the picture's edge, its whole width: square ends
-  bool drop_wave_ = false;        // the waveform's background left out
-  BandSteps band_steps_;          // the last band's
-  ID2D1Bitmap1* wave_ = nullptr;  // the waveform's picture (the composer's), or none
+  bool tight_bar_ = false;  // the seek bar against the picture's edge, its whole width: square ends
+  bool drop_wave_ = false;  // the waveform's background left out
+  BandSteps band_steps_;    // the last band's
+  // The band's share of a frame's time on the card (a quarter): over it, its shadows coarser.
+  static constexpr std::uint32_t kBandShare = 4;
+  BandClock clock_;
+  std::optional<BandClock::Sample> band_sample_;
+  video::layout::ShadowScale shadows_;
+  ShadowState shadow_state_;
+  std::uint32_t share_us_ = 0;
+  // A column's text as last drawn (its pixels), kept while nothing it depends on changes.
+  struct KeptText {
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> pixels;
+    D2D1_RECT_U region{};
+    std::uint32_t accent = 0;
+    float scale = 0.0F;
+    bool valid = false;
+  };
+  std::array<KeptText, kColumns> kept_text_;
+  std::uint32_t text_reused_ = 0;
+  ID2D1Bitmap1* wave_ = nullptr;                // the waveform's picture (the composer's), or none
   std::optional<std::uint32_t> wave_key_;       // its background's color
   Microsoft::WRL::ComPtr<ID2D1Effect> chroma_;  // leaves that out
 };

@@ -151,10 +151,13 @@ cbuffer Place : register(b1) {
   float4 shade;       // x: the shadow's softness (pixels); y: its strength (0-1); z: how far inside its
                       // outline its edge lies (pixels); w: the outline's points
   float4 outline[4];  // the shadow's outline (pixels): the case's, seen and moved; two points a row
+  float4 grid;        // x: the picture's pixels to one of the shadows' buffer's; yz: its corner on the picture
 };
 
 Texture2DMS<float4, 4> tile4 : register(t0);
 Texture2D<float4> tile1 : register(t0);
+Texture2D<float> shades : register(t0);
+SamplerState even : register(s1);
 
 float4 place_vs(uint id : SV_VertexID) : SV_Position {
   float2 corner = float2(id & 1, id >> 1);
@@ -200,10 +203,22 @@ float outline_distance(float2 at) {
   return inside * sqrt(nearest);
 }
 
-// The case's shade (premultiplied black): its outline as seen, moved and softened - it turns, tips
-// and moves with the case.
+// The case's shade, into the shadows' buffer (one channel: how much): its outline as seen, moved and
+// softened - it turns, tips and moves with the case. A buffer pixel stands for grid.x of the picture's
+// each way: its middle's distance is the one taken.
 float4 shadow_ps(float4 position : SV_Position) : SV_Target {
-  float distance = outline_distance(position.xy) + shade.z;
+  float2 at = (position.xy * grid.x) + grid.yz;
+  float distance = outline_distance(at) + shade.z;
   float alpha = shade.y * (1.0 - smoothstep(-shade.x, shade.x, distance));
+  return alpha.xxxx;
+}
+
+// The shadows' buffer over the band (premultiplied black), stretched back to the picture's pixels.
+float4 shades_ps(float4 position : SV_Position) : SV_Target {
+  uint width;
+  uint height;
+  shades.GetDimensions(width, height);
+  float2 texel = (position.xy - grid.yz) / grid.x;
+  float alpha = shades.SampleLevel(even, texel / float2(width, height), 0.0);
   return float4(0.0, 0.0, 0.0, alpha);
 }

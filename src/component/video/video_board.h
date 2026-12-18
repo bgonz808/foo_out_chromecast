@@ -80,9 +80,25 @@ struct VideoStatus {
   video::StageDigest compose_take;  // the layout: taking the picture in (copy or upload)
   video::StageDigest compose_draw;  // the layout: the drawing calls
   video::StageDigest compose_end;   // the layout: Direct2D carrying them out (EndDraw)
-  video::StageDigest convert;       // to the encoder's NV12 (graphics card or processor)
-  video::StageDigest readback;      // the NV12 picture from the card for the software encoder (step 3)
-  video::StageDigest encode;        // handing it to the encoder
+  // Layout C's band as the graphics card took it, step by step (one band in a few is timed:
+  // band_clock.h).
+  video::StageDigest card_backdrop;
+  video::StageDigest card_shadows;
+  video::StageDigest card_cases;
+  video::StageDigest card_fill;
+  video::StageDigest card_text;
+  // Its shadows: one pixel to this many of the picture's each way (shadow_scale.h); set (an unlisted
+  // test aid), or as the card keeps up - then why it last changed (empty: as started), and when.
+  std::uint32_t shadow_scale = 1;
+  bool shadow_fixed = false;
+  std::string shadow_why;
+  std::chrono::steady_clock::time_point shadow_changed;
+  // Pictures whose band text was laid from the copy kept of it, not drawn again (since the stream
+  // started), of the bands drawn.
+  std::uint64_t text_reused = 0;
+  video::StageDigest convert;   // to the encoder's NV12 (graphics card or processor)
+  video::StageDigest readback;  // the NV12 picture from the card for the software encoder (step 3)
+  video::StageDigest encode;    // handing it to the encoder
   // Frames on demand: from asking the visualizer for a frame to its picture (or to giving
   // up on it); and whether frames are made that way at all.
   video::StageDigest ask;

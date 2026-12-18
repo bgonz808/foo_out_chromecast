@@ -59,6 +59,11 @@ class CaseStyle final : public CoverStyle {
             double seconds) override;
   void let_go_unused(Clock::time_point before) noexcept override;
   [[nodiscard]] bool moving() const noexcept override;
+  [[nodiscard]] bool moving_over(const video::layout::Box& pixels) const noexcept override;
+  void set_clock(BandClock* clock) noexcept override { clock_ = clock; }
+  // (Soft as they are, a coarser buffer looks the same and costs the card a quarter (2) or a sixteenth.)
+  void set_shadow_scale(std::uint32_t scale) noexcept override { shadow_scale_ = scale; }
+  [[nodiscard]] std::uint32_t finest_shadow_scale() const noexcept override;
 
  private:
   // A release's (or the current one's) textures on the card.
@@ -134,9 +139,25 @@ class CaseStyle final : public CoverStyle {
   // The kept releases and the thicknesses in the band now (`current`: with the current's case).
   [[nodiscard]] Shown mark_shown(std::span<const std::uint64_t> history, std::span<const std::uint64_t> next,
                                  bool current);
-  // One case: into the tile, then into the picture over its shadow.
-  void draw_case(const Spot& spot, const video::layout::CaseShape& shape, const video::layout::Box& tile,
-                 const Mesh& mesh, const Textures& textures, const video::layout::CasePose& pose, float dim);
+  // A case to draw this picture: where, as what, posed how, dimmed how much.
+  struct Drawn {
+    Spot spot;
+    video::layout::CasePose pose;
+    video::layout::Box tile;
+    const video::layout::CaseShape* shape = nullptr;
+    const Mesh* mesh = nullptr;
+    const Textures* textures = nullptr;
+    float dim = 0.0F;
+  };
+  static constexpr std::size_t kMostDrawn = (2 * video::layout::kMostSlots) + 1;
+
+  // Every case's shadow, onto the backdrop alone (under all the cases: a case beside another in the
+  // same row casts next to nothing on it), gathered at 1/shadow_scale_ of the band's pixels each way,
+  // then laid over the band once. `band`: the band's whole pixels.
+  void draw_shadows(std::span<const Drawn> drawn, const video::layout::Box& band);
+  [[nodiscard]] bool ready_shades(const video::layout::Box& band);
+  // One case: into the tile, then into the picture.
+  void draw_case(const Drawn& drawn);
 
   // A slot's case (its `at`) for the release `key`: its spot moved and turned by its own scatter. A
   // tile widened to hold a case of a slot `side` wide wherever its scatter moves it.
@@ -189,6 +210,19 @@ class CaseStyle final : public CoverStyle {
   Microsoft::WRL::ComPtr<IDWriteTextFormat> spine_format_;
   Microsoft::WRL::ComPtr<IDWriteTextFormat> row_format_;
   std::array<Kept, kKept> kept_;
+  std::array<Drawn, kMostDrawn> drawn_{};  // (this picture's cases: kept, not made each picture)
+  // The shadows' buffer (one channel: how much shade) and its look.
+  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> shades_target_;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shades_view_;
+  Microsoft::WRL::ComPtr<ID3D11PixelShader> shades_pixel_;  // the buffer laid over the band
+  Microsoft::WRL::ComPtr<ID3D11BlendState> gather_;         // shade over shade, in the one channel
+  Microsoft::WRL::ComPtr<ID3D11SamplerState> even_;         // linear, clamped
+  std::uint32_t shades_width_ = 0;
+  std::uint32_t shades_height_ = 0;
+  std::uint32_t shades_scale_ = 0;  // the scale the buffer was made for
+  std::uint32_t shadow_scale_ = 1;
+  BandClock* clock_ = nullptr;
+  float scale_ = 1.0F;  // the canvas's units to pixels
   Textures current_;
   FlatStyle flat_;  // the current cover when it fills the middle
   // The current release's text and its cover's edges: its inlay drawn again when either arrives.
