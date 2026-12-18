@@ -183,6 +183,13 @@ class CaseStyle final : public CoverStyle {
   void glow(const video::layout::Box& band);
   // One case: into the tile, then into the picture.
   void draw_case(const Drawn& drawn, std::span<const Drawn> drawn_all);
+  // draw_case's steps: the cases over it into the depth, the mesh set, the neighbors' light at half
+  // size, the case into its tile, the tile into the picture.
+  void draw_covers(std::size_t covers);
+  void set_mesh(const Drawn& drawn);
+  void draw_near_half(const Drawn& drawn, std::size_t covers);
+  void draw_into_tile(const Drawn& drawn, std::size_t covers, bool halved);
+  void lay_tile(const video::layout::Box& tile);
   // Each drawn case's shadow and box, and its nearest neighbors.
   static void find_near(std::span<Drawn> drawn) noexcept;
 

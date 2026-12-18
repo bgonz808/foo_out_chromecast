@@ -139,6 +139,11 @@ class CastComposer {
   [[nodiscard]] bool fail(std::string why);
   // Where the visualizer's picture is now, for the light the band takes from it.
   [[nodiscard]] layout::VisualLight visual_light(const ID2D1Bitmap1* visual, bool fold) const noexcept;
+  // The visualizer's light handed to the layout; whether its band is drawn for this picture: its covers
+  // move, or the visualizer lights them and has a new picture.
+  [[nodiscard]] bool band_for(const ID2D1Bitmap1* visual, bool fold, bool new_visual);
+  // The visualizer's picture into its place (`area`), unless the conversion sets it in; the overlay.
+  void draw_visual(ID2D1Bitmap1* visual, bool fold, D2D1_RECT_F area);
   // A new picture of the visualizer's, kept on this device for as long as it is the
   // latest: held where it is on the card (shared; false if its texture was not free
   // just then) or uploaded from memory.

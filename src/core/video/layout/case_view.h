@@ -147,7 +147,7 @@ struct BoxSilhouette {
 // when the box lies away from the light.
 [[nodiscard]] float light_past(const BoxSilhouette& silhouette, Vec3 point, float spread) noexcept;
 // That for a case's shadow, at a target pixel on the wall.
-[[nodiscard]] float wall_occlusion(const CaseShadow& shadow, float x, float y) noexcept;
+[[nodiscard]] float wall_occlusion(const CaseShadow& shadow, float across, float down) noexcept;
 
 // A neighbor's corners (`other`'s, its shadow's box) in the view of the case `self` is the shadow
 // of: where it is in the picture and how big, as though both stood in one place (millimetres of

@@ -460,24 +460,27 @@ float counted_occlusion(const std::array<Vec3, 8>& box, Vec3 point, Vec3 normal 
   int met = 0;
   for (int row = 0; row < kSteps; ++row) {
     for (int column = 0; column < kSteps; ++column) {
-      const double u = (((column + 0.5) / kSteps) * 2.0) - 1.0;
-      const double v = (((row + 0.5) / kSteps) * 2.0) - 1.0;
-      if ((u * u) + (v * v) >= 1.0) {
+      const double first_share = (((column + 0.5) / kSteps) * 2.0) - 1.0;
+      const double second_share = (((row + 0.5) / kSteps) * 2.0) - 1.0;
+      if ((first_share * first_share) + (second_share * second_share) >= 1.0) {
         continue;
       }
       ++rays;
-      const double up = std::sqrt(1.0 - (u * u) - (v * v));
+      const double up = std::sqrt(1.0 - (first_share * first_share) - (second_share * second_share));
       const auto wide = [](float value) { return static_cast<double>(value); };
-      const double way_x = (u * wide(first.x)) + (v * wide(second.x)) + (up * wide(normal.x));
-      const double way_y = (u * wide(first.y)) + (v * wide(second.y)) + (up * wide(normal.y));
-      const double way_z = (u * wide(first.z)) + (v * wide(second.z)) + (up * wide(normal.z));
+      const double way_x =
+          (first_share * wide(first.x)) + (second_share * wide(second.x)) + (up * wide(normal.x));
+      const double way_y =
+          (first_share * wide(first.y)) + (second_share * wide(second.y)) + (up * wide(normal.y));
+      const double way_z =
+          (first_share * wide(first.z)) + (second_share * wide(second.z)) + (up * wide(normal.z));
       double enter = 0.0;
       double leave = 1e30;
       for (const Plane& plane : planes) {
         const double along = (static_cast<double>(plane.out.x) * way_x) +
                              (static_cast<double>(plane.out.y) * way_y) +
                              (static_cast<double>(plane.out.z) * way_z);
-        const double room = static_cast<double>(
+        const auto room = static_cast<double>(
             plane.at - ((plane.out.x * point.x) + (plane.out.y * point.y) + (plane.out.z * point.z)));
         if (along > 0.0) {
           leave = std::min(leave, room / along);

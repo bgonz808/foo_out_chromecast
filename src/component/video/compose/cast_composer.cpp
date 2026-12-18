@@ -400,6 +400,29 @@ void CastComposer::paint_part(layout::Painter::Part part, const layout::NowPlayi
   }
 }
 
+bool CastComposer::band_for(const ID2D1Bitmap1* visual, bool fold, bool new_visual) {
+  if (layout_c_ == nullptr) {
+    return false;
+  }
+  layout_c_->set_visual_light(visual_light(visual, fold));
+  return layout_c_->moving() || (new_visual && layout_c_->lit_by_visual());
+}
+
+void CastComposer::draw_visual(ID2D1Bitmap1* visual, bool fold, D2D1_RECT_F area) {
+  if (visual != nullptr && !fold) {
+    // Drawn smaller than its place (draw_scale.h): scaled up as the conversion does.
+    const D2D1_SIZE_U pixels = visual->GetPixelSize();
+    const bool scaled =
+        std::cmp_not_equal(pixels.width, place_.cx) || std::cmp_not_equal(pixels.height, place_.cy);
+    context_->DrawBitmap(visual, area, 1.0F,
+                         scaled ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC : D2D1_INTERPOLATION_MODE_LINEAR,
+                         nullptr);
+  }
+  if (overlay_ != nullptr) {
+    overlay_->paint(*context_.Get(), area, visual != nullptr && !fold);
+  }
+}
+
 ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const HostedFrame& picture,
                                        const HostedFrame* wave) {
   if (!ready()) {
@@ -420,23 +443,10 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
   // The shared picture held on the card is set in by the conversion, not drawn here.
   const bool fold = fold_ && visual != nullptr && held_ != nullptr && visual == held_->bitmap.Get();
   folded_ = fold;
-  if (layout_c_ != nullptr) {
-    layout_c_->set_visual_light(visual_light(visual, fold));
-  }
+  const bool band = band_for(visual, fold, new_visual);
   const Clock::time_point acquired = Clock::now();
   const std::function<void(D2D1_RECT_F)> visualiser = [this, visual, fold](D2D1_RECT_F area) {
-    if (visual != nullptr && !fold) {
-      // Drawn smaller than its place (draw_scale.h): scaled up as the conversion does.
-      const D2D1_SIZE_U pixels = visual->GetPixelSize();
-      const bool scaled =
-          std::cmp_not_equal(pixels.width, place_.cx) || std::cmp_not_equal(pixels.height, place_.cy);
-      context_->DrawBitmap(
-          visual, area, 1.0F,
-          scaled ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC : D2D1_INTERPOLATION_MODE_LINEAR, nullptr);
-    }
-    if (overlay_ != nullptr) {
-      overlay_->paint(*context_.Get(), area, visual != nullptr && !fold);
-    }
+    draw_visual(visual, fold, area);
   };
   // Only what changed is drawn again: the text, the cover and the colours are drawn
   // once per change, the visualizer's place per picture, the times per second, the bar
@@ -447,8 +457,6 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
       whole_ || now.lines != drawn_lines_ || now.playing != drawn_playing_ || accent != drawn_accent_;
   const bool times = now.elapsed != drawn_elapsed_ || now.total != drawn_total_;
   const bool bar_moved = bar != drawn_bar_ || wave_number_ != drawn_wave_;
-  // (Its covers move, or the visualizer lights them: drawn for every picture.)
-  const bool band = moving() || (new_visual && layout_c_ != nullptr && layout_c_->lit_by_visual());
   drawn_visual_ = visual;
   drawn_number_ = taken_number_;
   if (!whole && !times && !bar_moved && !band && (fold || !new_visual)) {

@@ -71,8 +71,8 @@ std::array<Vec3, 8> corners(const CaseShape& shape) noexcept {
 
 // The convex hull of `points` in order round it (Andrew's monotone chain: the lower chain, then the
 // upper), moved to their front; how many it keeps.
-template <typename Point, std::size_t kCount>
-std::size_t hull_of(std::array<Point, kCount>& points) noexcept {
+template <typename Point, std::size_t Count>
+std::size_t hull_of(std::array<Point, Count>& points) noexcept {
   std::ranges::sort(points, [](const Point& one, const Point& other) {
     return std::tie(one.x, one.y) < std::tie(other.x, other.y);
   });
@@ -80,7 +80,7 @@ std::size_t hull_of(std::array<Point, kCount>& points) noexcept {
   const auto turn = [](const Point& first, const Point& second, const Point& third) {
     return ((second.x - first.x) * (third.y - first.y)) - ((second.y - first.y) * (third.x - first.x));
   };
-  std::array<Point, (2 * kCount) + 1> hull{};
+  std::array<Point, (2 * Count) + 1> hull{};
   std::size_t count = 0;
   for (const Point& point : points) {  // the lower chain
     while (count >= 2 && turn(hull.at(count - 2), hull.at(count - 1), point) <= 0.0F) {
@@ -95,14 +95,14 @@ std::size_t hull_of(std::array<Point, kCount>& points) noexcept {
     }
     hull.at(count++) = points.at(at);
   }
-  const std::size_t kept = std::min(count - 1, kCount);  // (the last is the first again)
+  const std::size_t kept = std::min(count - 1, Count);  // (the last is the first again)
   std::copy_n(hull.begin(), kept, points.begin());
   return kept;
 }
 
 // Each pose of a case at `rest` moving at most `reach` each way, a few steps on each axis.
 template <typename Each>
-void each_pose(const CasePose& rest, const CasePose& reach, Each&& each) {
+void each_pose(const CasePose& rest, const CasePose& reach, const Each& each) {
   const auto step = [](float middle, float most, int at) {
     const float share = static_cast<float>(at) / static_cast<float>(kPoseSteps - 1);  // 0 - 1
     return middle + (most * ((share * kClipSpan) - 1.0F));  // rest - most to rest + most
@@ -190,7 +190,8 @@ CaseOutline inset_outline(const CaseOutline& outline, float by) noexcept {
     const Point from = at(index);
     const Point to = at((index + 1) % count);
     const float length = std::hypot(to.x - from.x, to.y - from.y);
-    if (!(length > 1e-4F)) {
+    constexpr float kShortest = 1e-4F;  // an edge shorter than this has no direction
+    if (!(length > kShortest)) {
       return {};
     }
     const Point along{.x = (to.x - from.x) / length, .y = (to.y - from.y) / length};
@@ -205,8 +206,9 @@ CaseOutline inset_outline(const CaseOutline& outline, float by) noexcept {
     const std::size_t before = (index + count - 1) % count;
     const float turn = cross(way.at(before), way.at(index));
     const Point gap{.x = moved.at(index).x - moved.at(before).x, .y = moved.at(index).y - moved.at(before).y};
-    const float along = std::abs(turn) > 1e-6F ? cross(gap, way.at(index)) / turn : 0.0F;
-    made.points.at(index) = std::abs(turn) > 1e-6F
+    constexpr float kParallel = 1e-6F;  // edges this nearly parallel: no corner between them
+    const float along = std::abs(turn) > kParallel ? cross(gap, way.at(index)) / turn : 0.0F;
+    made.points.at(index) = std::abs(turn) > kParallel
                                 ? Point{.x = moved.at(before).x + (way.at(before).x * along),
                                         .y = moved.at(before).y + (way.at(before).y * along)}
                                 : moved.at(index);
@@ -344,13 +346,13 @@ float faces_occlusion(const std::array<Vec3, 8>& box, Vec3 point, Vec3 normal,
   return std::min(1.0F, total / kTurn);
 }
 
-float wall_occlusion(const CaseShadow& shadow, float x, float y) noexcept {
+float wall_occlusion(const CaseShadow& shadow, float across, float down) noexcept {
   if (!(shadow.pixels_a_millimetre > 0.0F)) {
     return 0.0F;
   }
   return box_occlusion(shadow.box,
-                       Vec3{.x = (x - shadow.centre_x) / shadow.pixels_a_millimetre,
-                            .y = (y - shadow.centre_y) / shadow.pixels_a_millimetre,
+                       Vec3{.x = (across - shadow.centre_x) / shadow.pixels_a_millimetre,
+                            .y = (down - shadow.centre_y) / shadow.pixels_a_millimetre,
                             .z = shadow.wall},
                        kFacingCamera);
 }
@@ -429,8 +431,8 @@ float light_past(const BoxSilhouette& silhouette, Vec3 point, float spread) noex
   const auto dot = [](const Vec3& one, const Vec3& other) {
     return (one.x * other.x) + (one.y * other.y) + (one.z * other.z);
   };
-  const float x = dot(point, silhouette.across);
-  const float y = dot(point, silhouette.down);
+  const float on_across = dot(point, silhouette.across);
+  const float on_down = dot(point, silhouette.down);
   const float along = dot(point, silhouette.toward);
   // The nearest edge (how far, and how far toward the light the silhouette's edge lies there); inside
   // by how many edges a line from the point crosses.
@@ -443,8 +445,8 @@ float light_past(const BoxSilhouette& silhouette, Vec3 point, float spread) noex
     const BoxSilhouette::Point& there = silhouette.points.at(before);
     const float edge_x = there.x - here.x;
     const float edge_y = there.y - here.y;
-    const float from_x = x - here.x;
-    const float from_y = y - here.y;
+    const float from_x = on_across - here.x;
+    const float from_y = on_down - here.y;
     const float span = (edge_x * edge_x) + (edge_y * edge_y);
     const float share =
         span > 0.0F ? std::clamp(((from_x * edge_x) + (from_y * edge_y)) / span, 0.0F, 1.0F) : 0.0F;
@@ -455,7 +457,8 @@ float light_past(const BoxSilhouette& silhouette, Vec3 point, float spread) noex
       nearest = distance;
       edge_along = here.along + ((there.along - here.along) * share);
     }
-    if ((here.y > y) != (there.y > y) && x < here.x + ((y - here.y) * edge_x / edge_y)) {
+    if ((here.y > on_down) != (there.y > on_down) &&
+        on_across < here.x + ((on_down - here.y) * edge_x / edge_y)) {
       inside = !inside;
     }
     before = at;
@@ -496,9 +499,11 @@ float light_past(const BoxSilhouette& silhouette, Vec3 point, float spread) noex
   constexpr float kLeastSoft = 1e-3F;
   const float soft = std::max(spread * travel, kLeastSoft);
   const float signed_distance = (inside ? -1.0F : 1.0F) * std::sqrt(nearest);
-  // (smoothstep(-soft, soft, distance): lit outside, dark inside, the edge between.)
+  // (smoothstep(-soft, soft, distance): lit outside, dark inside, the edge between - 3 s^2 - 2 s^3.)
+  constexpr float kSquared = 3.0F;
+  constexpr float kCubed = 2.0F;
   const float share = std::clamp((signed_distance + soft) / (2.0F * soft), 0.0F, 1.0F);
-  return share * share * (3.0F - (2.0F * share));
+  return share * share * (kSquared - (kCubed * share));
 }
 
 float occlusion_reach(const CaseShadow& shadow, const WallLight& light) noexcept {
