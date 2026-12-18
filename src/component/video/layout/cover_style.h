@@ -13,13 +13,16 @@
 #include <SDK/foobar2000.h>
 
 #include <d2d1_1.h>
+#include <d3d11.h>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <span>
 
 #include "component/video/compose/layout_painter.h"
 #include "component/video/layout/band_clock.h"
+#include "core/video/layout/backdrop.h"
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/inlay.h"
 
@@ -34,6 +37,15 @@ struct CoverLay {
   std::uint16_t scatter = 0;
   std::uint8_t askew = 0;
   std::uint8_t perspective = 0;
+};
+
+// Where the visualizer's picture is, for the light the band takes from it: a view of the texture it
+// lies in, its place there (0 to 1 across and down: left, top, right, bottom) and on the card
+// (pixels). No view: nothing lights the band.
+struct VisualLight {
+  ID3D11ShaderResourceView* view = nullptr;
+  std::array<float, 4> within{};
+  video::layout::Box place;
 };
 
 class CoverStyle {
@@ -86,6 +98,13 @@ class CoverStyle {
   virtual void set_shadow_scale(std::uint32_t scale) noexcept { static_cast<void>(scale); }
   // The finest such scale worth drawing its shadows at (shadow_scale.h's finest_for).
   [[nodiscard]] virtual std::uint32_t finest_shadow_scale() const noexcept { return 1; }
+  // The light the band's backdrop sends from above and below (backdrop.h surround_of), if it lights
+  // what it draws.
+  virtual void set_surround(const video::layout::Surround& surround) noexcept { static_cast<void>(surround); }
+  // The visualizer's picture now, lighting what it draws, if it is lit so.
+  virtual void set_visual_light(const VisualLight& light) noexcept { static_cast<void>(light); }
+  // Whether each new picture of the visualizer's changes what it draws (it is drawn again with it).
+  [[nodiscard]] virtual bool lit_by_visual() const noexcept { return false; }
 };
 
 }  // namespace foc::layout

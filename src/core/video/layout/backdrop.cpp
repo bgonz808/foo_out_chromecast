@@ -99,4 +99,47 @@ void make_backdrop(std::span<const std::byte> pixels, std::uint32_t width, std::
   out.known = true;
 }
 
+Surround surround_of(const Backdrop& backdrop, const Box& crop, float strength) noexcept {
+  Surround made;
+  if (!backdrop.known) {
+    return made;
+  }
+  constexpr auto kLast = static_cast<float>(kSide);
+  const auto first_row = static_cast<std::uint32_t>(std::clamp(crop.top * kLast, 0.0F, kLast - 1.0F));
+  const auto end_row = static_cast<std::uint32_t>(std::clamp(std::ceil(crop.bottom * kLast), 1.0F, kLast));
+  const auto first_column = static_cast<std::uint32_t>(std::clamp(crop.left * kLast, 0.0F, kLast - 1.0F));
+  const auto end_column = static_cast<std::uint32_t>(std::clamp(std::ceil(crop.right * kLast), 1.0F, kLast));
+  if (end_row <= first_row || end_column <= first_column) {
+    return made;
+  }
+  const std::uint32_t middle_row = first_row + ((end_row - first_row + 1) / 2);
+  const auto tint = [&](std::uint32_t from, std::uint32_t to, std::array<float, 3>& into) {
+    std::array<double, kChannels> sum{};
+    std::size_t count = 0;
+    for (std::uint32_t row = from; row < to; ++row) {
+      for (std::uint32_t column = first_column; column < end_column; ++column) {
+        const std::uint32_t pixel = backdrop.pixels.at((static_cast<std::size_t>(row) * kSide) + column);
+        constexpr double kByte = 255.0;
+        constexpr std::uint32_t kMask = 0xFFU;
+        sum[0] += linear_light(static_cast<double>((pixel >> 16U) & kMask) / kByte);  // (red)
+        sum[1] += linear_light(static_cast<double>((pixel >> 8U) & kMask) / kByte);
+        sum[2] += linear_light(static_cast<double>(pixel & kMask) / kByte);
+        ++count;
+      }
+    }
+    const double mean = (sum[0] + sum[1] + sum[2]) / 3.0;
+    constexpr double kLeast = 1e-6;
+    if (count == 0 || !(mean > kLeast)) {
+      return;
+    }
+    for (std::size_t channel = 0; channel < kChannels; ++channel) {
+      const auto hue = static_cast<float>(sum.at(channel) / mean);
+      into.at(channel) = 1.0F + ((hue - 1.0F) * std::clamp(strength, 0.0F, 1.0F));
+    }
+  };
+  tint(first_row, std::max(middle_row, first_row + 1), made.above);
+  tint(std::min(middle_row, end_row - 1), end_row, made.below);
+  return made;
+}
+
 }  // namespace foc::video::layout

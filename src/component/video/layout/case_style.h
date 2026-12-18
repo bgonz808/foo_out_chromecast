@@ -63,7 +63,16 @@ class CaseStyle final : public CoverStyle {
   void set_clock(BandClock* clock) noexcept override { clock_ = clock; }
   // (Soft as they are, a coarser buffer looks the same and costs the card a quarter (2) or a sixteenth.)
   void set_shadow_scale(std::uint32_t scale) noexcept override { shadow_scale_ = scale; }
+  void set_surround(const video::layout::Surround& surround) noexcept override { surround_ = surround; }
+  void set_visual_light(const VisualLight& light) noexcept override { visual_light_ = light; }
+  [[nodiscard]] bool lit_by_visual() const noexcept override {
+    return visual_light_.view != nullptr && glow_target_ != nullptr && lights();
+  }
   [[nodiscard]] std::uint32_t finest_shadow_scale() const noexcept override;
+  // Whether the visualizer lights the cases, as chosen (and while they move, if so chosen).
+  [[nodiscard]] bool lights() const noexcept {
+    return !broken_ && video::layout::visual_lights(look_.visual_light, look_.liveliness);
+  }
 
  private:
   // A release's (or the current one's) textures on the card.
@@ -101,6 +110,10 @@ class CaseStyle final : public CoverStyle {
     std::array<video::layout::Box, video::layout::kMostSlots> history_tiles{};
     std::array<video::layout::Box, video::layout::kMostSlots> next_tiles{};
     video::layout::Box current_tile;
+    // Where each slot's case's shadow may fall, softened (shade_reach).
+    std::array<video::layout::Box, video::layout::kMostSlots> history_shades{};
+    std::array<video::layout::Box, video::layout::kMostSlots> next_shades{};
+    video::layout::Box current_shade;
     video::layout::CaseShape shape;
     Mesh grid_mesh;
     Mesh current_mesh;          // (none while the current cover fills the middle: drawn flat)
@@ -148,6 +161,16 @@ class CaseStyle final : public CoverStyle {
     const Mesh* mesh = nullptr;
     const Textures* textures = nullptr;
     float dim = 0.0F;
+    video::layout::CaseShadow fallen;  // its shadow on the wall, and its box (case_view.h)
+    // The nearest cases whose tiles reach into its own (their places among the drawn): their shadows
+    // and the sky they hide fall on it.
+    static constexpr std::size_t kMostNear = 2;
+    std::array<std::uint8_t, kMostNear> neighbors{};
+    std::uint8_t neighbor_count = 0;
+    // The cases drawn after it that lie over it (their places among the drawn): what they cover of
+    // it is not lit.
+    std::array<std::uint8_t, kMostNear> over{};
+    std::uint8_t over_count = 0;
   };
   static constexpr std::size_t kMostDrawn = (2 * video::layout::kMostSlots) + 1;
 
@@ -156,13 +179,20 @@ class CaseStyle final : public CoverStyle {
   // then laid over the band once. `band`: the band's whole pixels.
   void draw_shadows(std::span<const Drawn> drawn, const video::layout::Box& band);
   [[nodiscard]] bool ready_shades(const video::layout::Box& band);
+  // The visualizer's light on the band: the strip of its picture nearest it, averaged across it.
+  void glow(const video::layout::Box& band);
   // One case: into the tile, then into the picture.
-  void draw_case(const Drawn& drawn);
+  void draw_case(const Drawn& drawn, std::span<const Drawn> drawn_all);
+  // Each drawn case's shadow and box, and its nearest neighbors.
+  static void find_near(std::span<Drawn> drawn) noexcept;
 
   // A slot's case (its `at`) for the release `key`: its spot moved and turned by its own scatter. A
   // tile widened to hold a case of a slot `side` wide wherever its scatter moves it.
   [[nodiscard]] Spot scattered(const Spot& spot, std::size_t at, std::uint64_t key) const noexcept;
   [[nodiscard]] video::layout::Box widened(const video::layout::Box& tile, float side) const noexcept;
+  // Where the shadow of `spot`'s case may fall as it moves at most `reach` each way, softened.
+  [[nodiscard]] static video::layout::Box shade_reach(const video::layout::CaseShape& shape, const Spot& spot,
+                                                      const video::layout::CasePose& reach) noexcept;
 
   // Made at once: the places; each thickness's measures.
   CaseLook look_;
@@ -189,6 +219,7 @@ class CaseStyle final : public CoverStyle {
   Microsoft::WRL::ComPtr<ID3D11PixelShader> case_pixel_;
   Microsoft::WRL::ComPtr<ID3D11PixelShader> lid_pixel_;
   Microsoft::WRL::ComPtr<ID3D11VertexShader> place_vertex_;
+  Microsoft::WRL::ComPtr<ID3D11VertexShader> cover_vertex_;  // the cases over one, into its depth
   Microsoft::WRL::ComPtr<ID3D11PixelShader> tile_pixel_;
   Microsoft::WRL::ComPtr<ID3D11PixelShader> shadow_pixel_;
   Microsoft::WRL::ComPtr<ID3D11InputLayout> input_;
@@ -204,6 +235,11 @@ class CaseStyle final : public CoverStyle {
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> tile_target_;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> tile_view_;
   Microsoft::WRL::ComPtr<ID3D11DepthStencilView> tile_depth_;
+  // The neighbors' light and sky at half the tile's size (one sample a pixel), and its depth.
+  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> near_target_;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> near_view_;
+  Microsoft::WRL::ComPtr<ID3D11DepthStencilView> near_depth_;
+  Microsoft::WRL::ComPtr<ID3D11PixelShader> near_pixel_;
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> output_;
   Microsoft::WRL::ComPtr<IDXGISurface> output_surface_;  // (compared only: the target drawn into)
   Microsoft::WRL::ComPtr<IDWriteFactory> text_factory_;
@@ -221,6 +257,15 @@ class CaseStyle final : public CoverStyle {
   std::uint32_t shades_height_ = 0;
   std::uint32_t shades_scale_ = 0;  // the scale the buffer was made for
   std::uint32_t shadow_scale_ = 1;
+  // The visualizer's light: where its picture is, and its colors across the band (one row) when
+  // glowing_ (drawn this time; glow_above_: it lies above the band).
+  VisualLight visual_light_;
+  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> glow_target_;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> glow_view_;
+  Microsoft::WRL::ComPtr<ID3D11PixelShader> glow_pixel_;
+  bool glowing_ = false;
+  bool glow_above_ = true;
+  video::layout::Surround surround_;  // the backdrop's light (white: none)
   BandClock* clock_ = nullptr;
   float scale_ = 1.0F;  // the canvas's units to pixels
   Textures current_;
@@ -233,6 +278,8 @@ class CaseStyle final : public CoverStyle {
   float output_height_ = 0.0F;
   UINT tile_width_ = 0;  // the tile's, as made
   UINT tile_height_ = 0;
+  UINT near_width_ = 1;  // the half-size buffer's, as made
+  UINT near_height_ = 1;
   std::uint32_t samples_ = 1;
   bool broken_ = false;  // the pipeline could not be made: the flat style draws instead
 };

@@ -74,6 +74,10 @@ class LayoutC {
   void let_go_unused(Clock::time_point now) noexcept;
   // The band is drawn again for every picture (its covers move).
   // Its covers move, or a text's finding is under way (drawn again until it is taken).
+  // The visualizer's picture now, lighting the band (cover_style.h VisualLight).
+  void set_visual_light(const VisualLight& light) noexcept { style_->set_visual_light(light); }
+  // Whether the band is drawn again with each new picture of the visualizer's (lit by it).
+  [[nodiscard]] bool lit_by_visual() const noexcept { return style_->lit_by_visual(); }
   [[nodiscard]] bool moving() const noexcept {
     return style_->moving() || std::ranges::any_of(layers_, &TextLayer::finding_pending);
   }

@@ -155,6 +155,9 @@ void draw_band_levers(Canvas& canvas, const VideoStatus& status) {
                     status.shadow_why, since.count()),
                 true);
   }
+  if (!status.band_every_picture.empty()) {
+    canvas.text(say("Band drawn anew in every picture: {}", status.band_every_picture), true);
+  }
   if (status.text_reused > 0) {
     canvas.text(say("Band text reused in {} pictures", status.text_reused), true);
   }

@@ -1,13 +1,15 @@
 // Layout C's jewel cases seen and lit (core/video/layout/case_view.h, case_motion.h, case_light.h,
 // inlay.h, scrim_shape.h): the print on the slot's square when unturned; the shader's matrix
-// agreeing with the projection; every pose within the reach inside the tile; the motion bounded by
-// the setting; the ribs' normal (the shader's twin); the inlay's panels and text; the text's one
-// scrim outlined with its corners rounded both ways.
+// agreeing with the projection; every pose within the reach inside the tile; the shadow carried
+// along the light onto the wall, and where it can fall; the motion bounded by the setting; the ribs' normal
+// (the shader's twin); the inlay's panels and text; the text's one scrim outlined with its corners rounded
+// both ways.
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/case_light.h"
@@ -21,25 +23,43 @@
 namespace {
 
 using foc::video::layout::Box;
+using foc::video::layout::box_occlusion;
+using foc::video::layout::box_silhouette;
+using foc::video::layout::BoxSilhouette;
+using foc::video::layout::broad_occlusion;
 using foc::video::layout::case_bounds;
 using foc::video::layout::case_frame;
 using foc::video::layout::case_matrices;
 using foc::video::layout::case_outline;
 using foc::video::layout::case_pose;
+using foc::video::layout::case_shadow;
+using foc::video::layout::case_shadow_tile;
 using foc::video::layout::case_tile;
 using foc::video::layout::CaseFrame;
 using foc::video::layout::CaseMatrices;
 using foc::video::layout::CaseOutline;
 using foc::video::layout::CasePose;
+using foc::video::layout::CaseShadow;
 using foc::video::layout::CaseShape;
+using foc::video::layout::inset_outline;
+using foc::video::layout::kFacingCamera;
 using foc::video::layout::kRadiansPerDegree;
+using foc::video::layout::kTowardLight;
+using foc::video::layout::kWallLight;
+using foc::video::layout::light_past;
 using foc::video::layout::Liveliness;
 using foc::video::layout::motion_reach;
+using foc::video::layout::neighbor_box;
+using foc::video::layout::occlusion_reach;
 using foc::video::layout::print_corner;
 using foc::video::layout::project;
 using foc::video::layout::rest_pose;
 using foc::video::layout::Seen;
 using foc::video::layout::Vec3;
+using foc::video::layout::visual_lights;
+using foc::video::layout::VisualLight;
+using foc::video::layout::wall_occlusion;
+using foc::video::layout::WallLight;
 
 constexpr float kNear = 0.05F;  // pixels
 
@@ -182,6 +202,48 @@ FOC_TEST(case_neighbors_never_touch_at_the_usual_spacing) {
   }
 }
 
+FOC_TEST(case_outline_inset_moves_every_edge_in) {
+  // A square either way round: 1 in on every side.
+  for (const bool reversed : {false, true}) {
+    CaseOutline square;
+    square.count = 4;
+    square.points = {CaseOutline::Point{.x = 0.0F, .y = 0.0F}, CaseOutline::Point{.x = 10.0F, .y = 0.0F},
+                     CaseOutline::Point{.x = 10.0F, .y = 10.0F}, CaseOutline::Point{.x = 0.0F, .y = 10.0F}};
+    if (reversed) {
+      std::swap(square.points[1], square.points[3]);
+    }
+    const CaseOutline in = inset_outline(square, 1.0F);
+    FOC_CHECK(in.count == 4);
+    for (std::size_t at = 0; at < in.count; ++at) {
+      FOC_CHECK(near(in.points.at(at).x, square.points.at(at).x < 5.0F ? 1.0F : 9.0F, 1e-4F) &&
+                near(in.points.at(at).y, square.points.at(at).y < 5.0F ? 1.0F : 9.0F, 1e-4F));
+    }
+    // More than half its width in: nothing left.
+    FOC_CHECK(inset_outline(square, 6.0F).count == 0);
+  }
+  // A turned case's outline: every point inside the outline, the edges moved in by as much.
+  const CaseShape shape;
+  const CaseFrame frame =
+      case_frame(shape, Box{.left = 100.0F, .top = 50.0F, .right = 400.0F, .bottom = 350.0F});
+  const CaseOutline outline = case_outline(shape, frame, CasePose{.turn = 0.5F, .tip = 0.2F, .roll = 0.1F});
+  const CaseOutline in = inset_outline(outline, 3.0F);
+  FOC_CHECK(in.count == outline.count);
+  for (std::size_t at = 0; at < in.count; ++at) {
+    // Its distance from each edge line of the outline: at least 3 (exactly 3 from its own two).
+    const CaseOutline::Point here = in.points.at(at);
+    float least = 1e30F;
+    for (std::size_t edge = 0; edge < outline.count; ++edge) {
+      const CaseOutline::Point from = outline.points.at(edge);
+      const CaseOutline::Point to = outline.points.at((edge + 1) % outline.count);
+      const float length = std::hypot(to.x - from.x, to.y - from.y);
+      least = std::min(
+          least,
+          std::abs(((to.x - from.x) * (here.y - from.y)) - ((to.y - from.y) * (here.x - from.x))) / length);
+    }
+    FOC_CHECK(near(least, 3.0F, 1e-2F));
+  }
+}
+
 FOC_TEST(case_turned_shows_its_spine) {
   // Turned by the tilt, the hinge side comes forward (nearer, larger) - or the opening side.
   const CaseShape shape;
@@ -259,6 +321,279 @@ FOC_TEST(case_outline_follows_the_pose) {
   }
 }
 
+// The light's way, from it to the wall (unit).
+Vec3 light_way() {
+  const float length = std::sqrt((kTowardLight.x * kTowardLight.x) + (kTowardLight.y * kTowardLight.y) +
+                                 (kTowardLight.z * kTowardLight.z));
+  return Vec3{.x = -kTowardLight.x / length, .y = -kTowardLight.y / length, .z = -kTowardLight.z / length};
+}
+
+// Every turn of a convex outline the same way.
+bool convex(const CaseShadow& shadow) {
+  bool left = false;
+  bool right = false;
+  for (std::size_t at = 0; at < shadow.count; ++at) {
+    const CaseShadow::Point& one = shadow.points.at(at);
+    const CaseShadow::Point& next = shadow.points.at((at + 1) % shadow.count);
+    const CaseShadow::Point& after = shadow.points.at((at + 2) % shadow.count);
+    const float turn = ((next.x - one.x) * (after.y - one.y)) - ((next.y - one.y) * (after.x - one.x));
+    left = left || turn > 0.01F;
+    right = right || turn < -0.01F;
+  }
+  return !(left && right);
+}
+
+FOC_TEST(case_shadow_falls_along_the_light_onto_the_wall) {
+  const CaseShape shape;
+  const Box slot{.left = 470.0F, .top = 746.0F, .right = 770.0F, .bottom = 1046.0F};
+  const CaseFrame frame = case_frame(shape, slot);
+  const Vec3 way = light_way();
+  // Unturned: the back's corners a gap from the wall, the front's a case's thickness more; the front
+  // and the back moved apart along the light: six corners round.
+  const CaseShadow flat = case_shadow(shape, frame, CasePose{}, kWallLight);
+  FOC_CHECK(flat.count == 6 && convex(flat));
+  float least = 1e9F;
+  float most = 0.0F;
+  Box bounds{.left = 1e9F, .top = 1e9F, .right = -1e9F, .bottom = -1e9F};
+  for (std::size_t at = 0; at < flat.count; ++at) {
+    const CaseShadow::Point& point = flat.points.at(at);
+    least = std::min(least, point.travel);
+    most = std::max(most, point.travel);
+    bounds = Box{.left = std::min(bounds.left, point.x),
+                 .top = std::min(bounds.top, point.y),
+                 .right = std::max(bounds.right, point.x),
+                 .bottom = std::max(bounds.bottom, point.y)};
+  }
+  FOC_CHECK(near(least, kWallLight.gap / way.z, 1e-3F) &&
+            near(most, (kWallLight.gap + shape.thickness) / way.z, 1e-3F));
+  // Moved from the case's middle along the light's way across the wall: right and down, in its ratio.
+  const float moved_x = ((bounds.left + bounds.right) / 2.0F) - frame.centre_x;
+  const float moved_y = ((bounds.top + bounds.bottom) / 2.0F) - frame.centre_y;
+  FOC_CHECK(moved_x > 0.0F && moved_y > 0.0F && near(moved_x / moved_y, way.x / way.y, 1e-3F));
+  // Turned far (a shelf's spine out): no corner behind the wall, the hull still convex.
+  const CaseShadow turned =
+      case_shadow(shape, frame, CasePose{.turn = 80.0F * kRadiansPerDegree, .tip = 0.1F}, kWallLight);
+  FOC_CHECK(turned.count >= 4 && convex(turned));
+  for (std::size_t at = 0; at < turned.count; ++at) {
+    FOC_CHECK(turned.points.at(at).travel >= (kWallLight.gap / way.z) - 1e-3F);
+  }
+  // A light from behind the case casts nothing on the wall.
+  FOC_CHECK(case_shadow(shape, frame, CasePose{}, WallLight{.toward = Vec3{.x = 0.1F, .y = -0.3F, .z = 0.9F}})
+                .count == 0);
+}
+
+FOC_TEST(case_shadow_tile_holds_every_pose_within_reach) {
+  const CaseShape shape;
+  const Box slot{.left = 39.0F, .top = 739.0F, .right = 189.0F, .bottom = 889.0F};
+  const CaseFrame frame = case_frame(shape, slot);
+  constexpr std::array<float, 5> kShares{-1.0F, -0.6F, 0.0F, 0.45F, 1.0F};
+  for (const float tilt : {0.0F, 40.0F, 80.0F}) {
+    const CasePose rest = rest_pose(tilt * kRadiansPerDegree, false);
+    const CasePose reach = motion_reach(Liveliness::Lively);
+    const Box tile = case_shadow_tile(shape, frame, rest, reach, kWallLight, 0.0F);
+    const Box softened = case_shadow_tile(shape, frame, rest, reach, kWallLight, 0.4F);
+    // (The footprint widened by the occlusion's reach is in it.)
+    const CaseShadow at_rest = case_shadow(shape, frame, rest, kWallLight);
+    const float around = occlusion_reach(at_rest, kWallLight) * at_rest.pixels_a_millimetre;
+    FOC_CHECK(tile.left <= at_rest.footprint.left - around + 0.01F &&
+              tile.bottom >= at_rest.footprint.bottom + around - 0.01F);
+    FOC_CHECK(softened.left <= tile.left && softened.right >= tile.right && softened.bottom >= tile.bottom);
+    FOC_CHECK(!tile.empty());
+    for (const float turn : kShares) {
+      for (const float tip : kShares) {
+        for (const float roll : kShares) {
+          const CaseShadow shadow = case_shadow(shape, frame,
+                                                CasePose{.turn = rest.turn + (reach.turn * turn),
+                                                         .tip = rest.tip + (reach.tip * tip),
+                                                         .roll = rest.roll + (reach.roll * roll)},
+                                                kWallLight);
+          for (std::size_t at = 0; at < shadow.count; ++at) {
+            // (Between the poses tried, the tile is a little short at most: a pixel.)
+            FOC_CHECK(
+                shadow.points.at(at).x >= tile.left - 1.0F && shadow.points.at(at).x <= tile.right + 1.0F &&
+                shadow.points.at(at).y >= tile.top - 1.0F && shadow.points.at(at).y <= tile.bottom + 1.0F);
+          }
+        }
+      }
+    }
+  }
+}
+
+// The same by counting: rays from `point` spread as the cosine weights them (a grid on the unit disc
+// raised onto the half sphere over the wall), the share that meet the box (its six faces' planes).
+float counted_occlusion(const std::array<Vec3, 8>& box, Vec3 point, Vec3 normal = kFacingCamera) {
+  // The surface's axes: two square to its normal.
+  const Vec3 helper = std::fabs(normal.y) < 0.9F ? Vec3{.y = 1.0F} : Vec3{.x = 1.0F};
+  Vec3 first{.x = (helper.y * normal.z) - (helper.z * normal.y),
+             .y = (helper.z * normal.x) - (helper.x * normal.z),
+             .z = (helper.x * normal.y) - (helper.y * normal.x)};
+  const float first_length = std::sqrt((first.x * first.x) + (first.y * first.y) + (first.z * first.z));
+  first = Vec3{.x = first.x / first_length, .y = first.y / first_length, .z = first.z / first_length};
+  const Vec3 second{.x = (normal.y * first.z) - (normal.z * first.y),
+                    .y = (normal.z * first.x) - (normal.x * first.z),
+                    .z = (normal.x * first.y) - (normal.y * first.x)};
+  static constexpr std::array<std::array<std::size_t, 4>, 6> kFaces{
+      {{0, 2, 6, 4}, {1, 3, 7, 5}, {0, 1, 5, 4}, {2, 3, 7, 6}, {0, 1, 3, 2}, {4, 5, 7, 6}}};
+  Vec3 middle;
+  for (const Vec3& corner : box) {
+    middle = Vec3{.x = middle.x + (corner.x / 8.0F),
+                  .y = middle.y + (corner.y / 8.0F),
+                  .z = middle.z + (corner.z / 8.0F)};
+  }
+  struct Plane {
+    Vec3 out;
+    float at = 0.0F;
+  };
+  std::array<Plane, 6> planes{};
+  for (std::size_t face = 0; face < kFaces.size(); ++face) {
+    Vec3 centre;
+    for (const std::size_t at : kFaces.at(face)) {
+      centre = Vec3{.x = centre.x + (box.at(at).x / 4.0F),
+                    .y = centre.y + (box.at(at).y / 4.0F),
+                    .z = centre.z + (box.at(at).z / 4.0F)};
+    }
+    const Vec3 out{.x = centre.x - middle.x, .y = centre.y - middle.y, .z = centre.z - middle.z};
+    planes.at(face) = Plane{.out = out, .at = (out.x * centre.x) + (out.y * centre.y) + (out.z * centre.z)};
+  }
+  constexpr int kSteps = 600;
+  int rays = 0;
+  int met = 0;
+  for (int row = 0; row < kSteps; ++row) {
+    for (int column = 0; column < kSteps; ++column) {
+      const double u = (((column + 0.5) / kSteps) * 2.0) - 1.0;
+      const double v = (((row + 0.5) / kSteps) * 2.0) - 1.0;
+      if ((u * u) + (v * v) >= 1.0) {
+        continue;
+      }
+      ++rays;
+      const double up = std::sqrt(1.0 - (u * u) - (v * v));
+      const auto wide = [](float value) { return static_cast<double>(value); };
+      const double way_x = (u * wide(first.x)) + (v * wide(second.x)) + (up * wide(normal.x));
+      const double way_y = (u * wide(first.y)) + (v * wide(second.y)) + (up * wide(normal.y));
+      const double way_z = (u * wide(first.z)) + (v * wide(second.z)) + (up * wide(normal.z));
+      double enter = 0.0;
+      double leave = 1e30;
+      for (const Plane& plane : planes) {
+        const double along = (static_cast<double>(plane.out.x) * way_x) +
+                             (static_cast<double>(plane.out.y) * way_y) +
+                             (static_cast<double>(plane.out.z) * way_z);
+        const double room = static_cast<double>(
+            plane.at - ((plane.out.x * point.x) + (plane.out.y * point.y) + (plane.out.z * point.z)));
+        if (along > 0.0) {
+          leave = std::min(leave, room / along);
+        } else if (along < 0.0) {
+          enter = std::max(enter, room / along);
+        } else if (room < 0.0) {
+          leave = -1.0;
+        }
+      }
+      met += enter <= leave ? 1 : 0;
+    }
+  }
+  return static_cast<float>(met) / static_cast<float>(rays);
+}
+
+FOC_TEST(case_occlusion_on_the_wall_is_exact) {
+  const CaseShape shape;
+  const Box slot{.left = 0.0F, .top = 0.0F, .right = 300.0F, .bottom = 300.0F};
+  const CaseFrame frame = case_frame(shape, slot);
+  for (const CasePose& pose :
+       {CasePose{}, CasePose{.turn = 35.0F * kRadiansPerDegree, .tip = 0.1F, .roll = 0.05F},
+        CasePose{.turn = 80.0F * kRadiansPerDegree}}) {
+    const CaseShadow shadow = case_shadow(shape, frame, pose, kWallLight);
+    const float width = shadow.footprint.width() / shadow.pixels_a_millimetre;
+    const float height = shadow.footprint.height() / shadow.pixels_a_millimetre;
+    // Behind the middle, at the footprint's edges and corner, a little and far past them.
+    for (const auto& [across, down] :
+         {std::pair{0.0F, 0.0F}, std::pair{0.5F, 0.0F}, std::pair{0.0F, 0.5F}, std::pair{0.5F, 0.5F},
+          std::pair{0.6F, 0.1F}, std::pair{0.1F, 0.7F}, std::pair{1.5F, 0.0F}, std::pair{-0.55F, -0.4F}}) {
+      const Vec3 point{.x = across * width, .y = down * height, .z = shadow.wall};
+      FOC_CHECK(
+          near(box_occlusion(shadow.box, point, kFacingCamera), counted_occlusion(shadow.box, point), 0.01F));
+    }
+  }
+  // Seen from the picture: behind the middle of an unturned case, nearly all of the sky hidden; at
+  // its edge about half; past its reach, under the floor.
+  const CaseShadow flat = case_shadow(shape, frame, CasePose{}, kWallLight);
+  FOC_CHECK(wall_occlusion(flat, frame.centre_x, frame.centre_y) > 0.95F);
+  const float edge = wall_occlusion(flat, flat.footprint.right, frame.centre_y);
+  FOC_CHECK(edge > 0.3F && edge < 0.6F);
+  const float reach = occlusion_reach(flat, kWallLight);
+  FOC_CHECK(reach > 0.0F && reach < kWallLight.most);
+  FOC_CHECK(wall_occlusion(flat, flat.footprint.right + (reach * flat.pixels_a_millimetre), frame.centre_y) <
+            kWallLight.floor);
+  FOC_CHECK(wall_occlusion(flat, flat.footprint.right + (reach * flat.pixels_a_millimetre * 0.5F),
+                           frame.centre_y) > 0.0F);
+  // Turned far, the case stands far off the wall: its reach is held to the most.
+  const CaseShadow spine = case_shadow(shape, frame, CasePose{.turn = 80.0F * kRadiansPerDegree}, kWallLight);
+  FOC_CHECK(spine.standing > 100.0F && near(occlusion_reach(spine, kWallLight), kWallLight.most, 1e-3F));
+}
+
+FOC_TEST(case_on_case_light_and_occlusion) {
+  const CaseShape shape;
+  const CaseFrame frame =
+      case_frame(shape, Box{.left = 0.0F, .top = 0.0F, .right = 300.0F, .bottom = 300.0F});
+  const CaseShadow one = case_shadow(shape, frame, CasePose{.turn = 0.7F}, kWallLight);
+  // A neighbor in the picture, as big, 150 pixels right: its middle that far right in one's view.
+  CaseShadow other = one;
+  other.centre_x += 150.0F;
+  const std::array<Vec3, 8> moved = neighbor_box(one, other, frame.distance);
+  Vec3 middle;
+  for (const Vec3& corner : moved) {
+    middle = Vec3{.x = middle.x + (corner.x / 8.0F),
+                  .y = middle.y + (corner.y / 8.0F),
+                  .z = middle.z + (corner.z / 8.0F)};
+  }
+  FOC_CHECK(near(middle.x, 150.0F / frame.scale, 1e-3F) && near(middle.y, 0.0F, 1e-3F) &&
+            near(middle.z, frame.distance, 1e-3F));
+  // Seen from a surface tilted toward it, the box's occlusion is as counted.
+  const float tilt = 0.5F;
+  const Vec3 tilted{.x = std::sin(tilt), .y = 0.0F, .z = -std::cos(tilt)};
+  for (const Vec3 point : {Vec3{.x = 0.0F, .y = 0.0F, .z = frame.distance + 40.0F},
+                           Vec3{.x = 40.0F, .y = 30.0F, .z = frame.distance + 60.0F}}) {
+    FOC_CHECK(near(box_occlusion(moved, point, tilted), counted_occlusion(moved, point, tilted), 0.01F));
+  }
+  // Its broad faces only: as much straight in front of one, never more, a little less off its rim.
+  // (Behind its back along its own depth, facing it: only the back is seen.)
+  const Vec3 depth{.x = moved[4].x - moved[0].x, .y = moved[4].y - moved[0].y, .z = moved[4].z - moved[0].z};
+  const float thick = std::sqrt((depth.x * depth.x) + (depth.y * depth.y) + (depth.z * depth.z));
+  const Vec3 back_way{.x = depth.x / thick, .y = depth.y / thick, .z = depth.z / thick};
+  const float past = (thick / 2.0F) + 20.0F;
+  const Vec3 facing_back{.x = middle.x + (back_way.x * past),
+                         .y = middle.y + (back_way.y * past),
+                         .z = middle.z + (back_way.z * past)};
+  const Vec3 toward_it{.x = -back_way.x, .y = -back_way.y, .z = -back_way.z};
+  FOC_CHECK(broad_occlusion(moved, facing_back, toward_it) > 0.5F &&
+            near(broad_occlusion(moved, facing_back, toward_it), box_occlusion(moved, facing_back, toward_it),
+                 1e-5F));
+  for (const Vec3 point : {Vec3{.x = 0.0F, .y = 0.0F, .z = frame.distance + 40.0F},
+                           Vec3{.x = 40.0F, .y = 30.0F, .z = frame.distance + 60.0F}}) {
+    FOC_CHECK(broad_occlusion(moved, point, tilted) <= box_occlusion(moved, point, tilted) + 1e-6F);
+  }
+  // The light past a box: none straight behind it, all far beside it or with the box away from the
+  // light; half at its silhouette's edge.
+  const Vec3 way = light_way();  // (from the light)
+  const BoxSilhouette seen = box_silhouette(moved, kTowardLight);
+  FOC_CHECK(seen.count >= 4);
+  const Vec3 behind{
+      .x = middle.x + (way.x * 60.0F), .y = middle.y + (way.y * 60.0F), .z = middle.z + (way.z * 60.0F)};
+  FOC_CHECK(light_past(seen, behind, 0.05F) < 0.01F);  // (a small light: no light behind it)
+  FOC_CHECK(light_past(seen, behind, kWallLight.spread) < 0.5F);
+  const Vec3 before{
+      .x = middle.x - (way.x * 60.0F), .y = middle.y - (way.y * 60.0F), .z = middle.z - (way.z * 60.0F)};
+  FOC_CHECK(light_past(seen, before, kWallLight.spread) > 0.99F);
+  FOC_CHECK(light_past(seen, Vec3{.x = middle.x + 500.0F, .y = middle.y, .z = middle.z + 60.0F},
+                       kWallLight.spread) > 0.99F);
+  // (A silhouette's corner, carried 60 mm away from the light: on its edge.)
+  const BoxSilhouette::Point& corner = seen.points.at(0);
+  const Vec3 on_edge{
+      .x = (corner.x * seen.across.x) + (corner.y * seen.down.x) + ((corner.along - 60.0F) * seen.toward.x),
+      .y = (corner.x * seen.across.y) + (corner.y * seen.down.y) + ((corner.along - 60.0F) * seen.toward.y),
+      .z = (corner.x * seen.across.z) + (corner.y * seen.down.z) + ((corner.along - 60.0F) * seen.toward.z)};
+  const float edge = light_past(seen, on_edge, kWallLight.spread);
+  FOC_CHECK(edge > 0.3F && edge < 0.7F);
+}
+
 FOC_TEST(case_motion_stays_within_its_reach) {
   const CasePose rest = rest_pose(18.0F * kRadiansPerDegree, false);
   // Off: at rest, always.
@@ -291,6 +626,17 @@ FOC_TEST(case_motion_stays_within_its_reach) {
               1e-4F);
   }
   FOC_CHECK(motion_reach(Liveliness::Lively).turn > motion_reach(Liveliness::Subtle).turn);
+}
+
+// The visualizer lights the cases never when off, always when always, and with motion only while
+// they move - so that, still, it never has the band drawn anew in every picture unless so chosen.
+FOC_TEST(case_visual_light_follows_the_choice_and_the_motion) {
+  for (const Liveliness liveliness : {Liveliness::Off, Liveliness::Subtle, Liveliness::Lively}) {
+    const bool moves = liveliness != Liveliness::Off;
+    FOC_CHECK(!visual_lights(VisualLight::Off, liveliness));
+    FOC_CHECK(visual_lights(VisualLight::WithMotion, liveliness) == moves);
+    FOC_CHECK(visual_lights(VisualLight::Always, liveliness));
+  }
 }
 
 FOC_TEST(case_ribs_bend_the_edge_normal) {

@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "component/video/compose/layout_painter.h"
@@ -94,11 +95,13 @@ class CastComposer {
     std::uint32_t end_draw_us = 0;  // Direct2D carrying them out
   };
   // Layout C's band as the card took it (one band in a few is timed: none, mostly), how coarse its
-  // shadows are drawn, and the pictures whose text was laid from the one kept (since asked).
+  // shadows are drawn, the pictures whose text was laid from the one kept (since asked), and what has
+  // it drawn anew in every picture (empty: nothing - only when it changes).
   struct BandCard {
     std::optional<layout::BandClock::Sample> sample;
     layout::LayoutC::ShadowState shadows;
     std::uint32_t text_reused = 0;
+    std::string_view every_picture;
   };
   [[nodiscard]] BandCard take_band_card();
   // A frame's time (microseconds): what the band's card time is judged against.
@@ -129,10 +132,13 @@ class CastComposer {
   struct Opened {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
     Microsoft::WRL::ComPtr<IDXGIKeyedMutex> lock;
-    Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;  // Direct2D's view of it
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;            // Direct2D's view of it
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;  // shaders' (none: the band not lit by it)
   };
 
   [[nodiscard]] bool fail(std::string why);
+  // Where the visualizer's picture is now, for the light the band takes from it.
+  [[nodiscard]] layout::VisualLight visual_light(const ID2D1Bitmap1* visual, bool fold) const noexcept;
   // A new picture of the visualizer's, kept on this device for as long as it is the
   // latest: held where it is on the card (shared; false if its texture was not free
   // just then) or uploaded from memory.
@@ -162,6 +168,8 @@ class CastComposer {
   Microsoft::WRL::ComPtr<ID2D1Factory1> factory_;
   Microsoft::WRL::ComPtr<ID2D1DeviceContext> context_;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> output_;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>
+      output_view_;  // (the visualizer drawn on it lights the band)
   Microsoft::WRL::ComPtr<ID2D1Bitmap1> target_;
   layout::Painter painter_;
   std::unique_ptr<layout::LayoutC> layout_c_;  // layout C; none: the classic layout (painter_)

@@ -97,11 +97,11 @@ FOC_TEST(shadow_scale_fixed_never_changes) {
 }
 
 FOC_TEST(shadow_scale_finest_by_the_fade_and_never_finer) {
-  // A buffer pixel at most an eighth of the shadow's fade.
-  FOC_CHECK(ShadowScale::finest_for(10.0F) == 1);
-  FOC_CHECK(ShadowScale::finest_for(16.0F) == 2);
-  FOC_CHECK(ShadowScale::finest_for(31.0F) == 2);
-  FOC_CHECK(ShadowScale::finest_for(32.0F) == 4);
+  // A buffer pixel at most a quarter of the shadow's fade.
+  FOC_CHECK(ShadowScale::finest_for(7.0F) == 1);
+  FOC_CHECK(ShadowScale::finest_for(8.0F) == 2);
+  FOC_CHECK(ShadowScale::finest_for(15.0F) == 2);
+  FOC_CHECK(ShadowScale::finest_for(16.0F) == 4);
   FOC_CHECK(ShadowScale::finest_for(500.0F) == 4);
   ShadowScale scale = ShadowScale::from(2);
   FOC_CHECK(scale.scale() == 2 && !scale.fixed());

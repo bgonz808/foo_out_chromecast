@@ -56,6 +56,7 @@ using video::layout::TextColour;
 using video::layout::TextEdge;
 using video::layout::TextElement;
 using video::layout::UiFont;
+using video::layout::VisualLight;
 
 // What a row is about. Its note is shown on its section's help line while the pointer is over it -
 // else the note of the one last changed there, else of the section's first row: one line a section,
@@ -97,6 +98,7 @@ enum class Topic : std::uint8_t {
   Thickness,
   Gloss,
   Motion,
+  VisualLight,
   Tray,
   SpineGround,
   SpineReads,
@@ -380,6 +382,7 @@ class LayoutContent final : public PageContent {
       case Topic::Thickness:
       case Topic::Gloss:
       case Topic::Motion:
+      case Topic::VisualLight:
       case Topic::Tray:
       case Topic::SpineGround:
       case Topic::SpineReads:
@@ -403,6 +406,22 @@ class LayoutContent final : public PageContent {
                : "The current cover's place between the grids";
   }
 
+  // The visualizer's light's note: what it lights and when - and, lit while still, what that costs.
+  [[nodiscard]] static std::string_view visual_light_note(const CaseLook& look) noexcept {
+    const bool still = look.liveliness == Liveliness::Off;
+    switch (look.visual_light) {
+      case VisualLight::Off:
+        return "The cases lit by the room and the backdrop only";
+      case VisualLight::WithMotion:
+        return still ? "Only while the cases move: none now, with Motion off"
+                     : "The visualizer's colors on the cases as they move";
+      case VisualLight::Always:
+        return still ? "Also still: the band is new in every picture, as with Motion"
+                     : "The visualizer's colors on the cases, moving or still";
+    }
+    return "";
+  }
+
   [[nodiscard]] std::string_view bar_fit_note() const noexcept {
     if (edited_.bar_fit != BarFit::Tight) {
       return "Inset from the screen's edges, the times on a strip";
@@ -411,12 +430,15 @@ class LayoutContent final : public PageContent {
                                               : "The screen's whole width, against its top";
   }
 
-  // The cases' own rows' notes: their motion, tray and spines.
+  // The cases' own rows' notes: their motion, light, tray and spines.
   [[nodiscard]] std::string_view case_look_note(Topic topic) const noexcept {
     const CaseLook& look = edited_.cases_look;
     if (topic == Topic::Motion) {
       return look.liveliness == Liveliness::Off ? "Still; turned by the tilt"
                                                 : "The cases turn gently: the band is new in every picture";
+    }
+    if (topic == Topic::VisualLight) {
+      return visual_light_note(look);
     }
     if (topic == Topic::Tray) {
       return look.tray == CaseTray::Black ? "Black, as most CD trays are"
@@ -438,7 +460,7 @@ class LayoutContent final : public PageContent {
     using namespace std::string_view_literals;
     const bool cases = edited_.cases;
     if (!cases && (topic == Topic::Tilt || topic == Topic::Thickness || topic == Topic::Gloss ||
-                   topic == Topic::Motion || topic >= Topic::Tray)) {
+                   topic >= Topic::Motion)) {
       return topic == Topic::Tilt ? "Cases only; flat covers turn by Perspective"sv : "Cases only"sv;
     }
     if (edited_.columns == 0 && topic != Topic::Style && topic != Topic::FillEdge) {
@@ -473,6 +495,7 @@ class LayoutContent final : public PageContent {
       case Topic::Gloss:
         return "The shine on the cases"sv;
       case Topic::Motion:
+      case Topic::VisualLight:
       case Topic::Tray:
       case Topic::SpineGround:
       case Topic::SpineReads:
@@ -886,6 +909,7 @@ class LayoutContent final : public PageContent {
                 edited.gloss = stepped(edited.gloss, direction, CaseLook::kGlossStep, 0, 100);
               });
     }
+    constexpr std::array<std::string_view, 3> kLights{"Off", "With motion", "Always"};
     choice(canvas, "Motion",
            Group{.topic = Topic::Motion,
                  .options = kMotions,
@@ -893,6 +917,15 @@ class LayoutContent final : public PageContent {
                  .pick =
                      [](LayoutContent& page, std::size_t index) {
                        page.edited_.cases_look.liveliness = static_cast<Liveliness>(index);
+                     },
+                 .enabled = cases});
+    choice(canvas, "Visualizer light",
+           Group{.topic = Topic::VisualLight,
+                 .options = kLights,
+                 .chosen = static_cast<std::uint32_t>(look.visual_light),
+                 .pick =
+                     [](LayoutContent& page, std::size_t index) {
+                       page.edited_.cases_look.visual_light = static_cast<VisualLight>(index);
                      },
                  .enabled = cases});
     spines(canvas, cases);

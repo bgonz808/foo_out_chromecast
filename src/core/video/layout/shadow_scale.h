@@ -1,9 +1,9 @@
 // How coarse layout C's case shadows are drawn: one pixel of their buffer to 1, 2 or 4 of the
 // picture's each way. Soft as they are, a coarser buffer looks the same and costs the card a quarter
-// or a sixteenth of the pixels: a shadow's edge fades over a tenth of its case's side, and a buffer
-// pixel an eighth of that fade or less is not seen (2026-12-18, the preview at 1918 x 1072 photographed:
-// 2 each way within 2 levels of 1, 4 within 3; at 2160p the shadows' pass 0.59 ms at 1, 0.23 at 2, 0.14
-// at 4). That finest is where it starts (finest_for).
+// or a sixteenth of the pixels: a buffer pixel a quarter of a shadow's edge's fade or less is not seen
+// (2026-12-18, the preview at 1918 x 1072 photographed, the shadows cast onto the wall: 2 each way
+// within 2 levels of 1, 4 within 4 on one pixel; before them, at 2160p the shadows' pass 0.59 ms at 1,
+// 0.23 at 2, 0.14 at 4). That finest is where it starts (finest_for).
 //
 // The card's time over the band is timed (band_clock.h), a few pictures in many. Judged a window of
 // those at a time (the median: the card is shared, a spike says little): over the band's share of
@@ -59,10 +59,11 @@ class ShadowScale {
     made.fixed_ = true;
     return made;
   }
-  // The finest worth drawing for shadows whose edges fade over `fade` pixels: a buffer pixel at most an
-  // eighth of that.
+  // The finest worth drawing for shadows whose edges fade over `fade` pixels: a buffer pixel at most a
+  // quarter of that (the cases' shadows with three buffer pixels across a fade differed from those
+  // drawn at every pixel by 2 levels at most, on a few pixels: 2026-12-18).
   [[nodiscard]] static std::uint32_t finest_for(float fade) noexcept {
-    constexpr float kPixelsAFade = 8.0F;
+    constexpr float kPixelsAFade = 4.0F;
     std::uint32_t scale = kFinest;
     while (scale < kCoarsest && static_cast<float>(scale * 2) * kPixelsAFade <= fade) {
       scale *= 2;

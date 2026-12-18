@@ -17,6 +17,7 @@
 #include "core/attributes.h"
 #include "core/video/layout/art_accent.h"
 #include "core/video/layout/band_grid.h"
+#include "core/video/layout/case_light.h"
 #include "core/video/layout/case_motion.h"
 #include "core/video/layout/jewel_case.h"
 #include "core/video/layout/litany.h"
@@ -41,6 +42,8 @@ struct CaseLook {
   std::uint32_t gloss = kSomeGloss;
   // Motion. Off until the encoder's cost of a moving band is measured.
   video::layout::Liveliness liveliness = video::layout::Liveliness::Off;
+  // The visualizer's light on the cases (core/video/layout/case_light.h).
+  video::layout::VisualLight visual_light = video::layout::VisualLight::WithMotion;
   // The spines: which way their text reads, their ground (core/video/layout/spine.h).
   video::layout::SpineReads spine_reads = video::layout::SpineReads::Down;
   video::layout::SpineGround spine_ground = video::layout::SpineGround::Art;
@@ -167,7 +170,8 @@ struct LayoutChoice {
         .wave = static_cast<float>(wave_height) / static_cast<float>(video::layout::kUsualWave)};
   }
 };
-inline constexpr std::size_t kLayoutChoiceBytes = 900;  // all of them its fields': no padding (x86's too)
+// Its fields' and 3 bytes after CaseLook's five one-byte choices (x86's too).
+inline constexpr std::size_t kLayoutChoiceBytes = 904;
 static_assert(sizeof(LayoutChoice) == kLayoutChoiceBytes);
 
 [[nodiscard]] LayoutChoice layout_choice();  // as kept

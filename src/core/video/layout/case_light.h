@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
+#include "core/video/layout/case_motion.h"
 #include "core/video/layout/jewel_case.h"
 
 namespace foc::video::layout {
@@ -25,6 +27,20 @@ inline constexpr float kPolystyrene = 1.59F;
 }
 // The plastic's (about 0.052).
 inline constexpr float kStraightOn = straight_on(kPolystyrene);
+
+// Toward the light, in the view (x right, y down, z away from the camera): in front of the cases,
+// above them and a little left. Not of unit length: made so where it is used.
+inline constexpr Vec3 kTowardLight{.x = -0.2F, .y = -0.45F, .z = -0.87F};
+
+// When the visualizer's colors light the cases: never, while they move (the band is drawn anew in
+// every picture then anyway), or always - also when still, when that alone has the band drawn anew in
+// every picture.
+enum class VisualLight : std::uint8_t { Off, WithMotion, Always };
+
+// Whether the visualizer lights the cases, chosen `light`, at `liveliness`.
+[[nodiscard]] constexpr bool visual_lights(VisualLight light, Liveliness liveliness) noexcept {
+  return light == VisualLight::Always || (light == VisualLight::WithMotion && liveliness != Liveliness::Off);
+}
 
 // The ribs' slope (height over distance) at `along` millimetres across the edge - `pitch` and
 // `depth` the ribs', `footprint` the millimetres one pixel covers there.

@@ -219,6 +219,9 @@ void LayoutC::set_cover(ID2D1DeviceContext& target, const CoverPixels& cover) {
   stretched_.Reset();
   backdrop_bright_ = {};
   cover_bright_ = {};
+  style_->set_surround(cover.ground != nullptr
+                           ? video::layout::surround_of(cover.ground->backdrop, backdrop_crop_)
+                           : video::layout::Surround{});
   art_accent_ = cover.ground != nullptr ? cover.ground->accent : video::layout::ArtAccent{};
   cover_crop_ = video::layout::fill_crop(geometry_.cover, static_cast<float>(cover.width),
                                          static_cast<float>(cover.height));

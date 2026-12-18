@@ -23,6 +23,7 @@
 #include <utility>
 
 #include "core/video/layout/band_grid.h"
+#include "core/video/layout/case_light.h"
 #include "core/video/layout/case_motion.h"
 #include "core/video/layout/case_thickness.h"
 #include "core/video/layout/case_view.h"
@@ -35,7 +36,10 @@
 // Bytecode fxc made from case_shaders.hlsl when the component was built.
 #include "jewel_case_ps.h"
 #include "jewel_case_vs.h"
+#include "jewel_cover_vs.h"
+#include "jewel_glow_ps.h"
 #include "jewel_lid_ps.h"
+#include "jewel_near_ps.h"
 #include "jewel_place_vs.h"
 #include "jewel_shades_ps.h"
 #include "jewel_shadow_ps.h"
@@ -54,8 +58,6 @@ constexpr std::array<float, 4> kTint{0.80F, 0.82F, 0.87F,
                                      0.04F};  // clear plastic, faintly blue; the lid's own cover
 constexpr float kShininess = 60.0F;
 constexpr float kAmbient = 0.68F;
-constexpr std::array<float, 3> kTowardLight{-0.2F, -0.45F,
-                                            -0.87F};           // in front, above, a little left (y down)
 constexpr std::array<float, 3> kBlank{0.165F, 0.18F, 0.224F};  // a print with no cover
 constexpr std::array<float, 3> kBlackTray{0.022F, 0.023F, 0.027F};
 constexpr float kThroughClearTray = 0.3F;  // the inlay's share seen through a clear tray's front
@@ -63,13 +65,17 @@ constexpr float kThroughBlackTray = 0.02F;
 constexpr float kPaperGrey = 0.72F;   // an inlay not drawn
 constexpr float kHistoryDim = 0.35F;  // the releases played before: further back in the picture
 constexpr float kNextDim = 0.15F;
-// The drop shadow, by a slot's side: its offset (right, down), softness, strength, corners.
-constexpr float kShadowAcross = 0.035F;
-constexpr float kShadowDown = 0.05F;
-constexpr float kShadowSoft = 0.05F;
-constexpr float kShadowStrength = 0.55F;
-constexpr float kShadowInset = 0.01F;  // (its edge a little inside the case's outline: under the case)
-constexpr float kShadowReach = 2.0F;   // the shadow's quad, past its box: softnesses
+// The wall and its light: case_view.h's WallLight.
+constexpr const video::layout::WallLight& kWall = video::layout::kWallLight;
+constexpr float kShadowReach = 2.0F;  // the shadow's quad, past its box: softnesses
+// The visualizer's light: its picture's strip nearest the band (a share of its height) averaged into
+// so many colors across it, and how strongly they light the cases (1: as much as its own color).
+constexpr UINT kGlowColumns = 32;
+// The neighbors' light and sky worked out at the tile's size divided by this (case_shaders.hlsl from_half).
+constexpr float kNearShrink = 2.0F;
+constexpr float kGlowStrip = 0.3F;
+constexpr float kVisualStrength = 0.8F;
+constexpr float kShadowEdgeFade = 0.06F;       // how far from the band's edge shadows fade out: its height
 constexpr std::uint32_t kMostShadowScale = 4;  // the shadows' buffer: at most a pixel to 4 each way
 // The inlay: pixels a millimetre as the print's, none over this a side; its colours.
 constexpr std::uint32_t kMostInlay = 1024;
@@ -97,6 +103,7 @@ constexpr float kPercent = 100.0F;
 constexpr float kTenths = 10.0F;
 
 // The shaders' constants (case_shaders.hlsl's Case and Place): whole rows of four.
+constexpr std::size_t kNearCases = 2;  // (CaseStyle::Drawn::kMostNear)
 struct CaseConstants {
   video::layout::Matrix4 to_clip{};
   video::layout::Matrix4 to_view{};
@@ -108,17 +115,45 @@ struct CaseConstants {
   std::array<float, 4> blank{};
   std::array<float, 4> tray{};
   std::array<float, 4> tray_seen{};
+  // The neighbors (Drawn::neighbors): each a row of its box's middle and three of its edges' directions
+  // with half its size; its corners in this case's view; its silhouette as the light sees it.
+  std::array<float, 4 * 4 * kNearCases> near_box{};
+  std::array<float, 4 * 8 * kNearCases> near_corners{};
+  std::array<float, 4 * 8 * kNearCases> near_outline{};
+  std::array<float, 4 * 2>
+      light_plane{};                 // xyz: the light's plane's across, then down; w: the outlines' points
+  std::array<float, 4> neighbors{};  // x: how many; y: the light's spread
+  std::array<float, 4> above{};      // rgb: the backdrop's light from above (a tint: white, none)
+  std::array<float, 4> below{};      // rgb: from below
+  std::array<float, 4 * kNearCases> near_reach{};  // where on the tile each neighbor can matter (pixels)
+  std::array<float, 4 * 4 * kNearCases> over_outline{};  // the outlines of the cases over it (tile pixels)
+  std::array<float, 4> over_by{};                        // x, y: their points; zw: the tile's size (pixels)
+  std::array<float, 4> visual{};  // its light: x: the tile's left less its place's; y: 1 / its width;
+                                  // z: its strength (0: none); w: the way to it (y: -1 above)
 };
 struct PlaceConstants {
   std::array<float, 4> rect{};
   std::array<float, 4> target{};
   std::array<float, 4> shade{};
-  std::array<float, 2 * video::layout::CaseOutline::kMostPoints> outline{};  // two points a row
+  std::array<float, 2 * video::layout::CaseShadow::kMostPoints> outline{};  // two points a row
+  std::array<float, video::layout::CaseShadow::kMostPoints> softness{};
   std::array<float, 4>
       grid{};  // x: the picture's pixels to the shadows' buffer's; yz: its corner on the picture
+  std::array<float, 4 * 8> corners{};  // the case's corners about its middle (millimetres), one a row
+  std::array<float, 4> wall{};         // xy: the middle on the picture; z: the wall's depth; w: pixels a mm
+  std::array<float, 4> footprint{};    // the corners seen straight back on the wall (pixels)
+  std::array<float, 4> occlusion{};    // x: its strength; y: the floor; z: its reach past the footprint
+  std::array<float, 2 * video::layout::CaseOutline::kMostPoints> covered{};  // the case's own outline
+  std::array<float, 4> covered_by{};  // x: its points; y: its turn (1, -1); z: how far in shading stops
+  std::array<float, 4> source{};      // the visualizer's light: its strip in its picture (0 to 1)
 };
 constexpr std::size_t kRow = 16;
 static_assert(sizeof(CaseConstants) % kRow == 0 && sizeof(PlaceConstants) % kRow == 0);
+// (Row by row as the shader's Place has them: case_shaders.hlsl.)
+static_assert(offsetof(PlaceConstants, grid) == 9 * kRow && offsetof(PlaceConstants, corners) == 10 * kRow &&
+              offsetof(PlaceConstants, wall) == 18 * kRow &&
+              offsetof(PlaceConstants, occlusion) == 20 * kRow &&
+              offsetof(PlaceConstants, covered_by) == 25 * kRow);
 
 Box scaled(const Box& box, float scale) noexcept {
   return Box{.left = box.left * scale,
@@ -244,6 +279,12 @@ CaseStyle::Spot CaseStyle::scattered(const Spot& spot, std::size_t at, std::uint
   return moved;
 }
 
+video::layout::Box CaseStyle::shade_reach(const video::layout::CaseShape& shape, const Spot& spot,
+                                          const video::layout::CasePose& reach) noexcept {
+  return video::layout::case_shadow_tile(shape, spot.frame, spot.rest, reach, kWall,
+                                         kWall.spread * kShadowReach);
+}
+
 video::layout::Box CaseStyle::widened(const video::layout::Box& tile, float side) const noexcept {
   const float across = std::ceil(stack_.scatter * video::layout::kScatterAcross * side);
   const float down = std::ceil(stack_.scatter * video::layout::kScatterDown * side);
@@ -258,34 +299,35 @@ bool CaseStyle::moving() const noexcept {
 }
 
 std::uint32_t CaseStyle::finest_shadow_scale() const noexcept {
-  // The smallest case's: its shadow's edge fades over its softness on each side of the edge.
+  // The smallest case's shadow's edges that show - its front's, carried furthest: a gap and a case's
+  // thickness (where its light went least, at the back's corners, it is sharper, but mostly under the
+  // case: buffers 2 and 4 times coarser differ from the finest by 2 and 4 levels, on a few pixels,
+  // 2026-12-18) - fade over their softness on each side of the edge.
   constexpr float kFadeSides = 2.0F;
+  const float away = -kWall.toward.z / std::hypot(kWall.toward.x, kWall.toward.y, kWall.toward.z);
   const float side = slots_ > 0 ? grid_side_ : current_spot_.slot.width();
-  return video::layout::ShadowScale::finest_for(kFadeSides * kShadowSoft * side);
+  const float pixels_a_millimetre = side / video::layout::standard_case::kWidth;
+  const float least =
+      kWall.spread * ((kWall.gap + video::layout::standard_case::kThickness) / away) * pixels_a_millimetre;
+  return video::layout::ShadowScale::finest_for(kFadeSides * least);
 }
 
 bool CaseStyle::moving_over(const Box& pixels) const noexcept {
   if (!moving()) {
     return false;
   }
-  // Any tile a case may be drawn in (it holds the case in every pose), and past it as far as the case's
-  // shadow falls: moved down and right, softened all round (its slot's side the measure).
-  const auto reaches = [&pixels](const Box& tile, float side) {
-    const float soft = side * kShadowSoft * kShadowReach;
-    const Box shade{.left = tile.left + std::min(0.0F, (side * kShadowAcross) - soft),
-                    .top = tile.top + std::min(0.0F, (side * kShadowDown) - soft),
-                    .right = tile.right + (side * kShadowAcross) + soft,
-                    .bottom = tile.bottom + (side * kShadowDown) + soft};
-    return !tile.empty() && shade.left < pixels.right && pixels.left < shade.right &&
-           shade.top < pixels.bottom && pixels.top < shade.bottom;
+  // Any tile a case may be drawn in (it holds the case in every pose), or where its shadow may fall.
+  const auto over = [&pixels](const Box& box) {
+    return !box.empty() && box.left < pixels.right && pixels.left < box.right && box.top < pixels.bottom &&
+           pixels.top < box.bottom;
   };
   const std::uint32_t slots = std::min(slots_, video::layout::kMostSlots);
-  const float current = current_spot_.slot.width();
   return std::ranges::any_of(forms_, [&](const Form& form) {
-    const auto in_grid = [&](const Box& tile) { return reaches(tile, grid_side_); };
-    return form.placed && (std::ranges::any_of(std::span(form.history_tiles).first(slots), in_grid) ||
-                           std::ranges::any_of(std::span(form.next_tiles).first(slots), in_grid) ||
-                           (!fill_ && reaches(form.current_tile, current)));
+    return form.placed && (std::ranges::any_of(std::span(form.history_tiles).first(slots), over) ||
+                           std::ranges::any_of(std::span(form.history_shades).first(slots), over) ||
+                           std::ranges::any_of(std::span(form.next_tiles).first(slots), over) ||
+                           std::ranges::any_of(std::span(form.next_shades).first(slots), over) ||
+                           (!fill_ && (over(form.current_tile) || over(form.current_shade))));
   });
 }
 
@@ -318,12 +360,16 @@ bool CaseStyle::ready_pipeline() {
     return device_->CreatePixelShader(code.data(), code.size(), nullptr, out.GetAddressOf()) >= 0;
   };
   const std::span<const BYTE> place_vertex(kPlaceShader);
+  const std::span<const BYTE> cover_vertex(kCoverShader);
   if (device_->CreateVertexShader(case_vertex.data(), case_vertex.size(), nullptr,
                                   case_vertex_.GetAddressOf()) < 0 ||
       device_->CreateVertexShader(place_vertex.data(), place_vertex.size(), nullptr,
                                   place_vertex_.GetAddressOf()) < 0 ||
+      device_->CreateVertexShader(cover_vertex.data(), cover_vertex.size(), nullptr,
+                                  cover_vertex_.GetAddressOf()) < 0 ||
       !pixel(kCasePixelShader, case_pixel_) || !pixel(kLidShader, lid_pixel_) ||
       !pixel(kShadowShader, shadow_pixel_) || !pixel(kShadesShader, shades_pixel_) ||
+      !pixel(kGlowShader, glow_pixel_) || !pixel(kNearShader, near_pixel_) ||
       device_->CreateInputLayout(inputs.data(), static_cast<UINT>(inputs.size()), case_vertex.data(),
                                  case_vertex.size(), input_.GetAddressOf()) < 0) {
     return false;
@@ -505,10 +551,13 @@ bool CaseStyle::ready_form(Form& form) {
           video::layout::case_tile(form.shape, before.frame, before.rest, reach), before.slot.width());
       form.next_tiles.at(at) =
           widened(video::layout::case_tile(form.shape, after.frame, after.rest, reach), after.slot.width());
+      form.history_shades.at(at) = shade_reach(form.shape, before, reach);
+      form.next_shades.at(at) = shade_reach(form.shape, after, reach);
     }
     if (!fill_) {
       form.current_tile =
           video::layout::case_tile(form.shape, current_spot_.frame, current_spot_.rest, reach_);
+      form.current_shade = shade_reach(form.shape, current_spot_, reach_);
     }
     form.placed = true;
   }
@@ -542,6 +591,9 @@ bool CaseStyle::ready_tile(std::span<const bool> shown) {
   if (tile_target_ != nullptr && width <= tile_width_ && height <= tile_height_) {
     return true;
   }
+  near_target_.Reset();
+  near_view_.Reset();
+  near_depth_.Reset();
   D3D11_TEXTURE2D_DESC tile{};
   tile.Width = std::max(width, tile_width_);
   tile.Height = std::max(height, tile_height_);
@@ -569,6 +621,28 @@ bool CaseStyle::ready_tile(std::span<const bool> shown) {
   }
   tile_width_ = tile.Width;
   tile_height_ = tile.Height;
+  // The neighbors' light and sky at half its size, one sample a pixel (none: worked out in the tile).
+  D3D11_TEXTURE2D_DESC half = tile;
+  half.Width = (tile.Width + 1) / 2;
+  half.Height = (tile.Height + 1) / 2;
+  half.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  half.SampleDesc.Count = 1;
+  D3D11_TEXTURE2D_DESC half_depth = half;
+  half_depth.Format = DXGI_FORMAT_D16_UNORM;
+  half_depth.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+  ComPtr<ID3D11Texture2D> lights;
+  ComPtr<ID3D11Texture2D> near_depths;
+  near_width_ = half.Width;
+  near_height_ = half.Height;
+  if (device_->CreateTexture2D(&half, nullptr, lights.GetAddressOf()) < 0 ||
+      device_->CreateTexture2D(&half_depth, nullptr, near_depths.GetAddressOf()) < 0 ||
+      device_->CreateRenderTargetView(lights.Get(), nullptr, near_target_.GetAddressOf()) < 0 ||
+      device_->CreateShaderResourceView(lights.Get(), nullptr, near_view_.GetAddressOf()) < 0 ||
+      device_->CreateDepthStencilView(near_depths.Get(), nullptr, near_depth_.GetAddressOf()) < 0) {
+    near_target_.Reset();
+    near_view_.Reset();
+    near_depth_.Reset();
+  }
   return true;
 }
 
@@ -583,6 +657,9 @@ void CaseStyle::forget_target() noexcept {
   tile_target_.Reset();
   tile_view_.Reset();
   tile_depth_.Reset();
+  near_target_.Reset();
+  near_view_.Reset();
+  near_depth_.Reset();
   tile_width_ = 0;
   tile_height_ = 0;
   shades_target_.Reset();
@@ -952,18 +1029,69 @@ void CaseStyle::keep(ID2D1DeviceContext& target, std::uint64_t key, const CoverP
            .shown = false};
 }
 
-void CaseStyle::draw_case(const Drawn& drawn) {
+void CaseStyle::find_near(std::span<Drawn> drawn) noexcept {
+  static_assert(Drawn::kMostNear == kNearCases);
+  for (Drawn& one : drawn) {
+    one.fallen = video::layout::case_shadow(*one.shape, one.spot.frame, one.pose, kWall);
+  }
+  const auto overlap = [](const Box& one, const Box& other) {
+    return one.left < other.right && other.left < one.right && one.top < other.bottom &&
+           other.top < one.bottom;
+  };
+  for (std::size_t at = 0; at < drawn.size(); ++at) {
+    Drawn& one = drawn[at];
+    // Those drawn after it over it (nearer: they lie over it), the first two.
+    one.over_count = 0;
+    const Box bounds = video::layout::case_bounds(*one.shape, one.spot.frame, one.pose);
+    for (std::size_t later = at + 1; later < drawn.size() && one.over_count < Drawn::kMostNear; ++later) {
+      if (overlap(bounds, video::layout::case_bounds(*drawn[later].shape, drawn[later].spot.frame,
+                                                     drawn[later].pose))) {
+        one.over.at(one.over_count++) = static_cast<std::uint8_t>(later);
+      }
+    }
+    one.neighbor_count = 0;
+    std::array<float, Drawn::kMostNear> how_far{};
+    for (std::size_t other = 0; other < drawn.size(); ++other) {
+      if (other == at || !overlap(one.tile, drawn[other].tile)) {
+        continue;
+      }
+      const float across = drawn[other].fallen.centre_x - one.fallen.centre_x;
+      const float down = drawn[other].fallen.centre_y - one.fallen.centre_y;
+      const float apart = (across * across) + (down * down);
+      // (Kept nearest first: the farther of two pushed out.)
+      std::size_t place = one.neighbor_count;
+      while (place > 0 && how_far.at(place - 1) > apart) {
+        --place;
+      }
+      if (place >= Drawn::kMostNear) {
+        continue;
+      }
+      for (std::size_t moved = std::min<std::size_t>(one.neighbor_count, Drawn::kMostNear - 1); moved > place;
+           --moved) {
+        how_far.at(moved) = how_far.at(moved - 1);
+        one.neighbors.at(moved) = one.neighbors.at(moved - 1);
+      }
+      how_far.at(place) = apart;
+      one.neighbors.at(place) = static_cast<std::uint8_t>(other);
+      one.neighbor_count =
+          static_cast<std::uint8_t>(std::min<std::size_t>(one.neighbor_count + 1U, Drawn::kMostNear));
+    }
+  }
+}
+
+void CaseStyle::draw_case(const Drawn& drawn, std::span<const Drawn> drawn_all) {
   ID3D11DeviceContext1& context = *context_.Get();
   const video::layout::CaseShape& shape = *drawn.shape;
   const Textures& textures = *drawn.textures;
   const Box& tile = drawn.tile;
   const video::layout::CaseMatrices matrices =
       video::layout::case_matrices(shape, drawn.spot.frame, drawn.pose, tile);
-  const float length = std::hypot(kTowardLight[0], kTowardLight[1], kTowardLight[2]);
+  constexpr video::layout::Vec3 kToward = video::layout::kTowardLight;
+  const float length = std::hypot(kToward.x, kToward.y, kToward.z);
   CaseConstants constants;
   constants.to_clip = matrices.to_clip;
   constants.to_view = matrices.to_view;
-  constants.light = {kTowardLight[0] / length, kTowardLight[1] / length, kTowardLight[2] / length, kAmbient};
+  constants.light = {kToward.x / length, kToward.y / length, kToward.z / length, kAmbient};
   constants.tint = kTint;
   constants.finish = {static_cast<float>(look_.gloss) / kPercent, kShininess, shape.rib_pitch,
                       shape.rib_depth};
@@ -976,7 +1104,162 @@ void CaseStyle::draw_case(const Drawn& drawn) {
   constants.tray = {black ? kBlackTray[0] : kTint[0], black ? kBlackTray[1] : kTint[1],
                     black ? kBlackTray[2] : kTint[2], video::layout::tray_from(shape)};
   constants.tray_seen = {black ? kThroughBlackTray : kThroughClearTray, 0.0F, 0.0F, 0.0F};
+  // The neighbors' shadows and the sky they hide, on this case.
+  for (std::size_t which = 0; which < drawn.neighbor_count; ++which) {
+    const Drawn& other = drawn_all[drawn.neighbors.at(which)];
+    const std::array<video::layout::Vec3, 8> box =
+        video::layout::neighbor_box(drawn.fallen, other.fallen, drawn.spot.frame.distance);
+    const video::layout::BoxSilhouette seen = video::layout::box_silhouette(box, kWall.toward);
+    // Where on the tile its shadow can fall: its corners, and carried away from the light as far back as
+    // this case reaches, seen; widened by the shadow's softest edge. (The sky it hides has no such
+    // edge: worked out everywhere.)
+    const video::layout::CaseFrame& frame = drawn.spot.frame;
+    float deepest = 0.0F;
+    for (const video::layout::Vec3& corner : drawn.fallen.box) {
+      deepest = std::max(deepest, corner.z + frame.distance);
+    }
+    const video::layout::Vec3 way{.x = -seen.toward.x, .y = -seen.toward.y, .z = -seen.toward.z};
+    Box reach{.left = 1e9F, .top = 1e9F, .right = -1e9F, .bottom = -1e9F};
+    float nearest = 1e9F;
+    float travel = 0.0F;
+    const auto add = [&](const video::layout::Vec3& point) {
+      const float depth = std::max(point.z, 1.0F);
+      nearest = std::min(nearest, depth);
+      const float x = frame.centre_x - tile.left + (frame.scale * point.x * frame.distance / depth);
+      const float y = frame.centre_y - tile.top + (frame.scale * point.y * frame.distance / depth);
+      reach = Box{.left = std::min(reach.left, x),
+                  .top = std::min(reach.top, y),
+                  .right = std::max(reach.right, x),
+                  .bottom = std::max(reach.bottom, y)};
+    };
+    for (const video::layout::Vec3& corner : box) {
+      add(corner);
+      if (way.z > 0.0F) {
+        const float carried = std::max(0.0F, (deepest - corner.z) / way.z);
+        travel = std::max(travel, carried);
+        add(video::layout::Vec3{.x = corner.x + (way.x * carried),
+                                .y = corner.y + (way.y * carried),
+                                .z = corner.z + (way.z * carried)});
+      }
+    }
+    constexpr float kLeastMargin = 2.0F;  // mm: the shadow's edge where the light went least
+    const float margin =
+        std::max(kWall.spread * travel, kLeastMargin) * frame.scale * frame.distance / nearest;
+    constants.near_reach.at(4 * which) = reach.left - margin;
+    constants.near_reach.at((4 * which) + 1) = reach.top - margin;
+    constants.near_reach.at((4 * which) + 2) = reach.right + margin;
+    constants.near_reach.at((4 * which) + 3) = reach.bottom + margin;
+    const std::size_t row = 4 * 4 * which;
+    constants.near_box.at(row) = seen.middle.x;
+    constants.near_box.at(row + 1) = seen.middle.y;
+    constants.near_box.at(row + 2) = seen.middle.z;
+    // (How far toward the light it reaches: nearer the light than that, nothing of it shades.)
+    float toward_most = -1e30F;
+    for (const video::layout::Vec3& corner : box) {
+      toward_most = std::max(
+          toward_most, (corner.x * seen.toward.x) + (corner.y * seen.toward.y) + (corner.z * seen.toward.z));
+    }
+    constants.near_box.at(row + 3) = toward_most;
+    for (std::size_t axis = 0; axis < seen.axes.size(); ++axis) {
+      const std::size_t at = row + (4 * (axis + 1));
+      constants.near_box.at(at) = seen.axes.at(axis).x;
+      constants.near_box.at(at + 1) = seen.axes.at(axis).y;
+      constants.near_box.at(at + 2) = seen.axes.at(axis).z;
+      constants.near_box.at(at + 3) = seen.half.at(axis);
+    }
+    for (std::size_t corner = 0; corner < box.size(); ++corner) {
+      const std::size_t at = 4 * ((8 * which) + corner);
+      constants.near_corners.at(at) = box.at(corner).x;
+      constants.near_corners.at(at + 1) = box.at(corner).y;
+      constants.near_corners.at(at + 2) = box.at(corner).z;
+    }
+    for (std::size_t point = 0; point < seen.count; ++point) {
+      const std::size_t at = 4 * ((8 * which) + point);
+      constants.near_outline.at(at) = seen.points.at(point).x;
+      constants.near_outline.at(at + 1) = seen.points.at(point).y;
+      constants.near_outline.at(at + 2) = seen.points.at(point).along;
+    }
+    constants.light_plane = {seen.across.x, seen.across.y, seen.across.z, constants.light_plane[3],
+                             seen.down.x,   seen.down.y,   seen.down.z,   constants.light_plane[7]};
+    constants.light_plane.at(which == 0 ? 3 : 7) = static_cast<float>(seen.count);
+  }
+  const bool near_halved = drawn.neighbor_count > 0 && near_target_ != nullptr;
+  constants.neighbors = {static_cast<float>(drawn.neighbor_count), kWall.spread,
+                         near_halved ? 1.0F / static_cast<float>(near_width_) : 0.0F,
+                         near_halved ? 1.0F / static_cast<float>(near_height_) : 0.0F};
+  // What the cases drawn over it cover is not drawn: their outlines moved in a little (their smoothed
+  // rims) and far enough that their rounded corners, short of the outline's, fill the rest (r (sqrt 2 -
+  // 1) along the diagonal, which an edge d in moves sqrt 2 d: d at least 0.29 r).
+  constexpr float kOverRim = 2.0F;
+  constexpr float kCornerShare = 0.3F;
+  constants.over_by = {0.0F, 0.0F, tile.width(), tile.height()};
+  std::size_t covers = 0;
+  for (std::size_t which = 0; which < drawn.over_count; ++which) {
+    const Drawn& other = drawn_all[drawn.over.at(which)];
+    const video::layout::CaseOutline outline = video::layout::inset_outline(
+        video::layout::case_outline(*other.shape, other.spot.frame, other.pose),
+        kOverRim + (kCornerShare * other.shape->corner * other.spot.frame.scale));
+    if (outline.count < 3) {
+      continue;
+    }
+    for (std::size_t at = 0; at < outline.count; ++at) {
+      const video::layout::CaseOutline::Point& here = outline.points.at(at);
+      constants.over_outline.at((16 * covers) + (2 * at)) = here.x - tile.left;
+      constants.over_outline.at((16 * covers) + (2 * at) + 1) = here.y - tile.top;
+    }
+    constants.over_by.at(covers) = static_cast<float>(outline.count);
+    ++covers;
+  }
+  if (glowing_) {
+    const Box& place = visual_light_.place;
+    constants.visual = {tile.left - place.left, 1.0F / std::max(place.width(), 1.0F), kVisualStrength,
+                        glow_above_ ? -1.0F : 1.0F};
+  }
+  constants.above = {surround_.above[0], surround_.above[1], surround_.above[2], 0.0F};
+  constants.below = {surround_.below[0], surround_.below[1], surround_.below[2], 0.0F};
   write(context, *case_constants_.Get(), constants);
+
+  // The neighbors' light and sky at half the tile's size (a quarter of its pixels: they change slowly),
+  // with the cases drawn over it first: the tile's pixels take them from there (case_shaders.hlsl
+  // near_ps, from_half).
+  constexpr UINT kStride = sizeof(video::layout::CaseVertex);
+  constexpr UINT kOffset = 0;
+  constexpr UINT kCoverVertices = 18;  // (case_shaders.hlsl cover_vs: six triangles each)
+  const bool halved = near_halved;
+  if (halved) {
+    const D3D11_VIEWPORT in_half{.TopLeftX = 0.0F,
+                                 .TopLeftY = 0.0F,
+                                 .Width = tile.width() / kNearShrink,
+                                 .Height = tile.height() / kNearShrink,
+                                 .MinDepth = 0.0F,
+                                 .MaxDepth = 1.0F};
+    // (Cleared to a facing no surface has: nothing there.)
+    constexpr std::array<float, 4> kNothing{1.0F, 1.0F, 0.0F, 0.0F};
+    context.OMSetRenderTargets(1, near_target_.GetAddressOf(), near_depth_.Get());
+    context.RSSetViewports(1, &in_half);
+    context.ClearRenderTargetView(near_target_.Get(), kNothing.data());
+    context.ClearDepthStencilView(near_depth_.Get(), D3D11_CLEAR_DEPTH, 1.0F, 0);
+    context.OMSetBlendState(nullptr, nullptr, D3D11_DEFAULT_SAMPLE_MASK);
+    context.OMSetDepthStencilState(depth_.Get(), 0);
+    context.VSSetConstantBuffers(0, 1, case_constants_.GetAddressOf());
+    context.PSSetConstantBuffers(0, 1, case_constants_.GetAddressOf());
+    if (covers > 0) {
+      context.IASetInputLayout(nullptr);
+      context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      context.VSSetShader(cover_vertex_.Get(), nullptr, 0);
+      context.PSSetShader(nullptr, nullptr, 0);
+      context.RSSetState(plain_.Get());
+      context.Draw(kCoverVertices * static_cast<UINT>(covers), 0);
+    }
+    context.IASetInputLayout(input_.Get());
+    context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context.IASetVertexBuffers(0, 1, drawn.mesh->vertices.GetAddressOf(), &kStride, &kOffset);
+    context.IASetIndexBuffer(drawn.mesh->indices.Get(), DXGI_FORMAT_R16_UINT, 0);
+    context.VSSetShader(case_vertex_.Get(), nullptr, 0);
+    context.PSSetShader(near_pixel_.Get(), nullptr, 0);
+    context.RSSetState(solid_.Get());
+    context.DrawIndexed(drawn.mesh->count, 0, 0);  // (the lid too: in front, it is what shows)
+  }
 
   // Into the tile: cleared, the case's solid parts, then its clear lid over them.
   const D3D11_VIEWPORT in_tile{.TopLeftX = 0.0F,
@@ -990,8 +1273,19 @@ void CaseStyle::draw_case(const Drawn& drawn) {
   context.RSSetViewports(1, &in_tile);
   context.ClearRenderTargetView(tile_target_.Get(), kClear.data());
   context.ClearDepthStencilView(tile_depth_.Get(), D3D11_CLEAR_DEPTH, 1.0F, 0);
-  constexpr UINT kStride = sizeof(video::layout::CaseVertex);
-  constexpr UINT kOffset = 0;
+  if (covers > 0) {
+    // The cases drawn over it first, into the depth only (no pixel shader): its pixels under them are
+    // tested away before they are worked out.
+    context.IASetInputLayout(nullptr);
+    context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context.VSSetShader(cover_vertex_.Get(), nullptr, 0);
+    context.VSSetConstantBuffers(0, 1, case_constants_.GetAddressOf());
+    context.PSSetShader(nullptr, nullptr, 0);
+    context.RSSetState(plain_.Get());
+    context.OMSetBlendState(nullptr, nullptr, D3D11_DEFAULT_SAMPLE_MASK);
+    context.OMSetDepthStencilState(depth_.Get(), 0);
+    context.Draw(kCoverVertices * static_cast<UINT>(covers), 0);
+  }
   context.IASetInputLayout(input_.Get());
   context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context.IASetVertexBuffers(0, 1, drawn.mesh->vertices.GetAddressOf(), &kStride, &kOffset);
@@ -999,9 +1293,12 @@ void CaseStyle::draw_case(const Drawn& drawn) {
   context.VSSetShader(case_vertex_.Get(), nullptr, 0);
   context.VSSetConstantBuffers(0, 1, case_constants_.GetAddressOf());
   context.PSSetConstantBuffers(0, 1, case_constants_.GetAddressOf());
-  const std::array<ID3D11ShaderResourceView*, 2> pictures{textures.cover.Get(), textures.inlay.Get()};
+  const std::array<ID3D11ShaderResourceView*, 4> pictures{textures.cover.Get(), textures.inlay.Get(),
+                                                          glowing_ ? glow_view_.Get() : nullptr,
+                                                          halved ? near_view_.Get() : nullptr};
   context.PSSetShaderResources(0, static_cast<UINT>(pictures.size()), pictures.data());
   context.PSSetSamplers(0, 1, sampler_.GetAddressOf());
+  context.PSSetSamplers(1, 1, even_.GetAddressOf());  // (the half-size buffer, stretched)
   context.RSSetState(solid_.Get());
   context.OMSetBlendState(nullptr, nullptr, D3D11_DEFAULT_SAMPLE_MASK);
   context.OMSetDepthStencilState(depth_.Get(), 0);
@@ -1038,6 +1335,71 @@ void CaseStyle::draw_case(const Drawn& drawn) {
   context.PSSetShaderResources(0, 1, tile_view_.GetAddressOf());
   context.Draw(4, 0);
   context.PSSetShaderResources(0, 1, none.data());
+}
+
+void CaseStyle::glow(const Box& band) {
+  glowing_ = false;
+  const VisualLight& light = visual_light_;
+  if (!lights() || light.view == nullptr || light.place.width() <= 0.0F || light.place.height() <= 0.0F) {
+    return;
+  }
+  if (glow_target_ == nullptr) {
+    D3D11_TEXTURE2D_DESC description{};
+    description.Width = kGlowColumns;
+    description.Height = 1;
+    description.MipLevels = 1;
+    description.ArraySize = 1;
+    description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    description.SampleDesc.Count = 1;
+    description.Usage = D3D11_USAGE_DEFAULT;
+    description.BindFlags =
+        static_cast<UINT>(D3D11_BIND_RENDER_TARGET) | static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE);
+    ComPtr<ID3D11Texture2D> made;
+    if (device_->CreateTexture2D(&description, nullptr, made.GetAddressOf()) < 0 ||
+        device_->CreateRenderTargetView(made.Get(), nullptr, glow_target_.GetAddressOf()) < 0 ||
+        device_->CreateShaderResourceView(made.Get(), nullptr, glow_view_.GetAddressOf()) < 0) {
+      glow_target_.Reset();
+      glow_view_.Reset();
+      return;
+    }
+  }
+  // The strip: the share of the picture's height nearest the band (its bottom when the band lies below).
+  glow_above_ = (light.place.top + light.place.bottom) < (band.top + band.bottom);
+  const float top = light.within[1];
+  const float bottom = light.within[3];
+  const float cut =
+      glow_above_ ? bottom - ((bottom - top) * kGlowStrip) : top + ((bottom - top) * kGlowStrip);
+  ID3D11DeviceContext1& context = *context_.Get();
+  PlaceConstants place;
+  place.rect = {0.0F, 0.0F, static_cast<float>(kGlowColumns), 1.0F};
+  place.target = {static_cast<float>(kGlowColumns), 1.0F, 0.0F, 0.0F};
+  place.source = {light.within[0], glow_above_ ? cut : top, light.within[2], glow_above_ ? bottom : cut};
+  write(context, *place_constants_.Get(), place);
+  const D3D11_VIEWPORT row{.TopLeftX = 0.0F,
+                           .TopLeftY = 0.0F,
+                           .Width = static_cast<float>(kGlowColumns),
+                           .Height = 1.0F,
+                           .MinDepth = 0.0F,
+                           .MaxDepth = 1.0F};
+  // (Its target first: the card, read here, may be the one bound before.)
+  context.OMSetRenderTargets(1, glow_target_.GetAddressOf(), nullptr);
+  context.RSSetViewports(1, &row);
+  context.RSSetState(plain_.Get());
+  context.OMSetBlendState(nullptr, nullptr, D3D11_DEFAULT_SAMPLE_MASK);
+  context.OMSetDepthStencilState(no_depth_.Get(), 0);
+  context.IASetInputLayout(nullptr);
+  context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+  context.VSSetShader(place_vertex_.Get(), nullptr, 0);
+  context.VSSetConstantBuffers(1, 1, place_constants_.GetAddressOf());
+  context.PSSetConstantBuffers(1, 1, place_constants_.GetAddressOf());
+  context.PSSetShader(glow_pixel_.Get(), nullptr, 0);
+  ID3D11ShaderResourceView* const picture = light.view;
+  context.PSSetShaderResources(0, 1, &picture);
+  context.PSSetSamplers(1, 1, even_.GetAddressOf());
+  context.Draw(4, 0);
+  ID3D11ShaderResourceView* const none = nullptr;
+  context.PSSetShaderResources(0, 1, &none);
+  glowing_ = true;
 }
 
 bool CaseStyle::ready_shades(const Box& band) {
@@ -1102,41 +1464,64 @@ void CaseStyle::draw_shadows(std::span<const Drawn> drawn, const Box& band) {
   context.VSSetConstantBuffers(1, 1, place_constants_.GetAddressOf());
   context.PSSetConstantBuffers(1, 1, place_constants_.GetAddressOf());
   context.PSSetShader(shadow_pixel_.Get(), nullptr, 0);
-  constexpr std::size_t kLeastOutline = 3;
   Box shaded{
       .left = band.right, .top = band.bottom, .right = band.left, .bottom = band.top};  // (all of them)
   for (const Drawn& one : drawn) {
-    // The case's outline as seen in this pose, moved down and right, softened.
-    const float side = one.spot.slot.width();
-    const float soft = side * kShadowSoft;
-    const video::layout::CaseOutline outline =
-        video::layout::case_outline(*one.shape, one.spot.frame, one.pose);
-    if (outline.count < kLeastOutline) {
-      continue;
-    }
+    // The case in this pose carried along the light to the wall behind it, seen; softened by how far.
+    // And the sky it hides from the wall near it (its occlusion), as far as that shows.
+    const video::layout::CaseShadow& fallen = one.fallen;
     PlaceConstants place;
-    Box shadow{.left = output_width_, .top = output_height_, .right = 0.0F, .bottom = 0.0F};
-    for (std::size_t at = 0; at < outline.count; ++at) {
-      const float across = outline.points.at(at).x + (side * kShadowAcross);
-      const float down = outline.points.at(at).y + (side * kShadowDown);
+    const float around = video::layout::occlusion_reach(fallen, kWall) * fallen.pixels_a_millimetre;
+    Box drawn_over{.left = fallen.footprint.left - around,
+                   .top = fallen.footprint.top - around,
+                   .right = fallen.footprint.right + around,
+                   .bottom = fallen.footprint.bottom + around};
+    for (std::size_t at = 0; at < fallen.count; ++at) {
+      const float across = fallen.points.at(at).x;
+      const float down = fallen.points.at(at).y;
+      const float soft = fallen.points.at(at).travel * kWall.spread * fallen.pixels_a_millimetre;
       place.outline.at(2 * at) = across;
       place.outline.at((2 * at) + 1) = down;
-      shadow = Box{.left = std::min(shadow.left, across),
-                   .top = std::min(shadow.top, down),
-                   .right = std::max(shadow.right, across),
-                   .bottom = std::max(shadow.bottom, down)};
+      place.softness.at(at) = soft;
+      const float reach = soft * kShadowReach;
+      drawn_over = Box{.left = std::min(drawn_over.left, across - reach),
+                       .top = std::min(drawn_over.top, down - reach),
+                       .right = std::max(drawn_over.right, across + reach),
+                       .bottom = std::max(drawn_over.bottom, down + reach)};
     }
-    const float reach = soft * kShadowReach;
-    shaded = Box{.left = std::min(shaded.left, shadow.left - reach),
-                 .top = std::min(shaded.top, shadow.top - reach),
-                 .right = std::max(shaded.right, shadow.right + reach),
-                 .bottom = std::max(shaded.bottom, shadow.bottom + reach)};
-    place.rect = {shadow.left - reach - band.left, shadow.top - reach - band.top,
-                  shadow.right + reach - band.left, shadow.bottom + reach - band.top};
+    for (std::size_t at = 0; at < fallen.box.size(); ++at) {
+      const video::layout::Vec3& corner = fallen.box.at(at);
+      place.corners.at(4 * at) = corner.x;
+      place.corners.at((4 * at) + 1) = corner.y;
+      place.corners.at((4 * at) + 2) = corner.z;
+    }
+    place.wall = {fallen.centre_x, fallen.centre_y, fallen.wall, fallen.pixels_a_millimetre};
+    place.footprint = {fallen.footprint.left, fallen.footprint.top, fallen.footprint.right,
+                       fallen.footprint.bottom};
+    place.occlusion = {(1.0F - kWall.direct) * (1.0F - one.dim), kWall.floor, std::max(around, 1.0F), 0.0F};
+    // Under the case nothing of it shows: not drawn, a little in from its edge (its smoothed rim lets a
+    // little through, and the buffer is stretched smoothly over the band: two of its pixels).
+    const video::layout::CaseOutline own = video::layout::case_outline(*one.shape, one.spot.frame, one.pose);
+    float turn = 0.0F;
+    for (std::size_t at = 0; at < own.count; ++at) {
+      const video::layout::CaseOutline::Point& here = own.points.at(at);
+      const video::layout::CaseOutline::Point& next = own.points.at((at + 1) % own.count);
+      place.covered.at(2 * at) = here.x;
+      place.covered.at((2 * at) + 1) = here.y;
+      turn += (here.x * next.y) - (next.x * here.y);
+    }
+    constexpr float kRim = 2.0F;
+    place.covered_by = {static_cast<float>(own.count), turn < 0.0F ? -1.0F : 1.0F, (2.0F * scale) + kRim,
+                        0.0F};
+    shaded = Box{.left = std::min(shaded.left, drawn_over.left),
+                 .top = std::min(shaded.top, drawn_over.top),
+                 .right = std::max(shaded.right, drawn_over.right),
+                 .bottom = std::max(shaded.bottom, drawn_over.bottom)};
+    place.rect = {drawn_over.left - band.left, drawn_over.top - band.top, drawn_over.right - band.left,
+                  drawn_over.bottom - band.top};
     place.target = {static_cast<float>(shades_width_) * scale, static_cast<float>(shades_height_) * scale,
                     0.0F, 0.0F};
-    place.shade = {soft, kShadowStrength * (1.0F - one.dim), side * kShadowInset,
-                   static_cast<float>(outline.count)};
+    place.shade = {scale, kWall.direct * (1.0F - one.dim), 0.0F, static_cast<float>(fallen.count)};
     place.grid = {scale, band.left, band.top, 0.0F};
     write(context, *place_constants_.Get(), place);
     context.Draw(4, 0);
@@ -1162,6 +1547,7 @@ void CaseStyle::draw_shadows(std::span<const Drawn> drawn, const Box& band) {
   PlaceConstants place;
   place.rect = {shaded.left, shaded.top, shaded.right, shaded.bottom};
   place.target = {output_width_, output_height_, 0.0F, 0.0F};
+  place.shade = {band.top, band.bottom, std::max(1.0F, band.height() * kShadowEdgeFade), 0.0F};
   place.grid = {scale, band.left, band.top, 0.0F};
   write(context, *place_constants_.Get(), place);
   context.PSSetShader(shades_pixel_.Get(), nullptr, 0);
@@ -1209,7 +1595,12 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
                                .shape = &form.shape,
                                .mesh = &mesh,
                                .textures = &textures,
-                               .dim = dim};
+                               .dim = dim,
+                               .fallen = {},
+                               .neighbors = {},
+                               .neighbor_count = 0,
+                               .over = {},
+                               .over_count = 0};
   };
   for (std::size_t at = history_slots; at-- > 0;) {
     const Kept* kept = find(history[at]);
@@ -1233,6 +1624,7 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
     add(current_spot_, form, form.current_tile, form.current_mesh, current_,
         video::layout::case_pose(current_spot_.rest, liveliness, kCurrentPhase, seconds), 0.0F);
   }
+  find_near(std::span(drawn_).first(count));
   const std::span<const Drawn> cases = std::span(drawn_).first(count);
   // The band's whole pixels: the shadows stay in it.
   const Box band = scaled(geometry.band, scale_);
@@ -1245,12 +1637,13 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
   lock_->Enter();
   ComPtr<ID3DDeviceContextState> before;
   context_->SwapDeviceContextState(state_.Get(), before.GetAddressOf());
+  glow(whole);
   draw_shadows(cases, whole);
   if (clock_ != nullptr) {
     clock_->mark(BandClock::Step::Shadows, nullptr);
   }
   for (const Drawn& one : cases) {
-    draw_case(one);
+    draw_case(one, cases);
   }
   if (clock_ != nullptr) {
     clock_->mark(BandClock::Step::Cases, nullptr);

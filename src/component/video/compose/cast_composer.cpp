@@ -122,6 +122,10 @@ CastComposer::CastComposer(ID3D11Device& device, std::uint32_t width, std::uint3
     (void)fail("The cast picture could not be made on the encoder's graphics card.");
     return;
   }
+  // (Read by shaders too: the visualizer drawn on it lights the band. None: not lit.)
+  if (device.CreateShaderResourceView(output_.Get(), nullptr, output_view_.GetAddressOf()) < 0) {
+    output_view_.Reset();
+  }
   context_->SetTarget(target_.Get());
   context_->SetDpi(kPlainDpi, kPlainDpi);
   if (layout_c_ != nullptr ? !layout_c_->prepare_text() : !painter_.prepare_text()) {
@@ -202,7 +206,34 @@ bool CastComposer::open(Opened& opened, std::size_t slot) {
     opened = {};
     return fail("The visualizer's picture could not be opened on the encoder's graphics card.");
   }
+  // (Read by shaders too: it lights the band. None: not lit.)
+  if (device_->CreateShaderResourceView(opened.texture.Get(), nullptr, opened.view.GetAddressOf()) < 0) {
+    opened.view.Reset();
+  }
   return true;
+}
+
+// Its own texture when the conversion sets it in, else the card where it was drawn (or the overlay's
+// spectrum in its place).
+layout::VisualLight CastComposer::visual_light(const ID2D1Bitmap1* visual, bool fold) const noexcept {
+  const video::layout::Box place{.left = area_.left * scale_,
+                                 .top = area_.top * scale_,
+                                 .right = area_.right * scale_,
+                                 .bottom = area_.bottom * scale_};
+  if (fold && held_ != nullptr) {
+    return layout::VisualLight{.view = held_->view.Get(), .within = {0.0F, 0.0F, 1.0F, 1.0F}, .place = place};
+  }
+  if ((visual == nullptr && overlay_ == nullptr) || output_ == nullptr) {
+    return {};
+  }
+  D3D11_TEXTURE2D_DESC card{};
+  output_->GetDesc(&card);
+  const auto across = static_cast<float>(card.Width);
+  const auto down = static_cast<float>(card.Height);
+  return layout::VisualLight{
+      .view = output_view_.Get(),
+      .within = {place.left / across, place.top / down, place.right / across, place.bottom / down},
+      .place = place};
 }
 
 bool CastComposer::take_shared(const video::SharedPicture& picture) {
@@ -389,6 +420,9 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
   // The shared picture held on the card is set in by the conversion, not drawn here.
   const bool fold = fold_ && visual != nullptr && held_ != nullptr && visual == held_->bitmap.Get();
   folded_ = fold;
+  if (layout_c_ != nullptr) {
+    layout_c_->set_visual_light(visual_light(visual, fold));
+  }
   const Clock::time_point acquired = Clock::now();
   const std::function<void(D2D1_RECT_F)> visualiser = [this, visual, fold](D2D1_RECT_F area) {
     if (visual != nullptr && !fold) {
@@ -413,7 +447,8 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
       whole_ || now.lines != drawn_lines_ || now.playing != drawn_playing_ || accent != drawn_accent_;
   const bool times = now.elapsed != drawn_elapsed_ || now.total != drawn_total_;
   const bool bar_moved = bar != drawn_bar_ || wave_number_ != drawn_wave_;
-  const bool band = moving();  // (its covers move: drawn for every picture)
+  // (Its covers move, or the visualizer lights them: drawn for every picture.)
+  const bool band = moving() || (new_visual && layout_c_ != nullptr && layout_c_->lit_by_visual());
   drawn_visual_ = visual;
   drawn_number_ = taken_number_;
   if (!whole && !times && !bar_moved && !band && (fold || !new_visual)) {
@@ -455,9 +490,16 @@ CastComposer::BandCard CastComposer::take_band_card() {
   if (layout_c_ == nullptr) {
     return BandCard{};
   }
+  std::string_view every_picture;
+  if (layout_c_->moving()) {
+    every_picture = "Motion";
+  } else if (layout_c_->lit_by_visual()) {
+    every_picture = "Visualizer light, Always";
+  }
   return BandCard{.sample = layout_c_->take_band_sample(),
                   .shadows = layout_c_->shadow_state(),
-                  .text_reused = layout_c_->take_text_reused()};
+                  .text_reused = layout_c_->take_text_reused(),
+                  .every_picture = every_picture};
 }
 
 void CastComposer::set_frame_interval(std::uint32_t micros) {

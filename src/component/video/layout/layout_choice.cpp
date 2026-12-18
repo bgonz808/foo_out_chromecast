@@ -74,12 +74,13 @@ constexpr std::array<const char*, video::layout::kTextElements> kSizeKeys{
 constexpr const char* kSpineReadsKey = "foo_out_chromecast.layout.spine_reads";
 constexpr const char* kSpineGroundKey = "foo_out_chromecast.layout.spine_ground";
 constexpr const char* kTrayKey = "foo_out_chromecast.layout.case_tray";
+constexpr const char* kVisualLightKey = "foo_out_chromecast.layout.visual_light";
 constexpr const char* kShadowScaleKey = "foo_out_chromecast.layout.shadow_scale";  // (unlisted)
 constexpr std::array<const char*, video::layout::kSpineParts> kSpineScriptKeys{
     "foo_out_chromecast.layout.spine_start", "foo_out_chromecast.layout.spine_middle",
     "foo_out_chromecast.layout.spine_end"};
 // Every key save_layout_choice writes (layout_keys).
-constexpr std::array<const char*, 48> kKeys{kFontKey,
+constexpr std::array<const char*, 49> kKeys{kFontKey,
                                             kUiFontKey,
                                             kPickedFamilyKey,
                                             kUiFamilyKey,
@@ -126,6 +127,7 @@ constexpr std::array<const char*, 48> kKeys{kFontKey,
                                             kSpineScriptKeys[1],
                                             kSpineScriptKeys[2],
                                             kTrayKey,
+                                            kVisualLightKey,
                                             kShadowScaleKey};
 
 std::int64_t kept(const char* key, std::int64_t fallback, std::int64_t least, std::int64_t most) {
@@ -227,6 +229,8 @@ LayoutChoice layout_choice() {
   look.spine_ground =
       kept_enum(kSpineGroundKey, fallback.cases_look.spine_ground, video::layout::SpineGround::Plain);
   look.tray = kept_enum(kTrayKey, fallback.cases_look.tray, video::layout::CaseTray::Clear);
+  look.visual_light =
+      kept_enum(kVisualLightKey, fallback.cases_look.visual_light, video::layout::VisualLight::Always);
   constexpr std::int64_t kMostShadowScale = 4;
   look.shadow_scale = static_cast<std::uint32_t>(kept(kShadowScaleKey, 0, 0, kMostShadowScale));
   for (std::size_t part = 0; part < kSpineScriptKeys.size(); ++part) {
@@ -286,6 +290,7 @@ void save_layout_choice(const LayoutChoice& choice) {
   store->setConfigInt(kSpineReadsKey, static_cast<std::int64_t>(choice.cases_look.spine_reads));
   store->setConfigInt(kSpineGroundKey, static_cast<std::int64_t>(choice.cases_look.spine_ground));
   store->setConfigInt(kTrayKey, static_cast<std::int64_t>(choice.cases_look.tray));
+  store->setConfigInt(kVisualLightKey, static_cast<std::int64_t>(choice.cases_look.visual_light));
   for (std::size_t part = 0; part < kSpineScriptKeys.size(); ++part) {
     store->setConfigString(kSpineScriptKeys.at(part), std::string(choice.spine_script(part)).c_str());
   }

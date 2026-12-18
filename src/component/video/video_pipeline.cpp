@@ -523,6 +523,7 @@ class VideoPipeline::Worker {
       timings_.card_text.record(at(Step::Text));
     }
     status_.text_reused += card.text_reused;
+    status_.band_every_picture = card.every_picture;
     status_.shadow_scale = card.shadows.scale;
     status_.shadow_fixed = card.shadows.fixed;
     if (const auto& change = card.shadows.change; change && card.shadows.changed != status_.shadow_changed) {

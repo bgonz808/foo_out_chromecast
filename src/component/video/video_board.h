@@ -96,6 +96,8 @@ struct VideoStatus {
   // Pictures whose band text was laid from the copy kept of it, not drawn again (since the stream
   // started), of the bands drawn.
   std::uint64_t text_reused = 0;
+  // What has the band drawn anew in every picture, not only when it changes (empty: nothing).
+  std::string_view band_every_picture;
   video::StageDigest convert;   // to the encoder's NV12 (graphics card or processor)
   video::StageDigest readback;  // the NV12 picture from the card for the software encoder (step 3)
   video::StageDigest encode;    // handing it to the encoder
