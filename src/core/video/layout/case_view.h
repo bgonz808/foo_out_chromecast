@@ -34,6 +34,10 @@ struct CaseFrame {
 // For a case as wide as `slot` (target pixels), centred in it, when unturned.
 [[nodiscard]] CaseFrame case_frame(const CaseShape& shape, const Box& slot) noexcept;
 
+// A point or a direction about the case's middle (millimetres) in `pose`: turned, tipped, then rolled -
+// as project() and the shader turn the case.
+[[nodiscard]] Vec3 posed(const CasePose& pose, Vec3 point) noexcept;
+
 // A point of the case (millimetres) in `pose`, seen: target pixels, and its distance along the view.
 struct Seen {
   float x = 0.0F;

@@ -40,5 +40,9 @@ struct StackPose {
 // overlapped not at all; more as it overlaps more, nearly edge-on at the most - its spine showing,
 // beside the next's.
 [[nodiscard]] float stack_turn(float tilt, float overlap) noexcept;
+// How much of its motion (case_motion.h) a case in the stack keeps as the stack overlaps: all of it
+// overlapped not at all, none at the most - spines side by side, as on a shelf, stand still - along
+// the curve the turn takes (stack_turn).
+[[nodiscard]] float stack_motion(float overlap) noexcept;
 
 }  // namespace foc::video::layout

@@ -60,10 +60,24 @@ StackPose stack_pose(const StackLook& look, std::uint32_t slot, std::uint32_t ro
   return pose;
 }
 
+namespace {
+
+// The stack's overlap as a share of the most, 0 - 1.
+float overlap_share(float overlap) noexcept {
+  return std::clamp(overlap / (static_cast<float>(kMostOverlap) / kPercent), 0.0F, 1.0F);
+}
+
+}  // namespace
+
 float stack_turn(float tilt, float overlap) noexcept {
-  const float share = std::clamp(overlap / (static_cast<float>(kMostOverlap) / kPercent), 0.0F, 1.0F);
+  const float share = overlap_share(overlap);
   const float rest = std::min(std::fabs(tilt), kMostTurn);
   return std::copysign(rest + ((kMostTurn - rest) * share * share), tilt);  // (no tilt: +)
+}
+
+float stack_motion(float overlap) noexcept {
+  const float share = overlap_share(overlap);
+  return 1.0F - (share * share);
 }
 
 }  // namespace foc::video::layout

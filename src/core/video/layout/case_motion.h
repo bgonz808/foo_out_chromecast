@@ -48,11 +48,17 @@ inline constexpr float kRestTip = -8.5F * kRadiansPerDegree;
   return CasePose{.turn = opening_side ? -tilt : tilt, .tip = kRestTip, .roll = 0.0F};
 }
 
+// A reach, `share` (0 - 1) of it.
+[[nodiscard]] constexpr CasePose share_of(const CasePose& reach, float share) noexcept {
+  return CasePose{.turn = reach.turn * share, .tip = reach.tip * share, .roll = reach.roll * share};
+}
+
 // The pose of the case with phase number `phase` (a slot's own) `seconds` into the picture: `rest`
-// plus each axis' slow sine, scaled to the liveliness' reach. Lively moves a little faster too.
-[[nodiscard]] inline CasePose case_pose(const CasePose& rest, Liveliness liveliness, std::uint32_t phase,
-                                        double seconds) noexcept {
-  if (liveliness == Liveliness::Off) {
+// plus each axis' slow sine, scaled to `share` (0 - 1: the room it has, case_room.h) of the
+// liveliness' reach. Lively moves a little faster too.
+[[nodiscard]] inline CasePose case_pose(const CasePose& rest, Liveliness liveliness, float share,
+                                        std::uint32_t phase, double seconds) noexcept {
+  if (liveliness == Liveliness::Off || !(share > 0.0F)) {
     return rest;
   }
   constexpr double kTwoPi = 2.0 * std::numbers::pi;
@@ -68,7 +74,7 @@ inline constexpr float kRestTip = -8.5F * kRadiansPerDegree;
   const double pace = liveliness == Liveliness::Lively ? kLivelyPace : 1.0;
   const double own = kGoldenAngle * static_cast<double>(phase);
   const double at = seconds * pace * kTwoPi;
-  const CasePose reach = motion_reach(liveliness);
+  const CasePose reach = share_of(motion_reach(liveliness), share);
   return CasePose{
       .turn = rest.turn + (reach.turn * static_cast<float>(std::sin((at / kTurnPeriod) + own))),
       .tip = rest.tip + (reach.tip * static_cast<float>(std::sin((at / kTipPeriod) + own + kTipOffset))),

@@ -14,6 +14,7 @@ using foc::video::layout::kScatterAcross;
 using foc::video::layout::kScatterDown;
 using foc::video::layout::kScatterRoll;
 using foc::video::layout::stack_look;
+using foc::video::layout::stack_motion;
 using foc::video::layout::stack_pose;
 using foc::video::layout::stack_turn;
 using foc::video::layout::StackLook;
@@ -72,6 +73,18 @@ FOC_TEST(stack_cases_turn_toward_their_spines_as_they_overlap) {
   FOC_CHECK(before > 85.0F * kRadiansPerDegree && before < 90.0F * kRadiansPerDegree);
   // The other way for the other side.
   FOC_CHECK(std::fabs(stack_turn(-tilt, 0.9F) + before) < 1e-6F);
+}
+
+FOC_TEST(stack_motion_settles_as_it_closes) {
+  // All of the motion not overlapped; none at the most (a shelf's spines stand still); less as it closes.
+  FOC_CHECK(stack_motion(0.0F) == 1.0F);
+  FOC_CHECK(std::fabs(stack_motion(0.9F)) < 1e-6F);
+  float before = 1.0F;
+  for (int percent = 5; percent <= 90; percent += 5) {
+    const float now = stack_motion(static_cast<float>(percent) / 100.0F);
+    FOC_CHECK(now < before && now >= 0.0F);
+    before = now;
+  }
 }
 
 }  // namespace

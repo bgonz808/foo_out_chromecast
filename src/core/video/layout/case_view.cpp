@@ -129,6 +129,10 @@ constexpr Box kNothing{.left = 1e9F, .top = 1e9F, .right = -1e9F, .bottom = -1e9
 
 }  // namespace
 
+Vec3 posed(const CasePose& pose, Vec3 point) noexcept {
+  return turned(pose, point);
+}
+
 CaseFrame case_frame(const CaseShape& shape, const Box& slot) noexcept {
   const float width = std::max(shape.width, 1.0F);
   return CaseFrame{.scale = slot.width() / width,

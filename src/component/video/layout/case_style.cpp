@@ -26,6 +26,7 @@
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/case_light.h"
 #include "core/video/layout/case_motion.h"
+#include "core/video/layout/case_room.h"
 #include "core/video/layout/case_thickness.h"
 #include "core/video/layout/case_view.h"
 #include "core/video/layout/contrast.h"
@@ -393,7 +394,70 @@ CaseStyle::CaseStyle(ID3D11Device& device, const CaseLook& look, const video::la
   grid_side_ = geometry.cell * scale;
   scale_ = scale;
   current_spot_ = spot_for(scaled(geometry.cover, scale), video::layout::rest_pose(tilt, false));
+  // (Moving until the first picture's cases find how much room they have.)
+  moves_ = look_.liveliness != video::layout::Liveliness::Off;
   broken_ = !ready_pipeline();
+}
+
+void CaseStyle::make_room(std::span<const std::uint64_t> history, std::span<const std::uint64_t> next,
+                          bool current) {
+  if (look_.liveliness == video::layout::Liveliness::Off) {
+    return;  // (every share none: nothing moves)
+  }
+  // This picture's cases: their releases and thicknesses; the same as last time, the same room.
+  RoomFor wanted;
+  wanted.history = history.size();
+  wanted.next = next.size();
+  wanted.current = current;
+  std::size_t count = 0;
+  for (const std::span<const std::uint64_t> side : {history, next}) {
+    for (const std::uint64_t key : side) {
+      wanted.keys.at(count) = key;
+      wanted.forms.at(count++) = form_of(key);
+    }
+  }
+  if (current) {
+    wanted.forms.at(count++) = current_form_;
+  }
+  if (room_found_ && wanted == room_for_) {
+    return;
+  }
+  room_for_ = wanted;
+  room_found_ = true;
+  const float stacked = video::layout::stack_motion(stack_.overlap);
+  std::array<video::layout::RoomCase, kMostDrawn> cases{};
+  const auto place = [&](std::size_t at, const Spot& spot, float share) {
+    cases.at(at) =
+        video::layout::RoomCase{.centre_x = spot.frame.centre_x,
+                                .centre_y = spot.frame.centre_y,
+                                .scale = spot.frame.scale,
+                                .size = video::layout::case_size(forms_.at(wanted.forms.at(at)).shape),
+                                .rest = spot.rest,
+                                .reach = video::layout::share_of(reach_, share)};
+  };
+  for (std::size_t at = 0; at < history.size(); ++at) {
+    place(at, scattered(history_spots_.at(at), at, history[at]), stacked);
+  }
+  for (std::size_t at = 0; at < next.size(); ++at) {
+    place(history.size() + at, scattered(next_spots_.at(at), at, next[at]), stacked);
+  }
+  if (current) {
+    place(count - 1, current_spot_, 1.0F);
+  }
+  std::array<float, kMostDrawn> room{};
+  video::layout::motion_room(std::span(cases).first(count), std::span(room).first(count));
+  const auto kept = [](float share) { return share < video::layout::kLeastRoom ? 0.0F : share; };
+  moves_ = false;
+  for (std::size_t at = 0; at < history.size(); ++at) {
+    history_share_.at(at) = kept(stacked * room.at(at));
+    moves_ = moves_ || history_share_.at(at) > 0.0F;
+  }
+  for (std::size_t at = 0; at < next.size(); ++at) {
+    next_share_.at(at) = kept(stacked * room.at(history.size() + at));
+    moves_ = moves_ || next_share_.at(at) > 0.0F;
+  }
+  current_share_ = current ? room.at(count - 1) : 0.0F;
+  moves_ = moves_ || current_share_ > 0.0F;
 }
 
 CaseStyle::Spot CaseStyle::scattered(const Spot& spot, std::size_t at, std::uint64_t key) const noexcept {
@@ -427,7 +491,7 @@ video::layout::Box CaseStyle::widened(const video::layout::Box& tile, float side
 }
 
 bool CaseStyle::moving() const noexcept {
-  return !broken_ && look_.liveliness != video::layout::Liveliness::Off;
+  return !broken_ && moves_;
 }
 
 std::uint32_t CaseStyle::finest_shadow_scale() const noexcept {
@@ -676,9 +740,11 @@ bool CaseStyle::ready_form(Form& form) {
     for (std::uint32_t at = 0; at < std::min(slots_, video::layout::kMostSlots); ++at) {
       const Spot& before = history_spots_.at(at);
       const Spot& after = next_spots_.at(at);
-      const CasePose reach{.turn = reach_.turn + scatter_reach_.turn,
-                           .tip = reach_.tip + scatter_reach_.tip,
-                           .roll = reach_.roll + scatter_reach_.roll};
+      // (A slot's tile holds its case as far as the stack lets it move, and its scatter.)
+      const CasePose stacked = video::layout::share_of(reach_, video::layout::stack_motion(stack_.overlap));
+      const CasePose reach{.turn = stacked.turn + scatter_reach_.turn,
+                           .tip = stacked.tip + scatter_reach_.tip,
+                           .roll = stacked.roll + scatter_reach_.roll};
       form.history_tiles.at(at) = widened(
           video::layout::case_tile(form.shape, before.frame, before.rest, reach), before.slot.width());
       form.next_tiles.at(at) =
@@ -1621,6 +1687,7 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
   const auto next_slots = std::min<std::size_t>({next.size(), std::size_t{slots_}, next_spots_.size()});
   const bool current_case = !fill && !fill_;
   const Shown shown = mark_shown(history.first(history_slots), next.first(next_slots), current_case);
+  make_room(history.first(history_slots), next.first(next_slots), current_case);
   if (!ready_target(target)) {
     return;
   }
@@ -1658,7 +1725,8 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
     const Form& form = forms_.at(kept != nullptr ? kept->form : 0);
     const Spot spot = scattered(history_spots_.at(at), at, history[at]);
     add(spot, form, form.history_tiles.at(at), form.grid_mesh, kept != nullptr ? kept->textures : empty,
-        video::layout::case_pose(spot.rest, liveliness, static_cast<std::uint32_t>(at), seconds),
+        video::layout::case_pose(spot.rest, liveliness, history_share_.at(at), static_cast<std::uint32_t>(at),
+                                 seconds),
         kHistoryDim);
   }
   for (std::size_t at = next_slots; at-- > 0;) {
@@ -1666,14 +1734,15 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
     const Form& form = forms_.at(kept != nullptr ? kept->form : 0);
     const Spot spot = scattered(next_spots_.at(at), at, next[at]);
     add(spot, form, form.next_tiles.at(at), form.grid_mesh, kept != nullptr ? kept->textures : empty,
-        video::layout::case_pose(spot.rest, liveliness,
+        video::layout::case_pose(spot.rest, liveliness, next_share_.at(at),
                                  video::layout::kMostSlots + static_cast<std::uint32_t>(at), seconds),
         kNextDim);
   }
   if (current_case) {
     const Form& form = forms_.at(current_form_);
     add(current_spot_, form, form.current_tile, form.current_mesh, current_,
-        video::layout::case_pose(current_spot_.rest, liveliness, kCurrentPhase, seconds), 0.0F);
+        video::layout::case_pose(current_spot_.rest, liveliness, current_share_, kCurrentPhase, seconds),
+        0.0F);
   }
   find_near(std::span(drawn_).first(count));
   const std::span<const Drawn> cases = std::span(drawn_).first(count);

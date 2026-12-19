@@ -197,6 +197,10 @@ class CaseStyle final : public CoverStyle {
   // tile widened to hold a case of a slot `side` wide wherever its scatter moves it.
   [[nodiscard]] Spot scattered(const Spot& spot, std::size_t at, std::uint64_t key) const noexcept;
   [[nodiscard]] video::layout::Box widened(const video::layout::Box& tile, float side) const noexcept;
+  // Each case's share of its motion (history_share_, next_share_, current_share_, moves_) for this
+  // picture's cases: the stack's, then the room its neighbors leave it in every pose - found again only
+  // when a release or its thickness in a place changes.
+  void make_room(std::span<const std::uint64_t> history, std::span<const std::uint64_t> next, bool current);
   // Where the shadow of `spot`'s case may fall as it moves at most `reach` each way, softened.
   [[nodiscard]] static video::layout::Box shade_reach(const video::layout::CaseShape& shape, const Spot& spot,
                                                       const video::layout::CasePose& reach) noexcept;
@@ -207,6 +211,23 @@ class CaseStyle final : public CoverStyle {
   std::array<Spot, video::layout::kMostSlots> next_spots_{};
   Spot current_spot_{};
   video::layout::CasePose reach_;  // how far a case moves each way (Liveliness)
+  // The share of that each slot's case takes, and the current's: the stack's (stack_motion) and the
+  // room its neighbors leave it (case_room.h); whether any case moves at all. Worked out again when the
+  // cases change (room_for_).
+  std::array<float, video::layout::kMostSlots> history_share_{};
+  std::array<float, video::layout::kMostSlots> next_share_{};
+  float current_share_ = 0.0F;
+  bool moves_ = false;
+  struct RoomFor {
+    std::array<std::uint64_t, kMostDrawn> keys{};
+    std::array<std::uint32_t, kMostDrawn> forms{};
+    std::size_t history = 0;
+    std::size_t next = 0;
+    bool current = false;
+    bool operator==(const RoomFor&) const = default;
+  };
+  RoomFor room_for_;
+  bool room_found_ = false;
   // The stack (cover_stack.h): scattered, a release's case turns and moves this far more each way
   // (its tile holds it).
   video::layout::StackLook stack_;

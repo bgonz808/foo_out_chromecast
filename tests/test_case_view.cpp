@@ -601,7 +601,7 @@ FOC_TEST(case_motion_stays_within_its_reach) {
   const CasePose rest = rest_pose(18.0F * kRadiansPerDegree, false);
   // Off: at rest, always.
   for (const double seconds : {0.0, 1.5, 100.0}) {
-    const CasePose still = case_pose(rest, Liveliness::Off, 3, seconds);
+    const CasePose still = case_pose(rest, Liveliness::Off, 1.0F, 3, seconds);
     FOC_CHECK(same(still.turn, rest.turn) && same(still.tip, rest.tip) && same(still.roll, rest.roll));
   }
   for (const Liveliness liveliness : {Liveliness::Subtle, Liveliness::Lively}) {
@@ -611,22 +611,22 @@ FOC_TEST(case_motion_stays_within_its_reach) {
     for (std::uint32_t slot = 0; slot < 25; ++slot) {
       for (int tick = 0; tick < 600; ++tick) {
         const double seconds = tick / 30.0;
-        const CasePose pose = case_pose(rest, liveliness, slot, seconds);
+        const CasePose pose = case_pose(rest, liveliness, 1.0F, slot, seconds);
         FOC_CHECK(std::fabs(pose.turn - rest.turn) <= reach.turn + 1e-6F);
         FOC_CHECK(std::fabs(pose.tip - rest.tip) <= reach.tip + 1e-6F);
         FOC_CHECK(std::fabs(pose.roll - rest.roll) <= reach.roll + 1e-6F);
         most_turn = std::max(most_turn, std::fabs(pose.turn - rest.turn));
         // Gently: a frame's step is small (at 30 a second, under a tenth of a degree Subtle, a
         // quarter Lively).
-        const CasePose next = case_pose(rest, liveliness, slot, seconds + (1.0 / 30.0));
+        const CasePose next = case_pose(rest, liveliness, 1.0F, slot, seconds + (1.0 / 30.0));
         const float most_step = (liveliness == Liveliness::Subtle ? 0.1F : 0.25F) * kRadiansPerDegree;
         FOC_CHECK(std::fabs(next.turn - pose.turn) < most_step);
       }
     }
     FOC_CHECK(most_turn > reach.turn * 0.9F);  // it does move, to its reach
     // Neighbours are not in step.
-    FOC_CHECK(std::fabs(case_pose(rest, liveliness, 0, 2.0).turn - case_pose(rest, liveliness, 1, 2.0).turn) >
-              1e-4F);
+    FOC_CHECK(std::fabs(case_pose(rest, liveliness, 1.0F, 0, 2.0).turn -
+                        case_pose(rest, liveliness, 1.0F, 1, 2.0).turn) > 1e-4F);
   }
   FOC_CHECK(motion_reach(Liveliness::Lively).turn > motion_reach(Liveliness::Subtle).turn);
 }
