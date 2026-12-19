@@ -2,6 +2,36 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.112
+
+A major visual polish of the cast picture, made with performance in mind; there is still room to
+make it faster.
+
+- The Timeline's text (Render > Layout): each line and badge gets a ground of its own only where the
+  picture under it needs one - Hug (shaped to the words), Card, Soft card, Off or Panel - as strong as
+  the contrast asks: Strong (4.5:1, the title 3:1) or Light (3:1). Around the letters an edge: Halo,
+  Shadow, Soft, Glow, Outline or None. The text white, black, or Auto (whichever needs less). Font: the
+  plugin's, one of foobar2000's, or one picked; a size for all of the text and one for each element.
+- Seek bar: at the bottom (now the default, the visualizer taller), in the middle (as before) or at the
+  top; Tight (edge to edge, the times on the band) or Padded; where the Waveform Minibar is installed,
+  its waveform can be the bar. Accent: the cover's main color or foobar2000's, for the bar and the
+  badges' outlines. The visualizer fills the width.
+- Covers: a cover filling the middle can have its edge soft, faded, rounded, frosted and shadowed, in any
+  mix. Beside it, covers can overlap (at the most, cases stand like CDs on a shelf, spines out), scatter
+  and turn askew; flat ones can turn in perspective. Up to 10 columns.
+- Cases: spines with three title-formatting parts (Spine text), reading down or up, on the cover's edges
+  wrapped round or plain; the tray black or clear.
+- Light on the cases: each casts its shadow on the wall along the light, harder where it is close; the
+  wall and each case are darker where a neighbor hides the light or the sky; the backdrop's colors tint
+  them; and the visualizer's colors light them - Visualizer light: Off, With motion (the default) or
+  Always. Always lights still cases too, which draws them again for every picture, as Motion does; the
+  Render page says when that happens.
+- A moving band costs the graphics card much less at 2160p: its backdrop about 0.12 ms a frame instead of
+  2.0-2.4, its shadows as coarse as their softness allows (coarser while the card falls behind; the Render
+  page says why).
+- Render > Layout: neighbors share a row, and each section has one line telling what the setting under
+  the pointer does.
+
 ## 0.0.111
 
 - Built with the foobar2000 SDK of 2026-12-03, which its authors recommend to everyone for its many fixes
