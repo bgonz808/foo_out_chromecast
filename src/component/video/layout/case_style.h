@@ -62,13 +62,21 @@ class CaseStyle final : public CoverStyle {
   [[nodiscard]] bool moving_over(const video::layout::Box& pixels) const noexcept override;
   void set_clock(BandClock* clock) noexcept override { clock_ = clock; }
   // (Soft as they are, a coarser buffer looks the same and costs the card a quarter (2) or a sixteenth.)
-  void set_shadow_scale(std::uint32_t scale) noexcept override { shadow_scale_ = scale; }
-  void set_surround(const video::layout::Surround& surround) noexcept override { surround_ = surround; }
+  void set_shadow_scale(std::uint32_t scale) noexcept override {
+    kept_ready_ = kept_ready_ && scale == shadow_scale_;  // (drawn whole again at the new scale)
+    shadow_scale_ = scale;
+  }
+  void set_surround(const video::layout::Surround& surround) noexcept override {
+    surround_ = surround;
+    kept_ready_ = false;
+  }
   void set_visual_light(const VisualLight& light) noexcept override { visual_light_ = light; }
   [[nodiscard]] bool lit_by_visual() const noexcept override {
     return visual_light_.view != nullptr && glow_target_ != nullptr && lights();
   }
   [[nodiscard]] std::uint32_t finest_shadow_scale() const noexcept override;
+  [[nodiscard]] std::optional<Relit> relight(ID2D1DeviceContext& target, const video::layout::BandGeometry& geometry,
+                                             bool fill) override;
   // Whether the visualizer lights the cases, as chosen (and while they move, if so chosen).
   [[nodiscard]] bool lights() const noexcept {
     return !broken_ && video::layout::visual_lights(look_.visual_light, look_.liveliness);
@@ -181,15 +189,16 @@ class CaseStyle final : public CoverStyle {
   [[nodiscard]] bool ready_shades(const video::layout::Box& band);
   // The visualizer's light on the band: the strip of its picture nearest it, averaged across it.
   void glow(const video::layout::Box& band);
-  // One case: into the tile, then into the picture.
-  void draw_case(const Drawn& drawn, std::span<const Drawn> drawn_all);
+  // One case: into the tile, then into the picture - or, `factor`, its visualizer's light's factor
+  // alone into the kept band's (keep_band).
+  void draw_case(const Drawn& drawn, std::span<const Drawn> drawn_all, bool factor);
   // draw_case's steps: the cases over it into the depth, the mesh set, the neighbors' light at half
   // size, the case into its tile, the tile into the picture.
   void draw_covers(std::size_t covers);
   void set_mesh(const Drawn& drawn);
   void draw_near_half(const Drawn& drawn, std::size_t covers);
   void draw_into_tile(const Drawn& drawn, std::size_t covers, bool halved);
-  void lay_tile(const video::layout::Box& tile);
+  void lay_tile(const video::layout::Box& tile, bool factor);
   // Each drawn case's shadow and box, and its nearest neighbors.
   static void find_near(std::span<Drawn> drawn) noexcept;
 
@@ -293,6 +302,35 @@ class CaseStyle final : public CoverStyle {
   Microsoft::WRL::ComPtr<ID3D11PixelShader> glow_pixel_;
   bool glowing_ = false;
   bool glow_above_ = true;
+  // The still band lit by the visualizer: drawn whole, the parts of it its cases cover (box_parts.h)
+  // are kept without the light (as the target holds them), with the factor the light takes at each
+  // pixel (the cases' surfaces', over case_shaders.hlsl's kFactorRange), so that each picture after is
+  // one pass over those parts alone - the kept pixels and the light times the factor (relight;
+  // case_shaders.hlsl lit_ps).
+  // Made when the band is drawn whole still and lit; let go when it is drawn whole otherwise.
+  [[nodiscard]] bool still_lit() const noexcept { return lights() && !moving(); }
+  // The band's whole pixels (the shadows stay in them), and those of them on the picture.
+  [[nodiscard]] video::layout::Box whole_of(const video::layout::BandGeometry& geometry) const noexcept;
+  [[nodiscard]] video::layout::Box whole_of_box(const video::layout::Box& canvas) const noexcept;
+  [[nodiscard]] video::layout::Box on_picture(const video::layout::Box& whole) const noexcept;
+  [[nodiscard]] bool ready_kept(const video::layout::Box& box);
+  void draw_cases(std::span<const Drawn> cases, const video::layout::BandGeometry& geometry);
+  [[nodiscard]] bool keep_band(std::span<const Drawn> cases, const video::layout::BandGeometry& geometry);
+  void draw_lit(const video::layout::Box& box);
+  void let_go_kept() noexcept;
+  void tell_unkept(const char* what, const video::layout::Box& seen, const video::layout::Box& other);
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> kept_band_;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> kept_view_;
+  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> factor_target_;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> factor_view_;
+  Microsoft::WRL::ComPtr<ID3D11PixelShader> lit_pixel_;
+  video::layout::Box kept_box_;    // what is kept: round its parts (the picture's pixels)
+  std::array<video::layout::Box, Relit::kMost> kept_parts_{};  // the cases' parts (the picture's pixels)
+  std::size_t kept_part_count_ = 0;
+  video::layout::Box kept_whole_;  // the band's whole pixels on the picture, when it was kept
+  bool kept_above_ = false;     // the visualizer lay above the band
+  bool kept_ready_ = false;
+  bool told_unkept_ = false;
   video::layout::Surround surround_;  // the backdrop's light (white: none)
   BandClock* clock_ = nullptr;
   float scale_ = 1.0F;  // the canvas's units to pixels

@@ -35,6 +35,7 @@ class BandClock {
   // A timed band's steps (microseconds on the card).
   struct Sample {
     std::array<std::uint32_t, kSteps> micros{};
+    bool relit = false;  // the band lit again from what was kept (cover_style.h relight): no shadows drawn
   };
 
   // A band is about to be drawn on `canvas`: timed if its turn has come.
@@ -42,6 +43,8 @@ class BandClock {
   // `step` ended (and any before it not marked: they took nothing). `canvas`: Direct2D's queue
   // flushed to the card first (its steps); none for steps drawn on the card directly.
   void mark(Step step, ID2D1DeviceContext* canvas);
+  // The band being drawn is lit again from what was kept, not drawn whole.
+  void tag_relit() noexcept;
   // The band ended.
   void end();
   // A timed band's steps, once the card has them; the oldest first.
@@ -54,6 +57,7 @@ class BandClock {
     Microsoft::WRL::ComPtr<ID3D11Query> disjoint;
     std::array<Microsoft::WRL::ComPtr<ID3D11Query>, kSteps + 1> stamps;  // the start, each step's end
     bool pending = false;
+    bool relit = false;
   };
   static constexpr std::size_t kRing = 4;
 

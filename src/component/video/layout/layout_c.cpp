@@ -18,6 +18,7 @@
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -37,6 +38,12 @@ namespace {
 using Microsoft::WRL::ComPtr;
 using video::layout::Box;
 using video::layout::Line;
+
+// Whether two boxes share any of their insides (an empty one shares none).
+bool meets(const Box& one, const Box& other) noexcept {
+  return !one.empty() && !other.empty() && one.left < other.right && other.left < one.right &&
+         one.top < other.bottom && other.top < one.bottom;
+}
 
 constexpr std::uint32_t kBackground = 0x0E0F13;
 constexpr std::uint32_t kPanel = 0x16181F;  // the band, with no cover to make its backdrop of
@@ -792,43 +799,69 @@ void LayoutC::panel_under(ID2D1DeviceContext& canvas, const Box& area, const Blo
   }
 }
 
-void LayoutC::band(ID2D1DeviceContext& canvas, const NowPlaying& now) {
+void LayoutC::band(ID2D1DeviceContext& canvas, const NowPlaying& now, bool may_relight) {
   const Clock::time_point began = Clock::now();
   clock_.begin(canvas);
-  backdrop(canvas);
-  clock_.mark(BandClock::Step::Backdrop, &canvas);
-  const Clock::time_point backed = Clock::now();
-  style_->draw(canvas, geometry_, fill_, std::span(history_).first(history_count_),
-               std::span(next_).first(next_count_), now.clock);
+  // (A new picture of the visualizer's alone: the style's kept band lit by it, if it kept one.)
+  const std::optional<CoverStyle::Relit> relit =
+      may_relight && now.playing ? style_->relight(canvas, geometry_, fill_) : std::nullopt;
+  Clock::time_point backed = began;
+  if (relit) {
+    clock_.tag_relit();
+  } else {
+    backdrop(canvas);
+    clock_.mark(BandClock::Step::Backdrop, &canvas);
+    backed = Clock::now();
+    style_->draw(canvas, geometry_, fill_, std::span(history_).first(history_count_),
+                 std::span(next_).first(next_count_), now.clock);
+  }
   // (A style that marks none: all its covers are the cases'. The current filling the middle, flat,
   // after them.)
   clock_.mark(BandClock::Step::Cases, &canvas);
   clock_.mark(BandClock::Step::Fill, &canvas);
   const Clock::time_point covered = Clock::now();
-  if (!now.playing) {
-    for (KeptText& kept : kept_text_) {
-      kept.valid = false;
+  const auto draw_text = [&] {
+    if (!now.playing) {
+      for (KeptText& kept : kept_text_) {
+        kept.valid = false;
+      }
+      nothing(canvas);
+    } else if (geometry_.split()) {
+      text_column(canvas, 0, [&] {
+        column(canvas, geometry_.text, index_of(Line::Title), index_of(Line::Album), false, true, 0);
+      });
+      text_column(canvas, 1, [&] {
+        column(canvas, geometry_.text_after, index_of(Line::Numbers), index_of(Line::Label), true, false, 1);
+      });
+    } else {
+      text_column(canvas, 0, [&] {
+        column(canvas, geometry_.text, index_of(Line::Title), index_of(Line::Label), true, false, 0);
+      });
     }
-    nothing(canvas);
-  } else if (geometry_.split()) {
-    text_column(canvas, 0, [&] {
-      column(canvas, geometry_.text, index_of(Line::Title), index_of(Line::Album), false, true, 0);
-    });
-    text_column(canvas, 1, [&] {
-      column(canvas, geometry_.text_after, index_of(Line::Numbers), index_of(Line::Label), true, false, 1);
-    });
-  } else {
-    text_column(canvas, 0, [&] {
-      column(canvas, geometry_.text, index_of(Line::Title), index_of(Line::Label), true, false, 0);
-    });
+  };
+  if (!relit) {
+    draw_text();
+  } else {  // (the text again only where the band was: elsewhere it lies as it was drawn)
+    for (std::size_t at = 0; at < relit->count; ++at) {
+      const Box& part = relit->parts.at(at);
+      if (meets(part, geometry_.text) || meets(part, geometry_.text_after)) {
+        canvas.PushAxisAlignedClip(D2D1::RectF(part.left, part.top, part.right, part.bottom),
+                                   D2D1_ANTIALIAS_MODE_ALIASED);
+        draw_text();
+        canvas.PopAxisAlignedClip();
+      }
+    }
   }
+  relit_ = relit;
   clock_.mark(BandClock::Step::Text, &canvas);
   clock_.end();
   band_steps_ =
       BandSteps{.backdrop = backed - began, .covers = covered - backed, .text = Clock::now() - covered};
   if (std::optional<BandClock::Sample> sample = clock_.take(); sample) {
     band_sample_ = sample;
-    judge_shadows(*sample);
+    if (!sample->relit) {
+      judge_shadows(*sample);  // (a band lit again draws no shadows: it says nothing of theirs)
+    }
   }
 }
 
@@ -971,7 +1004,7 @@ void LayoutC::paint(ID2D1DeviceContext& canvas, const NowPlaying& now,
   visualiser(visualiser_area());
   find_ = true;
   const auto started = Clock::now();
-  band(canvas, now);
+  band(canvas, now, false);
   const auto drawn = Clock::now();
   tell_band(band_steps_);
   find_ = false;
@@ -1092,13 +1125,27 @@ void LayoutC::paint_part(ID2D1DeviceContext& canvas, float scale, Painter::Part 
       break;
     case Painter::Part::Band: {
       const auto started = Clock::now();
-      band(canvas, now);
+      band(canvas, now, std::ranges::none_of(layers_, &TextLayer::finding_pending));
       tell_band(band_steps_);
       tell_finding(Clock::now() - started);
       break;
     }
   }
   canvas.PopAxisAlignedClip();
+  // (Lit again, the cases' parts may overhang the band into the times' strip, drawn before it: the times
+  // again there, over them, as a whole picture has them.)
+  if (part == Painter::Part::Band && relit_.has_value()) {
+    const CoverStyle::Relit& parts = *relit_;
+    for (std::size_t at = 0; at < parts.count; ++at) {
+      const Box& relit = parts.parts.at(at);
+      if (meets(relit, geometry_.times)) {
+        canvas.PushAxisAlignedClip(D2D1::RectF(relit.left, relit.top, relit.right, relit.bottom),
+                                   D2D1_ANTIALIAS_MODE_ALIASED);
+        times(canvas, now);
+        canvas.PopAxisAlignedClip();
+      }
+    }
+  }
 }
 
 }  // namespace foc::layout

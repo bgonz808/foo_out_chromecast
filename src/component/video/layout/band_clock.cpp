@@ -71,7 +71,14 @@ void BandClock::begin(ID2D1DeviceContext& canvas) {
   context_->End(frame.stamps.front().Get());
   lock_->Leave();
   timing_ = &frame;
+  frame.relit = false;
   marked_ = 1;
+}
+
+void BandClock::tag_relit() noexcept {
+  if (timing_ != nullptr) {
+    timing_->relit = true;
+  }
 }
 
 void BandClock::mark(Step step, ID2D1DeviceContext* canvas) {
@@ -138,6 +145,7 @@ std::optional<BandClock::Sample> BandClock::take() {
     }
     constexpr double kMicrosPerSecond = 1.0e6;
     Sample sample;
+    sample.relit = frame.relit;
     for (std::size_t at = 0; at < kSteps; ++at) {
       const std::uint64_t spent = ticks.at(at + 1) >= ticks.at(at) ? ticks.at(at + 1) - ticks.at(at) : 0;
       sample.micros.at(at) = static_cast<std::uint32_t>(

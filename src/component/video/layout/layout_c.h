@@ -188,7 +188,9 @@ class LayoutC {
   // picture size, on a drawing context of its own); null if it cannot be made.
   [[nodiscard]] ID2D1Bitmap1* stretched(ID2D1DeviceContext& canvas);
   // The band: its backdrop, the covers, the text over them.
-  void band(ID2D1DeviceContext& canvas, const NowPlaying& now);
+  // `may_relight`: only the band is drawn (paint_part) and its text is settled - its style may light
+  // what it kept again, and the text is drawn again only where it did.
+  void band(ID2D1DeviceContext& canvas, const NowPlaying& now, bool may_relight);
   void bar(ID2D1DeviceContext& canvas, const NowPlaying& now);
   void wave(ID2D1DeviceContext& canvas);
   void times(ID2D1DeviceContext& canvas, const NowPlaying& now);
@@ -282,6 +284,7 @@ class LayoutC {
   static constexpr std::uint32_t kBandShare = 4;
   BandClock clock_;
   std::optional<BandClock::Sample> band_sample_;
+  std::optional<CoverStyle::Relit> relit_;  // the parts of the band drawn last, if it was lit again (relight)
   video::layout::ShadowScale shadows_;
   ShadowState shadow_state_;
   std::uint32_t share_us_ = 0;

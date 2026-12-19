@@ -13,7 +13,8 @@ cbuffer Case : register(b0) {
   float4 tint;                 // rgb: the plastic's colour; a: the clear lid's own opacity
   float4 finish;               // x: gloss (0-1); y: shininess; z, w: the ribs' pitch and depth (mm)
   float4 print_crop;           // the cover's part on the print: left, top, width, height (0-1)
-  float4 look;                 // x: dim (0-1 of black over it all); y: 1 with a cover; z: 1 with an inlay
+  float4 look;                 // x: dim (0-1 of black over it all); y: 1 with a cover; z: 1 with an inlay; w: 1
+                               // for the visualizer's light's factor alone (kept_band: case_ps, lid_ps)
   float4 blank;                // rgb: the print with no cover; a: the paper's grey with no inlay
   float4 tray;                 // rgb: the tray's colour (black, or clear as the lid); a: its depth from (mm)
   float4 tray_seen;            // x: the inlay's share seen through the tray's front (clear: some; black: none)
@@ -50,6 +51,11 @@ static const uint kTrayFront = 2;
 static const uint kPlastic = 3;
 static const uint kRibbed = 4;
 static const uint kGap = 5;
+
+// The visualizer's light's factor (what its light, white at its strength, adds at a pixel), kept over
+// this range in an 8-bit buffer (lit_ps multiplies it back): the most a surface takes is about 1.7 (lit's
+// 1.1 and coat's 1, at the strength 0.8).
+static const float kFactorRange = 2.0;
 
 // case_light.h's twins.
 static const float kRibLeast = 2.0;
@@ -340,6 +346,38 @@ float4 near_ps(CaseOut input) : SV_Target {
   return float4(left, (unbent.xy * 0.5) + 0.5);
 }
 
+// What a surface of the case shows with `shown` (the visualizer's light on it: it comes in through lit and
+// coat alone, in each by a sum, so that the colour is linear in it).
+float3 case_colour(uint surface, float3 printed, float3 inlaid, float3 plastic, float3 seen, float3 to_eye,
+                   float2 left, float3 shown) {
+  float gloss = finish.x;
+  if (surface == kPrint) {
+    float3 paper = look.y > 0.5 ? printed : blank.rgb;
+    return lit(paper, seen, left, shown);
+  }
+  if (surface == kInlay || surface == kTrayFront) {
+    float3 paper = look.z > 0.5 ? inlaid : blank.aaa;
+    if (surface == kTrayFront) {
+      return lit(lerp(min(tray.rgb, tint.rgb * 0.2), paper, tray_seen.x), seen, left, shown);  // the tray, behind the lid's clear strip
+    }
+    return lit(paper, seen, left, shown) + (coat(seen, to_eye, gloss, left, shown) * 0.6);  // behind the tray's clear wall
+  }
+  if (surface == kGap) {
+    return lit(lerp(tray.rgb, tint.rgb, 0.3) * 0.35, seen, left, shown);
+  }
+  // The plastic, ribbed or plain: the lid's clear edge in front, the tray seen through the sides behind.
+  return lit(plastic, seen, left, shown) + coat(seen, to_eye, gloss, left, shown);
+}
+
+// What the visualizer's light adds (`added`, white at its strength) to a colour `dark` without it, as
+// kept (kFactorRange). Lit again, the sum is cut at white (lit_ps): as drawn, for a case not dimmed. A
+// dimmed one is cut before its dimming, so its light stops where its colour reaches white - exactly so
+// for the light at its brightest, a little short of it for a fainter light near white, never past it.
+float3 factor_of(float3 added, float3 dark) {
+  float3 room = look.x > 0.0 ? min(added, max(1.0 - dark, 0.0)) : added;
+  return room * (1.0 - look.x) / kFactorRange;
+}
+
 float4 case_ps(CaseOut input) : SV_Target {
   // (Everything with a rate of change first: outside any branch.)
   float footprint = fwidth(input.model.x);
@@ -353,36 +391,28 @@ float4 case_ps(CaseOut input) : SV_Target {
   float3 at = inside ? input.view + (unbent * kOutside) : input.view;
   // (The neighbors' shadow only on what faces the light.)
   float2 left = from_half(input.position.xy, at, unbent, dot(unbent, light.xyz) > 0.0, true);
-  float3 shown = visual_color(input.position.xy);
   if (input.surface == kRibbed) {
     // The edges' ribs: ridges across x, bent into the normal; finer than a few pixels, gone.
     normal = rib_normal(input.model.x, finish.z, finish.w, footprint, normal, float3(1.0, 0.0, 0.0));
   }
   float3 seen = normalize(mul(float4(normal, 0.0), to_view).xyz);
   float3 to_eye = normalize(-input.view);
-  float gloss = finish.x;
-  float3 colour;
-  if (input.surface == kPrint) {
-    float3 paper = look.y > 0.5 ? printed : blank.rgb;
-    colour = lit(paper, seen, left, shown);
-  } else if (input.surface == kInlay || input.surface == kTrayFront) {
-    float3 paper = look.z > 0.5 ? inlaid : blank.aaa;
-    if (input.surface == kTrayFront) {
-      colour = lit(lerp(min(tray.rgb, tint.rgb * 0.2), paper, tray_seen.x), seen, left, shown);  // the tray, behind the lid's clear strip
-    } else {
-      colour = lit(paper, seen, left, shown) + (coat(seen, to_eye, gloss, left, shown) * 0.6);  // behind the tray's clear wall
-    }
-  } else if (input.surface == kGap) {
-    colour = lit(lerp(tray.rgb, tint.rgb, 0.3) * 0.35, seen, left, shown);
-  } else {  // the plastic, ribbed or plain: the lid's clear edge in front, the tray seen through the sides behind
-    float3 base = input.model.z < tray.a ? tint.rgb : tray.rgb;
-    colour = lit(base, seen, left, shown) + coat(seen, to_eye, gloss, left, shown);
+  float3 plastic = input.model.z < tray.a ? tint.rgb : tray.rgb;
+  if (look.w > 0.5) {
+    // The visualizer's light's factor alone: what its light, white at its strength, adds here.
+    float3 dark = case_colour(input.surface, printed, inlaid, plastic, seen, to_eye, left, float3(0.0, 0.0, 0.0));
+    float3 added = case_colour(input.surface, printed, inlaid, plastic, seen, to_eye, left, visual.zzz) - dark;
+    return float4(factor_of(added, dark), 1.0);
   }
+  float3 shown = visual_color(input.position.xy);
+  float3 colour = case_colour(input.surface, printed, inlaid, plastic, seen, to_eye, left, shown);
   return float4(saturate(colour) * (1.0 - look.x), 1.0);
 }
 
 // The clear lid: its own faint tint, the highlight and the sheen - over what lies under it
-// (premultiplied: the colour already scaled by its cover).
+// (premultiplied: the colour already scaled by its cover). How much it covers: its tint and the
+// light's and the sky's shine; the visualizer's shine is added over that (a reflection adds light,
+// it does not hide what lies under it - and so the colour is linear in the visualizer's light).
 float4 lid_ps(CaseOut input) : SV_Target {
   float3 seen = normalize(mul(float4(normalize(input.normal), 0.0), to_view).xyz);
   float3 to_eye = normalize(-input.view);
@@ -395,9 +425,14 @@ float4 lid_ps(CaseOut input) : SV_Target {
   [branch] if (glinting || sheening) {
     left = from_half(input.position.xy, input.view, seen, glinting, sheening);
   }
-  float3 shine = coat(seen, to_eye, finish.x, left, visual_color(input.position.xy));
+  float3 shine = coat(seen, to_eye, finish.x, left, float3(0.0, 0.0, 0.0));
   float cover_share = saturate(tint.a + max(shine.r, max(shine.g, shine.b)));
-  float3 colour = (tint.rgb * tint.a) + shine;
+  float3 shown = look.w > 0.5 ? visual.zzz : visual_color(input.position.xy);
+  float3 visual_shine = coat(seen, to_eye, finish.x, left, shown) - shine;
+  if (look.w > 0.5) {
+    return float4(factor_of(visual_shine, (tint.rgb * tint.a) + shine), cover_share);  // (its factor alone)
+  }
+  float3 colour = (tint.rgb * tint.a) + shine + visual_shine;
   return float4(saturate(colour) * (1.0 - look.x), cover_share);
 }
 
@@ -421,18 +456,31 @@ cbuffer Place : register(b1) {
   float4 covered[4];  // the case's own outline as seen (pixels; two points a row): nothing of it shows under it
   float4 covered_by;  // x: its points; y: its turn (1 or -1); z: how far in from its edge shading stops (pixels)
   float4 source;      // the visualizer's light: its strip in its picture (0 to 1: left, top, right, bottom)
+  float4 glow_at;     // its light on the kept band (lit_ps): x: its place's left (pixels); y: one over its width
 };
 
 Texture2DMS<float4, 4> tile4 : register(t0);
 Texture2D<float4> tile1 : register(t0);
 Texture2D<float> shades : register(t0);
 Texture2D<float4> picture : register(t0);  // the visualizer's
+Texture2D<float4> kept_band : register(t0);  // the still band without the visualizer's light
+Texture2D<float4> factor : register(t1);     // what its light adds at each pixel of it, over kFactorRange
 SamplerState even : register(s1);
 
 float4 place_vs(uint id : SV_VertexID) : SV_Position {
   float2 corner = float2(id & 1, id >> 1);
   float2 pixel = lerp(rect.xy, rect.zw, corner);
   return float4((pixel / target.xy * float2(2.0, -2.0)) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+
+// The still band lit by the visualizer (case_style.cpp's kept_band): what it holds, plus the light's
+// colour across from each pixel times the factor kept there - as the cases drawn with it would be.
+float4 lit_ps(float4 position : SV_Position) : SV_Target {
+  int2 at = int2(position.xy - target.zw);
+  float4 kept = kept_band.Load(int3(at, 0));
+  float3 added = factor.Load(int3(at, 0)).rgb * kFactorRange;
+  float3 shown = glow.SampleLevel(smooth, float2((position.x - glow_at.x) * glow_at.y, 0.5), 0.0).rgb;
+  return float4(saturate(kept.rgb + (shown * added)), kept.a);
 }
 
 // The tile's samples, averaged (premultiplied: laid over the picture as they are).

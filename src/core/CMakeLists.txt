@@ -118,6 +118,8 @@ add_library(foc_core STATIC
   video/layout/fill_mask.h
   video/layout/backdrop.h
   video/layout/band_grid.h
+  video/layout/box_parts.cpp
+  video/layout/box_parts.h
   video/layout/case_light.h
   video/layout/case_motion.h
   video/layout/case_room.cpp

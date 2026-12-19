@@ -126,7 +126,8 @@ set(FOC_CASE_SHADERS)
 foreach(_shader "case_vs;vs_4_0;kCaseVertexShader" "case_ps;ps_4_0;kCasePixelShader" "lid_ps;ps_4_0;kLidShader"
                 "place_vs;vs_4_0;kPlaceShader" "tile4_ps;ps_4_0;kTile4Shader" "tile1_ps;ps_4_0;kTile1Shader"
                 "shadow_ps;ps_4_0;kShadowShader" "shades_ps;ps_4_0;kShadesShader" "glow_ps;ps_4_0;kGlowShader"
-                "cover_vs;vs_4_0;kCoverShader" "near_ps;ps_4_0;kNearShader")
+                "cover_vs;vs_4_0;kCoverShader" "near_ps;ps_4_0;kNearShader"
+                "lit_ps;ps_4_0;kLitShader")
   list(GET _shader 0 _entry)
   list(GET _shader 1 _profile)
   list(GET _shader 2 _name)

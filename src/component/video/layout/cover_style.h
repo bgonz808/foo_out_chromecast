@@ -17,7 +17,9 @@
 
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 
 #include "component/video/compose/layout_painter.h"
@@ -105,6 +107,24 @@ class CoverStyle {
   virtual void set_visual_light(const VisualLight& light) noexcept { static_cast<void>(light); }
   // Whether each new picture of the visualizer's changes what it draws (it is drawn again with it).
   [[nodiscard]] virtual bool lit_by_visual() const noexcept { return false; }
+  // The parts of the band a style drew again (relight), canvas units: apart from each other.
+  struct Relit {
+    static constexpr std::size_t kMost = 4;
+    std::array<video::layout::Box, kMost> parts{};
+    std::size_t count = 0;
+  };
+  // Draws the band again for a new picture of the visualizer's alone (inside the target's BeginDraw,
+  // in place of the backdrop and draw), from what it kept when it drew it last - if it can: the parts
+  // of the band drawn again (what was drawn over the covers there - the text - is to be drawn again in
+  // them, and nothing outside them), or none (nothing drawn) when it kept nothing, or the band or the
+  // target is not the same.
+  [[nodiscard]] virtual std::optional<Relit> relight(ID2D1DeviceContext& target,
+                                                     const video::layout::BandGeometry& geometry, bool fill) {
+    static_cast<void>(target);
+    static_cast<void>(geometry);
+    static_cast<void>(fill);
+    return std::nullopt;
+  }
 };
 
 }  // namespace foc::layout

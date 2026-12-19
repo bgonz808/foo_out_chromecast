@@ -18,12 +18,15 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <limits>
 #include <span>
 #include <string>
 #include <utility>
 
+#include "component/video/video_board.h"
 #include "core/video/layout/band_grid.h"
+#include "core/video/layout/box_parts.h"
 #include "core/video/layout/case_light.h"
 #include "core/video/layout/case_motion.h"
 #include "core/video/layout/case_room.h"
@@ -41,6 +44,7 @@
 #include "jewel_cover_vs.h"
 #include "jewel_glow_ps.h"
 #include "jewel_lid_ps.h"
+#include "jewel_lit_ps.h"
 #include "jewel_near_ps.h"
 #include "jewel_place_vs.h"
 #include "jewel_shades_ps.h"
@@ -153,6 +157,7 @@ struct PlaceConstants {
   std::array<float, 2 * video::layout::CaseOutline::kMostPoints> covered{};  // the case's own outline
   std::array<float, 4> covered_by{};  // x: its points; y: its turn (1, -1); z: how far in shading stops
   std::array<float, 4> source{};      // the visualizer's light: its strip in its picture (0 to 1)
+  std::array<float, 4> glow_at{};     // its light on the kept band: its place's left (pixels), one over its width
 };
 constexpr std::size_t kRow = 16;
 static_assert(sizeof(CaseConstants) % kRow == 0 && sizeof(PlaceConstants) % kRow == 0);
@@ -161,8 +166,20 @@ static_assert(sizeof(CaseConstants) % kRow == 0 && sizeof(PlaceConstants) % kRow
 static_assert(offsetof(PlaceConstants, grid) == 9 * kRow && offsetof(PlaceConstants, corners) == 10 * kRow &&
               offsetof(PlaceConstants, wall) == 18 * kRow &&
               offsetof(PlaceConstants, occlusion) == 20 * kRow &&
-              offsetof(PlaceConstants, covered_by) == 25 * kRow);
+              offsetof(PlaceConstants, covered_by) == 25 * kRow && offsetof(PlaceConstants, glow_at) == 27 * kRow);
 // NOLINTEND(readability-magic-numbers)
+
+// The surface `target` draws into (none: not a surface's bitmap).
+ComPtr<IDXGISurface> surface_of(const ID2D1DeviceContext& target) {
+  ComPtr<ID2D1Image> image;
+  target.GetTarget(image.GetAddressOf());
+  ComPtr<ID2D1Bitmap1> bitmap;
+  ComPtr<IDXGISurface> surface;
+  if (image == nullptr || image.As(&bitmap) < 0 || bitmap->GetSurface(surface.GetAddressOf()) < 0) {
+    return nullptr;
+  }
+  return surface;
+}
 
 Box scaled(const Box& box, float scale) noexcept {
   return Box{.left = box.left * scale,
@@ -565,7 +582,7 @@ bool CaseStyle::ready_pipeline() {
                                   cover_vertex_.GetAddressOf()) < 0 ||
       !pixel(kCasePixelShader, case_pixel_) || !pixel(kLidShader, lid_pixel_) ||
       !pixel(kShadowShader, shadow_pixel_) || !pixel(kShadesShader, shades_pixel_) ||
-      !pixel(kGlowShader, glow_pixel_) || !pixel(kNearShader, near_pixel_) ||
+      !pixel(kGlowShader, glow_pixel_) || !pixel(kNearShader, near_pixel_) || !pixel(kLitShader, lit_pixel_) ||
       device_->CreateInputLayout(inputs.data(), static_cast<UINT>(inputs.size()), case_vertex.data(),
                                  case_vertex.size(), input_.GetAddressOf()) < 0) {
     return false;
@@ -710,16 +727,14 @@ bool CaseStyle::make_mesh(const video::layout::CaseShape& shape, Mesh& mesh, flo
 
 // The picture's texture (Direct2D's target): a view of it to draw into.
 bool CaseStyle::ready_target(ID2D1DeviceContext& target) {
-  ComPtr<ID2D1Image> image;
-  target.GetTarget(image.GetAddressOf());
-  ComPtr<ID2D1Bitmap1> bitmap;
-  ComPtr<IDXGISurface> surface;
-  if (image == nullptr || image.As(&bitmap) < 0 || bitmap->GetSurface(surface.GetAddressOf()) < 0) {
+  ComPtr<IDXGISurface> surface = surface_of(target);
+  if (surface == nullptr) {
     return false;
   }
   if (surface == output_surface_ && output_ != nullptr) {
     return true;
   }
+  let_go_kept();
   ComPtr<ID3D11Texture2D> texture;
   if (surface.As(&texture) < 0 ||
       device_->CreateRenderTargetView(texture.Get(), nullptr, output_.ReleaseAndGetAddressOf()) < 0) {
@@ -850,6 +865,7 @@ void CaseStyle::forget_target() noexcept {
   }
   current_ = Textures{};
   current_text_key_ = 0;
+  let_go_kept();
   output_.Reset();
   output_surface_.Reset();
   tile_target_.Reset();
@@ -1162,6 +1178,7 @@ void CaseStyle::set_current(ID2D1DeviceContext& target, const CoverPixels& cover
       return;
     }
   }
+  kept_ready_ = false;
   current_.cover = cover_texture(cover);
   current_.crop = video::layout::fill_crop(Box{.left = 0.0F, .top = 0.0F, .right = 1.0F, .bottom = 1.0F},
                                            static_cast<float>(cover.width), static_cast<float>(cover.height));
@@ -1179,6 +1196,7 @@ void CaseStyle::set_current_text(ID2D1DeviceContext& target, const video::layout
     return;
   }
   current_text_key_ = key;
+  kept_ready_ = false;
   // Its case as thick as its discs (drawn so from the next picture), its inlay laid out for it.
   current_form_ = std::min(video::layout::disc_steps(text.discs), video::layout::kMostDiscSteps);
   current_text_ = text;
@@ -1195,6 +1213,7 @@ void CaseStyle::keep(ID2D1DeviceContext& target, std::uint64_t key, const CoverP
   if (key == 0 || find(key) != nullptr) {
     return;
   }
+  kept_ready_ = false;
   // A free place, else the one out of the band the longest.
   Kept* place = nullptr;
   for (Kept& kept : kept_) {
@@ -1277,7 +1296,7 @@ void CaseStyle::find_near(std::span<Drawn> drawn) noexcept {
   }
 }
 
-void CaseStyle::draw_case(const Drawn& drawn, std::span<const Drawn> drawn_all) {
+void CaseStyle::draw_case(const Drawn& drawn, std::span<const Drawn> drawn_all, bool factor) {
   const video::layout::CaseShape& shape = *drawn.shape;
   const Textures& textures = *drawn.textures;
   const Box& tile = drawn.tile;
@@ -1286,7 +1305,7 @@ void CaseStyle::draw_case(const Drawn& drawn, std::span<const Drawn> drawn_all) 
   constants.print_crop = {textures.crop.left, textures.crop.top, textures.crop.width(),
                           textures.crop.height()};
   constants.look = {drawn.dim, textures.cover != nullptr ? 1.0F : 0.0F,
-                    textures.inlay != nullptr ? 1.0F : 0.0F, 0.0F};
+                    textures.inlay != nullptr ? 1.0F : 0.0F, factor ? 1.0F : 0.0F};
   // The neighbors' shadows and the sky they hide, on this case.
   for (std::size_t which = 0; which < drawn.neighbor_count; ++which) {
     put_neighbor(constants, which, drawn.spot.frame, tile, drawn.fallen,
@@ -1324,7 +1343,7 @@ void CaseStyle::draw_case(const Drawn& drawn, std::span<const Drawn> drawn_all) 
     draw_near_half(drawn, covers);
   }
   draw_into_tile(drawn, covers, halved);
-  lay_tile(tile);
+  lay_tile(tile, factor);
 }
 
 // The cases drawn over this one (put_cover) into the depth only, at its very front (no pixel shader):
@@ -1424,16 +1443,17 @@ void CaseStyle::draw_into_tile(const Drawn& drawn, std::size_t covers, bool halv
   context.PSSetShaderResources(0, static_cast<UINT>(kNone.size()), kNone.data());
 }
 
-// Into the picture: the tile's samples over what lies there.
-void CaseStyle::lay_tile(const Box& tile) {
+// Into the picture: the tile's samples over what lies there - or, `factor`, into the factor's buffer
+// (the kept band's pixels alone: the tile moved by its corner).
+void CaseStyle::lay_tile(const Box& tile, bool factor) {
   ID3D11DeviceContext1& context = *context_.Get();
-  const D3D11_VIEWPORT whole{.TopLeftX = 0.0F,
-                             .TopLeftY = 0.0F,
-                             .Width = output_width_,
-                             .Height = output_height_,
-                             .MinDepth = 0.0F,
-                             .MaxDepth = 1.0F};
-  context.OMSetRenderTargets(1, output_.GetAddressOf(), nullptr);
+  const float left = factor ? kept_box_.left : 0.0F;
+  const float top = factor ? kept_box_.top : 0.0F;
+  const float width = factor ? kept_box_.width() : output_width_;
+  const float height = factor ? kept_box_.height() : output_height_;
+  const D3D11_VIEWPORT whole{
+      .TopLeftX = 0.0F, .TopLeftY = 0.0F, .Width = width, .Height = height, .MinDepth = 0.0F, .MaxDepth = 1.0F};
+  context.OMSetRenderTargets(1, factor ? factor_target_.GetAddressOf() : output_.GetAddressOf(), nullptr);
   context.RSSetViewports(1, &whole);
   context.RSSetState(plain_.Get());
   context.OMSetDepthStencilState(no_depth_.Get(), 0);
@@ -1443,8 +1463,8 @@ void CaseStyle::lay_tile(const Box& tile) {
   context.VSSetConstantBuffers(1, 1, place_constants_.GetAddressOf());
   context.PSSetConstantBuffers(1, 1, place_constants_.GetAddressOf());
   PlaceConstants place;
-  place.rect = {tile.left, tile.top, tile.right, tile.bottom};
-  place.target = {output_width_, output_height_, tile.left, tile.top};
+  place.rect = {tile.left - left, tile.top - top, tile.right - left, tile.bottom - top};
+  place.target = {width, height, tile.left - left, tile.top - top};
   write(context, *place_constants_.Get(), place);
   context.PSSetShader(tile_pixel_.Get(), nullptr, 0);
   context.PSSetShaderResources(0, 1, tile_view_.GetAddressOf());
@@ -1746,12 +1766,7 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
   }
   find_near(std::span(drawn_).first(count));
   const std::span<const Drawn> cases = std::span(drawn_).first(count);
-  // The band's whole pixels: the shadows stay in it.
-  const Box band = scaled(geometry.band, scale_);
-  const Box whole{.left = std::floor(band.left),
-                  .top = std::floor(band.top),
-                  .right = std::ceil(band.right),
-                  .bottom = std::ceil(band.bottom)};
+  const Box whole = whole_of(geometry);
   // What Direct2D was asked to draw so far (the backdrop) goes onto the card first.
   (void)target.Flush();
   lock_->Enter();
@@ -1762,9 +1777,7 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
   if (clock_ != nullptr) {
     clock_->mark(BandClock::Step::Shadows, nullptr);
   }
-  for (const Drawn& one : cases) {
-    draw_case(one, cases);
-  }
+  draw_cases(cases, geometry);
   if (clock_ != nullptr) {
     clock_->mark(BandClock::Step::Cases, nullptr);
   }
@@ -1773,6 +1786,293 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
   if (fill) {
     flat_.draw_current(target, geometry.cover, true);
   }
+}
+
+Box CaseStyle::whole_of(const video::layout::BandGeometry& geometry) const noexcept {
+  return whole_of_box(geometry.band);
+}
+
+Box CaseStyle::whole_of_box(const Box& canvas) const noexcept {
+  const Box pixels = scaled(canvas, scale_);
+  return Box{.left = std::floor(pixels.left),
+             .top = std::floor(pixels.top),
+             .right = std::ceil(pixels.right),
+             .bottom = std::ceil(pixels.bottom)};
+}
+
+Box CaseStyle::on_picture(const Box& whole) const noexcept {
+  return Box{.left = std::max(whole.left, 0.0F),
+             .top = std::max(whole.top, 0.0F),
+             .right = std::min(whole.right, output_width_),
+             .bottom = std::min(whole.bottom, output_height_)};
+}
+
+// The kept band's buffers, `box`'s size: what the picture held (its format), and the light's factor.
+bool CaseStyle::ready_kept(const Box& box) {
+  const auto width = static_cast<UINT>(box.width());
+  const auto height = static_cast<UINT>(box.height());
+  ComPtr<ID3D11Resource> output;
+  output_->GetResource(output.GetAddressOf());
+  ComPtr<ID3D11Texture2D> picture;
+  if (output.As(&picture) < 0) {
+    return false;
+  }
+  D3D11_TEXTURE2D_DESC described{};
+  picture->GetDesc(&described);
+  if (kept_band_ != nullptr) {
+    D3D11_TEXTURE2D_DESC had{};
+    kept_band_->GetDesc(&had);
+    if (had.Width == width && had.Height == height && had.Format == described.Format) {
+      return true;
+    }
+  }
+  let_go_kept();
+  D3D11_TEXTURE2D_DESC description{};
+  description.Width = width;
+  description.Height = height;
+  description.MipLevels = 1;
+  description.ArraySize = 1;
+  description.Format = described.Format;
+  description.SampleDesc.Count = 1;
+  description.Usage = D3D11_USAGE_DEFAULT;
+  description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  ComPtr<ID3D11Texture2D> factor;
+  bool made = device_->CreateTexture2D(&description, nullptr, kept_band_.GetAddressOf()) >= 0 &&
+              device_->CreateShaderResourceView(kept_band_.Get(), nullptr, kept_view_.GetAddressOf()) >= 0;
+  description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  description.BindFlags =
+      static_cast<UINT>(D3D11_BIND_RENDER_TARGET) | static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE);
+  made = made && device_->CreateTexture2D(&description, nullptr, factor.GetAddressOf()) >= 0 &&
+         device_->CreateRenderTargetView(factor.Get(), nullptr, factor_target_.GetAddressOf()) >= 0 &&
+         device_->CreateShaderResourceView(factor.Get(), nullptr, factor_view_.GetAddressOf()) >= 0;
+  if (!made) {
+    let_go_kept();
+  }
+  return made;
+}
+
+// The cases drawn without the visualizer's light and that kept (with what lies under them); then what
+// its light adds at each of their pixels; then lit, as drawn with it. The part they cover may reach past
+// the band (a case seen tilted overhangs it): kept so if it stays clear of what is drawn again on its
+// own each picture there - the visualizer and the bar (the times, drawn under the band, are drawn again
+// in it after it: layout_c.cpp band).
+bool CaseStyle::keep_band(std::span<const Drawn> cases, const video::layout::BandGeometry& geometry) {
+  kept_ready_ = false;
+  // The parts the cases cover, in whole pixels (a pixel more round: their smoothed edges): each case's
+  // box on the picture (past its edge there is nothing to draw over), joined where they meet.
+  constexpr float kJoinGap = 8.0F;  // pixels: parts this near drawn as one
+  std::array<Box, kMostDrawn> seen{};
+  for (std::size_t at = 0; at < cases.size(); ++at) {
+    const Drawn& one = cases[at];
+    const Box bounds = video::layout::case_bounds(*one.shape, one.spot.frame, one.pose);
+    seen.at(at) = on_picture(Box{.left = std::floor(bounds.left) - 1.0F,
+                                 .top = std::floor(bounds.top) - 1.0F,
+                                 .right = std::ceil(bounds.right) + 1.0F,
+                                 .bottom = std::ceil(bounds.bottom) + 1.0F});
+  }
+  const std::size_t count = video::layout::join_boxes(std::span(seen).first(cases.size()), kJoinGap, Relit::kMost);
+  if (count == 0) {
+    return false;
+  }
+  const Box visualiser = whole_of_box(geometry.visualiser);
+  const Box bar = whole_of_box(geometry.bar);
+  Box box = seen.front();
+  for (std::size_t at = 0; at < count; ++at) {
+    const Box& part = seen.at(at);
+    const auto overlaps = [&part](const Box& other) {
+      return !other.empty() && part.left < other.right && other.left < part.right && part.top < other.bottom &&
+             other.top < part.bottom;
+    };
+    if (overlaps(visualiser)) {
+      tell_unkept("the visualizer", part, visualiser);
+      return false;
+    }
+    if (overlaps(bar)) {
+      tell_unkept("the bar", part, bar);
+      return false;
+    }
+    box = Box{.left = std::min(box.left, part.left),
+              .top = std::min(box.top, part.top),
+              .right = std::max(box.right, part.right),
+              .bottom = std::max(box.bottom, part.bottom)};
+  }
+  const Box band = on_picture(whole_of(geometry));
+  if (!ready_kept(box)) {
+    return false;
+  }
+  ID3D11DeviceContext1& context = *context_.Get();
+  glowing_ = false;
+  for (const Drawn& one : cases) {
+    draw_case(one, cases, false);
+  }
+  glowing_ = true;
+  ComPtr<ID3D11Resource> output;
+  output_->GetResource(output.GetAddressOf());
+  kept_box_ = box;
+  kept_part_count_ = count;
+  for (std::size_t at = 0; at < count; ++at) {
+    const Box& part = seen.at(at);
+    kept_parts_.at(at) = part;
+    const D3D11_BOX from{.left = static_cast<UINT>(part.left),
+                         .top = static_cast<UINT>(part.top),
+                         .front = 0,
+                         .right = static_cast<UINT>(part.right),
+                         .bottom = static_cast<UINT>(part.bottom),
+                         .back = 1};
+    context.CopySubresourceRegion(kept_band_.Get(), 0, static_cast<UINT>(part.left - box.left),
+                                  static_cast<UINT>(part.top - box.top), 0, output.Get(), 0, &from);
+  }
+  constexpr std::array<float, 4> kNoLight{};
+  context.ClearRenderTargetView(factor_target_.Get(), kNoLight.data());
+  for (const Drawn& one : cases) {
+    draw_case(one, cases, true);
+  }
+  kept_whole_ = band;
+  kept_above_ = glow_above_;
+  kept_ready_ = true;
+  told_unkept_ = false;
+  for (std::size_t at = 0; at < count; ++at) {
+    draw_lit(kept_parts_.at(at));
+  }
+  return true;
+}
+
+// The cases into the picture - still and lit, so that the next pictures of the visualizer's light them
+// again (relight).
+void CaseStyle::draw_cases(std::span<const Drawn> cases, const video::layout::BandGeometry& geometry) {
+  if (still_lit() && glowing_ && keep_band(cases, geometry)) {
+    return;
+  }
+  let_go_kept();
+  for (const Drawn& one : cases) {
+    draw_case(one, cases, false);
+  }
+}
+
+// The kept band and the visualizer's light times its factor at each pixel, into the picture
+// (case_shaders.hlsl lit_ps): over `box`, one of its parts.
+void CaseStyle::draw_lit(const Box& box) {
+  ID3D11DeviceContext1& context = *context_.Get();
+  const D3D11_VIEWPORT whole{.TopLeftX = 0.0F,
+                             .TopLeftY = 0.0F,
+                             .Width = output_width_,
+                             .Height = output_height_,
+                             .MinDepth = 0.0F,
+                             .MaxDepth = 1.0F};
+  context.OMSetRenderTargets(1, output_.GetAddressOf(), nullptr);
+  context.RSSetViewports(1, &whole);
+  context.RSSetState(plain_.Get());
+  context.OMSetBlendState(nullptr, nullptr, D3D11_DEFAULT_SAMPLE_MASK);
+  context.OMSetDepthStencilState(no_depth_.Get(), 0);
+  context.IASetInputLayout(nullptr);
+  context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+  context.VSSetShader(place_vertex_.Get(), nullptr, 0);
+  context.VSSetConstantBuffers(1, 1, place_constants_.GetAddressOf());
+  context.PSSetConstantBuffers(1, 1, place_constants_.GetAddressOf());
+  PlaceConstants place;
+  place.rect = {box.left, box.top, box.right, box.bottom};
+  place.target = {output_width_, output_height_, kept_box_.left, kept_box_.top};
+  const Box& light = visual_light_.place;
+  place.glow_at = {light.left, 1.0F / std::max(light.width(), 1.0F), 0.0F, 0.0F};
+  write(context, *place_constants_.Get(), place);
+  context.PSSetShader(lit_pixel_.Get(), nullptr, 0);
+  const std::array<ID3D11ShaderResourceView*, 3> pictures{kept_view_.Get(), factor_view_.Get(), glow_view_.Get()};
+  context.PSSetShaderResources(0, static_cast<UINT>(pictures.size()), pictures.data());
+  context.PSSetSamplers(0, 1, sampler_.GetAddressOf());
+  context.Draw(4, 0);
+  constexpr std::array<ID3D11ShaderResourceView*, 3> kNone{};
+  context.PSSetShaderResources(0, static_cast<UINT>(kNone.size()), kNone.data());
+}
+
+// Why the still band lit by the visualizer is drawn whole for each of its pictures: told once, until it
+// is kept again.
+void CaseStyle::tell_unkept(const char* what, const Box& seen, const Box& other) {
+  if (told_unkept_) {
+    return;
+  }
+  told_unkept_ = true;
+  VideoBoard::instance().add_event(std::format(
+      "Band: lit by the visualizer, drawn whole each picture: its cases reach {} (cases {:.0f},{:.0f} to "
+      "{:.0f},{:.0f}; it {:.0f},{:.0f} to {:.0f},{:.0f})",
+      what, seen.left, seen.top, seen.right, seen.bottom, other.left, other.top, other.right, other.bottom));
+}
+
+void CaseStyle::let_go_kept() noexcept {
+  kept_ready_ = false;
+  kept_band_.Reset();
+  kept_view_.Reset();
+  factor_target_.Reset();
+  factor_view_.Reset();
+}
+
+std::optional<CoverStyle::Relit> CaseStyle::relight(ID2D1DeviceContext& target,
+                                                    const video::layout::BandGeometry& geometry, bool fill) {
+  if (!kept_ready_ || !still_lit() || visual_light_.view == nullptr || output_ == nullptr ||
+      surface_of(target) != output_surface_) {
+    return std::nullopt;
+  }
+  const Box whole = whole_of(geometry);
+  const Box band = on_picture(whole);
+  const Box& light = visual_light_.place;
+  // (Whole pixels both: compared as such.)
+  const auto pixels = [](const Box& of) {
+    return std::array<long, 4>{std::lround(of.left), std::lround(of.top), std::lround(of.right),
+                               std::lround(of.bottom)};
+  };
+  if (pixels(band) != pixels(kept_whole_) ||
+      ((light.top + light.bottom) < (whole.top + whole.bottom)) != kept_above_) {
+    return std::nullopt;
+  }
+  // What Direct2D was asked to draw so far goes onto the card first.
+  (void)target.Flush();
+  lock_->Enter();
+  ComPtr<ID3DDeviceContextState> before;
+  context_->SwapDeviceContextState(state_.Get(), before.GetAddressOf());
+  glow(whole);
+  if (clock_ != nullptr) {
+    clock_->mark(BandClock::Step::Shadows, nullptr);
+  }
+  ComPtr<ID3D11Resource> output;
+  output_->GetResource(output.GetAddressOf());
+  for (std::size_t at = 0; at < kept_part_count_; ++at) {
+    const Box& part = kept_parts_.at(at);
+    if (glowing_) {
+      draw_lit(part);
+    } else {  // (no light now: the band as kept)
+      const D3D11_BOX from{.left = static_cast<UINT>(part.left - kept_box_.left),
+                           .top = static_cast<UINT>(part.top - kept_box_.top),
+                           .front = 0,
+                           .right = static_cast<UINT>(part.right - kept_box_.left),
+                           .bottom = static_cast<UINT>(part.bottom - kept_box_.top),
+                           .back = 1};
+      context_->CopySubresourceRegion(output.Get(), 0, static_cast<UINT>(part.left), static_cast<UINT>(part.top),
+                                      0, kept_band_.Get(), 0, &from);
+    }
+  }
+  if (clock_ != nullptr) {
+    clock_->mark(BandClock::Step::Cases, nullptr);
+  }
+  context_->SwapDeviceContextState(before.Get(), nullptr);
+  lock_->Leave();
+  Relit relit;
+  relit.count = kept_part_count_;
+  for (std::size_t at = 0; at < kept_part_count_; ++at) {
+    const Box& kept = kept_parts_.at(at);
+    const Box part{.left = kept.left / scale_,
+                   .top = kept.top / scale_,
+                   .right = kept.right / scale_,
+                   .bottom = kept.bottom / scale_};
+    relit.parts.at(at) = part;
+    const Box& cover = geometry.cover;
+    if (fill && part.left < cover.right && cover.left < part.right && part.top < cover.bottom &&
+        cover.top < part.bottom) {  // (the current cover, flat, drawn after the cases: again where they were)
+      target.PushAxisAlignedClip(D2D1::RectF(part.left, part.top, part.right, part.bottom),
+                                 D2D1_ANTIALIAS_MODE_ALIASED);
+      flat_.draw_current(target, geometry.cover, true);
+      target.PopAxisAlignedClip();
+    }
+  }
+  return relit;
 }
 
 // Which kept releases, and which thicknesses, are in the band now; one that has just left it
