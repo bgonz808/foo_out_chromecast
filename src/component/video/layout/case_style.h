@@ -76,8 +76,8 @@ class CaseStyle final : public CoverStyle {
     return visual_light_.view != nullptr && glow_target_ != nullptr && lights();
   }
   [[nodiscard]] std::uint32_t finest_shadow_scale() const noexcept override;
-  [[nodiscard]] std::optional<Relit> relight(ID2D1DeviceContext& target, const video::layout::BandGeometry& geometry,
-                                             bool fill) override;
+  [[nodiscard]] std::optional<Relit> relight(ID2D1DeviceContext& target,
+                                             const video::layout::BandGeometry& geometry, bool fill) override;
   // Whether the visualizer lights the cases, as chosen (and while they move, if so chosen).
   [[nodiscard]] bool lights() const noexcept {
     return !broken_ && video::layout::visual_lights(look_.visual_light, look_.liveliness);
@@ -327,11 +327,11 @@ class CaseStyle final : public CoverStyle {
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> factor_target_;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> factor_view_;
   Microsoft::WRL::ComPtr<ID3D11PixelShader> lit_pixel_;
-  video::layout::Box kept_box_;    // what is kept: round its parts (the picture's pixels)
+  video::layout::Box kept_box_;  // what is kept: round its parts (the picture's pixels)
   std::array<video::layout::Box, Relit::kMost> kept_parts_{};  // the cases' parts (the picture's pixels)
   std::size_t kept_part_count_ = 0;
   video::layout::Box kept_whole_;  // the band's whole pixels on the picture, when it was kept
-  bool kept_above_ = false;     // the visualizer lay above the band
+  bool kept_above_ = false;        // the visualizer lay above the band
   bool kept_ready_ = false;
   bool told_unkept_ = false;
   video::layout::Surround surround_;  // the backdrop's light (white: none)

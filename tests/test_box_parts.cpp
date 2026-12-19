@@ -27,7 +27,8 @@ bool inside(const Box& small, const Box& large) {
 }
 
 bool apart(const Box& one, const Box& other) {
-  return one.right <= other.left || other.right <= one.left || one.bottom <= other.top || other.bottom <= one.top;
+  return one.right <= other.left || other.right <= one.left || one.bottom <= other.top ||
+         other.bottom <= one.top;
 }
 
 FOC_TEST(parts_join_overlapping_and_near_boxes) {

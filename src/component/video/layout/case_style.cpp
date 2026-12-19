@@ -157,7 +157,7 @@ struct PlaceConstants {
   std::array<float, 2 * video::layout::CaseOutline::kMostPoints> covered{};  // the case's own outline
   std::array<float, 4> covered_by{};  // x: its points; y: its turn (1, -1); z: how far in shading stops
   std::array<float, 4> source{};      // the visualizer's light: its strip in its picture (0 to 1)
-  std::array<float, 4> glow_at{};     // its light on the kept band: its place's left (pixels), one over its width
+  std::array<float, 4> glow_at{};     // its light on the kept band: its left (pixels), 1 / its width
 };
 constexpr std::size_t kRow = 16;
 static_assert(sizeof(CaseConstants) % kRow == 0 && sizeof(PlaceConstants) % kRow == 0);
@@ -166,7 +166,8 @@ static_assert(sizeof(CaseConstants) % kRow == 0 && sizeof(PlaceConstants) % kRow
 static_assert(offsetof(PlaceConstants, grid) == 9 * kRow && offsetof(PlaceConstants, corners) == 10 * kRow &&
               offsetof(PlaceConstants, wall) == 18 * kRow &&
               offsetof(PlaceConstants, occlusion) == 20 * kRow &&
-              offsetof(PlaceConstants, covered_by) == 25 * kRow && offsetof(PlaceConstants, glow_at) == 27 * kRow);
+              offsetof(PlaceConstants, covered_by) == 25 * kRow &&
+              offsetof(PlaceConstants, glow_at) == 27 * kRow);
 // NOLINTEND(readability-magic-numbers)
 
 // The surface `target` draws into (none: not a surface's bitmap).
@@ -582,7 +583,8 @@ bool CaseStyle::ready_pipeline() {
                                   cover_vertex_.GetAddressOf()) < 0 ||
       !pixel(kCasePixelShader, case_pixel_) || !pixel(kLidShader, lid_pixel_) ||
       !pixel(kShadowShader, shadow_pixel_) || !pixel(kShadesShader, shades_pixel_) ||
-      !pixel(kGlowShader, glow_pixel_) || !pixel(kNearShader, near_pixel_) || !pixel(kLitShader, lit_pixel_) ||
+      !pixel(kGlowShader, glow_pixel_) || !pixel(kNearShader, near_pixel_) ||
+      !pixel(kLitShader, lit_pixel_) ||
       device_->CreateInputLayout(inputs.data(), static_cast<UINT>(inputs.size()), case_vertex.data(),
                                  case_vertex.size(), input_.GetAddressOf()) < 0) {
     return false;
@@ -1451,8 +1453,12 @@ void CaseStyle::lay_tile(const Box& tile, bool factor) {
   const float top = factor ? kept_box_.top : 0.0F;
   const float width = factor ? kept_box_.width() : output_width_;
   const float height = factor ? kept_box_.height() : output_height_;
-  const D3D11_VIEWPORT whole{
-      .TopLeftX = 0.0F, .TopLeftY = 0.0F, .Width = width, .Height = height, .MinDepth = 0.0F, .MaxDepth = 1.0F};
+  const D3D11_VIEWPORT whole{.TopLeftX = 0.0F,
+                             .TopLeftY = 0.0F,
+                             .Width = width,
+                             .Height = height,
+                             .MinDepth = 0.0F,
+                             .MaxDepth = 1.0F};
   context.OMSetRenderTargets(1, factor ? factor_target_.GetAddressOf() : output_.GetAddressOf(), nullptr);
   context.RSSetViewports(1, &whole);
   context.RSSetState(plain_.Get());
@@ -1888,7 +1894,8 @@ bool CaseStyle::keep_band(std::span<const Drawn> cases, const video::layout::Ban
                                  .right = std::ceil(bounds.right) + 1.0F,
                                  .bottom = std::ceil(bounds.bottom) + 1.0F});
   }
-  const std::size_t count = video::layout::join_boxes(std::span(seen).first(cases.size()), kJoinGap, Relit::kMost);
+  const std::size_t count =
+      video::layout::join_boxes(std::span(seen).first(cases.size()), kJoinGap, Relit::kMost);
   if (count == 0) {
     return false;
   }
@@ -1898,8 +1905,8 @@ bool CaseStyle::keep_band(std::span<const Drawn> cases, const video::layout::Ban
   for (std::size_t at = 0; at < count; ++at) {
     const Box& part = seen.at(at);
     const auto overlaps = [&part](const Box& other) {
-      return !other.empty() && part.left < other.right && other.left < part.right && part.top < other.bottom &&
-             other.top < part.bottom;
+      return !other.empty() && part.left < other.right && other.left < part.right &&
+             part.top < other.bottom && other.top < part.bottom;
     };
     if (overlaps(visualiser)) {
       tell_unkept("the visualizer", part, visualiser);
@@ -1994,7 +2001,8 @@ void CaseStyle::draw_lit(const Box& box) {
   place.glow_at = {light.left, 1.0F / std::max(light.width(), 1.0F), 0.0F, 0.0F};
   write(context, *place_constants_.Get(), place);
   context.PSSetShader(lit_pixel_.Get(), nullptr, 0);
-  const std::array<ID3D11ShaderResourceView*, 3> pictures{kept_view_.Get(), factor_view_.Get(), glow_view_.Get()};
+  const std::array<ID3D11ShaderResourceView*, 3> pictures{kept_view_.Get(), factor_view_.Get(),
+                                                          glow_view_.Get()};
   context.PSSetShaderResources(0, static_cast<UINT>(pictures.size()), pictures.data());
   context.PSSetSamplers(0, 1, sampler_.GetAddressOf());
   context.Draw(4, 0);
@@ -2063,8 +2071,8 @@ std::optional<CoverStyle::Relit> CaseStyle::relight(ID2D1DeviceContext& target,
                            .right = static_cast<UINT>(part.right - kept_box_.left),
                            .bottom = static_cast<UINT>(part.bottom - kept_box_.top),
                            .back = 1};
-      context_->CopySubresourceRegion(output.Get(), 0, static_cast<UINT>(part.left), static_cast<UINT>(part.top),
-                                      0, kept_band_.Get(), 0, &from);
+      context_->CopySubresourceRegion(output.Get(), 0, static_cast<UINT>(part.left),
+                                      static_cast<UINT>(part.top), 0, kept_band_.Get(), 0, &from);
     }
   }
   if (clock_ != nullptr) {

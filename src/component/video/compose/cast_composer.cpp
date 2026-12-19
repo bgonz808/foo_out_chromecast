@@ -472,11 +472,10 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
   } else {
     // (The times drawn again over cases that overhang the band into their box: it again after them.)
     const bool under_times = times && layout_c_ != nullptr && layout_c_->band_reaches_times();
-    paint_parts(Changed{.visualiser = new_visual && !fold,
-                        .times = times,
-                        .bar = bar_moved,
-                        .band = band || under_times},
-                now, visualiser);
+    paint_parts(
+        Changed{
+            .visualiser = new_visual && !fold, .times = times, .bar = bar_moved, .band = band || under_times},
+        now, visualiser);
   }
   whole_ = false;
   drawn_lines_ = now.lines;

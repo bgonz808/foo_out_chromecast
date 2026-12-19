@@ -23,7 +23,9 @@ bool near(const Box& one, const Box& other, float gap) noexcept {
          other.top <= one.bottom + gap;
 }
 
-float area(const Box& box) noexcept { return box.width() * box.height(); }
+float area(const Box& box) noexcept {
+  return box.width() * box.height();
+}
 
 // `other` into `one`; the last box into `other`'s place.
 void join(std::span<Box> boxes, std::size_t& count, std::size_t one, std::size_t other) noexcept {
