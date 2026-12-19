@@ -93,6 +93,9 @@ class CoverStyle {
     static_cast<void>(pixels);
     return false;
   }
+  // Where the covers drawn last lie, in the canvas's units: past the band's box where one seen tilted
+  // overhangs it (empty: none drawn).
+  [[nodiscard]] virtual video::layout::Box reach() const noexcept { return {}; }
   // The band's steps timed on the card: the style marks those it draws there itself.
   virtual void set_clock(BandClock* clock) noexcept { static_cast<void>(clock); }
   // Its shadows drawn at one pixel to `scale` of the picture's each way (1, 2 or 4), if it draws them

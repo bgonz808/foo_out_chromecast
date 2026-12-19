@@ -1039,6 +1039,10 @@ void LayoutC::tell_finding(Clock::duration band) {
   }
 }
 
+bool LayoutC::band_reaches_times() const noexcept {
+  return meets(style_->reach(), geometry_.times);
+}
+
 int LayoutC::bar_pixels(const NowPlaying& now, float scale) const noexcept {
   if (now.length <= 0.0) {
     return 0;

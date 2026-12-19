@@ -60,6 +60,7 @@ class CaseStyle final : public CoverStyle {
   void let_go_unused(Clock::time_point before) noexcept override;
   [[nodiscard]] bool moving() const noexcept override;
   [[nodiscard]] bool moving_over(const video::layout::Box& pixels) const noexcept override;
+  [[nodiscard]] video::layout::Box reach() const noexcept override { return lie_; }
   void set_clock(BandClock* clock) noexcept override { clock_ = clock; }
   // (Soft as they are, a coarser buffer looks the same and costs the card a quarter (2) or a sixteenth.)
   void set_shadow_scale(std::uint32_t scale) noexcept override {
@@ -284,6 +285,7 @@ class CaseStyle final : public CoverStyle {
   Microsoft::WRL::ComPtr<IDWriteTextFormat> row_format_;
   std::array<Kept, kKept> kept_;
   std::array<Drawn, kMostDrawn> drawn_{};  // (this picture's cases: kept, not made each picture)
+  video::layout::Box lie_{};               // (where they lie, in the canvas's units: reach())
   // The shadows' buffer (one channel: how much shade) and its look.
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> shades_target_;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shades_view_;
@@ -315,6 +317,7 @@ class CaseStyle final : public CoverStyle {
   [[nodiscard]] video::layout::Box on_picture(const video::layout::Box& whole) const noexcept;
   [[nodiscard]] bool ready_kept(const video::layout::Box& box);
   void draw_cases(std::span<const Drawn> cases, const video::layout::BandGeometry& geometry);
+  [[nodiscard]] video::layout::Box reach_of(std::span<const Drawn> cases) const noexcept;
   [[nodiscard]] bool keep_band(std::span<const Drawn> cases, const video::layout::BandGeometry& geometry);
   void draw_lit(const video::layout::Box& box);
   void let_go_kept() noexcept;

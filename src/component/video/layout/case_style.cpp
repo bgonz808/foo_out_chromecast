@@ -1698,6 +1698,7 @@ void CaseStyle::draw_shadows(std::span<const Drawn> drawn, const Box& band) {
 void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeometry& geometry, bool fill,
                      std::span<const std::uint64_t> history, std::span<const std::uint64_t> next,
                      double seconds) {
+  lie_ = {};
   if (broken_) {
     flat_.draw(target, geometry, fill, history, next, seconds);
     return;
@@ -1766,6 +1767,7 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
   }
   find_near(std::span(drawn_).first(count));
   const std::span<const Drawn> cases = std::span(drawn_).first(count);
+  lie_ = reach_of(cases);
   const Box whole = whole_of(geometry);
   // What Direct2D was asked to draw so far (the backdrop) goes onto the card first.
   (void)target.Flush();
@@ -1786,6 +1788,22 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
   if (fill) {
     flat_.draw_current(target, geometry.cover, true);
   }
+}
+
+// Where `cases` lie, in the canvas's units (reach()).
+Box CaseStyle::reach_of(std::span<const Drawn> cases) const noexcept {
+  if (cases.empty() || scale_ <= 0.0F) {
+    return {};
+  }
+  Box pixels = video::layout::case_bounds(*cases.front().shape, cases.front().spot.frame, cases.front().pose);
+  for (const Drawn& one : cases.subspan(1)) {
+    const Box bounds = video::layout::case_bounds(*one.shape, one.spot.frame, one.pose);
+    pixels = Box{.left = std::min(pixels.left, bounds.left),
+                 .top = std::min(pixels.top, bounds.top),
+                 .right = std::max(pixels.right, bounds.right),
+                 .bottom = std::max(pixels.bottom, bounds.bottom)};
+  }
+  return scaled(pixels, 1.0F / scale_);
 }
 
 Box CaseStyle::whole_of(const video::layout::BandGeometry& geometry) const noexcept {
