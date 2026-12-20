@@ -1266,7 +1266,12 @@ void register_host_window_class();
 
 class LoadedCopy {
  public:
-  explicit LoadedCopy(std::wstring original) : original_(std::move(original)) {
+  // `settings`: what its first element is hosted at (noted for the crash guard before it loads).
+  LoadedCopy(std::wstring original, std::string settings) : original_(std::move(original)) {
+    {
+      const MutexLock lock(mutex_);
+      note_ = std::move(settings);
+    }
     story_.set_waker(wake_);
     CopyStories::instance().follow(&story_);
     thread_ = std::thread([this] { run(); });
@@ -1312,6 +1317,18 @@ class LoadedCopy {
 
   // Wakes its thread (it sleeps until something is due).
   void wake() const noexcept { SetEvent(wake_); }
+
+  // The settings its next element is hosted at, noted for the crash guard (visualizer_guard.h)
+  // on its thread, before the tasks posted after this: the note is written through to the disk,
+  // a millisecond or more - never on the thread that asks (the preview's is foobar2000's UI
+  // thread).
+  void note_settings(std::string settings) FOC_EXCLUDES(mutex_) {
+    {
+      const MutexLock lock(mutex_);
+      note_ = std::move(settings);
+    }
+    SetEvent(wake_);
+  }
 
   // For use on the copy's thread only.
   [[nodiscard]] foobar2000_client* client() const noexcept { return client_; }
@@ -1395,6 +1412,7 @@ class LoadedCopy {
     // Below the player's own threads, as the picture's are: a visualizer drawn for the
     // cast never takes a processor from the user interface.
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    note_pending();  // (before any of its code runs)
     const Clock::time_point loading = Clock::now();
     load();
     VideoBoard::instance().add_event(
@@ -1409,10 +1427,15 @@ class LoadedCopy {
       // handed back empty: the two take turns, neither freed nor asked for again.
       running_.clear();
       bool quitting = false;
+      std::string note;
       {
         const MutexLock lock(mutex_);
         running_.swap(tasks_);
         quitting = quitting_;
+        note = std::exchange(note_, {});  // (taken with the tasks: noted before those posted after it)
+      }
+      if (!note.empty()) {
+        visualizer_guard::note_settings(original_, note);
       }
       for (const std::function<void()>& task : running_) {
         task();
@@ -1445,6 +1468,18 @@ class LoadedCopy {
     }
     for (const std::shared_ptr<OnCopyThread>& resident : std::exchange(residents_, {})) {
       resident->close();
+    }
+  }
+
+  // The settings noted before it loaded, to the crash guard.
+  void note_pending() FOC_EXCLUDES(mutex_) {
+    std::string settings;
+    {
+      const MutexLock lock(mutex_);
+      settings = std::exchange(note_, {});
+    }
+    if (!settings.empty()) {
+      visualizer_guard::note_settings(original_, settings);
     }
   }
 
@@ -1495,7 +1530,8 @@ class LoadedCopy {
   Mutex mutex_;
   std::vector<std::function<void()>> tasks_ FOC_GUARDED_BY(mutex_);
   bool quitting_ FOC_GUARDED_BY(mutex_) = false;
-  std::atomic<CopyClock*> clock_{nullptr};  // set once, as the copy is loaded
+  std::string note_ FOC_GUARDED_BY(mutex_);  // settings to note (note_settings); empty: none
+  std::atomic<CopyClock*> clock_{nullptr};   // set once, as the copy is loaded
   // The copy's thread only:
   std::unique_ptr<HostApi> api_;
   HWND main_window_ = nullptr;  // the copy's stand-in for foobar2000's main window
@@ -1520,8 +1556,10 @@ class Copies {
     static Copies copies;
     return copies;
   }
-  // A copy of `component` no other host has: one given back, or one loaded now.
-  LoadedCopy* take(const std::wstring& component) FOC_LIFETIMEBOUND FOC_EXCLUDES(mutex_) {
+  // A copy of `component` no other host has: one given back, or one loaded now. `settings`: what
+  // its element is hosted at (noted for the crash guard on the copy's thread).
+  LoadedCopy* take(const std::wstring& component, const std::string& settings) FOC_LIFETIMEBOUND
+      FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
     if (closed_) {
       return nullptr;
@@ -1530,10 +1568,11 @@ class Copies {
     for (Kept& one : kept) {
       if (!one.taken) {
         one.taken = true;
+        one.copy->note_settings(settings);
         return one.copy.get();
       }
     }
-    kept.push_back(Kept{.copy = std::make_unique<LoadedCopy>(component), .taken = true});
+    kept.push_back(Kept{.copy = std::make_unique<LoadedCopy>(component, settings), .taken = true});
     if (kept.size() > 1) {
       VideoBoard::instance().add_event(
           std::format("Visualizer: {} copies of {} (one for each host at once: the cast's, the preview's)",
@@ -2145,7 +2184,8 @@ void VisualiserHost::start(const GUID& which, int width, int height, int picture
   refused_.clear();
   const std::wstring component = component_file_of(which);
   // One that crashed foobar2000 twice hosted at these settings (at this version of it and of
-  // us) is not hosted at them; the settings are noted before it is (a crash counts there).
+  // us) is not hosted at them; the settings are noted before it is (a crash counts there) - on
+  // the copy's thread (LoadedCopy::note_settings).
   const std::string hosted_at = std::format("{}x{} {}/s", width, height, pictures_per_second);
   if (const std::optional<std::string> why =
           component.empty() ? std::nullopt : visualizer_guard::blocked(component, hosted_at);
@@ -2153,10 +2193,7 @@ void VisualiserHost::start(const GUID& which, int width, int height, int picture
     refused_ = *why;
     return;
   }
-  if (!component.empty()) {
-    visualizer_guard::note_settings(component, hosted_at);
-  }
-  LoadedCopy* copy = component.empty() ? nullptr : Copies::instance().take(component);
+  LoadedCopy* copy = component.empty() ? nullptr : Copies::instance().take(component, hosted_at);
   if (copy == nullptr) {
     return;
   }
