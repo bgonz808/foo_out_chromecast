@@ -53,8 +53,10 @@ struct PictureSetup {
   layout::LayoutChoice choice;
   visualisation_stream::ptr stream;  // the sound: the stand-in's spectrum, the copy's feed
   std::wstring problem;              // said in the place (StandIn); empty: none
-  VisualiserHost* copy = nullptr;    // Copy: fed and read on the picture's thread
+  VisualiserHost* copy = nullptr;    // Copy: fed, told and read on the picture's thread
   VisualiserHost* wave = nullptr;    // the seek bar's waveform (Bar style: Waveform), told and read there too
+  GUID wave_element{};               // the waveform's element, and its size (started again there: wave)
+  SIZE wave_size{};
   HWND window = nullptr;
   SIZE client{};
   GUID visualizer{};                             // Copy: the copy's (a cast of it is shown instead: CastTap)
@@ -77,8 +79,9 @@ class PreviewPicture {
  public:
   using Clock = std::chrono::steady_clock;
 
-  // Starts the picture's thread. A copy given must outlive this, and must not be stopped or
-  // started again while this lives (it is fed and read from the thread).
+  // Starts the picture's thread. A copy given (and the waveform's) must outlive this, and is the
+  // thread's while this lives: fed, told the track and read there - and given back there while
+  // the cast's own pictures are shown whole, started again after.
   explicit PreviewPicture(PictureSetup setup);
   // Stops the thread; every graphics object is let go.
   ~PreviewPicture();

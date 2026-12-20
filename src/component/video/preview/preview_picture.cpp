@@ -4,6 +4,7 @@
 
 #include <Windows.h>
 
+#include <d2d1_1.h>
 #include <d2d1helper.h>
 #include <d3d11.h>
 #include <dcomp.h>
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -39,6 +41,7 @@
 #include "core/sync.h"
 #include "core/thread_name.h"
 #include "core/video/gpu/card_work.h"
+#include "core/video/gpu/shared_pictures.h"
 #include "core/video/layout/band_grid.h"
 #include "core/video/route/inventory.h"
 
@@ -75,6 +78,9 @@ constexpr LONG kLeastHeight = 36;
 // the reading's own jitter, and the bar holds.
 constexpr double kSeekBack = 0.5;
 constexpr UINT kBuffers = 2;
+constexpr UINT kFree = 0;  // shared_pictures.h's keys
+constexpr UINT kFilled = 1;
+constexpr DWORD kNoWait = 0;
 // IDCompositionDevice (dcomp.h names no IID constant for it).
 constexpr GUID kCompositionDevice = {
     0xc37ea93a, 0xe7aa, 0x450d, {0xb1, 0x6f, 0x97, 0x46, 0xcb, 0x04, 0x07, 0xf3}};
@@ -152,11 +158,19 @@ class PreviewPicture::Work {
   void learn(const metadb_handle_ptr& track);
   void times(Clock::time_point now, bool moving);
   void take_layout(Clock::time_point now);
+  [[nodiscard]] bool show_cast(bool moving);
+  void want_cast();
+  [[nodiscard]] bool show_whole(const video::SharedPicture& picture, double ahead);
+  void note_over(SIZE size, double ahead);
+  void let_go_whole() noexcept;
   void fill_place(bool moving);
   void choose_source();
   [[nodiscard]] bool take_picture();
   void feed_copy();
   void follow_wave(bool moving);
+  void tell_track();
+  void give_back_copies();
+  void take_copies();
   [[nodiscard]] bool show(ID3D11Texture2D& picture);
   void lost(std::string_view what);
   void pace(bool moving);
@@ -186,6 +200,7 @@ class PreviewPicture::Work {
   std::array<titleformat_object::ptr, layout::kScripts.size()> scripts_;
   layout::NowPlaying now_;
   metadb_handle_ptr learned_;  // the track the layout shows
+  metadb_handle_ptr told_;     // the track the copy and the waveform were told
   HostedFrame frame_;          // the visualizer's latest picture (none yet: number 0)
   HostedFrame wave_frame_;     // the seek bar's waveform's (none: number 0)
   audio_chunk_impl chunk_;     // the copy's sound, kept between feeds
@@ -218,7 +233,17 @@ class PreviewPicture::Work {
   bool present_ = false;       // the picture is shown even if nothing was drawn (a new chain)
   bool rebuild_ = false;       // the composer is made again at the next picture
   bool stand_in_ = false;      // the built-in spectrum stands in
-  bool tapping_ = false;       // the cast's own pictures are shown
+  bool tapping_ = false;       // the cast's own pictures are shown in the visualizer's place
+  // The cast's own pictures, whole (show_cast): shown as they come, nothing composed here.
+  bool whole_ = false;
+  std::shared_ptr<const video::SharedRing> whole_ring_;  // the ring the locks below are of
+  std::array<ComPtr<IDXGIKeyedMutex>, video::kSharedSlots> whole_locks_;
+  std::uint64_t whole_shown_ = 0;
+  // How far ahead of the TV they are, said in a layer of its own over them: drawn when it changes.
+  ComPtr<ID2D1DeviceContext> note_context_;
+  ComPtr<IDCompositionVisual> note_visual_;
+  ComPtr<IDCompositionSurface> note_surface_;
+  SIZE note_for_{};  // the picture's size it was drawn for (none: not drawn)
 };
 
 void PreviewPicture::Work::run() {
@@ -299,6 +324,7 @@ bool PreviewPicture::Work::make_graphics() {
 }
 
 void PreviewPicture::Work::let_go_picture() noexcept {
+  let_go_whole();
   overlay_.forget_target();
   feed_.reset();  // (its band worker's thread ends)
   composer_.reset();
@@ -327,6 +353,20 @@ void PreviewPicture::Work::let_go_graphics() noexcept {
   device_.Reset();
   placed_ = RECT{};
   placed_for_ = SIZE{};
+}
+
+// What showing the cast's whole pictures holds: let go (the ring's textures stay the cast's).
+void PreviewPicture::Work::let_go_whole() noexcept {
+  whole_locks_ = {};
+  whole_ring_.reset();
+  if (note_visual_ != nullptr && visual_ != nullptr) {
+    (void)visual_->RemoveVisual(note_visual_.Get());
+    (void)composition_->Commit();
+  }
+  note_visual_.Reset();
+  note_surface_.Reset();
+  note_context_.Reset();
+  note_for_ = SIZE{};
 }
 
 // The swap chain the visual shows, `size` pixels: made, or its buffers made again at that size.
@@ -420,6 +460,10 @@ void PreviewPicture::Work::picture(Clock::time_point started, bool moving) {
     wanted_ = size;
     wanted_since_ = now;
   }
+  if (show_cast(moving)) {
+    return;
+  }
+  tell_track();
   const bool make =
       composer_ == nullptr || rebuild_ || (!same(wanted_, composed_) && now - wanted_since_ >= kSettle);
   if (make && (now - failed_at_ < kRetryEvery || !build(wanted_))) {
@@ -544,16 +588,238 @@ void PreviewPicture::Work::fill_place(bool moving) {
   }
 }
 
+// The preview drawing as the cast will, while a cast of its visualizer runs on this card: the cast's
+// own pictures, whole (CastTap), shown as they come. Nothing is composed here meanwhile - the
+// composer is let go, and made again when they stop - and the copy and the waveform idle. False:
+// composed here (the cast's pictures, if any, only in the visualizer's place: choose_source).
+bool PreviewPicture::Work::show_cast(bool moving) {
+  if (setup_.place != Place::Copy || setup_.copy == nullptr || stand_in_) {
+    return false;
+  }
+  want_cast();
+  if (const bool whole = CastTap::instance().live() == CastTap::Live::Whole; whole != whole_) {
+    whole_ = whole;
+    VideoBoard::instance().add_event(
+        whole ? "Preview: the cast's own pictures, whole (nothing composed here; its copies given back)"
+              : "Preview: composed here again (the cast's pictures stopped)");
+    let_go_picture();  // (composed again from the start when they stop)
+    tapping_ = false;
+    if (whole) {
+      give_back_copies();
+    } else {
+      take_copies();
+    }
+  }
+  if (!whole_) {
+    return false;
+  }
+  video::SharedPicture picture;
+  double ahead = 0.0;
+  const std::uint64_t number = CastTap::instance().latest_whole(whole_shown_, picture, ahead);
+  if (number == 0) {
+    missed_ += moving ? 1 : 0;
+    return true;
+  }
+  if (!show_whole(picture, ahead)) {
+    lost("the cast's picture could not be shown");
+    return true;
+  }
+  whole_shown_ = number;
+  note_shown(moving);
+  tries_ = 0;
+  return true;
+}
+
+// The copy and the waveform are not needed while the cast's own pictures are shown whole: given back
+// (Copies keeps a given-back copy for the next host).
+void PreviewPicture::Work::give_back_copies() {
+  setup_.copy->stop();
+  if (setup_.wave != nullptr) {
+    setup_.wave->stop();
+  }
+  told_.release();
+  copy_shown_ = 0;  // (a new session counts its pictures from the start)
+  wave_frame_.number = 0;
+  fed_until_ = -1.0;
+}
+
+// And taken again when the cast's pictures stop: at the sizes they were started at.
+void PreviewPicture::Work::take_copies() {
+  const SIZE place = CastComposer::visualiser_size(
+      static_cast<std::uint32_t>(wanted_.cx), static_cast<std::uint32_t>(wanted_.cy), setup_.choice.shape());
+  setup_.copy->start(setup_.visualizer, place.cx, place.cy);
+  if (setup_.wave != nullptr && setup_.wave_size.cx > 0 && setup_.wave_size.cy > 0) {
+    setup_.wave->start(setup_.wave_element, setup_.wave_size.cx, setup_.wave_size.cy,
+                       setup_.pictures_per_second);
+  }
+  tell_track();
+}
+
+// The track playing, to the copy and the waveform when it changes.
+void PreviewPicture::Work::tell_track() {
+  if (given_.playing.track == told_) {
+    return;
+  }
+  told_ = given_.playing.track;
+  if (setup_.copy != nullptr) {
+    setup_.copy->set_track(told_);
+  }
+  if (setup_.wave != nullptr) {
+    setup_.wave->set_track(told_);
+  }
+}
+
+// What the preview wants of a cast of its visualizer: its place's size and the whole picture's (the
+// window's), and the device a whole one is handed over on.
+void PreviewPicture::Work::want_cast() {
+  const SIZE place = CastComposer::visualiser_size(
+      static_cast<std::uint32_t>(wanted_.cx), static_cast<std::uint32_t>(wanted_.cy), setup_.choice.shape());
+  if (place.cx <= 0 || place.cy <= 0) {
+    return;
+  }
+  CastTap::instance().want(CastTap::Wanted{.visualizer = setup_.visualizer,
+                                           .width = static_cast<std::uint32_t>(place.cx),
+                                           .height = static_cast<std::uint32_t>(place.cy),
+                                           .picture_width = static_cast<std::uint32_t>(wanted_.cx),
+                                           .picture_height = static_cast<std::uint32_t>(wanted_.cy),
+                                           .reader = device_});
+}
+
+// One of the cast's whole pictures into the swap chain (at its size: the compositor scales it into
+// place), how far ahead of the TV it is said over it, and shown. Only from textures made on this
+// device (opened here once written to, they would never be freed: shared_pictures.h).
+bool PreviewPicture::Work::show_whole(const video::SharedPicture& picture, double ahead) {
+  if (picture.ring == nullptr || picture.ring->maker.Get() != device_.Get()) {
+    return true;  // (made for a device before this one: the next comes on this)
+  }
+  const SIZE size{.cx = static_cast<LONG>(picture.ring->width),
+                  .cy = static_cast<LONG>(picture.ring->height)};
+  if (chain_ == nullptr || !same(size, composed_)) {
+    if (!make_chain(size)) {
+      return false;
+    }
+    composed_ = size;
+    placed_for_ = SIZE{};
+  }
+  place();
+  if (picture.ring != whole_ring_) {
+    whole_ring_ = picture.ring;
+    for (std::size_t slot = 0; slot < video::kSharedSlots; ++slot) {
+      whole_locks_.at(slot).Reset();
+      (void)picture.ring->textures.at(slot).As(&whole_locks_.at(slot));
+    }
+  }
+  IDXGIKeyedMutex* lock = whole_locks_.at(picture.slot).Get();
+  // Replaced by a newer one just then (or not to be had): the picture before stays.
+  if (lock == nullptr || lock->AcquireSync(kFilled, kNoWait) != S_OK) {
+    return true;
+  }
+  ComPtr<ID3D11Texture2D> buffer;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
+  void** const into = reinterpret_cast<void**>(buffer.GetAddressOf());
+  const bool got = chain_->GetBuffer(0, IID_ID3D11Texture2D, into) >= 0;
+  if (got) {
+    context_->CopyResource(buffer.Get(), picture.ring->textures.at(picture.slot).Get());
+  }
+  (void)lock->ReleaseSync(kFree);
+  if (!got || chain_->Present(0, 0) < 0) {
+    return false;
+  }
+  note_over(size, ahead);
+  return true;
+}
+
+// How far ahead of the TV the cast's pictures are, said over the visualizer's place as the composer
+// has the overlay say it - in a composition layer of its own over the picture, drawn again only when
+// the whole seconds change (not over each picture: nothing is drawn per picture here but the copy).
+void PreviewPicture::Work::note_over(SIZE size, double ahead) {
+  overlay_.set_ahead(ahead);  // (changed only if what it says does)
+  if (note_visual_ != nullptr && !overlay_.changed() && same(size, note_for_)) {
+    return;
+  }
+  // (In the canvas's units, scaled to the picture.)
+  const video::layout::Box place = video::layout::visualiser_area(setup_.choice.shape());
+  const D2D1_RECT_F area = D2D1::RectF(place.left, place.top, place.right, place.bottom);
+  const D2D1_RECT_F band = PlaceOverlay::note_band(area);
+  const float scale = static_cast<float>(size.cy) / video::layout::kCanvasHeight;
+  const auto width = static_cast<UINT>(std::ceil((band.right - band.left) * scale));
+  const auto height = static_cast<UINT>(std::ceil((band.bottom - band.top) * scale));
+  if (width == 0 || height == 0) {
+    return;
+  }
+  if (note_context_ == nullptr) {
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<ID2D1Device> drawing;
+    if (device_.As(&dxgi) < 0 || D2D1CreateDevice(dxgi.Get(), nullptr, &drawing) < 0 ||
+        drawing->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &note_context_) < 0) {
+      note_context_.Reset();
+      return;
+    }
+    overlay_.forget_target();  // (its brush was the composer's)
+  }
+  if (note_visual_ == nullptr) {
+    if (composition_->CreateVisual(&note_visual_) < 0 ||
+        visual_->AddVisual(note_visual_.Get(), TRUE, nullptr) < 0) {
+      note_visual_.Reset();
+      return;
+    }
+  }
+  if (!same(size, note_for_)) {
+    note_surface_.Reset();
+    if (composition_->CreateSurface(width, height, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED,
+                                    &note_surface_) < 0 ||
+        note_visual_->SetContent(note_surface_.Get()) < 0) {
+      note_surface_.Reset();
+      return;
+    }
+    (void)note_visual_->SetOffsetX(band.left * scale);
+    (void)note_visual_->SetOffsetY(band.top * scale);
+  }
+  ComPtr<IDXGISurface> surface;
+  POINT offset{};
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): an untyped out pointer
+  if (note_surface_->BeginDraw(nullptr, IID_IDXGISurface, reinterpret_cast<void**>(surface.GetAddressOf()),
+                               &offset) < 0) {
+    return;
+  }
+  // (Drawn into, never drawn from: the analyzer's enum check takes the pair for a value out of range.)
+  constexpr std::uint32_t kTarget = static_cast<std::uint32_t>(D2D1_BITMAP_OPTIONS_TARGET) |
+                                    static_cast<std::uint32_t>(D2D1_BITMAP_OPTIONS_CANNOT_DRAW);
+  const D2D1_BITMAP_PROPERTIES1 properties{
+      .pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+      .dpiX = USER_DEFAULT_SCREEN_DPI,
+      .dpiY = USER_DEFAULT_SCREEN_DPI,
+      .bitmapOptions = std::bit_cast<D2D1_BITMAP_OPTIONS>(kTarget),
+      .colorContext = nullptr};
+  ComPtr<ID2D1Bitmap1> target;
+  if (note_context_->CreateBitmapFromDxgiSurface(surface.Get(), &properties, &target) >= 0) {
+    note_context_->SetTarget(target.Get());
+    note_context_->BeginDraw();
+    // (The surface may be part of a larger one: only its own pixels are cleared and drawn.)
+    const auto left = static_cast<float>(offset.x);
+    const auto top = static_cast<float>(offset.y);
+    note_context_->SetTransform(D2D1::Matrix3x2F::Identity());
+    note_context_->PushAxisAlignedClip(
+        D2D1::RectF(left, top, left + static_cast<float>(width), top + static_cast<float>(height)),
+        D2D1_ANTIALIAS_MODE_ALIASED);
+    note_context_->Clear(D2D1::ColorF(0, 0.0F));
+    note_context_->SetTransform(D2D1::Matrix3x2F::Translation(-band.left, -band.top) *
+                                D2D1::Matrix3x2F::Scale(scale, scale) *
+                                D2D1::Matrix3x2F::Translation(left, top));
+    overlay_.paint(*note_context_.Get(), area, true);
+    note_context_->PopAxisAlignedClip();
+    (void)note_context_->EndDraw();
+    note_context_->SetTarget(nullptr);
+  }
+  (void)note_surface_->EndDraw();
+  (void)composition_->Commit();
+  note_for_ = size;
+}
+
 // One instance: while a cast of this visualizer runs, its own pictures (CastTap), the copy idle and
 // unfed meanwhile; otherwise the copy's, fed here.
 void PreviewPicture::Work::choose_source() {
-  const SIZE place = composer_->visualiser_place();
-  if (place.cx > 0 && place.cy > 0) {
-    CastTap::instance().want(CastTap::Wanted{.visualizer = setup_.visualizer,
-                                             .width = static_cast<std::uint32_t>(place.cx),
-                                             .height = static_cast<std::uint32_t>(place.cy)});
-  }
-  if (const bool tapping = CastTap::instance().live(); tapping != tapping_) {
+  if (const bool tapping = CastTap::instance().live() == CastTap::Live::Place; tapping != tapping_) {
     tapping_ = tapping;
     VideoBoard::instance().add_event(tapping
                                          ? "Preview: the cast's own pictures (one instance; its copy idles)"
@@ -669,7 +935,11 @@ void PreviewPicture::Work::pace(bool moving) {
     last_moved_ = now;
   }
   if (setup_.place == Place::Copy && setup_.copy != nullptr && !stand_in_) {
-    setup_.copy->set_idle(tapping_ || (!moving && now - last_moved_ >= kCopyIdleAfter));
+    setup_.copy->set_idle(tapping_ || whole_ || (!moving && now - last_moved_ >= kCopyIdleAfter));
+  }
+  if (whole_) {
+    pacer_->set_rate(moving ? setup_.pictures_per_second : kStillPicturesPerSecond);
+    return;
   }
   // Moving pictures in the visualizer's place: the full rate. Only the layout moving: a few
   // (the bar, the times) - unless the Timeline's cases move. A new size waiting: soon.

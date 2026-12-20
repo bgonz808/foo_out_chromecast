@@ -382,8 +382,7 @@ class Preview {
       const SIZE size = preview::picture_size(height_, client);
       const SIZE place = CastComposer::visualiser_size(static_cast<std::uint32_t>(size.cx),
                                                        static_cast<std::uint32_t>(size.cy), choice_.shape());
-      offline_.start(chosen_, place.cx, place.cy);
-      offline_.set_track(track_);
+      offline_.start(chosen_, place.cx, place.cy);  // (told the track on the picture's thread)
       setup.place = preview::Place::Copy;
       setup.copy = &offline_;
     } else if (chosen_ != pfc::guid_null) {
@@ -413,8 +412,9 @@ class Preview {
     const SIZE bar = CastComposer::bar_size(static_cast<std::uint32_t>(size.cx),
                                             static_cast<std::uint32_t>(size.cy), choice_.shape());
     wave_.start(*element, bar.cx, bar.cy, kPicturesPerSecond);
-    wave_.set_track(track_);
     setup.wave = &wave_;
+    setup.wave_element = *element;
+    setup.wave_size = bar;
   }
 
   // Takes the picture and the visualizer down; they are started again at the next tick.
@@ -439,11 +439,6 @@ class Preview {
     if (!playback->get_now_playing(playing.track)) {
       playing.track.release();
     }
-    if (playing.track != track_) {
-      track_ = playing.track;
-      offline_.set_track(track_);
-      wave_.set_track(track_);
-    }
     if (picture_ != nullptr) {
       picture_->set_playing(playing);
     }
@@ -466,7 +461,6 @@ class Preview {
   std::unique_ptr<DisplayPacer> pacer_;  // the looks' moments
   layout::LayoutChoice choice_;          // the layout the picture is made for
   visualisation_stream::ptr spectrum_;
-  metadb_handle_ptr track_;
   int height_ = kFitWindow;
   GUID chosen_{};  // the visualiser to host; null for the built-in spectrum
   Hosted visualiser_;

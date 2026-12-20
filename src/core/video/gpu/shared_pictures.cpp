@@ -171,11 +171,17 @@ bool SharedPictureRing::make(ID3D11Device& device, const D3D11_TEXTURE2D_DESC& l
       static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE) | static_cast<UINT>(D3D11_BIND_RENDER_TARGET);
   shared.MiscFlags = static_cast<UINT>(D3D11_RESOURCE_MISC_SHARED_NTHANDLE) |
                      static_cast<UINT>(D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX);
-  // On the reader's device if one offers to make them on this card; else (or if that
-  // fails: a drawing device that cannot open them) on the drawing device itself.
-  const std::shared_ptr<const RingMaker::Offer> reader = card_ ? offer_on(*card_) : nullptr;
   auto ring = std::make_shared<SharedRing>();
-  if (reader == nullptr || !fill(device, *reader->device.Get(), shared, *ring)) {
+  if (reader_ != nullptr) {
+    // On the reader named (make_on), on this card: there or not at all.
+    if (!card_ || card_of(*reader_.Get()) != card_ || !fill(device, *reader_.Get(), shared, *ring)) {
+      card_.reset();
+      return false;
+    }
+  } else if (const std::shared_ptr<const RingMaker::Offer> reader = card_ ? offer_on(*card_) : nullptr;
+             reader == nullptr || !fill(device, *reader->device.Get(), shared, *ring)) {
+    // On the reader's device if one offers to make them on this card; else (or if that
+    // fails: a drawing device that cannot open them) on the drawing device itself.
     ring = std::make_shared<SharedRing>();
     if (!fill(device, device, shared, *ring)) {
       card_.reset();
@@ -190,6 +196,16 @@ bool SharedPictureRing::make(ID3D11Device& device, const D3D11_TEXTURE2D_DESC& l
   ring_ = std::move(ring);
   next_ = 0;
   return true;
+}
+
+void SharedPictureRing::make_on(ID3D11Device* reader) {
+  if (reader == reader_.Get()) {
+    return;
+  }
+  reader_ = reader;
+  slots_ = {};  // (made again at the next picture; a reader keeps the textures it holds)
+  ring_.reset();
+  broken_ = false;
 }
 
 std::optional<SharedPicture> SharedPictureRing::put(ID3D11Texture2D& source, UINT roll) {

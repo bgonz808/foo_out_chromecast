@@ -44,6 +44,9 @@ class PlaceOverlay final : public CastComposer::Overlay {
   // The composer's device changed: what was made on the last one goes.
   void forget_target() noexcept;
 
+  // The band at the top of `area` (the place) that the note is said in, in the same units.
+  [[nodiscard]] static D2D1_RECT_F note_band(D2D1_RECT_F area) noexcept;
+
   [[nodiscard]] bool changed() noexcept override { return changed_; }
   void paint(ID2D1DeviceContext& context, D2D1_RECT_F area, bool picture) override;
 

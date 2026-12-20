@@ -99,6 +99,13 @@ void PlaceOverlay::update(const visualisation_stream::ptr& stream) {
   }
 }
 
+D2D1_RECT_F PlaceOverlay::note_band(D2D1_RECT_F area) noexcept {
+  return D2D1_RECT_F{.left = area.left,
+                     .top = area.top,
+                     .right = area.right,
+                     .bottom = std::min(area.bottom, area.top + kTextInset + kTextHeight)};
+}
+
 void PlaceOverlay::forget_target() noexcept {
   brush_.Reset();
   changed_ = true;

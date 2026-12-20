@@ -103,7 +103,7 @@ float2 colour(float4 position : SV_Position) : SV_Target {
                 (128.0 + 224.0 * (average.r - luma) / 1.5748) / 255.0);
 }
 
-// A shrunk copy of an area of the picture (the visualizer's place in the layout), for the
+// A shrunk copy of an area of the picture (all of it, or the visualizer's place), for the
 // preview that shows the cast's own pictures: each pixel the average of 4 x 4 points
 // spread over the area it stands for. The picture as converted: the layout with `visual`
 // in its place, or the layout alone.

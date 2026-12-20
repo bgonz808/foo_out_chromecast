@@ -119,6 +119,12 @@ class SharedPictureRing {
   [[nodiscard]] SharedPicture end(std::size_t slot);
   void give_up(std::size_t slot);
 
+  // The textures are made on `reader` from now on - a reader on the source's card that
+  // is not the card's offer (RingMaker): the Chromecast preview, shown the cast's own
+  // pictures - or not at all (on the source's own device they would never be freed once
+  // the reader opened them). Null: the card's offer again.
+  void make_on(ID3D11Device* reader);
+
   // The card the textures are on (the source's device's), once made (see card_id()).
   [[nodiscard]] std::optional<std::uint64_t> card() const noexcept { return card_; }
   // The textures could not be made on the source's device (it cannot share them).
@@ -139,6 +145,7 @@ class SharedPictureRing {
 
   std::array<Slot, kSharedSlots> slots_;
   std::shared_ptr<SharedRing> ring_;
+  Microsoft::WRL::ComPtr<ID3D11Device> reader_;  // make_on's; null: the card's offer
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
   Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
   std::optional<std::uint64_t> card_;

@@ -58,6 +58,7 @@
 #include "core/video/encode/video_encoder.h"
 #include "core/video/gpu/card_work.h"
 #include "core/video/gpu/gpu_nv12.h"
+#include "core/video/gpu/shared_pictures.h"
 #include "core/video/host/draw_rate.h"
 #include "core/video/host/draw_scale.h"
 #include "core/video/package/fmp4.h"
@@ -387,6 +388,9 @@ class VideoPipeline::Worker {
       const life_stages::Timed timed(Part::Composer, Way::LetGo);
       composer_.reset();
     }
+    CastTap::instance().cast_ended();
+    tap_ring_.reset();  // (the preview's device it was made on with it)
+    tap_reader_.Reset();
     if (on_card_ != nullptr) {
       const life_stages::Timed timed(Part::Converter, Way::LetGo);
       on_card_.reset();
@@ -1051,11 +1055,7 @@ class VideoPipeline::Worker {
     }
     ending_ = Clock::now();
     if (active_.frames != nullptr) {
-      active_.frames->end();
-      life_stages::stream_ended();
-      tell_frame_buffers();
-      tell_stream_heap();
-      tell_reads();
+      stream_over();
     }
     if (feed) {
       const life_stages::Timed timed(Part::EncoderThread, Way::LetGo);
@@ -1222,6 +1222,7 @@ class VideoPipeline::Worker {
         // goes only if none comes: the ring lets an empty block go after its calm, and
         // everything goes when the pipeline rests (no stream for its wait).
         streamless_since_ = Clock::now();
+        CastTap::instance().cast_between();
       }
       if (active_.stream != 0) {
         save_summary(false);  // (a stream ended: kept, unless it added little)
@@ -2135,9 +2136,10 @@ class VideoPipeline::Worker {
   }
 
   // The preview drawing as the cast will shows the cast's own pictures (CastTap): while one
-  // of this visualizer asks, the visualizer's place in the picture just converted is shrunk
-  // on the card to the preview's size and read back a picture late (never waited for) - at
-  // most kTapsEvery apart. Nothing is done while no preview asks.
+  // of this visualizer asks, the picture just converted is shrunk on the card to the
+  // preview's size - at most kTapsEvery apart. On the preview's card, the whole picture,
+  // handed over there (tap_whole); elsewhere the visualizer's place, read back a picture late
+  // (never waited for). Nothing is done while no preview asks.
   void tap_picture() {
     constexpr std::chrono::milliseconds kTapsEvery{33};
     constexpr double kMostWide = 1920.0;
@@ -2151,9 +2153,14 @@ class VideoPipeline::Worker {
         tap_readback_.reset();
         std::vector<std::uint32_t>().swap(tap_pixels_);
       }
+      tap_ring_.reset();  // (and the preview's device it held)
+      tap_reader_.Reset();
       return;
     }
     tapped_at_ = Clock::now();
+    if (tap_whole(*wanted)) {
+      return;
+    }
     const POINT origin = composer_->visualiser_origin();
     const RECT area{
         .left = origin.x, .top = origin.y, .right = origin.x + hosted_.cx, .bottom = origin.y + hosted_.cy};
@@ -2175,6 +2182,50 @@ class VideoPipeline::Worker {
     if (tap_readback_->read(*shrunk, tap_pixels_, read_width, read_height)) {
       CastTap::instance().put(tap_pixels_, read_width, read_height, ahead_seconds());
     }
+  }
+
+  // The whole picture to a preview on this card: shrunk there, never larger than the picture nor
+  // than 1080p, and handed over in textures made on the preview's device (they are freed with
+  // it). False if the preview's device is on another card.
+  bool tap_whole(const CastTap::Wanted& wanted) {
+    constexpr double kMostWide = 1920.0;
+    constexpr double kMostHigh = 1080.0;
+    if (wanted.reader == nullptr || wanted.picture_width == 0 || wanted.picture_height == 0) {
+      return false;
+    }
+    if (wanted.reader != tap_reader_) {
+      tap_reader_ = wanted.reader;
+      tap_on_card_ = video::card_of(*tap_reader_.Get()) == video::card_of(on_card_->device());
+      tap_ring_.reset();
+    }
+    if (!tap_on_card_) {
+      return false;
+    }
+    if (tap_readback_) {
+      tap_readback_.reset();  // (the place's bytes are not asked for now)
+      std::vector<std::uint32_t>().swap(tap_pixels_);
+    }
+    const double scale = std::min({1.0, static_cast<double>(setup_.width) / wanted.picture_width,
+                                   static_cast<double>(setup_.height) / wanted.picture_height,
+                                   kMostWide / wanted.picture_width, kMostHigh / wanted.picture_height});
+    const auto width = std::max<UINT>(static_cast<UINT>(wanted.picture_width * scale), 1);
+    const auto height = std::max<UINT>(static_cast<UINT>(wanted.picture_height * scale), 1);
+    const RECT whole{.left = 0,
+                     .top = 0,
+                     .right = static_cast<LONG>(setup_.width),
+                     .bottom = static_cast<LONG>(setup_.height)};
+    ID3D11Texture2D* shrunk = on_card_->shrink(whole, width, height);
+    if (shrunk == nullptr) {
+      return true;  // (not where the 3D engine converts: nothing to hand over)
+    }
+    if (!tap_ring_) {
+      tap_ring_.emplace();
+      tap_ring_->make_on(tap_reader_.Get());
+    }
+    if (const std::optional<video::SharedPicture> picture = tap_ring_->put(*shrunk)) {
+      CastTap::instance().put_whole(*picture, ahead_seconds());
+    }
+    return true;
   }
 
   // How far ahead of what the device plays the frames being made are; negative if that is
@@ -2916,6 +2967,17 @@ class VideoPipeline::Worker {
     second_.video_bytes += record.bytes;
   }
 
+  // The last stream's end, as the pipeline stops: its frames end, the preview's tap hears the cast
+  // ended, and the stream's figures are told.
+  void stream_over() {
+    active_.frames->end();
+    CastTap::instance().cast_ended();
+    life_stages::stream_ended();
+    tell_frame_buffers();
+    tell_stream_heap();
+    tell_reads();
+  }
+
   // How the encoded frames' ring went (since the pipeline started): blocks made, the
   // most in flight, frames that had memory of their own; and the sound's pieces. Once a
   // stream.
@@ -3252,6 +3314,9 @@ class VideoPipeline::Worker {
   std::unique_ptr<video::GpuNv12> on_card_;
   std::optional<video::LateReadback> tap_readback_;  // (tap_picture)
   std::vector<std::uint32_t> tap_pixels_;
+  std::optional<video::SharedPictureRing> tap_ring_;  // (tap_whole: its textures the preview's)
+  Microsoft::WRL::ComPtr<ID3D11Device> tap_reader_;   // the preview's device it was made for
+  bool tap_on_card_ = false;                          // that device is on this picture's card
   // The software encoder's: the card the picture is made on, ours (start_host), and the
   // read back of each picture from it.
   Microsoft::WRL::ComPtr<ID3D11Device> work_device_;
