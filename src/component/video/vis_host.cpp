@@ -30,6 +30,7 @@
 #include "core/attributes.h"
 #include "core/diagnostics/moved_bytes.h"
 #include "core/diagnostics/resource_ledger.h"
+#include "core/log.h"
 #include "core/sync.h"
 #include "core/thread_name.h"
 #include "core/timing/life_stages.h"
@@ -1369,6 +1370,17 @@ class LoadedCopy {
     watch_copy_graphics(module, main_window_);
     watch_copy_reads(module);
     clock_.store(watch_copy_time(module));
+    if (clock_.load() == nullptr) {
+      // Every clock taken (they last as long as foobar2000): this copy keeps Windows' time. Said on
+      // the Video page and in the Console, where it would be looked for.
+      const std::string said = std::format(
+          "Visualizer copy of {}: no clock of its own left ({} copies loaded since foobar2000 started). Its "
+          "motion follows the computer's clock, not the sound's, and can be uneven on the TV; restart "
+          "foobar2000 to give it one.",
+          utf8(std::filesystem::path(original_).filename().wstring()), kCopyClocks);
+      VideoBoard::instance().add_event(said);
+      log(LogLevel::Warning, "{}", said);
+    }
     // The entry every component exports.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     void* const entry = reinterpret_cast<void*>(GetProcAddress(module, "foobar2000_get_interface"));

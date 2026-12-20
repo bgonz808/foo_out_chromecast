@@ -56,6 +56,9 @@ class CopyClock {
   std::uint32_t media_at_zero_ = 0;
 };
 
+// Copies are never unloaded: one clock for each, for as long as foobar2000 runs - this many.
+inline constexpr std::size_t kCopyClocks = 32;
+
 // Redirects the copy's clock and timer imports. Call right after loading the copy,
 // before any of its code runs. The clock lives as long as foobar2000 does; null if it
 // could not be had (the copy then keeps real time, and cannot be stepped exactly).

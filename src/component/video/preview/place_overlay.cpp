@@ -40,14 +40,21 @@ void PlaceOverlay::set_problem(std::wstring_view problem) {
   }
 }
 
-void PlaceOverlay::set_ahead(std::optional<double> ahead) {
+void PlaceOverlay::set_ahead(std::optional<double> ahead, std::chrono::seconds none_new) {
   std::wstring_view text;
   if (ahead) {
     const auto room = static_cast<std::ptrdiff_t>(note_text_.size());
-    const auto written = *ahead < 0.0 ? std::format_to_n(note_text_.begin(), room, L"The TV's picture")
-                                      : std::format_to_n(note_text_.begin(), room,
-                                                         L"The TV's picture, {:.0f} s ahead", *ahead);
-    text = std::wstring_view(note_text_.data(), static_cast<std::size_t>(written.out - note_text_.begin()));
+    auto end = note_text_.begin();
+    if (none_new.count() > 0) {
+      end =
+          std::format_to_n(note_text_.begin(), room, L"The TV's picture: none new for {} s", none_new.count())
+              .out;
+    } else if (*ahead < 0.0) {
+      end = std::format_to_n(note_text_.begin(), room, L"The TV's picture").out;
+    } else {
+      end = std::format_to_n(note_text_.begin(), room, L"The TV's picture, {:.0f} s ahead", *ahead).out;
+    }
+    text = std::wstring_view(note_text_.data(), static_cast<std::size_t>(end - note_text_.begin()));
   }
   if (text != note_.text) {
     note_.text = text;

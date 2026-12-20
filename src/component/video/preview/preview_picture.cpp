@@ -63,6 +63,8 @@ constexpr std::chrono::milliseconds kCopyReadyBefore{4};
 constexpr std::chrono::seconds kCopyIdleAfter{3};
 // After a new track, the full rate this long (its cover and band arrive within it).
 constexpr std::chrono::seconds kNewTrackQuick{1};
+// None new from the cast this long, and the note says so (its pictures come in bursts, under it).
+constexpr std::chrono::seconds kNoneNewSaid{2};
 // A new size (the window resized) is composed once it stayed this long; until then the picture
 // of the size before is shown, scaled to fit.
 constexpr std::chrono::milliseconds kSettle{200};
@@ -160,8 +162,9 @@ class PreviewPicture::Work {
   void take_layout(Clock::time_point now);
   [[nodiscard]] bool show_cast(bool moving);
   void want_cast();
-  [[nodiscard]] bool show_whole(const video::SharedPicture& picture, double ahead);
-  void note_over(SIZE size, double ahead);
+  [[nodiscard]] bool show_whole(const video::SharedPicture& picture);
+  void note_over(SIZE size, double ahead, std::chrono::seconds none_new);
+  [[nodiscard]] std::chrono::seconds none_new() const;
   void let_go_whole() noexcept;
   void fill_place(bool moving);
   void choose_source();
@@ -228,12 +231,14 @@ class PreviewPicture::Work {
   std::uint64_t late_ = 0;
   std::uint64_t missed_ = 0;
   Clock::duration longest_{};
-  int tries_ = 0;              // failures in a row
-  bool learned_once_ = false;  // the layout was told a track since it was made
-  bool present_ = false;       // the picture is shown even if nothing was drawn (a new chain)
-  bool rebuild_ = false;       // the composer is made again at the next picture
-  bool stand_in_ = false;      // the built-in spectrum stands in
-  bool tapping_ = false;       // the cast's own pictures are shown in the visualizer's place
+  int tries_ = 0;                  // failures in a row
+  bool learned_once_ = false;      // the layout was told a track since it was made
+  bool present_ = false;           // the picture is shown even if nothing was drawn (a new chain)
+  bool rebuild_ = false;           // the composer is made again at the next picture
+  bool stand_in_ = false;          // the built-in spectrum stands in
+  bool tapping_ = false;           // the cast's own pictures are shown in the visualizer's place
+  Clock::time_point cast_new_at_;  // the cast's last new picture (or since its were shown)
+  double cast_ahead_ = -1.0;       // and how far ahead of the TV it was
   // The cast's own pictures, whole (show_cast): shown as they come, nothing composed here.
   bool whole_ = false;
   std::shared_ptr<const video::SharedRing> whole_ring_;  // the ring the locks below are of
@@ -604,6 +609,7 @@ bool PreviewPicture::Work::show_cast(bool moving) {
               : "Preview: composed here again (the cast's pictures stopped)");
     let_go_picture();  // (composed again from the start when they stop)
     tapping_ = false;
+    cast_new_at_ = Clock::now();
     if (whole) {
       give_back_copies();
     } else {
@@ -618,16 +624,30 @@ bool PreviewPicture::Work::show_cast(bool moving) {
   const std::uint64_t number = CastTap::instance().latest_whole(whole_shown_, picture, ahead);
   if (number == 0) {
     missed_ += moving ? 1 : 0;
+    if (chain_ != nullptr) {
+      note_over(composed_, cast_ahead_, none_new());  // (how long none came, once that is long)
+    }
     return true;
   }
-  if (!show_whole(picture, ahead)) {
+  if (!show_whole(picture)) {
     lost("the cast's picture could not be shown");
     return true;
   }
   whole_shown_ = number;
+  cast_new_at_ = Clock::now();
+  cast_ahead_ = ahead;
+  if (chain_ != nullptr) {
+    note_over(composed_, ahead, std::chrono::seconds{0});
+  }
   note_shown(moving);
   tries_ = 0;
   return true;
+}
+
+// How long none new came from the cast, in whole seconds, once that is long enough to say (else 0).
+std::chrono::seconds PreviewPicture::Work::none_new() const {
+  const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - cast_new_at_);
+  return seconds >= kNoneNewSaid ? seconds : std::chrono::seconds{0};
 }
 
 // The copy and the waveform are not needed while the cast's own pictures are shown whole: given back
@@ -688,7 +708,7 @@ void PreviewPicture::Work::want_cast() {
 // One of the cast's whole pictures into the swap chain (at its size: the compositor scales it into
 // place), how far ahead of the TV it is said over it, and shown. Only from textures made on this
 // device (opened here once written to, they would never be freed: shared_pictures.h).
-bool PreviewPicture::Work::show_whole(const video::SharedPicture& picture, double ahead) {
+bool PreviewPicture::Work::show_whole(const video::SharedPicture& picture) {
   if (picture.ring == nullptr || picture.ring->maker.Get() != device_.Get()) {
     return true;  // (made for a device before this one: the next comes on this)
   }
@@ -722,18 +742,14 @@ bool PreviewPicture::Work::show_whole(const video::SharedPicture& picture, doubl
     context_->CopyResource(buffer.Get(), picture.ring->textures.at(picture.slot).Get());
   }
   (void)lock->ReleaseSync(kFree);
-  if (!got || chain_->Present(0, 0) < 0) {
-    return false;
-  }
-  note_over(size, ahead);
-  return true;
+  return got && chain_->Present(0, 0) >= 0;
 }
 
 // How far ahead of the TV the cast's pictures are, said over the visualizer's place as the composer
 // has the overlay say it - in a composition layer of its own over the picture, drawn again only when
 // the whole seconds change (not over each picture: nothing is drawn per picture here but the copy).
-void PreviewPicture::Work::note_over(SIZE size, double ahead) {
-  overlay_.set_ahead(ahead);  // (changed only if what it says does)
+void PreviewPicture::Work::note_over(SIZE size, double ahead, std::chrono::seconds none_new) {
+  overlay_.set_ahead(ahead, none_new);  // (changed only if what it says does)
   if (note_visual_ != nullptr && !overlay_.changed() && same(size, note_for_)) {
     return;
   }
@@ -824,8 +840,11 @@ void PreviewPicture::Work::choose_source() {
     VideoBoard::instance().add_event(tapping
                                          ? "Preview: the cast's own pictures (one instance; its copy idles)"
                                          : "Preview: its own copy's pictures again (the cast's stopped)");
+    cast_new_at_ = Clock::now();
   }
-  if (!tapping_) {
+  if (tapping_) {
+    overlay_.set_ahead(cast_ahead_, none_new());  // (a new one says how far ahead instead: take_picture)
+  } else {
     overlay_.set_ahead(std::nullopt);
     // The copy draws the picture for the moment after this one, finished just before it.
     setup_.copy->set_due(pacer_->following() - kCopyReadyBefore);
@@ -846,6 +865,8 @@ bool PreviewPicture::Work::take_picture() {
       return false;
     }
     tap_shown_ = frame_.number;
+    cast_new_at_ = Clock::now();
+    cast_ahead_ = ahead;
     overlay_.set_ahead(ahead);
   }
   frame_.number = ++pictures_;  // (the two count apart: the composer sees one count)

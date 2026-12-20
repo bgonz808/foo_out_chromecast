@@ -19,8 +19,6 @@ namespace {
 constexpr std::int64_t kMillisPerSecond = 1000;
 // A timer this often or more often is a frame's (as with the waits: copy_graphics.cpp).
 constexpr UINT kFrameTimerMs = 50;
-// Copies are never unloaded: one clock for each, for as long as foobar2000 runs.
-constexpr std::size_t kMostCopies = 32;
 
 // NOLINTBEGIN(cppcoreguidelines-pro-type-union-access): LARGE_INTEGER is Windows' union
 std::int64_t ticks_per_second() noexcept {
@@ -45,8 +43,8 @@ std::int64_t to_milliseconds(std::int64_t ticks) noexcept {
   return ((ticks / frequency) * kMillisPerSecond) + (((ticks % frequency) * kMillisPerSecond) / frequency);
 }
 
-std::array<CopyClock, kMostCopies>& clocks() noexcept {
-  static std::array<CopyClock, kMostCopies> all;
+std::array<CopyClock, kCopyClocks>& clocks() noexcept {
+  static std::array<CopyClock, kCopyClocks> all;
   return all;
 }
 

@@ -13,6 +13,7 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -37,8 +38,8 @@ class PlaceOverlay final : public CastComposer::Overlay {
   // Said in the place, under the spectrum; empty: nothing.
   void set_problem(std::wstring_view problem);
   // Over the cast's own pictures: how far ahead of the TV they are (negative: not known yet);
-  // none: nothing said.
-  void set_ahead(std::optional<double> ahead);
+  // none: nothing said. `none_new`: none new from the cast for this long - said instead.
+  void set_ahead(std::optional<double> ahead, std::chrono::seconds none_new = {});
   // The spectrum of what `stream` plays now (before a picture is composed).
   void update(const visualisation_stream::ptr& stream);
   // The composer's device changed: what was made on the last one goes.
