@@ -1159,8 +1159,13 @@ class OutputChromecast : public output_impl {
                                                                    video->frames_per_second())
                                                  : std::string());
     }
-    out.detail += placed ? std::format(" the device at {:.1f} s", media.position_seconds)
-                         : std::string(" the device's position not placed: only what was not sent counted");
+    // Where the device is now, as the sums above place it, not its last report: in steady
+    // playback that is up to a status poll old (it read 4.6 s with the device at 24.5 s).
+    const auto now = std::chrono::steady_clock::now();
+    out.detail +=
+        placed ? std::format(" the device at {:.1f} s (last told {:.1f} s ago)", media.position_at(now),
+                             std::chrono::duration<double>(now - media.position_time).count())
+               : std::string(" the device's position not placed: only what was not sent counted");
     return out;
   }
 
