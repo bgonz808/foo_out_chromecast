@@ -1716,7 +1716,8 @@ class VisualiserHost::Session : public OnCopyThread,
 
   // Waits for a picture newer than `after` that was drawn for the stream time `time` or
   // later (or by a visualizer that never asks the time), until `deadline` at most. True
-  // if there is one.
+  // if there is one. False at once when the visualizer will not draw for the latest ask
+  // (unanswerable): the frame repeats now, not after the wait.
   [[nodiscard]] bool wait_drawn(std::uint64_t after, double time, Clock::time_point deadline)
       FOC_EXCLUDES(mutex_) {
     MutexLock lock(mutex_);
@@ -1725,11 +1726,21 @@ class VisualiserHost::Session : public OnCopyThread,
                                         frame_.drawn_at.value_or(0.0), time);
     };
     while (!drawn()) {
+      if (ask_number_ != 0 && unanswerable_ == ask_number_) {
+        return false;
+      }
       if (!pictured_.wait_until(lock, deadline)) {
         return drawn();
       }
     }
     return true;
+  }
+
+  // Frames on demand: the visualizer will not draw for ask number `ask` (copy_graphics).
+  void unanswerable(std::uint64_t ask) override FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    unanswerable_ = ask;
+    pictured_.notify_all();
   }
 
   // The number of the newest picture.
@@ -1744,7 +1755,9 @@ class VisualiserHost::Session : public OnCopyThread,
     asking_.store(true);
     if (HWND window = published_window_.load(); window != nullptr) {
       set_picture_stepped(window, true);
-      ask_picture(window);
+      const std::uint64_t number = ask_picture(window);
+      const MutexLock lock(mutex_);
+      ask_number_ = number;
     }
     // A visualizer that draws on a timer of its window: fired by the copy's thread, as
     // soon as it is back from whatever it is doing (draw_if_asked). One that has no such
@@ -2158,6 +2171,8 @@ class VisualiserHost::Session : public OnCopyThread,
   Mutex filling_;
   std::vector<std::uint32_t> spare_ FOC_GUARDED_BY(filling_);
   std::uint32_t last_sum_ FOC_GUARDED_BY(mutex_) = 0;
+  std::uint64_t ask_number_ FOC_GUARDED_BY(mutex_) = 0;    // frames on demand: the latest ask's number
+  std::uint64_t unanswerable_ FOC_GUARDED_BY(mutex_) = 0;  // and the last one it would not draw for
   // When a presented picture was last taken (steady clock ticks): while they come, the
   // window is not read.
   std::atomic<Clock::rep> last_presented_{0};

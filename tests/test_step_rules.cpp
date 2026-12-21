@@ -146,6 +146,7 @@ struct ScheduledVisualizer {
   bool told = false;  // asked the stream's time since the step (to draw)
   bool let_pass = true;
   std::uint64_t looks = 0;  // pauses of 0 (a spin, on a counter that stands)
+  bool in_vain = false;     // its last pause waited in vain (the asker gives the ask up at once)
 
   void presented() {
     next += frame;
@@ -153,10 +154,11 @@ struct ScheduledVisualizer {
       next = counter.at(0) + frame;
     }
   }
-  // True if it waits in vain (copy_graphics then makes a wait of 0 a short pause).
+  // True if it waits in vain (copy_graphics then gives the ask up, and holds it to the next).
   bool pause(std::uint32_t milliseconds) {
-    return let_pass && waits_for_its_clock(counter.stepped(), told) &&
-           counter.let_pass(std::int64_t{time_let_pass_ms(milliseconds)} * (kPerSecond / 1000));
+    in_vain = let_pass && waits_for_its_clock(counter.stepped(), told) &&
+              counter.let_pass(std::int64_t{time_let_pass_ms(milliseconds)} * (kPerSecond / 1000));
+    return in_vain;
   }
   // One go round its loop: true if it drew.
   bool go() {
@@ -182,13 +184,49 @@ struct ScheduledVisualizer {
 struct ScheduleRun {
   std::uint64_t answered = 0;  // asks with a picture drawn after their step
   std::uint64_t asks = 0;
+  std::uint64_t given_up = 0;    // asks given up at once (it waited in vain)
+  std::uint64_t timed_out = 0;   // asks that waited out the asker's patience
   std::uint64_t most_looks = 0;  // pauses of 0 for one ask (a spin shows here)
   bool ahead = false;            // its counter past the next frame's time at some point
 };
 
+enum class Outcome : std::uint8_t { Drew, GivenUp, TimedOut };
+
+// One ask: the visualizer goes round its loop until it has drawn for it (held in its
+// Present, or waiting after), waits in vain (given up at once), or the asker's patience runs
+// out. `held`: in its Present (in: from the ask before; out: for the next).
+Outcome one_ask(ScheduledVisualizer& drawer, std::int64_t frame, bool& held, bool& ahead) {
+  constexpr std::uint64_t kGoesAtMost = 200;  // (the asker's patience, in goes)
+  const std::int64_t stands = drawer.counter.at(0);
+  if (held) {
+    drawer.presented();  // its Present returns: let go by this ask
+  }
+  held = false;
+  bool drew = false;
+  for (std::uint64_t goes = 1; goes <= kGoesAtMost && !held; ++goes) {
+    ahead = ahead || drawer.counter.at(0) > stands + frame;
+    if (!drawer.go()) {
+      if (drew) {
+        return Outcome::Drew;  // drawn, and waiting: its pauses last until the next ask
+      }
+      if (drawer.in_vain) {
+        return Outcome::GivenUp;  // the frame repeats at once; it pauses until the next ask
+      }
+      continue;
+    }
+    const bool after_waiting = !drew && goes > 1;
+    drew = true;
+    if (after_waiting) {
+      drawer.presented();  // let go again at once: it may draw once more, for the same time
+      continue;
+    }
+    held = true;
+  }
+  return drew ? Outcome::Drew : Outcome::TimedOut;
+}
+
 ScheduleRun run_scheduled(std::uint32_t frames_per_second, std::uint32_t limit_hz, bool let_pass) {
   constexpr std::uint64_t kAsks = 600;
-  constexpr std::uint64_t kGoesAtMost = 200;  // (the asker's patience, in goes)
   ScheduledVisualizer drawer;
   drawer.let_pass = let_pass;
   drawer.frame = ScheduledVisualizer::kPerSecond / limit_hz;
@@ -199,43 +237,21 @@ ScheduleRun run_scheduled(std::uint32_t frames_per_second, std::uint32_t limit_h
     const double time = static_cast<double>(ask) / frames_per_second;
     drawer.counter.step(time, 0, ScheduledVisualizer::kPerSecond, frame);
     drawer.told = false;
-    const std::int64_t stands = drawer.counter.at(0);
-    if (held) {
-      drawer.presented();  // its Present returns: let go by this ask
-    }
-    held = false;
-    bool drew = false;
-    std::uint64_t goes = 0;
     drawer.looks = 0;
-    while (goes < kGoesAtMost && !held) {
-      ++goes;
-      if (drawer.counter.at(0) > stands + frame) {
-        run.ahead = true;
-      }
-      if (!drawer.go()) {
-        if (drew) {
-          break;  // drawn, and waiting: its pauses last until the next ask
-        }
-        continue;
-      }
-      const bool after_waiting = !drew && goes > 1;
-      drew = true;
-      if (after_waiting) {
-        drawer.presented();  // let go again at once: it may draw once more, for the same time
-        continue;
-      }
-      held = true;
-    }
+    const Outcome outcome = one_ask(drawer, frame, held, run.ahead);
     run.most_looks = std::max(run.most_looks, drawer.looks);
     ++run.asks;
-    run.answered += drew ? 1 : 0;
+    run.answered += outcome == Outcome::Drew ? 1 : 0;
+    run.given_up += outcome == Outcome::GivenUp ? 1 : 0;
+    run.timed_out += outcome == Outcome::TimedOut ? 1 : 0;
   }
   return run;
 }
 
 // Every frame rate the picture offers, with the Spectrum Analyzer's limits: wherever its
-// limit is at least the frame rate, every ask has its picture; where it is lower, it draws
-// what its limit lets it (no more can be had without running its motion fast) - and it
+// limit is at least the frame rate, every ask has its picture and none is given up; where it
+// is lower, it draws what its limit lets it (no more can be had without running its motion
+// fast) and every other ask is given up at once - none waits out the asker's patience. It
 // never spins, and its counter never passes the next frame's time.
 FOC_TEST(step_rules_a_visualizer_on_its_own_schedule_answers_every_ask) {
   for (const std::uint32_t fps : {24U, 25U, 30U, 50U, 60U}) {
@@ -243,10 +259,13 @@ FOC_TEST(step_rules_a_visualizer_on_its_own_schedule_answers_every_ask) {
       const ScheduleRun run = run_scheduled(fps, limit, true);
       FOC_CHECK(!run.ahead);
       FOC_CHECK(run.most_looks <= 2);
+      FOC_CHECK(run.timed_out == 0);
       if (limit >= fps) {
         FOC_CHECK(run.answered == run.asks);
+        FOC_CHECK(run.given_up == 0);
       } else {
         FOC_CHECK(run.answered + 2 >= (run.asks * limit) / fps);
+        FOC_CHECK(run.answered + run.given_up == run.asks);
       }
     }
   }

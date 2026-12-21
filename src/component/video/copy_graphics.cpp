@@ -133,11 +133,12 @@ class Steps {
     on_.store(on, std::memory_order_relaxed);
     SetEvent(event_);
   }
-  void ask() noexcept {
+  std::uint64_t ask() noexcept {
     const std::uint64_t number = asked_.fetch_add(1, std::memory_order_relaxed) + 1;
     ResetEvent(turn(number + 1));
     SetEvent(turn(number));
     SetEvent(event_);
+    return number;
   }
   [[nodiscard]] std::uint64_t asked() const noexcept { return asked_.load(std::memory_order_relaxed); }
   // The ask the last picture taken was drawn for.
@@ -723,6 +724,7 @@ thread_local std::shared_ptr<Steps> t_steps;  // of the sink it draws for (frame
 thread_local HANDLE t_next_ask = nullptr;     // frames on demand: what a pause "until the next ask" waits for
 thread_local std::uint64_t t_short_for = 0;   // the ask this thread's short pauses were last for
 thread_local std::uint32_t t_shorts = 0;      // and how many in a row
+thread_local std::uint64_t t_vain_for = 0;    // the ask this thread was last told unanswerable for
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 // While idle, a drawing thread's pause between frames is held this much longer.
 constexpr DWORD kIdleHoldMs = 5000;
@@ -765,11 +767,12 @@ Pause step_pause(DWORD milliseconds) noexcept {
     return Pause::AsAsked;
   }
   const std::uint64_t asked = t_steps->asked();
-  if (video::step_rules::pause(asked, t_steps->answered()) == video::step_rules::Pause::Short) {
+  if (t_vain_for != asked &&
+      video::step_rules::pause(asked, t_steps->answered()) == video::step_rules::Pause::Short) {
     count_short(asked);  // (how many in a row for this ask: each lasts longer)
     return Pause::Short;
   }
-  t_next_ask = t_steps->next_ask(asked);
+  t_next_ask = t_steps->next_ask(asked);  // (none is wanted: none drawn, or none to come)
   return Pause::UntilNextAsk;
 }
 
@@ -836,11 +839,45 @@ bool let_its_time_pass(const void* caller, DWORD milliseconds) noexcept {
                             std::chrono::milliseconds(video::step_rules::time_let_pass_ms(milliseconds)));
 }
 
+// Frames on demand: this thread's visualizer waits in vain for the latest ask (let_its_time_pass):
+// its sink is told so once (the frame repeats at once, PictureSink::unanswerable), and its pauses
+// last until the next ask from here on (step_pause) - a wait of 0 for at most a frame's pause.
+// The time a pause lasts.
+DWORD vain_pause(DWORD milliseconds) noexcept {
+  const std::uint64_t asked = t_steps->asked();
+  if (t_vain_for != asked) {
+    t_vain_for = asked;
+    try {
+      Registry& registry = Registry::instance();
+      const MutexLock taking(registry.taking);  // the sink is not let go of meanwhile
+      PictureSink* sink = nullptr;
+      {
+        const MutexLock lock(registry.mutex);
+        for (const auto& [window, entry] : registry.sinks) {
+          if (entry.steps == t_steps) {
+            sink = entry.sink;
+            break;
+          }
+        }
+      }
+      if (sink != nullptr) {
+        sink->unanswerable(asked);
+      }
+    } catch (...) {  // NOLINT(bugprone-empty-catch): untold, the frame waits out its patience as before
+    }
+  }
+  t_next_ask = t_steps->next_ask(asked);
+  return milliseconds == 0 ? kFrameWaitMs : milliseconds;
+}
+
 // A visualizer's wait for `object`, as its pause between frames is to go (`caller`: whose).
 DWORD paused_wait(HANDLE object, DWORD milliseconds, BOOL alertable, const void* caller) noexcept {
-  if (let_its_time_pass(caller, milliseconds) && milliseconds == 0) {
-    count_short(t_steps->asked());
-    return short_wait(object, alertable);
+  if (let_its_time_pass(caller, milliseconds)) {
+    const std::array<HANDLE, 2> either{object, t_next_ask};
+    const DWORD lasts = vain_pause(milliseconds);
+    const DWORD result =
+        WaitForMultipleObjectsEx(static_cast<DWORD>(either.size()), either.data(), FALSE, lasts, alertable);
+    return result == WAIT_OBJECT_0 + 1 ? WAIT_TIMEOUT : result;  // (asked: the pause is over)
   }
   switch (step_pause(milliseconds)) {
     case Pause::Short:
@@ -859,9 +896,9 @@ DWORD paused_wait(HANDLE object, DWORD milliseconds, BOOL alertable, const void*
 
 // A visualizer's sleep, likewise. Returns SleepEx's answer.
 DWORD paused_sleep(DWORD milliseconds, BOOL alertable, const void* caller) noexcept {
-  if (let_its_time_pass(caller, milliseconds) && milliseconds == 0) {
-    count_short(t_steps->asked());
-    return short_wait(nullptr, alertable) == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION : 0;
+  if (let_its_time_pass(caller, milliseconds)) {
+    const DWORD lasts = vain_pause(milliseconds);
+    return WaitForSingleObjectEx(t_next_ask, lasts, alertable) == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION : 0;
   }
   switch (step_pause(milliseconds)) {
     case Pause::Short:
@@ -2955,12 +2992,13 @@ void set_picture_stepped(HWND window, bool stepped) {
   }
 }
 
-void ask_picture(HWND window) {
+std::uint64_t ask_picture(HWND window) {
   Registry& registry = Registry::instance();
   const MutexLock lock(registry.mutex);
   if (const auto found = registry.sinks.find(window); found != registry.sinks.end()) {
-    found->second.steps->ask();
+    return found->second.steps->ask();
   }
+  return 0;
 }
 
 void release_copy_graphics() {

@@ -105,4 +105,26 @@ FOC_TEST(stepped_counter_lets_time_pass_up_to_the_next_frame) {
   FOC_CHECK(still.at(0) == 0);
 }
 
+// A pause waits in vain only once the counter was read at the next frame's time and it
+// pauses still: what it waits for comes after that frame. Reaching the limit is not it, nor
+// standing there unread (one that does not read the counter is not waiting for it); the
+// next step begins again.
+FOC_TEST(stepped_counter_tells_a_wait_in_vain_only_after_a_look_at_the_limit) {
+  SteppedCounter counter;
+  constexpr std::int64_t kFrame = kPerSecond / 60;
+  counter.step(0.0, 0, kPerSecond, kFrame);
+  FOC_CHECK(!counter.let_pass(100'000));            // part of the way
+  FOC_CHECK(counter.at(0) == 100'000);              // read short of the limit: not seen there
+  FOC_CHECK(!counter.let_pass(100'000));            // reaches the limit
+  FOC_CHECK(!counter.let_pass(100'000));            // at it, but not read there since
+  FOC_CHECK(counter.at(0) == kFrame);               // read at the limit...
+  FOC_CHECK(counter.let_pass(10'000));              // ...and pauses still: in vain
+  FOC_CHECK(counter.let_pass(0));                   // (a wait of 0 too)
+  counter.step(1.0 / 60.0, 0, kPerSecond, kFrame);  // the next ask
+  const std::int64_t stands = counter.at(0);
+  FOC_CHECK(!counter.let_pass(10'000));
+  FOC_CHECK(counter.at(0) == stands + 10'000);
+  FOC_CHECK(!counter.let_pass(10'000));
+}
+
 }  // namespace

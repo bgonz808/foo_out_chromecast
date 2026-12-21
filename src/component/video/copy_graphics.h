@@ -63,6 +63,11 @@ class PictureSink {
   // must be quick.
   virtual void take_shared(const video::SharedPicture& picture,
                            std::chrono::steady_clock::time_point started) = 0;
+  // Frames on demand: the visualizer will not draw for ask number `ask` (ask_picture's): it
+  // read its clock at the next frame's time and pauses still - it keeps a schedule of its
+  // own, slower than the frames (SteppedCounter::let_pass). The frame need not wait for it.
+  // Called on its drawing thread; must be quick.
+  virtual void unanswerable(std::uint64_t ask) = 0;
 };
 
 // The way a hosted visualizer's latest picture came (for the Render page).
@@ -197,8 +202,9 @@ void set_picture_stepped(HWND window, bool stepped);
 // only once nothing draws for that window any more.
 void forget_pictures_of(HWND window);
 // One picture is wanted from the stepped `window` now. Any thread. (A visualizer that
-// draws on a timer of its window is to have it fired then: pacing/copy_time.h.)
-void ask_picture(HWND window);
+// draws on a timer of its window is to have it fired then: pacing/copy_time.h.) The ask's
+// number (PictureSink::unanswerable); 0: no such window.
+std::uint64_t ask_picture(HWND window);
 [[nodiscard]] GraphicsFigures graphics_figures();
 
 // At quit, once the copies' threads have ended: lets go of the graphics objects kept for

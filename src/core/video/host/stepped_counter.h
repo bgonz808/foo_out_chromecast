@@ -23,10 +23,16 @@ class SteppedCounter {
     return !stepped_.load(std::memory_order_relaxed) && ahead_.load(std::memory_order_relaxed) == 0;
   }
   [[nodiscard]] bool stepped() const noexcept { return stepped_.load(std::memory_order_relaxed); }
-  // What the counter reads when the real one reads `real_now`.
+  // What the counter reads when the real one reads `real_now`. (Read where it stands at the
+  // next frame's time: it has been seen there - let_pass.)
   [[nodiscard]] std::int64_t at(std::int64_t real_now) const noexcept {
-    return stepped_.load(std::memory_order_relaxed) ? stands_.load(std::memory_order_relaxed)
-                                                    : real_now + ahead_.load(std::memory_order_relaxed);
+    if (!stepped_.load(std::memory_order_relaxed)) {
+      return real_now + ahead_.load(std::memory_order_relaxed);
+    }
+    if (at_limit_.load(std::memory_order_relaxed)) {
+      seen_at_limit_.store(true, std::memory_order_relaxed);
+    }
+    return stands_.load(std::memory_order_relaxed);
   }
 
   // The counter stands at the time `seconds` (of whatever is being drawn: a stream)
@@ -37,6 +43,8 @@ class SteppedCounter {
   void step(double seconds, std::int64_t real_now, std::int64_t per_second, std::int64_t frame = 0)
       FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
+    at_limit_.store(false);
+    seen_at_limit_.store(false);
     if (!stepped_.load()) {
       from_ticks_ = real_now + ahead_.load();
       from_seconds_ = seconds;
@@ -60,8 +68,10 @@ class SteppedCounter {
 
   // Stepped: `ticks` of its time pass while it stands, but never past the next frame's
   // time (step's `frame`). The next step takes it on from there as ever: what was let
-  // pass is part of that step, not added to it. True if it stands at the next frame's
-  // time now: no more can pass until the next step.
+  // pass is part of that step, not added to it. True if it waits in vain: it was read at
+  // the next frame's time and pauses still - what it waits for comes after that frame, and
+  // no more passes until the next step. (Only so: one that does not read the counter is
+  // not waiting for it.)
   bool let_pass(std::int64_t ticks) FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
     const std::int64_t stands = stands_.load();
@@ -71,7 +81,10 @@ class SteppedCounter {
     if (ticks > 0 && stands < limit_) {
       stands_.store(std::min(stands + ticks, limit_));
     }
-    return stands_.load() >= limit_;
+    const bool at_limit = stands_.load() >= limit_;
+    const bool in_vain = at_limit && at_limit_.load() && seen_at_limit_.load();
+    at_limit_.store(at_limit);
+    return in_vain;
   }
 
   // The counter runs again, with the real one, from where it stands.
@@ -88,6 +101,8 @@ class SteppedCounter {
   std::atomic<bool> stepped_{false};
   std::atomic<std::int64_t> ahead_{0};                  // running: this far ahead of the real counter
   std::atomic<std::int64_t> stands_{0};                 // stepped: where it stands
+  std::atomic<bool> at_limit_{false};                   // stepped: it stands at the next frame's time
+  mutable std::atomic<bool> seen_at_limit_{false};      // and has been read there since the step
   Mutex mutex_;                                         // one step at a time
   double from_seconds_ FOC_GUARDED_BY(mutex_) = 0.0;    // the time the steps count from
   std::int64_t from_ticks_ FOC_GUARDED_BY(mutex_) = 0;  // and where the counter stood then
