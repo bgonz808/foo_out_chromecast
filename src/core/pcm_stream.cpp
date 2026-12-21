@@ -282,6 +282,7 @@ void PcmStream::restart_clock() {
   const MutexLock lock(mutex_);
   const Clock::time_point now = Clock::now();
   waiting_to_play_ = false;
+  kept_with_picture_ = false;
   clock_accumulated_ = {};
   clock_started_ = now;
   run_clock(now);  // (a clock that waited starts)
@@ -292,6 +293,11 @@ void PcmStream::wait_to_play() {
   const MutexLock lock(mutex_);
   waiting_to_play_ = true;
   run_clock(Clock::now());
+}
+
+void PcmStream::keep_with_picture() {
+  const MutexLock lock(mutex_);
+  kept_with_picture_ = true;
 }
 
 bool PcmStream::waiting_to_play() const {
@@ -373,7 +379,7 @@ bool PcmStream::reader_active(std::uint64_t reader_token) const {
 }
 
 std::size_t PcmStream::paced_allowance_frames(Clock::time_point now) const {
-  if (lead_frames_ == 0 || pacing_suspended_) {
+  if (lead_frames_ == 0) {
     return SIZE_MAX;
   }
   Clock::duration elapsed = clock_accumulated_;
@@ -381,12 +387,30 @@ std::size_t PcmStream::paced_allowance_frames(Clock::time_point now) const {
     elapsed += now - clock_started_;
   }
   const double seconds = std::chrono::duration<double>(elapsed).count();
+  const std::size_t kept = kept_allowance_frames(seconds);
+  if (pacing_suspended_) {
+    return kept;
+  }
   const double budget =
       static_cast<double>(lead_frames_) + (seconds * static_cast<double>(format_.sample_rate));
   // What the device can play of it: its sound, less the picture waiting to go with it.
   const std::uint64_t playable = frames_read_ - std::min(picture_waiting(), frames_read_);
   const double remaining = budget - static_cast<double>(playable);
-  return remaining <= 0.0 ? 0 : static_cast<std::size_t>(remaining);
+  return std::min(kept, remaining <= 0.0 ? 0 : static_cast<std::size_t>(remaining));
+}
+
+std::size_t PcmStream::kept_allowance_frames(double seconds) const {
+  if (!kept_with_picture_ || video_ == nullptr || video_->frames_per_second() == 0) {
+    return SIZE_MAX;
+  }
+  // Made (or held) through frame n: through n / rate seconds of the sound - and a fragment past
+  // it, so that what is made goes out with the next fragment, not behind the sound to come.
+  const std::uint64_t made = (video_->decided_through() * format_.sample_rate) / video_->frames_per_second();
+  const std::uint64_t past =
+      std::uint64_t{format_.sample_rate} * static_cast<std::uint64_t>(kKeptPast.count());
+  const auto real_time = static_cast<std::uint64_t>(seconds * static_cast<double>(format_.sample_rate));
+  const std::uint64_t most = std::max(made + past, real_time);
+  return most > frames_read_ ? static_cast<std::size_t>(most - frames_read_) : 0;
 }
 
 PcmStream::View PcmStream::peek(std::uint64_t reader_token, std::size_t max_bytes,

@@ -156,6 +156,20 @@ class PcmStream {
   // let have the lead of it.
   void wait_to_play() FOC_EXCLUDES(mutex_);
   [[nodiscard]] bool waiting_to_play() const FOC_EXCLUDES(mutex_);
+  // A stream loaded paused, held until the device is told to play (restart_clock ends it):
+  // meanwhile its sound goes no further than its picture made, or than real time from the
+  // fetch where that is more - the device is given the two together, and the sound never
+  // waits on a picture that is slow to come. Let run, the sound went ahead in a rush and the
+  // picture was made behind it: 5.9 s of sound to 3.9 s of picture as the device was told to
+  // play (2160p60, on the mock TV, 2026-12-21). A fragment carries one stretch of both, so
+  // the picture the device then holds is its lead less the difference, and paced to the
+  // lead the sends stopped for 3.7 s at once. (A paced stream only; one without pacing takes
+  // what there is.)
+  void keep_with_picture() FOC_EXCLUDES(mutex_);
+  // How far past its picture made the sound may go, kept: a fragment. Kept to the picture
+  // itself, what was made went out a send late, and where the bytes decide a start it came
+  // 0.5-1.0 s later (projectM, 1080p60 at 8 Mbit/s, on the mock TV, 2026-12-21).
+  static constexpr std::chrono::seconds kKeptPast{1};
   // What the fragments sent so far carry, in frames of the sound: their sound's end and their
   // picture's (the sending side reports it with each send). The device plays the lesser of
   // the two, so where the picture is behind, the picture made and waiting behind the sound
@@ -264,6 +278,8 @@ class PcmStream {
   template <typename Sample>
   std::size_t write_samples(std::span<const Sample> interleaved, double gain) FOC_EXCLUDES(mutex_);
   [[nodiscard]] std::size_t paced_allowance_frames(Clock::time_point now) const FOC_REQUIRES(mutex_);
+  // What keep_with_picture() lets go, `seconds` into the pacing clock (none: no limit).
+  [[nodiscard]] std::size_t kept_allowance_frames(double seconds) const FOC_REQUIRES(mutex_);
   // Starts or stops the pacing clock as things now are: it runs while a reader is
   // attached and the device is neither paused nor stalled, and plays the stream.
   void run_clock(Clock::time_point now) FOC_REQUIRES(mutex_);
@@ -315,6 +331,7 @@ class PcmStream {
   bool paused_ FOC_GUARDED_BY(mutex_) = false;
   bool stalled_ FOC_GUARDED_BY(mutex_) = false;
   bool waiting_to_play_ FOC_GUARDED_BY(mutex_) = false;
+  bool kept_with_picture_ FOC_GUARDED_BY(mutex_) = false;
   // What the fragments sent carry (note_sent_ends); no picture end until one is told.
   std::uint64_t sent_sound_end_ FOC_GUARDED_BY(mutex_) = 0;
   std::optional<std::uint64_t> sent_picture_end_ FOC_GUARDED_BY(mutex_);

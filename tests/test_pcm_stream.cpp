@@ -380,6 +380,54 @@ FOC_TEST(stream_lets_its_waiting_picture_go) {
   FOC_CHECK(stream.frames_read() >= most);
 }
 
+// Held at its start, a stream's sound went ahead in a rush and its picture was made behind it
+// (2026-12-21): 5.9 s of sound to 3.2 s of picture as the device was told to play, and paced to
+// the lead the sends then stopped while the picture ran down. Held, the sound goes no further
+// than the picture made - or than real time, where that is more: it never waits on the
+// picture. Told to play, the picture holds it back no more.
+FOC_TEST(stream_held_keeps_its_sound_with_its_picture) {
+  using Clock = std::chrono::steady_clock;
+  const PcmFormat format{.sample_rate = 1000, .channels = 1, .bits_per_sample = 16};
+  // 10 pictures a second: picture n sits at n * 100 frames of the sound.
+  const auto video = std::make_shared<foc::video::VideoFrames>(16, 16, 10, 100);
+  PcmStream stream(format, {.capacity_frames = 8000, .lead_frames = 5000}, video);
+  stream.keep_with_picture();
+  const std::vector<float> block(8000, 0.0F);
+  FOC_CHECK(stream.write(block) == 8000);
+  const auto began = Clock::now();
+  const std::uint64_t reader = stream.attach_reader();
+  std::vector<std::byte> out(16000);
+  const auto take_all = [&] {
+    while (stream.read(reader, out, 0ms).status == PcmStream::ReadStatus::Data) {
+    }
+  };
+  const auto since = [](Clock::time_point from) {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - from).count());
+  };
+  // Nothing made: a fragment's sound, or real time where that is more - and no less.
+  std::this_thread::sleep_for(150ms);
+  take_all();
+  FOC_CHECK(stream.frames_read() >= 1000);
+  FOC_CHECK(stream.frames_read() <= std::max<std::uint64_t>(1000, since(began)) + 1);
+  // Made through picture 10 (to 1000 frames of the sound): that far and a fragment, though its
+  // lead is 5000.
+  const std::uint64_t past = format.sample_rate * PcmStream::kKeptPast.count();
+  video->decided(10);
+  take_all();
+  FOC_CHECK(stream.frames_read() >= 1000 + past);
+  FOC_CHECK(stream.frames_read() <= std::max<std::uint64_t>(1000 + past, since(began)) + 1);
+  std::this_thread::sleep_for(100ms);
+  take_all();
+  FOC_CHECK(stream.frames_read() <= std::max<std::uint64_t>(1000 + past, since(began)) + 1);
+  // Told to play: its lead, picture or none.
+  stream.restart_clock();
+  const auto played = Clock::now();
+  take_all();
+  FOC_CHECK(stream.frames_read() >= 5000);
+  FOC_CHECK(stream.frames_read() <= 5000 + since(played) + 1);
+}
+
 // A stream queued behind another is fetched ahead and played later (2026-12-20): paced from
 // the fetch, each of one-stream-per-track was let hold more than the one before (3.5, 6.3,
 // 9.2 s with a 3 s lead). Waiting to play, it may have its lead; paced from when it plays.

@@ -916,6 +916,7 @@ class OutputChromecast : public output_impl {
         return;
       }
       start_hold_ = std::chrono::steady_clock::now();
+      segments_.back().stream->keep_with_picture();  // until it is told to play
       session_->set_paused(true);
       session_->load(std::move(request));
     }
