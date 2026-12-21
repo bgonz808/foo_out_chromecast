@@ -135,6 +135,13 @@ class PcmStream {
   void abort() FOC_EXCLUDES(mutex_);
   // Pausing freezes the pacing clock so a paused device does not earn read-ahead.
   void set_paused(bool paused) FOC_EXCLUDES(mutex_);
+  // A device that stopped mid-stream to buffer (a stall) earns no read-ahead either: the
+  // pacing clock stands still through it, as in a pause. It ran on through stalls, and
+  // after one the device was let hold its lead and the stall as well (51.6 s after a 70 s
+  // stall; 11.3 s with a 5 s lead after a 4 s one) - past the lead digital volume keeps
+  // short, thrown away by the next seek, and fetched in a burst the picture could not
+  // keep up with.
+  void set_stalled(bool stalled) FOC_EXCLUDES(mutex_);
   // Suspends or restores pacing. While suspended the reader may take everything
   // that is buffered. A device that is trying to play but is not playing wants a
   // deep buffer before it (re)starts; drip-feeding it at real-time speed turns a
@@ -234,6 +241,9 @@ class PcmStream {
   template <typename Sample>
   std::size_t write_samples(std::span<const Sample> interleaved, double gain) FOC_EXCLUDES(mutex_);
   [[nodiscard]] std::size_t paced_allowance_frames(Clock::time_point now) const FOC_REQUIRES(mutex_);
+  // Starts or stops the pacing clock as things now are: it runs while a reader is
+  // attached and the device is neither paused nor stalled.
+  void run_clock(Clock::time_point now) FOC_REQUIRES(mutex_);
   [[nodiscard]] std::size_t buffered_bytes() const FOC_REQUIRES(mutex_) { return size_; }
   // Wakes a reader waiting on either state_changed_ or state_event_.
   void signal_state_change();
@@ -275,8 +285,9 @@ class PcmStream {
   bool finished_ FOC_GUARDED_BY(mutex_) = false;
   bool aborted_ FOC_GUARDED_BY(mutex_) = false;
 
-  // Pacing: time accumulated while a reader was attached and not paused.
+  // Pacing: time accumulated while a reader was attached, not paused and not stalled.
   bool paused_ FOC_GUARDED_BY(mutex_) = false;
+  bool stalled_ FOC_GUARDED_BY(mutex_) = false;
   bool pacing_suspended_ FOC_GUARDED_BY(mutex_) = false;
   bool clock_running_ FOC_GUARDED_BY(mutex_) = false;
   Clock::time_point clock_started_ FOC_GUARDED_BY(mutex_);

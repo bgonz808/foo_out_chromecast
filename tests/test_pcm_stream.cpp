@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <thread>
 #include <vector>
 
 #include "core/pcm_stream.h"
@@ -260,6 +261,47 @@ FOC_TEST(stream_paces_to_real_time_plus_lead) {
   }
   FOC_CHECK(during_pause <= 60);  // at most one batch that was already due
   FOC_CHECK(stream.frames_read() == at_pause + during_pause);
+}
+
+// A stall earns no read-ahead (2026-12-20): the pacing clock ran on through stalls, and after
+// one the device was let hold its lead and the stall as well - 51.6 s after a 70 s stall. It
+// stands still through one now, as in a pause, and a pause ended meanwhile does not start it.
+FOC_TEST(stream_stall_earns_no_read_ahead) {
+  using Clock = std::chrono::steady_clock;
+  const PcmFormat format{.sample_rate = 1000, .channels = 1, .bits_per_sample = 16};
+  PcmStream stream(format, {.capacity_frames = 4000, .lead_frames = 100});
+  const std::vector<float> block(4000, 0.0F);
+  FOC_CHECK(stream.write(block) == 4000);
+  const auto began = Clock::now();
+  const std::uint64_t reader = stream.attach_reader();
+  std::vector<std::byte> out(8000);
+  const auto take_all = [&] {
+    while (stream.read(reader, out, 0ms).status == PcmStream::ReadStatus::Data) {
+    }
+  };
+  take_all();  // the lead
+  // The device stops mid-stream and gets nothing for 300 ms (cut off); paused and on again meanwhile.
+  FOC_CHECK(stream.set_pacing(false));
+  stream.set_stalled(true);
+  const auto stalled = Clock::now();
+  std::this_thread::sleep_for(150ms);
+  stream.set_paused(true);
+  stream.set_paused(false);
+  std::this_thread::sleep_for(150ms);
+  stream.set_stalled(false);
+  const auto went_on = Clock::now();
+  FOC_CHECK(stream.set_pacing(true));
+  take_all();
+  // What it may have now: the lead and the time paced, not the stall (300 frames more, before).
+  const auto paced_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>((stalled - began) + (Clock::now() - went_on))
+          .count();
+  FOC_CHECK(stream.frames_read() <= 100 + static_cast<std::uint64_t>(paced_ms) + 1);
+  // And the clock runs again once it plays.
+  const std::uint64_t going_on = stream.frames_read();
+  std::this_thread::sleep_for(150ms);
+  take_all();
+  FOC_CHECK(stream.frames_read() >= going_on + 100);
 }
 
 }  // namespace

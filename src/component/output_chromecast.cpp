@@ -717,13 +717,15 @@ class OutputChromecast : public output_impl {
         paused_ || media.player_state == PlayerState::Playing || media.player_state == PlayerState::Paused;
     if (stream.set_pacing(settled)) {
       trace::pacing(settled);
-      report_stall(stream, media, settled);
+      // And through a stall (not a start) the pacing clock stands still (PcmStream::set_stalled).
+      stream.set_stalled(report_stall(stream, media, settled));
     }
   }
 
   // Says in the console when the device stops mid-stream to buffer, with how much
   // audio it had by our count, and when it resumes. A dropout should explain itself.
-  void report_stall(const PcmStream& stream, const MediaSnapshot& media, bool settled) {
+  // True if this is such a stop (not a start, not the device going on).
+  [[nodiscard]] bool report_stall(const PcmStream& stream, const MediaSnapshot& media, bool settled) {
     constexpr std::uint64_t kMillisecondsPerSecond = 1000;
     const auto now = std::chrono::steady_clock::now();
     if (settled) {
@@ -737,11 +739,11 @@ class OutputChromecast : public output_impl {
         (void)link_->record(static_cast<std::uint32_t>(stalled));
         stall_started_.reset();
       }
-      return;
+      return false;
     }
     if (media.player_state != PlayerState::Buffering || !stream.has_had_reader() ||
         media.position_seconds <= 1.0) {
-      return;  // starting up, not a stall
+      return false;  // starting up, not a stall
     }
     stall_started_ = now;
     const std::uint64_t written = stream.frames_written();
@@ -756,6 +758,7 @@ class OutputChromecast : public output_impl {
         ((written - std::min(written, read)) * kMillisecondsPerSecond) / format_.sample_rate);
     StatusBoard::instance().add_event(
         std::format("device stopped to buffer at {:.1f} s", media.position_seconds));
+    return true;
   }
 
   // A device that goes on buffering after it has been sent enough to go on is stuck: a

@@ -262,16 +262,32 @@ void PcmStream::set_paused(bool paused) {
     return;
   }
   paused_ = paused;
-  const Clock::time_point now = Clock::now();
-  if (paused && clock_running_) {
-    clock_accumulated_ += now - clock_started_;
-    clock_running_ = false;
-  } else if (!paused && reader_token_ != 0 && !clock_running_) {
-    clock_started_ = now;
-    clock_running_ = true;
-  }
+  run_clock(Clock::now());
   data_available_.notify_all();
   signal_state_change();
+}
+
+void PcmStream::set_stalled(bool stalled) {
+  const MutexLock lock(mutex_);
+  if (stalled_ == stalled) {
+    return;
+  }
+  stalled_ = stalled;
+  run_clock(Clock::now());
+  signal_state_change();
+}
+
+void PcmStream::run_clock(Clock::time_point now) {
+  const bool run = reader_token_ != 0 && !paused_ && !stalled_;
+  if (run == clock_running_) {
+    return;
+  }
+  if (run) {
+    clock_started_ = now;
+  } else {
+    clock_accumulated_ += now - clock_started_;
+  }
+  clock_running_ = run;
 }
 
 bool PcmStream::set_pacing(bool enabled) {
@@ -303,10 +319,7 @@ bool PcmStream::has_had_reader() const {
 std::uint64_t PcmStream::attach_reader() {
   const MutexLock lock(mutex_);
   ++reader_token_;
-  if (!paused_ && !clock_running_) {
-    clock_started_ = Clock::now();
-    clock_running_ = true;
-  }
+  run_clock(Clock::now());
   // Wake a superseded reader, wherever it is waiting.
   data_available_.notify_all();
   signal_state_change();
