@@ -458,6 +458,28 @@ class VisualizersContent final : public PageContent {
     return row.last ? &*row.last : nullptr;
   }
 
+  // The new pictures a second asked of the one being cast, where that is under what its row says
+  // (Auto: the cast's rate): Auto's step for a visualizer that draws slower than the frame, the
+  // encoder's, a start's - the stride in effect. None for the others, or with the row edited.
+  [[nodiscard]] std::optional<std::uint32_t> asked_now(const Row& row) const {
+    if (status_.encoder.empty() || status_.visualiser_id != row.id || status_.stride <= 1 || cast_fps_ == 0 ||
+        row.edited.fps_target != row.kept.fps_target) {
+      return std::nullopt;
+    }
+    const std::uint32_t now = cast_fps_ / status_.stride;
+    const std::uint32_t chosen =
+        row.kept.fps_target == 0 ? cast_fps_ : std::min(row.kept.fps_target, cast_fps_);
+    return now < chosen ? std::optional(now) : std::nullopt;
+  }
+
+  // The FPS cell: the choice, and the rate asked for now where that is under it (asked_now).
+  [[nodiscard]] static Line target_text(std::uint32_t chosen, std::optional<std::uint32_t> now) {
+    if (chosen == 0) {
+      return now ? say("Auto ({})", *now) : say("Auto");
+    }
+    return now ? say("{} ({})", chosen, *now) : say("{}", chosen);
+  }
+
   // New pictures a second: the one being cast, over its last half minute; the others, over
   // their last cast.
   [[nodiscard]] double achieved_fps(const VisualizerSummary& summary) const {
@@ -540,7 +562,7 @@ class VisualizersContent final : public PageContent {
       names = std::max(names, text_width(dc, row.name));
     }
     constexpr std::array<std::string_view, 3> kEfforts{"Faster *", "Balanced *", "Better *"};
-    constexpr std::array<std::string_view, 5> kTargetTexts{"Auto", "60", "30", "20", "15"};
+    constexpr std::array<std::string_view, 6> kTargetTexts{"Auto", "Auto (30)", "60", "30", "20", "15"};
     Columns at;
     at.icon = canvas.left() - GetSystemMetrics(SM_CXSMICON) - 2;
     at.name = canvas.left();
@@ -946,9 +968,10 @@ class VisualizersContent final : public PageContent {
           }
         },
         index);
+    const std::optional<std::uint32_t> now = asked_now(visualizer);
+    const Line target = target_text(edited.fps_target, now);
     dropdown_at(
-        canvas, columns_.target, top, columns_.target_width,
-        edited.fps_target == 0 ? say("Auto") : say("{}", edited.fps_target), edited.fps_target == 0,
+        canvas, columns_.target, top, columns_.target_width, target, edited.fps_target == 0,
         [](VisualizersContent& page, std::size_t row, const RECT& place) {
           const Line cast("{} (the cast's rate)", page.cast_fps_);
           const std::array<std::string_view, 5> names{"Auto", cast.view(), "30", "20", "15"};
