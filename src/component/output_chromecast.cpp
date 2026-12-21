@@ -692,11 +692,20 @@ class OutputChromecast : public output_impl {
     if (media.player_state == PlayerState::Idle && media.idle_reason == IdleReason::Finished) {
       return 0;
     }
-    const double seconds = std::max(0.0, media.position_at(std::chrono::steady_clock::now()));
+    const double seconds = device_seconds(segment, media, std::chrono::steady_clock::now());
     // The device cannot have played more than it has been sent.
     const std::uint64_t played =
         std::min(static_cast<std::uint64_t>(seconds * format_.sample_rate), segment.stream->frames_read());
     return written - std::min(written, played);
+  }
+
+  // Where the device is in `segment`'s stream, in seconds: its last report carried on, but
+  // never past what it has been sent - run past that, at its last report (stall_rules.h).
+  [[nodiscard]] double device_seconds(const Segment& segment, const MediaSnapshot& media,
+                                      std::chrono::steady_clock::time_point now) const {
+    const double sent =
+        static_cast<double>(segment.stream->frames_read()) / static_cast<double>(format_.sample_rate);
+    return std::max(0.0, stall_rules::placed(media.position_seconds, media.position_at(now), sent));
   }
 
   // Pace the stream only while the device is actually playing it (or deliberately
@@ -1206,10 +1215,10 @@ class OutputChromecast : public output_impl {
     // Where the device is now, as the sums above place it, not its last report: in steady
     // playback that is up to a status poll old (it read 4.6 s with the device at 24.5 s).
     const auto now = std::chrono::steady_clock::now();
-    out.detail +=
-        placed ? std::format(" the device at {:.1f} s (last told {:.1f} s ago)", media.position_at(now),
-                             std::chrono::duration<double>(now - media.position_time).count())
-               : std::string(" the device's position not placed: only what was not sent counted");
+    out.detail += placed ? std::format(" the device at {:.1f} s (last told {:.1f} s ago)",
+                                       device_seconds(*current, media, now),
+                                       std::chrono::duration<double>(now - media.position_time).count())
+                         : std::string(" the device's position not placed: only what was not sent counted");
     return out;
   }
 

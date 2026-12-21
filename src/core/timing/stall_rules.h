@@ -1,6 +1,17 @@
 // The rules of a stall, as plain reckoning (so that they can be tested without a device):
 // what the device's reports say once they are set against what it has been sent.
 //
+// placed - where a device that last said it was playing is now. Its last report, carried
+//   on in real time; but never past the end of what it was sent: run past that, it ran dry
+//   somewhere after its last report and has stood there since (a device plays only what it
+//   holds). Its last report it is then, until the next one comes - not the end of what it
+//   was sent, which moves on with every send: taken as its place, the picture's frames
+//   due from there on were given up as too late while the device waited for them (259 of
+//   them, 4.3 s of picture held, after this computer held still 9 s with a Chromecast Ultra
+//   playing, 2026-12-20; with this, 40 instead of 138 on the mock TV). Not enough alone where
+//   the link is down after this computer held still: there the sends rush past the carried
+//   report before a new one comes (still 204-244 on the Ultra).
+//
 // StuckWatch - a device that goes on buffering after it has been sent enough to go on is not
 //   coming back by itself. A Chromecast stops trying after a minute of buffering (Chromium's media
 //   pipeline: no "buffering ended" after 60 s); seen on a Chromecast Ultra (2026-12-20):
@@ -15,6 +26,12 @@
 #include <optional>
 
 namespace foc::stall_rules {
+
+// Seconds: its last report (`reported`), that carried on to now (`carried`, the same while
+// it does not play) and the end of what it has been sent (`sent`).
+[[nodiscard]] constexpr double placed(double reported, double carried, double sent) noexcept {
+  return carried > sent ? std::min(reported, sent) : carried;
+}
 
 // What is enough to go on: a second of each track for the device's player, two more for
 // what reads the stream ahead of it - sent to it since it stopped (by the sound sent; the

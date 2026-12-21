@@ -1,6 +1,7 @@
 // The rules of a stall (core/timing/stall_rules.h). Each was learned on a device; these keep
 // them from being unlearned.
 #include <chrono>
+#include <cmath>
 
 #include "core/timing/stall_rules.h"
 #include "testing.h"
@@ -11,6 +12,25 @@ namespace rules = foc::stall_rules;
 using Clock = rules::StuckWatch::Clock;
 using std::chrono::milliseconds;
 using std::chrono::seconds;
+
+[[nodiscard]] bool at(double placed, double wanted) {
+  constexpr double kClose = 1e-9;
+  return std::fabs(placed - wanted) < kClose;
+}
+
+// This computer held still 9 s while the device played (2026-12-20): its last report said
+// playing at 8.4 s, it had been sent to 13.7 s, and carried on in real time the report put
+// it at 17.4 s. It stood at the end of what it had, and was placed there - and that end moved
+// on with every send, so the picture due from it was given up all along (4.3 s of it).
+FOC_TEST(a_device_run_past_what_it_was_sent_stands_at_its_last_report) {
+  FOC_CHECK(at(rules::placed(8.4, 17.4, 13.7), 8.4));
+  // Within what it was sent, the report carried on is its place, as ever.
+  FOC_CHECK(at(rules::placed(8.4, 9.4, 13.7), 9.4));
+  FOC_CHECK(at(rules::placed(13.7, 13.7, 13.7), 13.7));
+  // A report past what was sent (a stream's first moments: sent counted a send behind) is
+  // never more than what was sent.
+  FOC_CHECK(at(rules::placed(14.0, 15.0, 13.7), 13.7));
+}
 
 // Held still 70 s (2026-12-20): sent 50 s more once this computer went on, the device went on
 // buffering - for good.
