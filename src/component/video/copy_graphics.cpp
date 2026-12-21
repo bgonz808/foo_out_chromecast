@@ -7,6 +7,7 @@
 #include <d3d11_4.h>
 #include <dwmapi.h>
 #include <dxgi1_3.h>
+#include <intrin.h>
 #include <winternl.h>
 #include <wrl/client.h>
 
@@ -29,6 +30,7 @@
 #include "capture/d2d_target_proxy.h"
 #include "capture/gl_interop.h"
 #include "capture/gl_readback.h"
+#include "component/video/pacing/copy_time.h"
 #include "component/video/video_board.h"
 #include "core/attributes.h"
 #include "core/diagnostics/holdings.h"
@@ -748,6 +750,12 @@ enum class Pause : std::uint8_t {
   Short,         // a picture is wanted: half a millisecond at most
   UntilNextAsk,  // none is: it lasts as asked, but ends when a picture is next asked for (t_next_ask)
 };
+// One more short pause in a row for the latest ask (each lasts longer: step_rules.h).
+void count_short(std::uint64_t asked) noexcept {
+  t_shorts = t_short_for == asked ? t_shorts + 1 : 0;
+  t_short_for = asked;
+}
+
 // While a picture is wanted every pause is short - not over at once: a thread that goes
 // round without drawing (one that only sets another to draw, like the Spectrum
 // Analyzer's, or a visualizer with nothing to draw) must not spin, and "at once, a few
@@ -758,9 +766,7 @@ Pause step_pause(DWORD milliseconds) noexcept {
   }
   const std::uint64_t asked = t_steps->asked();
   if (video::step_rules::pause(asked, t_steps->answered()) == video::step_rules::Pause::Short) {
-    // (How many in a row for this ask: each lasts longer than the one before.)
-    t_shorts = t_short_for == asked ? t_shorts + 1 : 0;
-    t_short_for = asked;
+    count_short(asked);  // (how many in a row for this ask: each lasts longer)
     return Pause::Short;
   }
   t_next_ask = t_steps->next_ask(asked);
@@ -819,8 +825,23 @@ DWORD short_wait(HANDLE object, BOOL alertable) noexcept {
   return result == WAIT_OBJECT_0 + 1 ? WAIT_TIMEOUT : result;
 }
 
-// A visualizer's wait for `object`, as its pause between frames is to go.
-DWORD paused_wait(HANDLE object, DWORD milliseconds, BOOL alertable) noexcept {
+// Frames on demand: a pause of a thread that draws, made by code at `caller`, lets so much
+// of its copy's time pass if it has not drawn since the step - it waits for its own clock
+// (step_rules::waits_for_its_clock). A wait of 0 included: one that only looks. True if it
+// waits in vain (no more of its time passes before the next step): a wait of 0 then
+// pauses as briefly as a short pause, and never spins on a counter that stands.
+bool let_its_time_pass(const void* caller, DWORD milliseconds) noexcept {
+  return milliseconds <= kFrameWaitMs && t_draws && stepping() &&
+         let_copy_time_pass(caller,
+                            std::chrono::milliseconds(video::step_rules::time_let_pass_ms(milliseconds)));
+}
+
+// A visualizer's wait for `object`, as its pause between frames is to go (`caller`: whose).
+DWORD paused_wait(HANDLE object, DWORD milliseconds, BOOL alertable, const void* caller) noexcept {
+  if (let_its_time_pass(caller, milliseconds) && milliseconds == 0) {
+    count_short(t_steps->asked());
+    return short_wait(object, alertable);
+  }
   switch (step_pause(milliseconds)) {
     case Pause::Short:
       return short_wait(object, alertable);
@@ -837,7 +858,11 @@ DWORD paused_wait(HANDLE object, DWORD milliseconds, BOOL alertable) noexcept {
 }
 
 // A visualizer's sleep, likewise. Returns SleepEx's answer.
-DWORD paused_sleep(DWORD milliseconds, BOOL alertable) noexcept {
+DWORD paused_sleep(DWORD milliseconds, BOOL alertable, const void* caller) noexcept {
+  if (let_its_time_pass(caller, milliseconds) && milliseconds == 0) {
+    count_short(t_steps->asked());
+    return short_wait(nullptr, alertable) == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION : 0;
+  }
   switch (step_pause(milliseconds)) {
     case Pause::Short:
       return short_wait(nullptr, alertable) == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION : 0;
@@ -912,24 +937,24 @@ void hold_while_idle(bool pause) noexcept {
 }
 
 DWORD WINAPI wait_single(HANDLE object, DWORD milliseconds) {
-  const DWORD result = paused_wait(object, milliseconds, FALSE);
+  const DWORD result = paused_wait(object, milliseconds, FALSE, _ReturnAddress());
   hold_while_idle(frame_pause(object, milliseconds, result));
   return result;
 }
 
 DWORD WINAPI wait_single_ex(HANDLE object, DWORD milliseconds, BOOL alertable) {
-  const DWORD result = paused_wait(object, milliseconds, alertable);
+  const DWORD result = paused_wait(object, milliseconds, alertable, _ReturnAddress());
   hold_while_idle(frame_pause(object, milliseconds, result));
   return result;
 }
 
 void WINAPI sleep_for(DWORD milliseconds) {
-  (void)paused_sleep(milliseconds, FALSE);
+  (void)paused_sleep(milliseconds, FALSE, _ReturnAddress());
   hold_while_idle(milliseconds != 0 && milliseconds <= kFrameWaitMs);
 }
 
 DWORD WINAPI sleep_for_ex(DWORD milliseconds, BOOL alertable) {
-  const DWORD result = paused_sleep(milliseconds, alertable);
+  const DWORD result = paused_sleep(milliseconds, alertable, _ReturnAddress());
   hold_while_idle(result == 0 && milliseconds != 0 && milliseconds <= kFrameWaitMs);
   return result;
 }

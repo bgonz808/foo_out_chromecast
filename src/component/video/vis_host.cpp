@@ -4,6 +4,7 @@
 #include <SDK/configStore.h>
 
 #include <dwmapi.h>
+#include <intrin.h>
 #include <processthreadsapi.h>
 #include <timeapi.h>
 
@@ -427,6 +428,7 @@ class StandInStream : public visualisation_stream_v3 {
  public:
   explicit StandInStream(Story* story FOC_LIFETIMEBOUND) : story_(story) {}
   bool get_absolute_time(double& value) override {
+    note_copy_told_time(_ReturnAddress());  // (it draws: frames on demand, see step_rules)
     value = story_->now();
     return true;
   }
@@ -2291,7 +2293,7 @@ std::uint64_t VisualiserHost::step(double time) {
   const std::uint64_t before = session_->newest();
   session_->copy()->story().step_clock(time);
   if (CopyClock* clock = session_->copy()->clock(); clock != nullptr) {
-    clock->step(time);
+    clock->step(time, std::chrono::duration<double>(session_->picture_every()).count());
   }
   session_->ask();  // last: what is drawn for the ask finds the clocks set
   return before;

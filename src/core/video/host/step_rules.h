@@ -53,6 +53,25 @@ enum class Pause : std::uint8_t {
   return static_cast<std::int64_t>(kHalfMillisecond << (nth < kLongest ? nth : kLongest));
 }
 
+// A visualizer that keeps a frame schedule of its own on its counter (the Spectrum
+// Analyzer: next frame = last + 1 / its refresh rate limit, and one frame ahead of "now" once
+// more than 3 behind) waits for that counter to reach its next frame. Stepped, the counter
+// stands until the next ask - and the next ask waits for this one's picture: at 30 frames a
+// second with its limit at 60 Hz, every 4th ask waited out the asker's patience (22 new
+// pictures a second, 2026-12-20). So while a picture is wanted and nothing has been drawn
+// since the step, a pause of a thread that draws lets its time pass (up to the next frame's
+// time: SteppedCounter::let_pass) - one millisecond more than the pause, as such a
+// visualizer waits a millisecond less than its frame is due, and a pause of 0 (a wait
+// that only looks) one: never a spin on a counter that stands. "Drawn" is "told the time":
+// a visualizer asks the stream's time to draw, and a picture under way at the ask (drawn
+// for the time before) does not count.
+[[nodiscard]] constexpr bool waits_for_its_clock(bool stepped, bool told_since_step) noexcept {
+  return stepped && !told_since_step;
+}
+[[nodiscard]] constexpr std::uint32_t time_let_pass_ms(std::uint32_t pause_ms) noexcept {
+  return pause_ms + 1;
+}
+
 // Whoever asked takes as the answer a picture finished after the ask (`number` is
 // counted up with every picture; `before` was the newest at the ask) and drawn for the
 // time asked for or later (`drawn_at`; `knows_time` false: the visualizer never asked

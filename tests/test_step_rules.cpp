@@ -1,16 +1,21 @@
 #include "core/video/host/step_rules.h"
 
+#include <algorithm>
 #include <cstdint>
 
+#include "core/video/host/stepped_counter.h"
 #include "testing.h"
 
 namespace {
 
+using foc::video::SteppedCounter;
 using foc::video::step_rules::answers;
 using foc::video::step_rules::let_go;
 using foc::video::step_rules::Pause;
 using foc::video::step_rules::pause;
 using foc::video::step_rules::taken;
+using foc::video::step_rules::time_let_pass_ms;
+using foc::video::step_rules::waits_for_its_clock;
 
 // One thing that draws, as copy_graphics.cpp drives it: asked for pictures, let go, held.
 struct Drawer {
@@ -123,6 +128,132 @@ FOC_TEST(step_rules_the_answer_is_finished_after_the_ask_and_drawn_for_its_time)
   // A visualizer that never asks the time (a seekbar): any newer picture.
   FOC_CHECK(answers(kBefore + 1, kBefore, false, 0.0, time));
   FOC_CHECK(!answers(kBefore, kBefore, false, 0.0, time));
+}
+
+// A visualizer that keeps a frame schedule of its own on its counter - the Spectrum
+// Analyzer 0.14's render loop (UIElementRendering.cpp, RenderThreadProc): it waits for the
+// counter to reach its next frame (a millisecond less than that, then looks without waiting
+// for the last 200 us), draws, and after its Present returns sets its next frame one
+// "refresh rate limit" on - one frame ahead of now once more than 3 behind. Stepped, Present
+// returns at the next ask (held), and a picture it draws after waiting answers an earlier
+// let-go in copy_graphics' count: it is let go again at once.
+struct ScheduledVisualizer {
+  static constexpr std::int64_t kPerSecond = 10'000'000;
+  static constexpr std::int64_t kLooksFor = 2'000;  // 200 us
+  SteppedCounter counter;
+  std::int64_t frame = 0;  // its own frame, in counts
+  std::int64_t next = 0;
+  bool told = false;  // asked the stream's time since the step (to draw)
+  bool let_pass = true;
+  std::uint64_t looks = 0;  // pauses of 0 (a spin, on a counter that stands)
+
+  void presented() {
+    next += frame;
+    if (counter.at(0) - next > 3 * frame) {
+      next = counter.at(0) + frame;
+    }
+  }
+  // True if it waits in vain (copy_graphics then makes a wait of 0 a short pause).
+  bool pause(std::uint32_t milliseconds) {
+    return let_pass && waits_for_its_clock(counter.stepped(), told) &&
+           counter.let_pass(std::int64_t{time_let_pass_ms(milliseconds)} * (kPerSecond / 1000));
+  }
+  // One go round its loop: true if it drew.
+  bool go() {
+    const std::int64_t left = next - counter.at(0);
+    if (left > kLooksFor) {
+      const std::int64_t milliseconds = left / (kPerSecond / 1000);  // (rounded down: the worst case)
+      if (!pause(static_cast<std::uint32_t>(milliseconds > 1 ? milliseconds - 1 : 0)) && milliseconds <= 1) {
+        ++looks;  // a wait of 0 that returned at once
+      }
+      return false;
+    }
+    if (left > 0) {
+      if (!pause(0)) {
+        ++looks;
+      }
+      return false;
+    }
+    told = true;
+    return true;
+  }
+};
+
+struct ScheduleRun {
+  std::uint64_t answered = 0;  // asks with a picture drawn after their step
+  std::uint64_t asks = 0;
+  std::uint64_t most_looks = 0;  // pauses of 0 for one ask (a spin shows here)
+  bool ahead = false;            // its counter past the next frame's time at some point
+};
+
+ScheduleRun run_scheduled(std::uint32_t frames_per_second, std::uint32_t limit_hz, bool let_pass) {
+  constexpr std::uint64_t kAsks = 600;
+  constexpr std::uint64_t kGoesAtMost = 200;  // (the asker's patience, in goes)
+  ScheduledVisualizer drawer;
+  drawer.let_pass = let_pass;
+  drawer.frame = ScheduledVisualizer::kPerSecond / limit_hz;
+  const std::int64_t frame = ScheduledVisualizer::kPerSecond / frames_per_second;
+  ScheduleRun run;
+  bool held = false;
+  for (std::uint64_t ask = 0; ask < kAsks; ++ask) {
+    const double time = static_cast<double>(ask) / frames_per_second;
+    drawer.counter.step(time, 0, ScheduledVisualizer::kPerSecond, frame);
+    drawer.told = false;
+    const std::int64_t stands = drawer.counter.at(0);
+    if (held) {
+      drawer.presented();  // its Present returns: let go by this ask
+    }
+    held = false;
+    bool drew = false;
+    std::uint64_t goes = 0;
+    drawer.looks = 0;
+    while (goes < kGoesAtMost && !held) {
+      ++goes;
+      if (drawer.counter.at(0) > stands + frame) {
+        run.ahead = true;
+      }
+      if (!drawer.go()) {
+        if (drew) {
+          break;  // drawn, and waiting: its pauses last until the next ask
+        }
+        continue;
+      }
+      const bool after_waiting = !drew && goes > 1;
+      drew = true;
+      if (after_waiting) {
+        drawer.presented();  // let go again at once: it may draw once more, for the same time
+        continue;
+      }
+      held = true;
+    }
+    run.most_looks = std::max(run.most_looks, drawer.looks);
+    ++run.asks;
+    run.answered += drew ? 1 : 0;
+  }
+  return run;
+}
+
+// Every frame rate the picture offers, with the Spectrum Analyzer's limits: wherever its
+// limit is at least the frame rate, every ask has its picture; where it is lower, it draws
+// what its limit lets it (no more can be had without running its motion fast) - and it
+// never spins, and its counter never passes the next frame's time.
+FOC_TEST(step_rules_a_visualizer_on_its_own_schedule_answers_every_ask) {
+  for (const std::uint32_t fps : {24U, 25U, 30U, 50U, 60U}) {
+    for (const std::uint32_t limit : {20U, 30U, 60U, 100U, 200U}) {
+      const ScheduleRun run = run_scheduled(fps, limit, true);
+      FOC_CHECK(!run.ahead);
+      FOC_CHECK(run.most_looks <= 2);
+      if (limit >= fps) {
+        FOC_CHECK(run.answered == run.asks);
+      } else {
+        FOC_CHECK(run.answered + 2 >= (run.asks * limit) / fps);
+      }
+    }
+  }
+  // As it was: at 30 a second with its limit at 60 Hz, asks went without (every 4th).
+  const ScheduleRun before = run_scheduled(30, 60, false);
+  FOC_CHECK(before.answered < before.asks * 9 / 10);
+  FOC_CHECK(run_scheduled(60, 60, false).answered == 600);  // 60 with 60 was right already
 }
 
 }  // namespace

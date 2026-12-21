@@ -12,6 +12,7 @@
 
 #include "component/video/video_board.h"
 #include "core/video/host/import_redirect.h"
+#include "core/video/host/step_rules.h"
 
 namespace foc {
 namespace {
@@ -50,10 +51,10 @@ std::array<CopyClock, kCopyClocks>& clocks() noexcept {
 
 // The clock of the copy a call was made from (`caller`: an address in its image); null
 // if it came from elsewhere.
-const CopyClock* copy_of(const void* caller) noexcept {
+CopyClock* copy_of(const void* caller) noexcept {
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): an address, compared with an image's
   const auto address = reinterpret_cast<std::uintptr_t>(caller);
-  for (const CopyClock& clock : clocks()) {
+  for (CopyClock& clock : clocks()) {
     if (!clock.claimed()) {
       break;
     }
@@ -66,8 +67,8 @@ const CopyClock* copy_of(const void* caller) noexcept {
 
 // The clock answering a call made from `caller`: its copy's, if that has been stepped.
 // Null: Windows' own counters answer.
-const CopyClock* clock_of(const void* caller) noexcept {
-  const CopyClock* clock = copy_of(caller);
+CopyClock* clock_of(const void* caller) noexcept {
+  CopyClock* clock = copy_of(caller);
   return clock == nullptr || clock->real() ? nullptr : clock;
 }
 
@@ -267,8 +268,27 @@ std::uint32_t CopyClock::media_milliseconds() const noexcept {
   return static_cast<std::uint32_t>(to_milliseconds(ticks())) + media_at_zero_;
 }
 
-void CopyClock::step(double seconds) {
-  counter_.step(seconds, real_ticks(), ticks_per_second());
+void CopyClock::step(double seconds, double frame) {
+  const std::int64_t per_second = ticks_per_second();
+  counter_.step(seconds, real_ticks(), per_second, std::llround(frame * static_cast<double>(per_second)));
+  told_.store(false, std::memory_order_relaxed);
+}
+
+bool CopyClock::let_pass(std::chrono::microseconds pause) {
+  constexpr std::int64_t kMicrosPerSecond = 1'000'000;
+  return video::step_rules::waits_for_its_clock(counter_.stepped(), told_.load(std::memory_order_relaxed)) &&
+         counter_.let_pass((pause.count() * ticks_per_second()) / kMicrosPerSecond);
+}
+
+void note_copy_told_time(const void* caller) noexcept {
+  if (CopyClock* clock = copy_of(caller); clock != nullptr) {
+    clock->note_told();
+  }
+}
+
+bool let_copy_time_pass(const void* caller, std::chrono::microseconds pause) {
+  CopyClock* clock = clock_of(caller);
+  return clock != nullptr && clock->stepping() && clock->let_pass(pause);
 }
 
 void CopyClock::run() {

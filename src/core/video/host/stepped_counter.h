@@ -32,13 +32,16 @@ class SteppedCounter {
   // The counter stands at the time `seconds` (of whatever is being drawn: a stream)
   // until it is stepped again; `per_second` counts make a second. The first step
   // leaves it where it is - that is where `seconds` is from then on - and a step to an
-  // earlier time (a new stream) leaves it where it is likewise.
-  void step(double seconds, std::int64_t real_now, std::int64_t per_second) FOC_EXCLUDES(mutex_) {
+  // earlier time (a new stream) leaves it where it is likewise. `frame` counts on is the
+  // next frame's time: let_pass() goes no further.
+  void step(double seconds, std::int64_t real_now, std::int64_t per_second, std::int64_t frame = 0)
+      FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
     if (!stepped_.load()) {
       from_ticks_ = real_now + ahead_.load();
       from_seconds_ = seconds;
       stands_.store(from_ticks_);
+      limit_ = from_ticks_ + frame;
       stepped_.store(true);
       return;
     }
@@ -48,9 +51,27 @@ class SteppedCounter {
     if (wanted < stands) {
       from_ticks_ = stands;
       from_seconds_ = seconds;
+      limit_ = stands + frame;
       return;
     }
     stands_.store(wanted);
+    limit_ = wanted + frame;
+  }
+
+  // Stepped: `ticks` of its time pass while it stands, but never past the next frame's
+  // time (step's `frame`). The next step takes it on from there as ever: what was let
+  // pass is part of that step, not added to it. True if it stands at the next frame's
+  // time now: no more can pass until the next step.
+  bool let_pass(std::int64_t ticks) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    const std::int64_t stands = stands_.load();
+    if (!stepped_.load()) {
+      return false;
+    }
+    if (ticks > 0 && stands < limit_) {
+      stands_.store(std::min(stands + ticks, limit_));
+    }
+    return stands_.load() >= limit_;
   }
 
   // The counter runs again, with the real one, from where it stands.
@@ -70,6 +91,7 @@ class SteppedCounter {
   Mutex mutex_;                                         // one step at a time
   double from_seconds_ FOC_GUARDED_BY(mutex_) = 0.0;    // the time the steps count from
   std::int64_t from_ticks_ FOC_GUARDED_BY(mutex_) = 0;  // and where the counter stood then
+  std::int64_t limit_ FOC_GUARDED_BY(mutex_) = 0;       // the next frame's time: let_pass() stops there
 };
 
 }  // namespace foc::video

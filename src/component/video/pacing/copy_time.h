@@ -14,6 +14,7 @@
 #include <SDK/foobar2000.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 
@@ -28,7 +29,15 @@ class CopyClock {
   // Stepped: the counters stand at the stream time `seconds` until stepped again. They
   // never go back: an earlier time (a new stream) leaves them where they are, and they
   // move on from there.
-  void step(double seconds);
+  // `frame`: seconds to the next frame (let_pass goes no further).
+  void step(double seconds, double frame);
+  // Stepped, and the copy not told the time since the step (it has not drawn for it):
+  // so much of its time passes while it stands - never past the next frame's time
+  // (step_rules::waits_for_its_clock). True if it waits for its clock in vain: it stands at
+  // the next frame's time, and no more passes until the next step.
+  bool let_pass(std::chrono::microseconds pause);
+  // The copy asked the stream's time (to draw).
+  void note_told() noexcept { told_.store(true, std::memory_order_relaxed); }
   // The counters run again, in real time, from where they stand.
   void run();
 
@@ -51,6 +60,7 @@ class CopyClock {
   std::atomic<std::uintptr_t> begin_{0};
   std::atomic<std::uintptr_t> size_{0};
   video::SteppedCounter counter_;  // QueryPerformanceCounter, as the copy is told it
+  std::atomic<bool> told_{false};  // the copy asked the stream's time since the last step
   // What the other counters read when the real one read zero (they count from elsewhere).
   std::int64_t milliseconds_at_zero_ = 0;
   std::uint32_t media_at_zero_ = 0;
@@ -63,6 +73,13 @@ inline constexpr std::size_t kCopyClocks = 32;
 // before any of its code runs. The clock lives as long as foobar2000 does; null if it
 // could not be had (the copy then keeps real time, and cannot be stepped exactly).
 [[nodiscard]] CopyClock* watch_copy_time(HMODULE copy);
+
+// Frames on demand: so much of the copy's time passes, for the copy whose code `caller`
+// is in (an address in its image) - if it is stepped; never past its next frame's time.
+// True if it waits for its clock in vain (CopyClock::let_pass).
+[[nodiscard]] bool let_copy_time_pass(const void* caller, std::chrono::microseconds pause);
+// The copy whose code `caller` is in asked the stream's time (CopyClock::note_told).
+void note_copy_told_time(const void* caller) noexcept;
 
 // On the thread that set them: the frame timers (SetTimer, 50 ms or less) of `root` and
 // of the windows in it fire now, as if their time had come. Returns how many.

@@ -77,4 +77,32 @@ FOC_TEST(stepped_counter_runs_on_from_where_it_stands) {
   FOC_CHECK(slow.at(0) == (2 * kPerSecond) + (kPerSecond / 4));
 }
 
+// Frames on demand: time let pass while it stands goes no further than the next frame's
+// time, and the next step takes it on from there - nothing is added up (2026-12-20).
+FOC_TEST(stepped_counter_lets_time_pass_up_to_the_next_frame) {
+  SteppedCounter counter;
+  constexpr std::int64_t kFrame = kPerSecond / 30;  // 333'333 counts
+  counter.let_pass(1'000);                          // not stepped: nothing
+  FOC_CHECK(counter.at(5) == 5);
+  counter.step(0.0, 0, kPerSecond, kFrame);
+  counter.let_pass(170'000);  // 17 ms
+  FOC_CHECK(counter.at(0) == 170'000);
+  counter.let_pass(170'000);  // to the next frame's time, no further
+  FOC_CHECK(counter.at(0) == kFrame);
+  counter.let_pass(1);
+  FOC_CHECK(counter.at(0) == kFrame);
+  counter.let_pass(-5);  // never back
+  FOC_CHECK(counter.at(0) == kFrame);
+  // The next frame: where it would have been anyway.
+  counter.step(1.0 / 30.0, 0, kPerSecond, kFrame);
+  FOC_CHECK(counter.at(0) == 333'333);
+  counter.step(2.0 / 30.0, 0, kPerSecond, kFrame);
+  FOC_CHECK(counter.at(0) == 666'667);
+  // Stepped without a frame given: nothing passes.
+  SteppedCounter still;
+  still.step(0.0, 0, kPerSecond);
+  still.let_pass(1'000);
+  FOC_CHECK(still.at(0) == 0);
+}
+
 }  // namespace
