@@ -142,6 +142,12 @@ class PcmStream {
   // short, thrown away by the next seek, and fetched in a burst the picture could not
   // keep up with.
   void set_stalled(bool stalled) FOC_EXCLUDES(mutex_);
+  // The device begins playing the stream now: the pacing clock counts from here, not from
+  // the reader's first fetch. A stream loaded paused is fetched while it is held (2.5 s
+  // of it at a start, measured on the mock TV, 2026-12-20), and counted from the fetch
+  // that time was read-ahead the device was let hold for as long as the stream ran: 5.6 s
+  // ahead with a 3 s lead.
+  void restart_clock() FOC_EXCLUDES(mutex_);
   // Suspends or restores pacing. While suspended the reader may take everything
   // that is buffered. A device that is trying to play but is not playing wants a
   // deep buffer before it (re)starts; drip-feeding it at real-time speed turns a

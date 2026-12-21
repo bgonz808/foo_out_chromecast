@@ -277,6 +277,13 @@ void PcmStream::set_stalled(bool stalled) {
   signal_state_change();
 }
 
+void PcmStream::restart_clock() {
+  const MutexLock lock(mutex_);
+  clock_accumulated_ = {};
+  clock_started_ = Clock::now();
+  signal_state_change();
+}
+
 void PcmStream::run_clock(Clock::time_point now) {
   const bool run = reader_token_ != 0 && !paused_ && !stalled_;
   if (run == clock_running_) {

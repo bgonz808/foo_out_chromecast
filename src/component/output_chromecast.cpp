@@ -958,6 +958,8 @@ class OutputChromecast : public output_impl {
     }
     start_hold_.reset();
     session_->set_paused(paused_);
+    // What it was sent while held is its lead; from here it is paced as it plays.
+    segments_.front().stream->restart_clock();
     trace::start_released(
         static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(held).count()),
         static_cast<std::uint32_t>(sent_ms));

@@ -304,4 +304,35 @@ FOC_TEST(stream_stall_earns_no_read_ahead) {
   FOC_CHECK(stream.frames_read() >= going_on + 100);
 }
 
+// A stream loaded paused is fetched while it is held (2026-12-20): counted from the fetch,
+// the hold was read-ahead the device was let hold for as long as the stream ran (5.6 s
+// ahead with a 3 s lead). Counted from its start, it is let hold the lead.
+FOC_TEST(stream_paced_from_its_start_not_its_fetch) {
+  using Clock = std::chrono::steady_clock;
+  const PcmFormat format{.sample_rate = 1000, .channels = 1, .bits_per_sample = 16};
+  PcmStream stream(format, {.capacity_frames = 4000, .lead_frames = 100});
+  const std::vector<float> block(4000, 0.0F);
+  FOC_CHECK(stream.write(block) == 4000);
+  const std::uint64_t reader = stream.attach_reader();
+  std::vector<std::byte> out(8000);
+  const auto take_all = [&] {
+    while (stream.read(reader, out, 0ms).status == PcmStream::ReadStatus::Data) {
+    }
+  };
+  take_all();
+  std::this_thread::sleep_for(200ms);  // held
+  take_all();
+  const std::uint64_t at_start = stream.frames_read();
+  FOC_CHECK(at_start >= 100 + 150);  // what it was sent while held
+  stream.restart_clock();
+  const auto started = Clock::now();
+  std::this_thread::sleep_for(300ms);
+  take_all();
+  const auto played_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count();
+  // The lead and what it has played since its start; the hold earns nothing more.
+  FOC_CHECK(stream.frames_read() <= 100 + static_cast<std::uint64_t>(played_ms) + 1);
+  FOC_CHECK(stream.frames_read() >= 100 + 250);
+}
+
 }  // namespace
