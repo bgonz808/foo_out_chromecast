@@ -380,4 +380,35 @@ FOC_TEST(stream_lets_its_waiting_picture_go) {
   FOC_CHECK(stream.frames_read() >= most);
 }
 
+// A stream queued behind another is fetched ahead and played later (2026-12-20): paced from
+// the fetch, each of one-stream-per-track was let hold more than the one before (3.5, 6.3,
+// 9.2 s with a 3 s lead). Waiting to play, it may have its lead; paced from when it plays.
+FOC_TEST(stream_queued_behind_another_is_paced_from_its_turn) {
+  using Clock = std::chrono::steady_clock;
+  const PcmFormat format{.sample_rate = 1000, .channels = 1, .bits_per_sample = 16};
+  PcmStream stream(format, {.capacity_frames = 4000, .lead_frames = 100});
+  stream.wait_to_play();
+  const std::vector<float> block(4000, 0.0F);
+  FOC_CHECK(stream.write(block) == 4000);
+  const std::uint64_t reader = stream.attach_reader();
+  std::vector<std::byte> out(8000);
+  const auto take_all = [&] {
+    while (stream.read(reader, out, 0ms).status == PcmStream::ReadStatus::Data) {
+    }
+  };
+  take_all();
+  std::this_thread::sleep_for(200ms);  // the stream before it still playing
+  take_all();
+  FOC_CHECK(stream.waiting_to_play());
+  FOC_CHECK(stream.frames_read() <= 100 + 1);  // its lead, and no more
+  stream.restart_clock();                      // its turn
+  FOC_CHECK(!stream.waiting_to_play());
+  const auto turn = Clock::now();
+  std::this_thread::sleep_for(150ms);
+  take_all();
+  const auto played_ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - turn).count();
+  FOC_CHECK(stream.frames_read() >= 100 + 100);
+  FOC_CHECK(stream.frames_read() <= 100 + static_cast<std::uint64_t>(played_ms) + 1);
+}
+
 }  // namespace

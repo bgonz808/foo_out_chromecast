@@ -280,9 +280,23 @@ void PcmStream::set_stalled(bool stalled) {
 
 void PcmStream::restart_clock() {
   const MutexLock lock(mutex_);
+  const Clock::time_point now = Clock::now();
+  waiting_to_play_ = false;
   clock_accumulated_ = {};
-  clock_started_ = Clock::now();
+  clock_started_ = now;
+  run_clock(now);  // (a clock that waited starts)
   signal_state_change();
+}
+
+void PcmStream::wait_to_play() {
+  const MutexLock lock(mutex_);
+  waiting_to_play_ = true;
+  run_clock(Clock::now());
+}
+
+bool PcmStream::waiting_to_play() const {
+  const MutexLock lock(mutex_);
+  return waiting_to_play_;
 }
 
 void PcmStream::note_sent_ends(std::uint64_t sound, std::uint64_t picture) {
@@ -305,7 +319,7 @@ std::uint64_t PcmStream::picture_waiting() const {
 }
 
 void PcmStream::run_clock(Clock::time_point now) {
-  const bool run = reader_token_ != 0 && !paused_ && !stalled_;
+  const bool run = reader_token_ != 0 && !paused_ && !stalled_ && !waiting_to_play_;
   if (run == clock_running_) {
     return;
   }

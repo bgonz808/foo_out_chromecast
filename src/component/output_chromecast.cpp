@@ -330,6 +330,9 @@ class OutputChromecast : public output_impl {
     if (current == nullptr) {
       return;  // the device has not been told about any of our streams yet
     }
+    if (media.player_state == PlayerState::Playing && current->stream->waiting_to_play()) {
+      current->stream->restart_clock();  // a queued stream's turn has come
+    }
     adapt_pacing(*current->stream, media);
     watch_stuck(*current, snapshot);
     check_stream_was_fetched(*current->stream);
@@ -868,6 +871,9 @@ class OutputChromecast : public output_impl {
                            .flac = settings::stream_flac()},
         begin_picture());
     segment.stream->set_paused(paused_);
+    if (kind == RequestKind::Enqueue) {
+      segment.stream->wait_to_play();  // fetched ahead of its turn; paced once it plays
+    }
     segment.path = server_->publish(segment.stream);
     if (segment.path.empty()) {
       throw pfc::exception("Chromecast: cannot publish the audio stream");
