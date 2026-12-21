@@ -35,6 +35,7 @@
 #include "core/pcm_stream.h"
 #include "core/stream_server.h"
 #include "core/sync.h"
+#include "core/timing/stall_rules.h"
 #include "core/timing/start_rules.h"
 #include "core/timing/start_timeline.h"
 #include "core/timing/track_starts.h"
@@ -330,6 +331,7 @@ class OutputChromecast : public output_impl {
       return;  // the device has not been told about any of our streams yet
     }
     adapt_pacing(*current->stream, media);
+    watch_stuck(*current, snapshot);
     check_stream_was_fetched(*current->stream);
     if (media.load_failed || media.idle_reason == IdleReason::Error) {
       if (current->stream->has_had_reader()) {
@@ -745,6 +747,48 @@ class OutputChromecast : public output_impl {
         ((written - std::min(written, read)) * kMillisecondsPerSecond) / format_.sample_rate);
     StatusBoard::instance().add_event(
         std::format("device stopped to buffer at {:.1f} s", media.position_seconds));
+  }
+
+  // A device that goes on buffering after it has been sent enough to go on is stuck: a
+  // Chromecast stops trying after a minute of buffering (stall_rules.h). Its stream is loaded again
+  // from where it stands - foobar2000 seeks to where it is playing, which is the device's
+  // place (get_latency_samples_v2) - and the console says why.
+  void watch_stuck(const Segment& current, const SessionSnapshot& snapshot) {
+    constexpr std::uint64_t kMillisecondsPerSecond = 1000;
+    const PcmStream& stream = *current.stream;
+    const MediaSnapshot& media = snapshot.media;
+    if (format_.sample_rate == 0) {
+      return;
+    }
+    const bool buffering = snapshot.phase == SessionPhase::Ready && !paused_ && stream.has_had_reader() &&
+                           media.player_state == PlayerState::Buffering && media.position_seconds > 1.0;
+    const std::uint64_t read = stream.frames_read();
+    if (!stuck_watch_.look(std::chrono::steady_clock::now(), buffering, current.load_id,
+                           (read * kMillisecondsPerSecond) / format_.sample_rate)) {
+      return;
+    }
+    const double held_s = std::max(
+        0.0, (static_cast<double>(read) / static_cast<double>(format_.sample_rate)) - media.position_seconds);
+    log(LogLevel::Info,
+        "\"{}\" has gone on buffering at {:.1f} s for {} s while holding {:.1f} s of sound by our count: "
+        "it is not going on by itself (a Chromecast stops trying after a minute of buffering). Its stream "
+        "is loaded again from there.",
+        device_name_, media.position_seconds, stall_rules::kStuckAfter.count(), held_s);
+    const std::string event =
+        std::format("Stuck buffering at {:.1f} s ({:.1f} s sent past it): loaded again from there",
+                    media.position_seconds, held_s);
+    StatusBoard::instance().add_event(event);
+    VideoBoard::instance().add_event(event);
+    fb2k::inMainThread([name = device_name_] {
+      if (const std::string_view why = restart_stream_in_place(); !why.empty()) {
+        const std::string said = std::format(
+            "\"{}\" could not be given its stream again where it stopped ({}): stop and play again "
+            "to go on",
+            name, why);
+        log(LogLevel::Info, "{}", said);
+        VideoBoard::instance().add_event(said);
+      }
+    });
   }
 
   // The configured send interval, limited so that it cannot starve the device or
@@ -1186,6 +1230,7 @@ class OutputChromecast : public output_impl {
   const double buffer_seconds_;
   std::chrono::steady_clock::time_point last_level_trace_;
   std::optional<std::chrono::steady_clock::time_point> stall_started_;
+  stall_rules::StuckWatch stuck_watch_;
   trace::StreamConfig in_use_;
   unsigned level_traces_ = 0;
   std::uint32_t position_check_seconds_ = 0;
@@ -1327,14 +1372,23 @@ void picture_settings_changed() {
   g_changes.fetch_add(1);
 }
 
-void restart_stream_in_place() {
+std::string_view restart_stream_in_place() {
   if (!chromecast_output_selected()) {
-    return;
+    return "foobar2000 does not play through it";
   }
   const playback_control::ptr playback = playback_control::get();
-  if (playback->is_playing() && playback->playback_can_seek()) {
-    playback->playback_seek(playback->playback_get_position());
+  if (!playback->is_playing()) {
+    return "nothing is playing";
   }
+  if (!playback->playback_can_seek()) {
+    return "this track cannot seek";
+  }
+  // A twentieth of a second back: a seek to the very place it plays foobar2000 does not take -
+  // seen with the device stuck buffering, where that place stands still (in playback it has
+  // moved on a little by the time the seek is asked).
+  constexpr double kBackSeconds = 0.05;
+  playback->playback_seek(std::max(0.0, playback->playback_get_position() - kBackSeconds));
+  return {};
 }
 
 namespace {

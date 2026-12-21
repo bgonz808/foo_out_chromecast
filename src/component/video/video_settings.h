@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace foc::video_settings {
 
@@ -45,9 +46,10 @@ namespace foc {
 
 // A setting of the cast changed that a running stream cannot take over: if the
 // Chromecast output is playing (and can seek), its stream is started again where it is
-// (a seek to the same place) and the new one follows the new settings - a moment of
-// silence, then sound and picture again. Main thread only.
-void restart_stream_in_place();
+// (a seek to the same place, a twentieth of a second back) and the new one follows the new settings - a
+// moment of silence, then sound and picture again. Empty, or why nothing was started again (not playing
+// through it, or the track cannot seek). Main thread only.
+std::string_view restart_stream_in_place();
 
 // Settings of the cast picture changed (the Codec, Layout and Visualizers pages, the preview's
 // menu): a playing cast compares what it runs with what is kept and does the least that works -
