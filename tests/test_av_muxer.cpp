@@ -122,6 +122,9 @@ FOC_TEST(av_muxer_never_lets_the_picture_hold_up_the_sound) {
   muxer.add(silence(kBlock * kBlocksPerFragment), milliseconds(0), out);
   FOC_CHECK(muxer.fragments() == 1 && muxer.video_frames_written() == 1);
   FOC_CHECK(count_of(out, "traf") == 2);
+  // The sound went on without it: the picture ends after frame 0, at 735 frames of the sound.
+  FOC_CHECK(muxer.sent_ends().sound == kBlock * kBlocksPerFragment);
+  FOC_CHECK(muxer.sent_ends().picture == 735);
 
   // Frames lost on the way (a queue that had to drop them): what follows the loss is
   // left out until the next keyframe. Here the queue keeps 10 frames: 1..189 arrive, all
@@ -164,6 +167,8 @@ FOC_TEST(av_muxer_stretches_the_picture_over_holds) {
   muxer.add(silence(kBlock * kBlocksPerFragment), milliseconds(0), out);
   // Three pictures for frames 0..61: 0 lasts 10 frames, 10 lasts 30, 40 lasts to the end.
   FOC_CHECK(muxer.video_frames_written() == 3 && muxer.video_frames_skipped() == 0);
+  // The holds carry it to the sound's end (frame 62 begins at 45570 frames of the sound).
+  FOC_CHECK(muxer.sent_ends().picture.value_or(0) >= muxer.sent_ends().sound);
   const std::size_t run = count_of(out, "trun");
   FOC_CHECK(run == 2);
   // The next fragment has no new picture of its own until frame 90: it starts with the

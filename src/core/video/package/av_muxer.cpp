@@ -248,6 +248,12 @@ void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std
   taken_.clear();  // written into the fragment: their room in the ring is the next frames'
   video_->note_fragment(video_written_ - written_before, video_skipped_ - skipped_before, sound_.size(),
                         picture_bytes_, static_cast<std::uint32_t>(waited.count()));
+  // Frame n sits at n / rate seconds of the sound as a whole.
+  sent_ends_ =
+      SentEnds{.sound = first_frame_ + audio_frames_,
+               .picture = video_started_ ? std::optional<std::uint64_t>((next_video_ * format_.sample_rate) /
+                                                                        timing.frames_per_second())
+                                         : std::nullopt};
   if (!sent_ages_.empty()) {
     video_->note_sent_ages(sent_ages_);
     sent_ages_.clear();

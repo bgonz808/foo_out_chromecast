@@ -148,6 +148,15 @@ class PcmStream {
   // that time was read-ahead the device was let hold for as long as the stream ran: 5.6 s
   // ahead with a 3 s lead.
   void restart_clock() FOC_EXCLUDES(mutex_);
+  // What the fragments sent so far carry, in frames of the sound: their sound's end and their
+  // picture's (the sending side reports it with each send). The device plays the lesser of
+  // the two, so where the picture is behind, the picture made and waiting behind the sound
+  // is let go - up to kMostPictureCredit; never more sound for a picture not made yet. At a
+  // start the picture is made behind the sound, and paced by the sound alone the sends
+  // stopped while the picture the device was to play ran out: it stopped to buffer 6 s in,
+  // holding 2.2 s more sound than picture (on the mock TV, 2026-12-20).
+  void note_sent_ends(std::uint64_t sound, std::uint64_t picture) FOC_EXCLUDES(mutex_);
+  static constexpr std::chrono::seconds kMostPictureCredit{4};
   // Suspends or restores pacing. While suspended the reader may take everything
   // that is buffered. A device that is trying to play but is not playing wants a
   // deep buffer before it (re)starts; drip-feeding it at real-time speed turns a
@@ -250,6 +259,9 @@ class PcmStream {
   // Starts or stops the pacing clock as things now are: it runs while a reader is
   // attached and the device is neither paused nor stalled.
   void run_clock(Clock::time_point now) FOC_REQUIRES(mutex_);
+  // Of the picture behind the sound sent, what is made and waiting (see note_sent_ends), in
+  // frames of the sound.
+  [[nodiscard]] std::uint64_t picture_waiting() const FOC_REQUIRES(mutex_);
   [[nodiscard]] std::size_t buffered_bytes() const FOC_REQUIRES(mutex_) { return size_; }
   // Wakes a reader waiting on either state_changed_ or state_event_.
   void signal_state_change();
@@ -294,6 +306,9 @@ class PcmStream {
   // Pacing: time accumulated while a reader was attached, not paused and not stalled.
   bool paused_ FOC_GUARDED_BY(mutex_) = false;
   bool stalled_ FOC_GUARDED_BY(mutex_) = false;
+  // What the fragments sent carry (note_sent_ends); no picture end until one is told.
+  std::uint64_t sent_sound_end_ FOC_GUARDED_BY(mutex_) = 0;
+  std::optional<std::uint64_t> sent_picture_end_ FOC_GUARDED_BY(mutex_);
   bool pacing_suspended_ FOC_GUARDED_BY(mutex_) = false;
   bool clock_running_ FOC_GUARDED_BY(mutex_) = false;
   Clock::time_point clock_started_ FOC_GUARDED_BY(mutex_);

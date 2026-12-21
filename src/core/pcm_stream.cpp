@@ -1,6 +1,7 @@
 #include "pcm_stream.h"
 
 #include "flac/encoder.h"
+#include "video/stream/video_frames.h"
 
 #include <algorithm>
 #include <array>
@@ -284,6 +285,25 @@ void PcmStream::restart_clock() {
   signal_state_change();
 }
 
+void PcmStream::note_sent_ends(std::uint64_t sound, std::uint64_t picture) {
+  const MutexLock lock(mutex_);
+  sent_sound_end_ = sound;
+  sent_picture_end_ = picture;
+}
+
+std::uint64_t PcmStream::picture_waiting() const {
+  if (video_ == nullptr || !sent_picture_end_ || *sent_picture_end_ >= sent_sound_end_ ||
+      video_->frames_per_second() == 0) {
+    return 0;
+  }
+  // Made (or held) through frame n: through n / rate seconds of the sound.
+  const std::uint64_t made = (video_->decided_through() * format_.sample_rate) / video_->frames_per_second();
+  const std::uint64_t ready = std::min(made, sent_sound_end_);
+  const std::uint64_t most =
+      std::uint64_t{format_.sample_rate} * static_cast<std::uint64_t>(kMostPictureCredit.count());
+  return ready > *sent_picture_end_ ? std::min(ready - *sent_picture_end_, most) : 0;
+}
+
 void PcmStream::run_clock(Clock::time_point now) {
   const bool run = reader_token_ != 0 && !paused_ && !stalled_;
   if (run == clock_running_) {
@@ -349,7 +369,9 @@ std::size_t PcmStream::paced_allowance_frames(Clock::time_point now) const {
   const double seconds = std::chrono::duration<double>(elapsed).count();
   const double budget =
       static_cast<double>(lead_frames_) + (seconds * static_cast<double>(format_.sample_rate));
-  const double remaining = budget - static_cast<double>(frames_read_);
+  // What the device can play of it: its sound, less the picture waiting to go with it.
+  const std::uint64_t playable = frames_read_ - std::min(picture_waiting(), frames_read_);
+  const double remaining = budget - static_cast<double>(playable);
   return remaining <= 0.0 ? 0 : static_cast<std::size_t>(remaining);
 }
 

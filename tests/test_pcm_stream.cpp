@@ -5,11 +5,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <span>
 #include <thread>
 #include <vector>
 
 #include "core/pcm_stream.h"
+#include "core/video/stream/video_frames.h"
 #include "testing.h"
 
 namespace {
@@ -333,6 +335,49 @@ FOC_TEST(stream_paced_from_its_start_not_its_fetch) {
   // The lead and what it has played since its start; the hold earns nothing more.
   FOC_CHECK(stream.frames_read() <= 100 + static_cast<std::uint64_t>(played_ms) + 1);
   FOC_CHECK(stream.frames_read() >= 100 + 250);
+}
+
+// The device plays the lesser of its sound and its picture (2026-12-20): at a start the
+// picture is made behind the sound, and paced by the sound alone the sends stopped while the
+// picture the device was to play ran out. The picture made and waiting behind the sound is let
+// go (up to kMostPictureCredit) - never more sound for a picture not made yet.
+FOC_TEST(stream_lets_its_waiting_picture_go) {
+  using Clock = std::chrono::steady_clock;
+  const PcmFormat format{.sample_rate = 1000, .channels = 1, .bits_per_sample = 16};
+  // 10 pictures a second: picture n sits at n * 100 frames of the sound.
+  const auto video = std::make_shared<foc::video::VideoFrames>(16, 16, 10, 100);
+  PcmStream stream(format, {.capacity_frames = 8000, .lead_frames = 100}, video);
+  const std::vector<float> block(8000, 0.0F);
+  FOC_CHECK(stream.write(block) == 8000);
+  const auto began = Clock::now();
+  const std::uint64_t reader = stream.attach_reader();
+  std::vector<std::byte> out(16000);
+  const auto take_all = [&] {
+    while (stream.read(reader, out, 0ms).status == PcmStream::ReadStatus::Data) {
+    }
+  };
+  const auto paced = [&] {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began).count());
+  };
+  take_all();
+  // Sent: sound to 100, picture to 20. None of the picture past that made yet: nothing more.
+  stream.note_sent_ends(100, 20);
+  take_all();
+  const std::uint64_t unmade = stream.frames_read();
+  FOC_CHECK(unmade <= 100 + paced() + 1);
+  // Made through picture 1 (to 100 frames of the sound): those 80 go.
+  video->decided(1);
+  take_all();
+  FOC_CHECK(stream.frames_read() >= unmade + 80);
+  FOC_CHECK(stream.frames_read() <= 100 + 80 + paced() + 1);
+  // Far behind and all made: no more than kMostPictureCredit of it.
+  video->decided(1000);
+  stream.note_sent_ends(7000, 0);
+  take_all();
+  const std::uint64_t most = std::uint64_t{format.sample_rate} * PcmStream::kMostPictureCredit.count();
+  FOC_CHECK(stream.frames_read() <= 100 + most + paced() + 1);
+  FOC_CHECK(stream.frames_read() >= most);
 }
 
 }  // namespace

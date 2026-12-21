@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -58,6 +59,16 @@ class AvMuxer {
   [[nodiscard]] std::uint32_t fragments() const noexcept { return sequence_; }
   [[nodiscard]] std::uint64_t video_frames_written() const noexcept { return video_written_; }
   [[nodiscard]] std::uint64_t video_frames_skipped() const noexcept { return video_skipped_; }
+  // What the fragments written so far carry, in frames of the sound on the stream's timeline
+  // (the picture's frame n sits at n / rate seconds of it): their sound's end, and their
+  // picture's - none before a keyframe. Once the picture keeps up they are the same; at a
+  // start, where it is made behind the sound, the picture's falls seconds short (0.8-2.2 s
+  // as the device was told to play, on the mock TV, 2026-12-20).
+  struct SentEnds {
+    std::uint64_t sound = 0;
+    std::optional<std::uint64_t> picture;
+  };
+  [[nodiscard]] SentEnds sent_ends() const noexcept { return sent_ends_; }
 
  private:
   void write_fragment(std::chrono::milliseconds patience, std::vector<std::byte>& out, bool last = false);
@@ -86,6 +97,7 @@ class AvMuxer {
   std::size_t picture_bytes_ = 0;                   // theirs, in MP4 form
   std::vector<FragmentSample> picture_samples_;
   std::uint64_t next_video_ = 0;  // where the picture written so far ends (a frame number)
+  SentEnds sent_ends_;
   bool video_started_ = false;    // a keyframe has been written
   bool waiting_for_key_ = false;  // frames were lost: nothing until the next keyframe
   bool asked_for_key_ = false;    // and one has been asked for

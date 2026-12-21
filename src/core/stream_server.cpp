@@ -646,6 +646,11 @@ class StreamEncoder {
     muxer_->start_small();
   }
 
+  // What the fragments written so far carry (AvMuxer::sent_ends); none without a picture.
+  [[nodiscard]] std::optional<video::AvMuxer::SentEnds> sent_ends() const noexcept {
+    return muxer_ ? std::optional(muxer_->sent_ends()) : std::nullopt;
+  }
+
   // What a video stream starts with; empty if its picture has not started in time.
   [[nodiscard]] std::vector<std::byte> video_header() {
     return muxer_ ? muxer_->header(kVideoStartPatience) : std::vector<std::byte>();
@@ -751,6 +756,9 @@ std::optional<std::span<const std::byte>> encode_view(PcmStream& stream, std::ui
     return std::nullopt;
   }
   const std::span<const std::byte> encoded = encoder->encode(view.first, view.second);
+  if (const std::optional<video::AvMuxer::SentEnds> ends = encoder->sent_ends(); ends && ends->picture) {
+    stream.note_sent_ends(ends->sound, *ends->picture);
+  }
   stream.consume(token, view.bytes());
   return encoded;
 }
