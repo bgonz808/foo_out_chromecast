@@ -72,6 +72,7 @@ add_executable(foc_tests
   test_encoder_feed.cpp
   test_encoder_hand_over.cpp
   test_opengl_probe.cpp
+  test_own_limit.cpp
   test_encoder_qp.cpp
   test_encoder_retune.cpp
   test_stage_timing.cpp

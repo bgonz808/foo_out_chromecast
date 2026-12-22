@@ -860,7 +860,22 @@ class VideoPipeline::Worker {
     status_.drawn_height = static_cast<std::uint32_t>(drawn_.cy);
     status_.draw_eighths = static_cast<std::uint32_t>(drawn_.cx) * video::DrawScale::kWhole /
                            static_cast<std::uint32_t>(std::max(hosted_.cx, 1L));
-    host_.start(setup_.visualiser, drawn_.cx, drawn_.cy, static_cast<int>(target_fps()));
+    host_.start(setup_.visualiser, drawn_.cx, drawn_.cy, static_cast<int>(target_fps()),
+                setup_.frames_per_second);
+    tell_raised_limit();
+  }
+
+  // A frame-rate limit of the visualizer's own, below the cast's rate, raised in the cast's copy of its
+  // settings (own_limit.h): said once each time it is (hosted, its settings read again).
+  void tell_raised_limit() {
+    if (const std::optional<std::uint32_t> was = host_.take_raised_limit(); was) {
+      const std::string said = std::format(
+          "{}: its own refresh rate limit of {} is raised to {} for the cast (its settings are kept as "
+          "they are). To cast it slower, set its FPS on the Visualizers page.",
+          status_.visualiser, *was, setup_.frames_per_second);
+      log(LogLevel::Info, "picture: {}", said);
+      VideoBoard::instance().add_event("Picture: " + said);
+    }
   }
 
   // The encoder is running: said in the log, the trace, the status and the events.
@@ -3277,6 +3292,7 @@ class VideoPipeline::Worker {
         revision != element_settings_seen_) {
       element_settings_seen_ = revision;
       host_.reload_settings();
+      tell_raised_limit();
     }
     second_.presents = static_cast<std::uint32_t>(status_.graphics.presents);
     second_.taken = static_cast<std::uint32_t>(status_.graphics.captured);

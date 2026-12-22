@@ -9,6 +9,7 @@
 #include <timeapi.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -36,6 +37,7 @@
 #include "core/thread_name.h"
 #include "core/timing/life_stages.h"
 #include "core/video/host/audio_window.h"
+#include "core/video/host/own_limit.h"
 #include "core/video/host/step_rules.h"
 #include "core/video/stream/frame_timing.h"
 #include "host/copy_reads.h"
@@ -2208,8 +2210,51 @@ VisualiserHost::~VisualiserHost() {
   }
 }
 
-void VisualiserHost::start(const GUID& which, int width, int height, int pictures_per_second) {
+namespace {
+
+// Visualizers with a frame-rate limit of their own in their settings (JSON), and its key: the cast's
+// copy of their settings has it raised to the cast's rate where lower (own_limit.h).
+struct OwnLimit {
+  GUID element;
+  std::string_view key;
+};
+constexpr std::array kOwnLimits{
+    // The Spectrum Analyzer (foo_vis_spectrum_analyzer): its Refresh rate limit.
+    OwnLimit{.element = {0x3247c894, 0xe585, 0x4025, {0xa8, 0x66, 0xc7, 0xd4, 0x93, 0x3f, 0xb2, 0xe3}},
+             .key = "refreshRateLimit"},
+};
+
+}  // namespace
+
+std::vector<std::byte> VisualiserHost::settings_for_cast(const GUID& which) {
+  std::vector<std::byte> settings;
+  const std::string key = video_settings::element_settings_key(which);
+  const fb2k::memBlockRef stored = fb2k::configStore::get()->getConfigBlob(key.c_str());
+  if (!stored.is_valid() || stored->size() == 0) {
+    return settings;
+  }
+  const std::span<const std::byte> bytes(static_cast<const std::byte*>(stored->data()), stored->size());
+  settings.assign(bytes.begin(), bytes.end());
+  if (cast_rate_ == 0) {
+    return settings;
+  }
+  for (const OwnLimit& limit : kOwnLimits) {
+    if (limit.element == which) {
+      if (const std::optional<std::uint32_t> was =
+              video::raise_top_level_number(settings, limit.key, cast_rate_);
+          was) {
+        raised_from_ = was;
+      }
+    }
+  }
+  return settings;
+}
+
+void VisualiserHost::start(const GUID& which, int width, int height, int pictures_per_second,
+                           std::uint32_t cast_rate) {
   stop();
+  cast_rate_ = cast_rate;
+  raised_from_.reset();
   refused_.clear();
   const std::wstring component = component_file_of(which);
   // One that crashed foobar2000 twice hosted at these settings (at this version of it and of
@@ -2227,13 +2272,7 @@ void VisualiserHost::start(const GUID& which, int width, int height, int picture
     return;
   }
   // The settings last kept for this element (by the preview, through its own menu).
-  std::vector<std::byte> settings;
-  const std::string key = video_settings::element_settings_key(which);
-  const fb2k::memBlockRef stored = fb2k::configStore::get()->getConfigBlob(key.c_str());
-  if (stored.is_valid() && stored->size() > 0) {
-    const std::span<const std::byte> bytes(static_cast<const std::byte*>(stored->data()), stored->size());
-    settings.assign(bytes.begin(), bytes.end());
-  }
+  std::vector<std::byte> settings = settings_for_cast(which);
   copy->story().let_clock_follow_sound();
   FullSpeed::begin();
   session_ = std::make_shared<Session>(copy, which, width, height, pictures_per_second, std::move(settings));
@@ -2390,14 +2429,10 @@ void VisualiserHost::reload_settings() {
   if (session_ == nullptr) {
     return;
   }
-  std::vector<std::byte> settings;
-  const std::string key = video_settings::element_settings_key(session_->which());
-  const fb2k::memBlockRef stored = fb2k::configStore::get()->getConfigBlob(key.c_str());
-  if (!stored.is_valid() || stored->size() == 0) {
+  std::vector<std::byte> settings = settings_for_cast(session_->which());
+  if (settings.empty()) {
     return;
   }
-  const std::span<const std::byte> bytes(static_cast<const std::byte*>(stored->data()), stored->size());
-  settings.assign(bytes.begin(), bytes.end());
   session_->copy()->post([session = session_, kept = std::move(settings)]() mutable {
     session->take_settings(std::move(kept));
   });

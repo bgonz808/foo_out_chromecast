@@ -19,11 +19,13 @@
 #include <SDK/foobar2000.h>
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/video/gpu/shared_pictures.h"
@@ -91,8 +93,17 @@ class VisualiserHost {
   // Starts a private copy of the element `which` (as installed in foobar2000),
   // drawing at this size with the settings last kept for it. Returns at once: state()
   // says how it went. Call from foobar2000's main thread.
-  // `pictures_per_second` is how often its picture is read.
-  void start(const GUID& which, int width, int height, int pictures_per_second = kPreviewPicturesPerSecond);
+  // `pictures_per_second` is how often its picture is read. `cast_rate`: the cast's frames a second,
+  // to which a frame-rate limit of its own that is lower is raised in its settings (own_limit.h; 0:
+  // left as kept).
+  void start(const GUID& which, int width, int height, int pictures_per_second = kPreviewPicturesPerSecond,
+             std::uint32_t cast_rate = 0);
+
+  // A frame-rate limit of its own that start() or reload_settings() raised to the cast's rate: what it
+  // was. Once each time (then forgotten). From the thread that calls start().
+  [[nodiscard]] std::optional<std::uint32_t> take_raised_limit() noexcept {
+    return std::exchange(raised_from_, std::nullopt);
+  }
   // Takes the element down. The copy of its component stays loaded.
   void stop();
 
@@ -172,11 +183,16 @@ class VisualiserHost {
 
  private:
   class Session;
+  // Its settings, as kept, with a frame-rate limit of its own raised to the cast's rate (own_limit.h).
+  [[nodiscard]] std::vector<std::byte> settings_for_cast(const GUID& which);
+
   std::shared_ptr<Session> session_;
-  bool stepping_ = false;  // step() since the last end_steps()
   std::optional<std::uint64_t> shared_card_;
-  bool idle_ = false;
   std::string refused_;  // why the element was not started (it crashed foobar2000 before)
+  std::optional<std::uint32_t> raised_from_;  // (take_raised_limit)
+  std::uint32_t cast_rate_ = 0;               // (start)
+  bool stepping_ = false;                     // step() since the last end_steps()
+  bool idle_ = false;
 };
 
 // Takes every hosted element down and ends the copies' threads. Called once, when
