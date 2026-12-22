@@ -104,7 +104,8 @@ class StreamServer {
   void accept_loop();
   void serve(Socket client);
   void reap_finished(bool all) FOC_EXCLUDES(mutex_);
-  void serve_stream(SOCKET client, PcmStream& stream);
+  // `head_bytes`: the response's head, already sent.
+  void serve_stream(SOCKET client, PcmStream& stream, std::size_t head_bytes);
   [[nodiscard]] std::shared_ptr<PcmStream> find(const std::string& path) FOC_EXCLUDES(mutex_);
   // What to answer for a resource path: its content, a redirect to where the content
   // lives, or neither (404).

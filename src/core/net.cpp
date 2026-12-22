@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cstring>
 #include <memory>
 #include <system_error>
@@ -86,7 +87,16 @@ std::optional<TcpSendInfo> query_tcp_send_info(SOCKET socket) noexcept {
                      .bytes_retransmitted = info.BytesRetrans,
                      .timeouts = info.TimeoutEpisodes,
                      .receiver_limited_ms = info.SndLimTimeRwin,
-                     .network_limited_ms = info.SndLimTimeCwnd};
+                     .network_limited_ms = info.SndLimTimeCwnd,
+                     .sender_limited_ms = info.SndLimTimeSnd,
+                     .peer_window = info.SndWnd,
+                     .congestion_window = info.Cwnd};
+}
+
+bool set_send_buffer(SOCKET socket, std::size_t bytes) noexcept {
+  const int size = static_cast<int>(std::min<std::size_t>(bytes, INT_MAX));
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the Winsock option interface
+  return setsockopt(socket, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&size), sizeof(size)) == 0;
 }
 
 namespace {

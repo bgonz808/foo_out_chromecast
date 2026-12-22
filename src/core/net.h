@@ -127,9 +127,14 @@ struct TcpSendInfo {
   std::uint32_t timeouts = 0;             // retransmission timeouts: loss bad enough to stall
   std::uint64_t receiver_limited_ms = 0;  // held up because the peer was not reading
   std::uint64_t network_limited_ms = 0;   // held up by congestion control (loss, a slow path)
+  std::uint64_t sender_limited_ms = 0;    // held up on this side: its send buffer, or nothing to send
+  std::uint32_t peer_window = 0;          // the receive window the peer last advertised
+  std::uint32_t congestion_window = 0;
 };
 // Empty if the system cannot report it.
 [[nodiscard]] std::optional<TcpSendInfo> query_tcp_send_info(SOCKET socket) noexcept;
+// A fixed send buffer: Windows' own sizing of it (dynamic send buffering) is off from then on.
+bool set_send_buffer(SOCKET socket, std::size_t bytes) noexcept;
 
 // Asks Windows to treat what this connected socket sends as audio/video: priority
 // over bulk traffic on Wi-Fi (WMM) and a matching DSCP mark. Best effort.

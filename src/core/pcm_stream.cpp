@@ -283,6 +283,9 @@ void PcmStream::restart_clock() {
   const Clock::time_point now = Clock::now();
   waiting_to_play_ = false;
   kept_with_picture_ = false;
+  held_for_start_.store(false, std::memory_order_relaxed);
+  filler_plan_.reset();
+  filler_planned_.store(false, std::memory_order_relaxed);
   clock_accumulated_ = {};
   clock_started_ = now;
   run_clock(now);  // (a clock that waited starts)
@@ -298,6 +301,61 @@ void PcmStream::wait_to_play() {
 void PcmStream::keep_with_picture() {
   const MutexLock lock(mutex_);
   kept_with_picture_ = true;
+  held_for_start_.store(true, std::memory_order_relaxed);
+}
+
+void PcmStream::plan_filler(FillerPlan plan) {
+  const MutexLock lock(mutex_);
+  filler_plan_ = plan;
+  filler_report_ = {};
+  filler_planned_.store(true, std::memory_order_relaxed);
+}
+
+std::optional<std::uint64_t> PcmStream::take_due_filler() {
+  if (!filler_planned_.load(std::memory_order_relaxed)) {
+    return std::nullopt;
+  }
+  const MutexLock lock(mutex_);
+  if (!filler_plan_) {
+    return std::nullopt;
+  }
+  const Delivered had = delivered();
+  if (had.sound_frames < filler_plan_->after_sound ||
+      had.picture_frames < std::max<std::uint64_t>(filler_plan_->after_picture, 1)) {
+    return std::nullopt;
+  }
+  const std::uint64_t wanted = filler_plan_->bytes;
+  filler_plan_.reset();
+  filler_planned_.store(false, std::memory_order_relaxed);
+  if (had.bytes >= wanted) {
+    return std::nullopt;
+  }
+  filler_report_.had = had;
+  return wanted - had.bytes;
+}
+
+void PcmStream::note_filler_sending() {
+  const MutexLock lock(mutex_);
+  filler_report_.began = Clock::now();
+}
+
+void PcmStream::note_filler_acknowledged() {
+  const MutexLock lock(mutex_);
+  filler_report_.acknowledged = Clock::now();
+}
+
+void PcmStream::note_filler_delivered(std::uint64_t bytes, const FillerNet& net) {
+  {
+    const MutexLock lock(mutex_);
+    filler_report_.bytes = bytes;
+    filler_report_.ended = Clock::now();
+    filler_report_.net = net;
+  }
+}
+
+PcmStream::FillerReport PcmStream::filler_report() const {
+  const MutexLock lock(mutex_);
+  return filler_report_;
 }
 
 bool PcmStream::waiting_to_play() const {
@@ -521,7 +579,10 @@ void PcmStream::sleep_paced(std::chrono::milliseconds duration) {
   constexpr std::chrono::milliseconds::rep kToleranceDivisor = 5;
   constexpr std::chrono::milliseconds kMaxTolerance{100};
   constexpr std::chrono::milliseconds kBackstop{250};
-  const std::chrono::milliseconds tolerance = std::min(duration / kToleranceDivisor, kMaxTolerance);
+  // A held start is the exception: it waits for nothing it need not.
+  const std::chrono::milliseconds tolerance = held_for_start_.load(std::memory_order_relaxed)
+                                                  ? std::chrono::milliseconds{0}
+                                                  : std::min(duration / kToleranceDivisor, kMaxTolerance);
   const Clock::time_point began = Clock::now();
   bool woken_early = false;
   if (state_event_.valid() && pace_timer_.arm(duration, tolerance)) {

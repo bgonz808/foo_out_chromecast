@@ -13,6 +13,7 @@
 #include <fstream>
 #include <optional>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 #include "diagnostics/holdings.h"
@@ -33,6 +34,9 @@ constexpr std::size_t kSendChunkBytes = std::size_t{16} * 1024;
 constexpr int kPollTickMs = 200;
 constexpr auto kRequestTimeout = 5s;
 constexpr auto kReadTick = 200ms;
+// How often a held start's acknowledgments are looked at, and for how long at a stream's end.
+constexpr auto kAckLook = 5ms;
+constexpr auto kEndAckWait = 200ms;
 constexpr auto kReadTickMargin = 50ms;
 constexpr auto kSlowSend = 500ms;
 constexpr DWORD kMaxRetransmitSeconds = 120;
@@ -455,6 +459,29 @@ bool send_all(SOCKET socket, std::span<const std::byte> bytes, const KeepGoing& 
   return true;
 }
 
+// One whole paced batch per send, so the send interval decides how often the thread wakes (16 KB is
+// only 93 ms of CD audio, 14 ms of 24/192).
+std::size_t batch_bytes_of(const PcmStream& stream) noexcept {
+  return std::max(kSendChunkBytes, stream.batch_bytes());
+}
+
+// A stream's connection, set before its first byte.
+void prepare_stream_socket(SOCKET client, const PcmStream& stream) {
+  // Let Windows take one whole batch in a single send: with its default send buffer a large batch
+  // blocks partway and costs the thread several wakeups.
+  (void)set_send_buffer(client, std::min(batch_bytes_of(stream), kMaxSocketSendBuffer));
+  log(LogLevel::Debug, "stream server: audio marked as media traffic: {}",
+      mark_as_media_traffic(client) ? "yes" : "no");
+  // By default Windows gives up on a connection after about ten seconds of
+  // unanswered retransmissions. The device holds far more audio than that, so keep
+  // trying for much longer: when the network returns, TCP carries on exactly where
+  // it stopped, with nothing lost and nothing for the device to notice.
+  const DWORD max_retransmit_seconds = kMaxRetransmitSeconds;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the Winsock option interface
+  (void)setsockopt(client, IPPROTO_TCP, TCP_MAXRT, reinterpret_cast<const char*>(&max_retransmit_seconds),
+                   sizeof(max_retransmit_seconds));
+}
+
 bool send_text(SOCKET socket, std::string_view text, const std::atomic<bool>& stopping) {
   return send_all(socket, std::as_bytes(std::span(text)), [&stopping] { return !stopping.load(); });
 }
@@ -509,10 +536,12 @@ void StreamServer::serve(Socket client) {
     (void)send_text(client.get(), response_head("404 Not Found", {}), stop_requested_);
     return;
   }
-  if (!send_text(client.get(), response_head("200 OK", stream->content_type()), stop_requested_) || is_head) {
+  prepare_stream_socket(client.get(), *stream);
+  const std::string head_text = response_head("200 OK", stream->content_type());
+  if (!send_text(client.get(), head_text, stop_requested_) || is_head) {
     return;
   }
-  serve_stream(client.get(), *stream);
+  serve_stream(client.get(), *stream, head_text.size());
 }
 
 namespace {
@@ -525,7 +554,13 @@ class StreamTraceStats {
  public:
   StreamTraceStats(SOCKET socket, PcmStream& stream FOC_LIFETIMEBOUND)
       : socket_(socket), stream_(stream), last_(query_tcp_send_info(socket)) {}
-  ~StreamTraceStats() { trace::stream_end(total_bytes_); }
+  ~StreamTraceStats() {
+    trace::stream_end(total_bytes_);
+    try {
+      tell_pauses();
+    } catch (...) {  // NOLINT(bugprone-empty-catch): a line not told; nothing may leave a destructor
+    }
+  }
   StreamTraceStats(const StreamTraceStats&) = delete;
   StreamTraceStats& operator=(const StreamTraceStats&) = delete;
   StreamTraceStats(StreamTraceStats&&) = delete;
@@ -548,13 +583,13 @@ class StreamTraceStats {
   // Call often (every send, every idle tick). Measures how long delivery has been
   // held up: the time since the device last acknowledged anything while data was
   // outstanding. Unlike a round-trip time, which Windows smooths, this is the
-  // length of an outage as it happens. Costs no traffic.
-  void observe() noexcept {
+  // length of an outage as it happens. Costs no traffic. Hands back what it saw.
+  std::optional<TcpSendInfo> observe() noexcept {
     constexpr std::uint32_t kMicrosPerMilli = 1000;
     const auto now = std::chrono::steady_clock::now();
-    const std::optional<TcpSendInfo> info = query_tcp_send_info(socket_);
+    std::optional<TcpSendInfo> info = query_tcp_send_info(socket_);
     if (!info) {
-      return;
+      return info;
     }
     const std::uint64_t acknowledged =
         info->bytes_out - std::min<std::uint64_t>(info->bytes_out, info->bytes_in_flight);
@@ -565,6 +600,31 @@ class StreamTraceStats {
     const auto held_up = std::chrono::duration_cast<std::chrono::milliseconds>(now - progress_).count();
     stream_.note_delivery_delay(
         std::max(static_cast<std::uint32_t>(held_up), info->rtt_us / kMicrosPerMilli));
+    return info;
+  }
+
+  // A send after a pause: had the congestion window shrunk across it? (Windows may start a window
+  // again after a connection sat idle; paced sends pause.) Told as the stream ends.
+  void note_window(const std::optional<TcpSendInfo>& before, const std::optional<TcpSendInfo>& after,
+                   std::chrono::steady_clock::time_point started) noexcept {
+    constexpr auto kPause = 250ms;
+    if (before && window_after_last_ != 0 && started - last_send_end_ >= kPause) {
+      ++sends_after_pause_;
+      if (before->congestion_window * 2 <= window_after_last_) {
+        ++shrunk_;
+        least_window_ = std::min(least_window_, before->congestion_window);
+        shrunk_from_ = std::max(shrunk_from_, window_after_last_);
+      }
+    }
+    if (after) {
+      window_after_last_ = after->congestion_window;
+    }
+    last_send_end_ = std::chrono::steady_clock::now();
+    constexpr std::uint32_t kKilobyte = 1024;
+    stream_.note_pause_windows({.sends = sends_after_pause_,
+                                .shrunk = shrunk_,
+                                .least_kb = shrunk_ == 0 ? 0 : least_window_ / kKilobyte,
+                                .from_kb = shrunk_from_ / kKilobyte});
   }
 
   // What changed since the last call.
@@ -599,6 +659,24 @@ class StreamTraceStats {
   std::uint64_t bytes_ = 0;
   std::uint32_t sends_ = 0;
   std::chrono::steady_clock::time_point reported_ = std::chrono::steady_clock::now();
+  std::uint32_t window_after_last_ = 0;
+  std::chrono::steady_clock::time_point last_send_end_;
+  std::uint32_t sends_after_pause_ = 0;
+  std::uint32_t shrunk_ = 0;
+  std::uint32_t least_window_ = UINT32_MAX;
+  std::uint32_t shrunk_from_ = 0;
+
+  void tell_pauses() const {
+    constexpr std::uint32_t kKilobyte = 1024;
+    if (shrunk_ == 0) {
+      return;
+    }
+    log(LogLevel::Info,
+        "stream server: {} sends after a pause, the congestion window halved or less across {} of them (to "
+        "as "
+        "little as {} KB, from up to {} KB)",
+        sends_after_pause_, shrunk_, least_window_ / kKilobyte, shrunk_from_ / kKilobyte);
+  }
 };
 
 }  // namespace
@@ -784,6 +862,119 @@ bool deliver(SOCKET client, PcmStream& stream, std::uint64_t token, const PcmStr
   return delivered;
 }
 
+// What the device has, told to the stream (PcmStream::note_delivered) as whole sends, once acknowledged:
+// a send returns as soon as Windows has its bytes, which with a large send buffer is long before the
+// device has them - a 4 MB buffer let a seek's start go with its filler still here, and 5 seeks of 5
+// stalled (Chromecast Ultra, 2026-12-22). TCP delivers in order, so a send is there once the device has
+// acknowledged its last byte. A bounded ring: when it is full a send joins the newest - told a little
+// later, never early.
+class AckedSends {
+ public:
+  // `handed`: the bytes the connection was given before (the response's head, the stream's header).
+  explicit AckedSends(std::uint64_t handed) noexcept : handed_(handed) {}
+
+  // A send through to Windows: what it completes, its bytes in `completes.bytes`.
+  void sent(PcmStream::Delivered completes) noexcept { push(completes, false); }
+  // The filler: no frames of its own, its bytes counted all the same.
+  void sent_filler(std::uint64_t bytes) noexcept {
+    push({.sound_frames = last_.sound_frames, .picture_frames = last_.picture_frames, .bytes = bytes}, true);
+  }
+
+  // What the connection says the device has acknowledged: the sends it covers are told. (Bytes sent
+  // again are taken off: Windows does not say whether its count holds them, and early is the wrong way.)
+  void acknowledged(const TcpSendInfo& info, PcmStream& stream) noexcept {
+    const std::uint64_t out = info.bytes_out - std::min(info.bytes_out, info.bytes_retransmitted);
+    acknowledged_ = std::max(acknowledged_, out - std::min<std::uint64_t>(out, info.bytes_in_flight));
+    while (count_ != 0 && ring_.at(first_).end <= acknowledged_) {
+      const Entry& entry = ring_.at(first_);
+      stream.note_delivered(entry.completes);
+      if (entry.filler) {
+        stream.note_filler_acknowledged();
+      }
+      first_ = (first_ + 1) % ring_.size();
+      --count_;
+    }
+  }
+
+  // Sends not yet acknowledged.
+  [[nodiscard]] bool waiting() const noexcept { return count_ != 0; }
+
+ private:
+  static constexpr std::size_t kMostWaiting = 64;
+  struct Entry {
+    std::uint64_t end = 0;  // the connection's bytes through this send's last
+    PcmStream::Delivered completes;
+    bool filler = false;
+  };
+
+  void push(PcmStream::Delivered completes, bool filler) noexcept {
+    handed_ += completes.bytes;
+    last_ = completes;
+    if (count_ == ring_.size()) {
+      Entry& newest = ring_.at((first_ + count_ - 1) % ring_.size());
+      newest.end = handed_;
+      newest.completes = {.sound_frames = completes.sound_frames,
+                          .picture_frames = completes.picture_frames,
+                          .bytes = newest.completes.bytes + completes.bytes};
+      newest.filler = newest.filler || filler;
+      return;
+    }
+    ring_.at((first_ + count_) % ring_.size()) = {.end = handed_, .completes = completes, .filler = filler};
+    ++count_;
+  }
+
+  std::array<Entry, kMostWaiting> ring_{};
+  std::size_t first_ = 0;
+  std::size_t count_ = 0;
+  std::uint64_t handed_;
+  std::uint64_t acknowledged_ = 0;
+  PcmStream::Delivered last_;
+};
+
+// A start's filler, once due (PcmStream::plan_filler): one top-level 'free' box - which every MP4
+// reader skips - of the bytes the stream lacks, sent between fragments (each send is whole fragments)
+// from one block of zeros (nothing made for it, nothing encoded), and counted as delivered bytes once
+// acknowledged (AckedSends).
+// Looked for after every send, by the sender itself. False: the connection failed.
+template <typename KeepGoing>
+bool send_filler(SOCKET client, PcmStream& stream, StreamTraceStats& stats, AckedSends& acked,
+                 const KeepGoing& keep_going) {
+  constexpr std::uint64_t kBoxHeader = 8;                          // its size (32 bits) and 'free'
+  constexpr std::uint64_t kMostFiller = std::uint64_t{64} << 20U;  // (within a 32-bit box size)
+  constexpr unsigned kByteBits = 8;
+  static constexpr std::array<std::byte, kSendChunkBytes> kZeros{};
+  const std::optional<std::uint64_t> asked = stream.take_due_filler();
+  if (!asked) {
+    return true;
+  }
+  const auto began = std::chrono::steady_clock::now();
+  stream.note_filler_sending();
+  PcmStream::FillerNet net;
+  net.before = query_tcp_send_info(client);
+  const std::uint64_t size = std::clamp(*asked, kBoxHeader, kMostFiller);
+  std::array<std::byte, kBoxHeader> header{std::byte{0},   std::byte{0},   std::byte{0},   std::byte{0},
+                                           std::byte{'f'}, std::byte{'r'}, std::byte{'e'}, std::byte{'e'}};
+  for (std::size_t at = 0; at < 4; ++at) {
+    header.at(at) = static_cast<std::byte>((size >> ((3 - at) * kByteBits)) & 0xFFU);
+  }
+  bool sent = send_all(client, header, keep_going);
+  for (std::uint64_t left = size - kBoxHeader; sent && left != 0;) {
+    const std::size_t piece = static_cast<std::size_t>(std::min<std::uint64_t>(left, kZeros.size()));
+    sent = send_all(client, std::span<const std::byte>(kZeros).first(piece), keep_going);
+    left -= piece;
+  }
+  if (sent) {
+    stats.add(static_cast<std::size_t>(size));  // (at most kMostFiller)
+    acked.sent_filler(size);
+    net.after = query_tcp_send_info(client);
+    stream.note_filler_delivered(size, net);
+    log(LogLevel::Info, "stream server: a start's filler, {} bytes, sent in {} ms", size,
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began)
+            .count());
+  }
+  return sent;
+}
+
 // The encoder's last, partial block, if the stream is encoded.
 template <typename KeepGoing>
 void send_encoder_tail(SOCKET client, std::optional<StreamEncoder>& encoder, const KeepGoing& keep_going) {
@@ -836,6 +1027,75 @@ void note_send(std::size_t bytes, std::chrono::milliseconds took, std::uint64_t 
   }
 }
 
+// What the connection says now: how long delivery has been held up (StreamTraceStats::observe), and the
+// sends the device has acknowledged (AckedSends).
+void look(StreamTraceStats& stats, AckedSends& acked, PcmStream& stream) {
+  if (const std::optional<TcpSendInfo> info = stats.observe()) {
+    acked.acknowledged(*info, stream);
+  }
+}
+
+// One send of what the stream showed (PcmStream::peek), timed and told: what it completes once the device
+// has it, and how long the network held it up. False: the connection failed.
+template <typename KeepGoing>
+bool send_view(SOCKET client, PcmStream& stream, std::uint64_t token, const PcmStream::View& view,
+               std::optional<StreamEncoder>& encoder, StreamTraceStats& stats, AckedSends& acked,
+               const KeepGoing& keep_going) {
+  // Encoding copies the audio out of the stream's buffer, so the stream can have
+  // that space back before the (possibly slow) send. It happens before the send
+  // is timed: with a picture it can wait for frames, and that is not the network.
+  const std::optional<std::span<const std::byte>> encoded = encode_view(stream, token, view, encoder);
+  // What this send completes, once it is through (see PcmStream::note_delivered).
+  const PcmStream::Delivered completes = completed_by(stream, view, encoded.has_value());
+  const std::optional<TcpSendInfo> before = query_tcp_send_info(client);
+  const auto send_started = std::chrono::steady_clock::now();
+  const std::size_t sent_bytes = encoded ? encoded->size() : view.bytes();
+  if (!deliver(client, stream, token, view, encoded, keep_going)) {
+    return false;
+  }
+  const auto send_time =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - send_started);
+  // How much of that wait was the network's doing. A send also waits when the
+  // device simply has all the audio it can hold and is not reading: that is
+  // flow control working, not a delivery problem, and Windows accounts for it
+  // separately.
+  const std::optional<TcpSendInfo> after = query_tcp_send_info(client);
+  const std::uint64_t device_full_ms =
+      before && after ? after->receiver_limited_ms - before->receiver_limited_ms : 0;
+  const auto network_ms = static_cast<std::uint32_t>(
+      static_cast<std::uint64_t>(send_time.count()) -
+      std::min<std::uint64_t>(static_cast<std::uint64_t>(send_time.count()), device_full_ms));
+  acked.sent({.sound_frames = completes.sound_frames,
+              .picture_frames = completes.picture_frames,
+              .bytes = sent_bytes});
+  note_send(sent_bytes, send_time, device_full_ms);
+  stats.note_window(before, after, send_started);
+  stats.add(sent_bytes);
+  stream.note_delivery_delay(network_ms);
+  look(stats, acked, stream);
+  // A send that the network held up this long is the usual start of an audible
+  // dropout: worth a line in the console.
+  if (network_ms >= kSlowSend.count()) {
+    // Says which side held it up: the device not reading, or the network.
+    const trace::StreamHealth health = stats.take_health();
+    trace::stream_health(health);
+    log(LogLevel::Info,
+        "stream server: the device took {} ms to accept {} bytes of audio (device not reading: {} ms, "
+        "network congestion: {} ms, retransmitted: {} bytes, timeouts: {}, round trip: {} ms)",
+        send_time.count(), sent_bytes, health.receiver_limited_ms, health.network_limited_ms,
+        health.retransmitted_bytes, health.timeouts, health.rtt_ms);
+  }
+  return true;
+}
+
+// At a stream's end, what is still on its way is told as it gets there - briefly: a start may be held on it.
+void tell_last_acknowledged(StreamTraceStats& stats, AckedSends& acked, PcmStream& stream) {
+  for (auto waited = 0ms; acked.waiting() && waited < kEndAckWait; waited += kAckLook) {
+    std::this_thread::sleep_for(kAckLook);
+    look(stats, acked, stream);
+  }
+}
+
 }  // namespace
 
 // Pumps a live stream into the connection until it ends or either side gives up.
@@ -862,7 +1122,7 @@ void StreamServer::keep_spare(std::vector<std::byte> buffer) noexcept {
   // (the smallest, freed here - after the lock)
 }
 
-void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
+void StreamServer::serve_stream(SOCKET client, PcmStream& stream, std::size_t head_bytes) {
   if (stream.video() != nullptr) {
     // With a picture this thread makes the whole stream - every frame into its fragment,
     // the sound beside it - at 60 to 100 M cycles a second (the user's cast, 2026-12-02),
@@ -889,83 +1149,32 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
   start_timeline::reached(start_timeline::Stage::Header);
   const PcmFormat& format = stream.format();
   trace::stream_start(format.sample_rate, format.channels, format.bits_per_sample);
-  log(LogLevel::Debug, "stream server: audio marked as media traffic: {}",
-      mark_as_media_traffic(client) ? "yes" : "no");
   StreamTraceStats stats(client, stream);
-  // One whole paced batch per send, so the send interval decides how often the
-  // thread wakes (16 KB is only 93 ms of CD audio, 14 ms of 24/192). The audio is
-  // sent, or encoded, straight from the stream's buffer.
-  const std::size_t batch_bytes = std::max(kSendChunkBytes, stream.batch_bytes());
-  // Let Windows take one whole batch in a single send: with its default send buffer
-  // a large batch blocks partway and costs the thread several wakeups.
-  const int send_buffer = static_cast<int>(std::min<std::size_t>(batch_bytes, kMaxSocketSendBuffer));
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the Winsock option interface
-  (void)setsockopt(client, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&send_buffer),
-                   sizeof(send_buffer));
-  // By default Windows gives up on a connection after about ten seconds of
-  // unanswered retransmissions. The device holds far more audio than that, so keep
-  // trying for much longer: when the network returns, TCP carries on exactly where
-  // it stopped, with nothing lost and nothing for the device to notice.
-  const DWORD max_retransmit_seconds = kMaxRetransmitSeconds;
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the Winsock option interface
-  (void)setsockopt(client, IPPROTO_TCP, TCP_MAXRT, reinterpret_cast<const char*>(&max_retransmit_seconds),
-                   sizeof(max_retransmit_seconds));
+  AckedSends acked(head_bytes + header.size());
+  // The audio is sent, or encoded, straight from the stream's buffer.
+  const std::size_t batch_bytes = batch_bytes_of(stream);
   // The read gives up now and then so this loop can notice a stopped server or a
   // vanished device. That must take longer than one paced batch, or every send
   // costs a second, useless wakeup.
   const std::chrono::milliseconds tick =
       std::max<std::chrono::milliseconds>(kReadTick, stream.batch_duration() + kReadTickMargin);
   while (keep_going()) {
-    const PcmStream::View view = stream.peek(token, batch_bytes, tick);
-    stats.observe();
+    if (stream.video() != nullptr && !send_filler(client, stream, stats, acked, keep_going)) {
+      log(LogLevel::Debug, "stream server: device closed the stream connection");
+      return;
+    }
+    // While a start is held on what the device has, its acknowledgments are looked at every few
+    // milliseconds - the start is the exception to the coalesced waits.
+    const PcmStream::View view =
+        stream.peek(token, batch_bytes, acked.waiting() && stream.held_for_start() ? kAckLook : tick);
+    look(stats, acked, stream);
     switch (view.status) {
-      case PcmStream::ReadStatus::Data: {
-        // Encoding copies the audio out of the stream's buffer, so the stream can have
-        // that space back before the (possibly slow) send. It happens before the send
-        // is timed: with a picture it can wait for frames, and that is not the network.
-        const std::optional<std::span<const std::byte>> encoded = encode_view(stream, token, view, encoder);
-        // What this send completes, once it is through (see PcmStream::note_delivered).
-        const PcmStream::Delivered completes = completed_by(stream, view, encoded.has_value());
-        const std::optional<TcpSendInfo> before = query_tcp_send_info(client);
-        const auto send_started = std::chrono::steady_clock::now();
-        const std::size_t sent_bytes = encoded ? encoded->size() : view.bytes();
-        if (!deliver(client, stream, token, view, encoded, keep_going)) {
+      case PcmStream::ReadStatus::Data:
+        if (!send_view(client, stream, token, view, encoder, stats, acked, keep_going)) {
           log(LogLevel::Debug, "stream server: device closed the stream connection");
           return;
         }
-        const auto send_time = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - send_started);
-        // How much of that wait was the network's doing. A send also waits when the
-        // device simply has all the audio it can hold and is not reading: that is
-        // flow control working, not a delivery problem, and Windows accounts for it
-        // separately.
-        const std::optional<TcpSendInfo> after = query_tcp_send_info(client);
-        const std::uint64_t device_full_ms =
-            before && after ? after->receiver_limited_ms - before->receiver_limited_ms : 0;
-        const auto network_ms = static_cast<std::uint32_t>(
-            static_cast<std::uint64_t>(send_time.count()) -
-            std::min<std::uint64_t>(static_cast<std::uint64_t>(send_time.count()), device_full_ms));
-        stream.note_delivered({.sound_frames = completes.sound_frames,
-                               .picture_frames = completes.picture_frames,
-                               .bytes = sent_bytes});
-        note_send(sent_bytes, send_time, device_full_ms);
-        stats.add(sent_bytes);
-        stream.note_delivery_delay(network_ms);
-        stats.observe();
-        // A send that the network held up this long is the usual start of an audible
-        // dropout: worth a line in the console.
-        if (network_ms >= kSlowSend.count()) {
-          // Says which side held it up: the device not reading, or the network.
-          const trace::StreamHealth health = stats.take_health();
-          trace::stream_health(health);
-          log(LogLevel::Info,
-              "stream server: the device took {} ms to accept {} bytes of audio (device not reading: {} ms, "
-              "network congestion: {} ms, retransmitted: {} bytes, timeouts: {}, round trip: {} ms)",
-              send_time.count(), sent_bytes, health.receiver_limited_ms, health.network_limited_ms,
-              health.retransmitted_bytes, health.timeouts, health.rtt_ms);
-        }
         break;
-      }
       case PcmStream::ReadStatus::Timeout:
         if (peer_gone(client)) {
           log(LogLevel::Debug, "stream server: device closed the stream connection");
@@ -976,6 +1185,7 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream) {
         // Orderly end of stream: the device plays out what it has buffered.
         send_encoder_tail(client, encoder, keep_going);
         shutdown(client, SD_SEND);
+        tell_last_acknowledged(stats, acked, stream);
         return;
       case PcmStream::ReadStatus::Aborted:
       case PcmStream::ReadStatus::Superseded:

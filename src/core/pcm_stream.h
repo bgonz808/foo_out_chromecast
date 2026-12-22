@@ -188,9 +188,9 @@ class PcmStream {
   [[nodiscard]] std::uint64_t frames_written() const FOC_EXCLUDES(mutex_);
   // Frames handed to a reader so far (i.e. sent towards the device).
   [[nodiscard]] std::uint64_t frames_read() const FOC_EXCLUDES(mutex_);
-  // What the device has been handed in full: the sender says so after each send that
-  // went through - this many of the stream's sound frames and, with a picture, of its
-  // picture's frames, in all. (frames_read() runs ahead of it by what is being sent.)
+  // What the device has in full: the sender says so once the device has acknowledged a send's
+  // last byte (stream_server.cpp: AckedSends) - this many of the stream's sound frames and, with a
+  // picture, of its picture's frames, in all. (frames_read() runs ahead of it by what is on its way.)
   struct Delivered {
     std::uint64_t sound_frames = 0;
     std::uint64_t picture_frames = 0;
@@ -200,6 +200,49 @@ class PcmStream {
     delivered_sound_.store(so_far.sound_frames, std::memory_order_relaxed);
     delivered_picture_.store(so_far.picture_frames, std::memory_order_relaxed);
     delivered_bytes_.fetch_add(so_far.bytes, std::memory_order_relaxed);
+    wake_owner();
+  }
+  // A start's filler (stream_server.cpp: send_filler): a box the device skips, sent so that a stream whose
+  // picture is too plain to be large reaches the bytes the device waits for before it plays
+  // (start_rules.h: kPictureStartBytes) without being made larger. Planned by the owner as the start is
+  // held - what the stream is to have been sent, and how much of its sound and picture must have gone
+  // first (never less than one fragment: the device must not meet it before any) - and taken by the
+  // sender as soon as a delivery makes it due: nothing waits to be woken for it. Dropped once the
+  // stream is told to play (restart_clock).
+  struct FillerPlan {
+    std::uint64_t bytes = 0;
+    std::uint64_t after_sound = 0;    // frames
+    std::uint64_t after_picture = 0;  // frames
+  };
+  void plan_filler(FillerPlan plan) FOC_EXCLUDES(mutex_);
+  // The filler due now (once): how many bytes; none if not yet, or if the stream got there itself.
+  [[nodiscard]] std::optional<std::uint64_t> take_due_filler() FOC_EXCLUDES(mutex_);
+  void note_filler_sending() FOC_EXCLUDES(mutex_);
+  // What the connection said of itself before and after the filler.
+  struct FillerNet {
+    std::optional<TcpSendInfo> before;
+    std::optional<TcpSendInfo> after;
+  };
+  // Its last byte through to Windows; its bytes count as delivered once acknowledged, as any send's.
+  void note_filler_delivered(std::uint64_t bytes, const FillerNet& net) FOC_EXCLUDES(mutex_);
+  // The device has acknowledged all of the stream up to the filler's end, as the sender next saw.
+  void note_filler_acknowledged() FOC_EXCLUDES(mutex_);
+  // The filler sent: its size (0: none), what the stream had before it, when it began and was through.
+  struct FillerReport {
+    std::uint64_t bytes = 0;
+    Delivered had;
+    std::optional<std::chrono::steady_clock::time_point> began;
+    std::optional<std::chrono::steady_clock::time_point> ended;
+    std::optional<std::chrono::steady_clock::time_point> acknowledged;
+    FillerNet net;
+  };
+  [[nodiscard]] FillerReport filler_report() const FOC_EXCLUDES(mutex_);
+  // While a start is held (keep_with_picture, until restart_clock), every delivery sets `event`: its
+  // owner looks again at once, rather than at its own coalesced pace. Set before a reader attaches.
+  void wake_on_delivery(std::shared_ptr<const Event> event) noexcept { owner_wake_ = std::move(event); }
+  // A start is held on what has been delivered (keep_with_picture, until restart_clock).
+  [[nodiscard]] bool held_for_start() const noexcept {
+    return held_for_start_.load(std::memory_order_relaxed);
   }
   [[nodiscard]] Delivered delivered() const noexcept {
     return {.sound_frames = delivered_sound_.load(std::memory_order_relaxed),
@@ -241,6 +284,27 @@ class PcmStream {
   [[nodiscard]] SenderHealth take_sender_health() noexcept {
     return {.max_late_wake_ms = max_late_wake_ms_.exchange(0),
             .waits_for_audio = waits_for_audio_.exchange(0)};
+  }
+  // Sends after a pause (stream_server.cpp: StreamTraceStats::note_window): how many, and before how
+  // many of them the connection's congestion window had halved or less across it (to the least, from
+  // the most).
+  struct PauseWindows {
+    std::uint32_t sends = 0;
+    std::uint32_t shrunk = 0;
+    std::uint32_t least_kb = 0;
+    std::uint32_t from_kb = 0;
+  };
+  void note_pause_windows(PauseWindows windows) noexcept {
+    pause_sends_.store(windows.sends, std::memory_order_relaxed);
+    pause_shrunk_.store(windows.shrunk, std::memory_order_relaxed);
+    pause_least_kb_.store(windows.least_kb, std::memory_order_relaxed);
+    pause_from_kb_.store(windows.from_kb, std::memory_order_relaxed);
+  }
+  [[nodiscard]] PauseWindows pause_windows() const noexcept {
+    return {.sends = pause_sends_.load(std::memory_order_relaxed),
+            .shrunk = pause_shrunk_.load(std::memory_order_relaxed),
+            .least_kb = pause_least_kb_.load(std::memory_order_relaxed),
+            .from_kb = pause_from_kb_.load(std::memory_order_relaxed)};
   }
   // Size of one paced send, in bytes.
   [[nodiscard]] std::size_t batch_bytes() const noexcept { return batch_frames_ * format_.bytes_per_frame(); }
@@ -323,6 +387,20 @@ class PcmStream {
   std::atomic<std::uint64_t> delivered_sound_{0};
   std::atomic<std::uint64_t> delivered_picture_{0};
   std::atomic<std::uint64_t> delivered_bytes_{0};
+  std::optional<FillerPlan> filler_plan_ FOC_GUARDED_BY(mutex_);
+  FillerReport filler_report_ FOC_GUARDED_BY(mutex_);
+  std::atomic<bool> filler_planned_{false};  // filler_plan_ set: the sender's quick look
+  std::atomic<std::uint32_t> pause_sends_{0};
+  std::atomic<std::uint32_t> pause_shrunk_{0};
+  std::atomic<std::uint32_t> pause_least_kb_{0};
+  std::atomic<std::uint32_t> pause_from_kb_{0};
+  std::atomic<bool> held_for_start_{false};  // keep_with_picture until restart_clock
+  std::shared_ptr<const Event> owner_wake_;  // (wake_on_delivery)
+  void wake_owner() const noexcept {
+    if (owner_wake_ != nullptr && held_for_start_.load(std::memory_order_relaxed)) {
+      owner_wake_->set();
+    }
+  }
   std::uint64_t reader_token_ FOC_GUARDED_BY(mutex_) = 0;
   bool finished_ FOC_GUARDED_BY(mutex_) = false;
   bool aborted_ FOC_GUARDED_BY(mutex_) = false;

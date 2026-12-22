@@ -1,20 +1,26 @@
 // Loopback integration test: a real TCP client fetches a stream from the server,
 // the way a Cast device would.
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
+#include "core/memory/byte_ring.h"
 #include "core/net.h"
 #include "core/pcm_stream.h"
 #include "core/stream_server.h"
+#include "core/video/encode/video_encoder.h"
+#include "core/video/stream/video_frames.h"
 #include "testing.h"
 
 namespace {
@@ -268,6 +274,102 @@ FOC_TEST(stream_server_holds_a_request_for_a_reserved_resource) {
   const std::string gone = server.reserve_resource();
   server.withdraw(gone);
   FOC_CHECK(fetch(server.port(), "GET " + gone + " HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404 "));
+}
+
+// A picture made by an encoder, in shape (test_av_muxer.cpp): its parameter sets and a picture for a
+// keyframe, a picture alone otherwise.
+foc::video::EncodedFrame encoded_frame(std::uint64_t number, bool key) {
+  foc::video::EncodedFrame made;
+  made.number = number;
+  made.key = key;
+  std::vector<std::byte> bytes;
+  const auto unit = [&bytes](std::initializer_list<int> values) {
+    for (const int value : {0, 0, 1}) {
+      bytes.push_back(static_cast<std::byte>(value));
+    }
+    for (const int value : values) {
+      bytes.push_back(static_cast<std::byte>(value));
+    }
+  };
+  if (key) {
+    unit({0x67, 0x64, 0x00, 0x2A, 0xAC});
+    unit({0x68, 0xEE, 0x3C});
+    unit({0x65, 0x11, 0x22, 0x33});
+  } else {
+    unit({0x41, 0x44, 0x55});
+  }
+  made.bytes = foc::RingBytes(std::move(bytes));
+  return made;
+}
+
+// A start's filler (PcmStream::plan_filler): one top-level 'free' box of zeros - every MP4 reader skips
+// it - after at least one whole fragment, never before one, sized so that what the stream was sent reaches
+// the plan's bytes, and counted as delivered.
+FOC_TEST(stream_server_sends_a_starts_filler_as_one_box_between_others) {
+  constexpr PcmFormat kCd{.sample_rate = 44100, .channels = 2, .bits_per_sample = 16};
+  constexpr std::uint64_t kPlanned = 400'000;
+  constexpr std::size_t kTwoSeconds = 88'200;
+  StreamServer server(0);
+  const auto video = std::make_shared<foc::video::VideoFrames>(1920, 1080, 60, 600);
+  for (std::uint64_t number = 0; number < 120; ++number) {
+    video->push(encoded_frame(number, number % 60 == 0));
+  }
+  const auto stream = std::make_shared<PcmStream>(
+      kCd, PcmStream::Options{.capacity_frames = kTwoSeconds, .lead_frames = 0}, video);
+  const std::vector<float> samples(kTwoSeconds * 2, 0.0F);
+  FOC_CHECK(stream->write(samples) == kTwoSeconds);
+  stream->finish();
+  stream->plan_filler({.bytes = kPlanned, .after_sound = 0, .after_picture = 0});
+  const std::string path = server.publish(stream);
+  FOC_CHECK(path.ends_with(".mp4"));
+  const std::string response = fetch(server.port(), "GET " + path + " HTTP/1.1\r\nHost: test\r\n\r\n");
+  const std::size_t body_start = response.find("\r\n\r\n");
+  FOC_CHECK(response.starts_with("HTTP/1.1 200 OK\r\n") && body_start != std::string::npos);
+  if (body_start == std::string::npos) {
+    return;
+  }
+  const std::string_view body = std::string_view(response).substr(body_start + 4);
+  std::vector<std::string> kinds;
+  std::size_t at = 0;
+  std::uint64_t filler_size = 0;
+  std::uint64_t before_filler = 0;  // the stream's sends before it: what the plan counts
+  bool zeros = true;
+  while (at + 8 <= body.size()) {
+    std::uint64_t size = 0;
+    for (std::size_t index = 0; index < 4; ++index) {
+      size = (size << 8U) | static_cast<unsigned char>(body.at(at + index));
+    }
+    const std::string kind(body.substr(at + 4, 4));
+    if (size < 8 || at + size > body.size()) {
+      break;
+    }
+    if (kind != "free" && kind != "ftyp" && kind != "moov" && filler_size == 0) {
+      before_filler += size;
+    }
+    if (kind == "free") {
+      filler_size = size;
+      zeros = body.substr(at + 8, static_cast<std::size_t>(size - 8)).find_first_not_of('\0') ==
+              std::string_view::npos;
+    }
+    kinds.push_back(kind);
+    at += size;
+  }
+  FOC_CHECK(at == body.size());  // whole boxes, end to end
+  FOC_CHECK(kinds.size() >= 5 && kinds.at(0) == "ftyp" && kinds.at(1) == "moov");
+  FOC_CHECK(kinds.size() >= 5 && kinds.at(2) == "moof" && kinds.at(3) == "mdat");  // a fragment first
+  FOC_CHECK(std::ranges::count(kinds, std::string("free")) == 1);                  // once
+  // What the device acknowledged is told a moment after it arrives (the sender looks every few ms).
+  constexpr int kTries = 200;
+  for (int tries = 0; tries < kTries && !stream->filler_report().acknowledged; ++tries) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  // Sized on what the device had acknowledged as it was due: at most what was sent before it.
+  const PcmStream::FillerReport report = stream->filler_report();
+  FOC_CHECK(report.had.bytes > 0 && report.had.bytes <= before_filler);
+  FOC_CHECK(filler_size == kPlanned - report.had.bytes && report.bytes == filler_size && zeros);
+  FOC_CHECK(report.began && report.ended && *report.ended >= *report.began);
+  FOC_CHECK(report.acknowledged && report.ended && *report.acknowledged >= *report.ended);
+  FOC_CHECK(stream->delivered().bytes >= kPlanned && !stream->take_due_filler());
 }
 
 FOC_TEST(stream_server_stops_with_a_connection_open) {

@@ -19,6 +19,7 @@
 #include <string_view>
 
 #include "cast_message.h"
+#include "net.h"
 
 namespace foc {
 
@@ -163,6 +164,9 @@ class CastSession {
   // Stops the current media and cancels a pending load.
   void unload();
   void set_paused(bool paused);
+  // Set whenever the device's state, its load or the session's phase changes (a stall, a start, a
+  // stop): its owner looks again at once, rather than at its own pace. None: nothing is set.
+  void wake_on_state(std::shared_ptr<const Event> event);
   // Device volume, clamped to [0, 1].
   void set_volume(double level);
   // The device's own mute.

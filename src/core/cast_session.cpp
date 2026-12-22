@@ -163,6 +163,8 @@ struct CastSession::Shared {
 
   // Wakes the worker after a change to the desired state.
   Event wake{Event::Reset::Auto};
+  // And the owner, after a change to the reported one (CastSession::wake_on_state).
+  std::shared_ptr<const Event> owner_wake FOC_GUARDED_BY(mutex);
 };
 
 class CastSession::Worker {
@@ -421,7 +423,13 @@ class CastSession::Worker {
       tell_holding(local_.phase);
     }
     const MutexLock lock(shared_->mutex);
+    const bool changed = shared_->snapshot.phase != local_.phase ||
+                         shared_->snapshot.media.player_state != local_.media.player_state ||
+                         shared_->snapshot.media.load_id != local_.media.load_id;
     shared_->snapshot = local_;
+    if (changed && shared_->owner_wake != nullptr) {
+      shared_->owner_wake->set();
+    }
   }
 
   // ------------------------------------------------------------------ connecting
@@ -1626,6 +1634,11 @@ void CastSession::unload() {
     shared_->pending_unload = true;
   }
   shared_->wake.set();
+}
+
+void CastSession::wake_on_state(std::shared_ptr<const Event> event) {
+  const MutexLock lock(shared_->mutex);
+  shared_->owner_wake = std::move(event);
 }
 
 void CastSession::set_paused(bool paused) {

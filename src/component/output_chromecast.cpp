@@ -199,6 +199,10 @@ class OutputChromecast : public output_impl {
     if (!kept) {
       session_ = std::make_unique<CastSession>(CastEndpoint{.host = info->host, .port = info->port}, options);
     }
+    wake_on_demand_ = fb2k::configStore::get()->getConfigInt("foo_out_chromecast.wake_on_demand", 1) != 0;
+    if (wake_on_demand_) {
+      session_->wake_on_state(update_wake_);
+    }
     refresh_settings();
     log(LogLevel::Info, "{} \"{}\" at {}:{}", kept ? "session kept from before the stop:" : "connecting to",
         device_name_, info->host, info->port);
@@ -237,6 +241,7 @@ class OutputChromecast : public output_impl {
         {.visualiser = picture_visualiser_, .format = picture_format_, .on_demand = picture_on_demand_});
     // So does the device's session (session_keeper.h): the next start has no receiver
     // to launch. (Nothing below this needs it: the volume was detached first.)
+    session_->wake_on_state(nullptr);  // this output's, not the next one's
     SessionKeeper::instance().keep(std::move(session_), std::move(session_key_));
   }
 
@@ -309,10 +314,19 @@ class OutputChromecast : public output_impl {
     }
   }
 
+  // Set by a delivery while a start is held (PcmStream::wake_on_delivery) and by any change of the device's
+  // state (CastSession::wake_on_state: a stall, a start, a stop): foobar2000 calls update() at once
+  // instead of at its own pace (~200 ms between calls measured, 2026-12-22). Those are the exceptions to
+  // the coalesced waits. (Unlisted: wake_on_demand 0 leaves it unset, to compare.)
+  pfc::eventHandle_t get_trigger_event() override {
+    return update_wake_->valid() ? update_wake_->get() : pfc::eventInvalid;
+  }
+
  protected:
   // ---- output_impl
 
   void on_update() override {
+    (*update_wake_).reset();  // (the event's own reset, not the pointer's)
     const SessionSnapshot snapshot = session_->snapshot();
     volume_->report(snapshot.volume_level, snapshot.volume_muted);
     if (snapshot.phase == SessionPhase::Failed) {
@@ -749,18 +763,25 @@ class OutputChromecast : public output_impl {
       return false;  // starting up, not a stall
     }
     stall_started_ = now;
+    // How long the device's word took to reach this: from the status's arrival (the session's thread)
+    // to here - foobar2000's next update, at once when woken (update_wake_).
+    const auto seen_after =
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - media.position_time).count();
     const std::uint64_t written = stream.frames_written();
     const std::uint64_t read = stream.frames_read();
     const auto played = std::min(
         static_cast<std::uint64_t>(std::max(0.0, media.position_seconds) * format_.sample_rate), read);
     log(LogLevel::Info,
         "\"{}\" stopped to buffer at {:.1f} s: by our count it held {} ms of audio, with {} ms more waiting "
-        "here",
+        "here (seen {} ms after it said so)",
         device_name_, media.position_seconds,
         ((read - played) * kMillisecondsPerSecond) / format_.sample_rate,
-        ((written - std::min(written, read)) * kMillisecondsPerSecond) / format_.sample_rate);
+        ((written - std::min(written, read)) * kMillisecondsPerSecond) / format_.sample_rate, seen_after);
     StatusBoard::instance().add_event(
         std::format("device stopped to buffer at {:.1f} s", media.position_seconds));
+    VideoBoard::instance().add_event(
+        std::format("Device stopped to buffer at {:.1f} s: seen {} ms after it said so",
+                    media.position_seconds, seen_after));
     return true;
   }
 
@@ -839,6 +860,13 @@ class OutputChromecast : public output_impl {
         fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_bytes",
                                                static_cast<std::int64_t>(start_rules::kPictureStartBytes)),
         0, kMostStartBytes));
+    // A start's filler (release_start_hold): off unless asked. (Unlisted, for the device test.)
+    constexpr std::int64_t kMostFillerAfterMs = 5000;
+    filler_on_ = fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_filler", 0) != 0;
+    filler_after_ms_ = static_cast<std::uint64_t>(std::clamp<std::int64_t>(
+        fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_filler_after_ms",
+                                               static_cast<std::int64_t>(start_rules::kPictureStartMs)),
+        0, kMostFillerAfterMs));
     // Start with the depth this link has needed lately, not just the configured one -
     // and, for a stream that begins playback anew (a start, a seek, a skip), short of
     // it: see ramped_lead().
@@ -870,6 +898,9 @@ class OutputChromecast : public output_impl {
                            .extensible_header = false,
                            .flac = settings::stream_flac()},
         begin_picture());
+    if (wake_on_demand_) {
+      segment.stream->wake_on_delivery(update_wake_);
+    }
     segment.stream->set_paused(paused_);
     if (kind == RequestKind::Enqueue) {
       segment.stream->wait_to_play();  // fetched ahead of its turn; paced once it plays
@@ -916,7 +947,9 @@ class OutputChromecast : public output_impl {
         return;
       }
       start_hold_ = std::chrono::steady_clock::now();
+      hold_looks_ = {};
       segments_.back().stream->keep_with_picture();  // until it is told to play
+      plan_start_filler(*segments_.back().stream);
       session_->set_paused(true);
       session_->load(std::move(request));
     }
@@ -936,8 +969,14 @@ class OutputChromecast : public output_impl {
     if (!start_hold_) {
       return;
     }
-    const auto held = std::chrono::steady_clock::now() - *start_hold_;
-    // What has been delivered, the send done - not what was put into a fragment: with
+    const auto looked = std::chrono::steady_clock::now();
+    const auto held = looked - *start_hold_;
+    hold_looks_.count += 1;
+    hold_looks_.longest_gap =
+        std::max(hold_looks_.longest_gap, looked - hold_looks_.last.value_or(*start_hold_));
+    hold_looks_.last = looked;
+    // What has been delivered, acknowledged by the device - not what was put into a fragment, nor what
+    // Windows has taken to send (with a large send buffer, long before the device has it): with
     // a picture a fragment is megabytes at a start and half a second on its way. And
     // with a picture, as much of the picture too. At a start the sound comes in a rush
     // and the picture is made behind it, and the sound never waits for the picture in
@@ -963,13 +1002,95 @@ class OutputChromecast : public output_impl {
     if (!now && !start_rules::enough_to_play(so_far, start_ms_, start_bytes_, made) && held < kLongestHold) {
       return;
     }
+    const std::chrono::steady_clock::time_point began = *start_hold_;
     start_hold_.reset();
+    tell_start_hold(began, held);
     session_->set_paused(paused_);
     // What it was sent while held is its lead; from here it is paced as it plays.
     segments_.front().stream->restart_clock();
     trace::start_released(
         static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(held).count()),
         static_cast<std::uint32_t>(sent_ms));
+  }
+
+  // A picture too plain to be large: what it lacks of the bytes the device waits for is sent in a box it
+  // skips, after this much of the sound and the picture has gone - while the rest of the rule is still
+  // waited for, so that its time on the way is that wait's (PcmStream::plan_filler; the sender sends it
+  // the moment it is due). The start is let go by the rule as ever. (Unlisted: start_filler,
+  // start_filler_after_ms.)
+  void plan_start_filler(PcmStream& stream) const {
+    constexpr std::uint64_t kMillisecondsPerSecond = 1000;
+    constexpr std::uint64_t kMargin = std::uint64_t{64} * 1024;  // past the rule, not at it
+    const std::shared_ptr<video::VideoFrames>& frames = stream.video();
+    if (!filler_on_ || start_bytes_ == 0 || frames == nullptr || frames->frames_per_second() == 0) {
+      return;
+    }
+    stream.plan_filler(
+        {.bytes = start_bytes_ + kMargin,
+         .after_sound = (filler_after_ms_ * format_.sample_rate) / kMillisecondsPerSecond,
+         .after_picture = (filler_after_ms_ * frames->frames_per_second()) / kMillisecondsPerSecond});
+  }
+
+  // As the start is let go: how long, how often it was looked at, and the filler it was given, if any:
+  // how much, and when it was on its way and through.
+  void tell_start_hold(std::chrono::steady_clock::time_point began,
+                       std::chrono::steady_clock::duration held) {
+    using std::chrono::duration_cast;
+    using std::chrono::milliseconds;
+    const auto ms = [](std::chrono::steady_clock::duration span) {
+      return duration_cast<milliseconds>(span).count();
+    };
+    std::string line = std::format("Start: held {} ms, looked at {} times, at most {} ms apart", ms(held),
+                                   hold_looks_.count, ms(hold_looks_.longest_gap));
+    if (const PcmStream::FillerReport filler =
+            segments_.empty() ? PcmStream::FillerReport{} : segments_.front().stream->filler_report();
+        filler.bytes != 0) {
+      constexpr double kMegabyte = 1e6;
+      constexpr std::uint64_t kMillisecondsPerSecond = 1000;
+      constexpr std::uint32_t kKilobyteBytes = 1024;
+      const std::uint32_t rate = segments_.front().stream->video()->frames_per_second();
+      const auto since = [&](const std::optional<std::chrono::steady_clock::time_point>& at) {
+        return at ? std::to_string(ms(*at - began)) : std::string("-");
+      };
+      line += std::format(
+          "; {:.2f} MB of filler for a stream of {:.2f} MB ({} ms of sound, {} ms of picture) sent {} to {} "
+          "ms "
+          "into it",
+          static_cast<double>(filler.bytes) / kMegabyte, static_cast<double>(filler.had.bytes) / kMegabyte,
+          (filler.had.sound_frames * kMillisecondsPerSecond) / format_.sample_rate,
+          rate == 0 ? 0 : (filler.had.picture_frames * kMillisecondsPerSecond) / rate, since(filler.began),
+          since(filler.ended));
+      if (const PcmStream::FillerNet& net = filler.net; net.before && net.after) {
+        // While it went: what held the sending up - this side (its send buffer), the device's window,
+        // or congestion - and when the device had all of it.
+        line += std::format(
+            "; held up by this side {} ms, by the device's window {} ms ({} KB), by congestion {} ms; "
+            "round trip {} us; all of it acknowledged {} ms into it; {} bytes sent again",
+            net.after->sender_limited_ms - net.before->sender_limited_ms,
+            net.after->receiver_limited_ms - net.before->receiver_limited_ms,
+            net.after->peer_window / kKilobyteBytes,
+            net.after->network_limited_ms - net.before->network_limited_ms, net.after->rtt_us,
+            since(filler.acknowledged), net.after->bytes_retransmitted - net.before->bytes_retransmitted);
+      }
+    }
+    VideoBoard::instance().add_event(line);
+  }
+
+  // As a stream is let go: whether its connection's congestion window shrank across the pauses of
+  // paced sending (Windows may start a window again after a connection sat idle), which a refill
+  // after a stall would pay for.
+  static void tell_pause_windows(const PcmStream& stream) noexcept {
+    const PcmStream::PauseWindows windows = stream.pause_windows();
+    if (windows.shrunk == 0) {
+      return;
+    }
+    try {
+      VideoBoard::instance().add_event(
+          std::format("Stream: {} sends after a pause, the congestion window halved or less across {} of "
+                      "them (to as little as {} KB, from up to {} KB)",
+                      windows.sends, windows.shrunk, windows.least_kb, windows.from_kb));
+    } catch (...) {  // NOLINT(bugprone-empty-catch): a line not told; streams are let go in teardown
+    }
   }
 
   // Forgets streams the device has finished: once it reports playing a later one,
@@ -981,6 +1102,7 @@ class OutputChromecast : public output_impl {
       return;
     }
     while (segments_.begin() != playing && segments_.size() > 1) {
+      tell_pause_windows(*segments_.front().stream);
       server_->withdraw(segments_.front().path);
       segments_.pop_front();
     }
@@ -1171,6 +1293,7 @@ class OutputChromecast : public output_impl {
     }
     note_dropped();
     for (const Segment& segment : segments_) {
+      tell_pause_windows(*segment.stream);
       segment.stream->abort();
       server_->withdraw(segment.path);
     }
@@ -1288,8 +1411,20 @@ class OutputChromecast : public output_impl {
   std::uint32_t lead_target_ms_ = 0;  // and the one it is to have (see ramped_lead)
   bool ramping_ = false;              // the stream began shallow and is deepening
   std::optional<std::chrono::steady_clock::time_point> steady_since_;  // playing, measured once a second
-  std::uint64_t start_ms_ = 0;     // what must be delivered before "play" (see start_segment)
-  std::uint64_t start_bytes_ = 0;  // and, with a picture, how many bytes of the stream
+  std::uint64_t start_ms_ = 0;         // what must be delivered before "play" (see start_segment)
+  std::uint64_t start_bytes_ = 0;      // and, with a picture, how many bytes of the stream
+  std::uint64_t filler_after_ms_ = 0;  // a start's filler: sent once this much sound and picture went
+  // How often the held start was looked at (release_start_hold), and the longest wait between.
+  struct HoldLooks {
+    std::optional<std::chrono::steady_clock::time_point> last;
+    std::chrono::steady_clock::duration longest_gap{};
+    std::uint32_t count = 0;
+  };
+  HoldLooks hold_looks_;
+  std::shared_ptr<const Event> update_wake_ =
+      std::make_shared<const Event>(Event::Reset::Manual);  // (get_trigger_event)
+  bool wake_on_demand_ = true;                              // (update_wake_)
+  bool filler_on_ = false;                                  // (start_filler)
   bool flac_in_use_ = false;
 
   PcmFormat format_;
