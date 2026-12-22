@@ -32,6 +32,7 @@ add_executable(foc_tests
   test_litany.cpp
   test_release_runs.cpp
   test_remembered.cpp
+  test_answer_watch.cpp
   test_draw_rate.cpp
   test_draw_scale.cpp
   test_shadow_scale.cpp

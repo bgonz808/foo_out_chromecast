@@ -49,6 +49,7 @@
 #include "controls.h"
 #include "core/attributes.h"
 #include "core/video/host/visualizer_defaults.h"
+#include "core/video/route/route_plan.h"
 #include "core/video/stats/visualizer_summary.h"
 #include "live_page.h"
 #include "page_ids.h"
@@ -1068,6 +1069,24 @@ class VisualizersContent final : public PageContent {
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, std::wstring(WideLine(text).view()).c_str());
   }
 
+  // Why it gave fewer pictures, where its last cast knew (answer_watch.h; the copy's read-back reasons).
+  static void add_why(HMENU menu, const VisualizerSummary& summary) {
+    if (summary.own_pace()) {
+      add_info(menu, Line("Its own pace: declined {}% of the frames asked · its frame rate setting",
+                          summary.declined_percent()));
+    }
+    if (summary.no_answer()) {
+      add_info(menu, Line("No picture for {}% of the frames asked · not a setting of its own",
+                          summary.unanswered_percent()));
+    }
+    if (summary.refused == 1) {
+      add_info(menu, Line("Read back: drew on the {} card, not the encoder's",
+                          video::route::vendor_name(summary.drawn_vendor)));
+    } else if (summary.refused == 2) {
+      add_info(menu, "Read back: its graphics device cannot share pictures");
+    }
+  }
+
   void row_menu(std::size_t index, POINT where) {
     Row& visualizer = rows_.at(index);
     HWND owner = GetFocus();
@@ -1088,6 +1107,9 @@ class VisualizersContent final : public PageContent {
     if (summary != nullptr && summary->habitually_late()) {
       add_info(menu, Line("Short of {}/s in {}% of its seconds", summary->target_fps,
                           (summary->late_seconds * 100) / std::max(summary->seconds, 1U)));
+    }
+    if (summary != nullptr) {
+      add_why(menu, *summary);
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu,

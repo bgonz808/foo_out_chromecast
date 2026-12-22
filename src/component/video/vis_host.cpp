@@ -1715,10 +1715,10 @@ class VisualiserHost::Session : public OnCopyThread,
   }
 
   // Waits for a picture newer than `after` that was drawn for the stream time `time` or
-  // later (or by a visualizer that never asks the time), until `deadline` at most. True
-  // if there is one. False at once when the visualizer will not draw for the latest ask
-  // (unanswerable): the frame repeats now, not after the wait.
-  [[nodiscard]] bool wait_drawn(std::uint64_t after, double time, Clock::time_point deadline)
+  // later (or by a visualizer that never asks the time), until `deadline` at most.
+  // Declined at once when the visualizer will not draw for the latest ask (unanswerable):
+  // the frame repeats now, not after the wait.
+  [[nodiscard]] Answer wait_drawn(std::uint64_t after, double time, Clock::time_point deadline)
       FOC_EXCLUDES(mutex_) {
     MutexLock lock(mutex_);
     const auto drawn = [&]() FOC_REQUIRES(mutex_) {
@@ -1727,13 +1727,13 @@ class VisualiserHost::Session : public OnCopyThread,
     };
     while (!drawn()) {
       if (ask_number_ != 0 && unanswerable_ == ask_number_) {
-        return false;
+        return Answer::Declined;
       }
       if (!pictured_.wait_until(lock, deadline)) {
-        return drawn();
+        return drawn() ? Answer::Drawn : Answer::None;
       }
     }
-    return true;
+    return Answer::Drawn;
   }
 
   // Frames on demand: the visualizer will not draw for ask number `ask` (copy_graphics).
@@ -2314,8 +2314,10 @@ std::uint64_t VisualiserHost::step(double time) {
   return before;
 }
 
-bool VisualiserHost::wait_picture(std::uint64_t after, double time, std::chrono::milliseconds at_most) const {
-  return session_ != nullptr && session_->wait_drawn(after, time, std::chrono::steady_clock::now() + at_most);
+VisualiserHost::Answer VisualiserHost::wait_picture(std::uint64_t after, double time,
+                                                    std::chrono::milliseconds at_most) const {
+  return session_ == nullptr ? Answer::None
+                             : session_->wait_drawn(after, time, std::chrono::steady_clock::now() + at_most);
 }
 
 void VisualiserHost::end_steps() {

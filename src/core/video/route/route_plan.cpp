@@ -96,19 +96,6 @@ constexpr std::uint32_t kAmd = 0x1002;
   return false;
 }
 
-[[nodiscard]] std::string_view vendor_name(std::uint32_t vendor) noexcept {
-  switch (vendor) {
-    case kIntel:
-      return "Intel";
-    case kNvidia:
-      return "NVIDIA";
-    case kAmd:
-      return "AMD";
-    default:
-      return "card";
-  }
-}
-
 [[nodiscard]] std::string name_of(std::uint8_t place, const Inventory& inventory) {
   if (!on_card(place)) {
     return "processor";
@@ -123,6 +110,19 @@ constexpr std::uint32_t kAmd = 0x1002;
 }
 
 }  // namespace
+
+std::string_view vendor_name(std::uint32_t vendor) noexcept {
+  switch (vendor) {
+    case kIntel:
+      return "Intel";
+    case kNvidia:
+      return "NVIDIA";
+    case kAmd:
+      return "AMD";
+    default:
+      return "card";
+  }
+}
 
 // Measured 2026-12-05 (foc_perf.py routes, docs/measurements/route-costs-2026-12-05-*.tsv:
 // the sandbox, no device, 60 pictures a second, every thread's cycles over 10 s; the laptop's

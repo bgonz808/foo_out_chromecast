@@ -90,6 +90,7 @@ add_library(foc_core STATIC
   video/host/copy_names.h
   video/host/import_redirect.cpp
   video/host/import_redirect.h
+  video/host/answer_watch.h
   video/host/draw_scale.h
   video/host/step_rules.h
   video/host/visualizer_defaults.h

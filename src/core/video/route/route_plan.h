@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace foc::video::route {
 
@@ -138,6 +139,9 @@ struct Plan {
 // Every possible route weighed. Ties go to the earlier card (Windows' order). Asks nothing
 // of the heap.
 [[nodiscard]] Plan plan(const Inventory& inventory, const Costs& costs) noexcept;
+
+// A card's maker by its PCI vendor: "Intel", "NVIDIA", "AMD"; else "card".
+[[nodiscard]] std::string_view vendor_name(std::uint32_t vendor) noexcept;
 
 // For the log: "draw Intel > compose Intel > convert Intel > encode Intel".
 [[nodiscard]] std::string text(const Route& route, const Inventory& inventory);

@@ -3,8 +3,10 @@
 // rate it was asked for, how many new pictures it gave in how many seconds and in how many of
 // those it fell short, the route its pictures came by, and the marks (min, median, p90, p95,
 // p99, max - the stage timings' digest) of three timings per frame: its own drawing, the
-// encoder's time, and the whole frame. Written once when a stream ends - never a second at a
-// time - as one line of text.
+// encoder's time, and the whole frame. And, for frames on demand, how its asks ended (its own pace,
+// or no answer: core/video/host/answer_watch.h), and why its pictures were read back where they were
+// (another card, or no sharing). Written once when a stream ends - never a second at a time - as one
+// line of text.
 #pragma once
 
 #include <array>
@@ -16,6 +18,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+
+#include "core/video/host/answer_watch.h"
 
 namespace foc::video {
 
@@ -29,7 +33,12 @@ struct VisualizerSummary {
   std::uint32_t seconds = 0;       // seconds it was cast (streaming, not idle)
   std::uint32_t late_seconds = 0;  // of those, the seconds under kLateShare of the target
   std::uint32_t route = 0;         // how its pictures came (PictureRoute, as a number)
+  // Why its pictures were read back instead of shared on the card (the copy's ShareRefused: 1 another
+  // card, 2 no sharing; 0 neither), and the card it drew on (its PCI vendor; 0 not known).
+  std::uint32_t refused = 0;
+  std::uint32_t drawn_vendor = 0;
   std::uint64_t new_pictures = 0;
+  Answers answers{};  // frames on demand: its asks, by how they ended
   Marks draw{};
   Marks encoder{};
   Marks frame{};
@@ -47,17 +56,33 @@ struct VisualizerSummary {
   [[nodiscard]] double achieved_fps() const noexcept {
     return seconds == 0 ? 0.0 : static_cast<double>(new_pictures) / static_cast<double>(seconds);
   }
+  // Its asks, in whole percent: declined (its own pace), and none in time (no answer).
+  [[nodiscard]] std::uint64_t declined_percent() const noexcept {
+    return answers.asked == 0 ? 0 : (answers.declined * kWhole) / answers.asked;
+  }
+  [[nodiscard]] std::uint64_t unanswered_percent() const noexcept {
+    return answers.asked == 0 ? 0 : (answers.unanswered * kWhole) / answers.asked;
+  }
+  [[nodiscard]] bool own_pace() const noexcept { return declined_percent() >= AnswerWatch::kOwnPacePercent; }
+  [[nodiscard]] bool no_answer() const noexcept {
+    return unanswered_percent() >= AnswerWatch::kNoAnswerPercent;
+  }
   [[nodiscard]] bool habitually_late() const noexcept {
     constexpr std::uint32_t kFifths = 5;
     return seconds >= kLeastSeconds && late_seconds * kFifths >= seconds * kLateFifths;
   }
   bool operator==(const VisualizerSummary&) const = default;
+
+ private:
+  static constexpr std::uint64_t kWhole = 100;
 };
 
 // One line: the numbers, separated by spaces (kept in foobar2000's configuration).
 [[nodiscard]] inline std::string summary_text(const VisualizerSummary& summary) {
-  std::string text = std::format("1 {} {} {} {} {} {} {}", summary.width, summary.height, summary.target_fps,
-                                 summary.seconds, summary.late_seconds, summary.route, summary.new_pictures);
+  std::string text = std::format("2 {} {} {} {} {} {} {} {} {} {} {} {}", summary.width, summary.height,
+                                 summary.target_fps, summary.seconds, summary.late_seconds, summary.route,
+                                 summary.refused, summary.drawn_vendor, summary.new_pictures,
+                                 summary.answers.asked, summary.answers.declined, summary.answers.unanswered);
   for (const VisualizerSummary::Marks* marks : {&summary.draw, &summary.encoder, &summary.frame}) {
     for (const std::uint32_t mark : *marks) {
       text += std::format(" {}", mark);
@@ -66,7 +91,8 @@ struct VisualizerSummary {
   return text;
 }
 
-// The line read back; none if it is not one (another version's, damaged).
+// The line read back; none if it is not one (a later version's, damaged). Version 1 (until 0.0.112) had
+// no asks and no reasons: read as none.
 [[nodiscard]] inline std::optional<VisualizerSummary> summary_from(std::string_view text) {
   std::size_t at = 0;
   const auto next = [&text, &at](auto& value) {
@@ -84,9 +110,19 @@ struct VisualizerSummary {
   };
   std::uint32_t version = 0;
   VisualizerSummary summary;
-  if (!next(version) || version != 1 || !next(summary.width) || !next(summary.height) ||
+  if (!next(version) || (version != 1 && version != 2) || !next(summary.width) || !next(summary.height) ||
       !next(summary.target_fps) || !next(summary.seconds) || !next(summary.late_seconds) ||
-      !next(summary.route) || !next(summary.new_pictures)) {
+      !next(summary.route)) {
+    return std::nullopt;
+  }
+  if (version == 2 && (!next(summary.refused) || !next(summary.drawn_vendor))) {
+    return std::nullopt;
+  }
+  if (!next(summary.new_pictures)) {
+    return std::nullopt;
+  }
+  if (version == 2 && (!next(summary.answers.asked) || !next(summary.answers.declined) ||
+                       !next(summary.answers.unanswered))) {
     return std::nullopt;
   }
   for (VisualizerSummary::Marks* marks : {&summary.draw, &summary.encoder, &summary.frame}) {

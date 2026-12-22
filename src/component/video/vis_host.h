@@ -122,10 +122,17 @@ class VisualiserHost {
   // a later one (wait_picture; one finished before the ask was drawn for another time).
   std::uint64_t step(double time);
   void end_steps();
+  // How a wait for a picture ended (wait_picture).
+  enum class Answer : std::uint8_t {
+    Drawn,     // it came
+    Declined,  // the visualizer will not draw for that time: a pace of its own (PictureSink::unanswerable)
+    None,      // none in time, and not declined
+  };
   // Waits for the picture step(`time`) asked for - one newer than number `after`, drawn
   // for that time (a visualizer that never asks the time: any newer one) - at most
-  // `at_most`. True if there is one.
-  [[nodiscard]] bool wait_picture(std::uint64_t after, double time, std::chrono::milliseconds at_most) const;
+  // `at_most`.
+  [[nodiscard]] Answer wait_picture(std::uint64_t after, double time,
+                                    std::chrono::milliseconds at_most) const;
   [[nodiscard]] ClockFigures clock_figures() const;
   // A new stream: the clock starts again at `time` (it may go back, once).
   void restart_clock(double time);

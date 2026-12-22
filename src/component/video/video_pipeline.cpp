@@ -59,6 +59,7 @@
 #include "core/video/gpu/card_work.h"
 #include "core/video/gpu/gpu_nv12.h"
 #include "core/video/gpu/shared_pictures.h"
+#include "core/video/host/answer_watch.h"
 #include "core/video/host/draw_rate.h"
 #include "core/video/host/draw_scale.h"
 #include "core/video/package/fmp4.h"
@@ -775,6 +776,7 @@ class VideoPipeline::Worker {
     VideoBoard::instance().add_event(std::format("Route taken: {} ({}; pictures by {})",
                                                  route::text(taken, inventory_),
                                                  route::cost_of(taken, inventory_, costs), way));
+    tell_read_back(figures);
     // The model's rules for today assume the layout; a route that lost it is weighed as it is.
     route::Inventory as_taken = inventory_;
     as_taken.layout = taken.compose != route::kNowhere;
@@ -1640,6 +1642,8 @@ class VideoPipeline::Worker {
     summary.height = static_cast<std::uint32_t>(drawn_.cy);
     summary.target_fps = target_fps();
     summary.route = static_cast<std::uint32_t>(status_.graphics.route);
+    summary.refused = refused_of(status_.graphics);
+    summary.drawn_vendor = vendor_of(status_.graphics.drawn_card);
     const auto marks_of = [](const video::StageTiming& timing) {
       video::VisualizerSummary::Marks marks{};
       const video::StageDigest digest = timing.digest();
@@ -1782,11 +1786,13 @@ class VideoPipeline::Worker {
       ++steps_.asked;
     }
     ahead_frame_ = kNoFrame;
-    steps_.answers = host_.wait_picture(
+    const VisualiserHost::Answer answer = host_.wait_picture(
         before, time,
         steps_.answers ? kPatience
                        : std::chrono::duration_cast<std::chrono::milliseconds>(timing().frame_duration()));
+    steps_.answers = answer == VisualiserHost::Answer::Drawn;
     steps_.came += steps_.answers ? 1 : 0;
+    count_answer(answer, before);
     const std::uint32_t took = micros_since(asked);
     steps_.waited_us += took;
     timings_.ask.record(took);
@@ -1835,6 +1841,112 @@ class VideoPipeline::Worker {
     ahead_frame_ = next;
     ++steps_.asked;
     ++steps_.ahead;
+  }
+
+  // Frames on demand: how an ask ended, for the visualizer's answers (watch_answers). One that got
+  // none in time is unanswered only if none came before the next ask either - one that came late is
+  // a slow drawing (DrawScale's and DrawRate's); and none are counted until the visualizer has drawn
+  // (starting up, loading). `before`: the newest picture as it was asked.
+  void count_answer(VisualiserHost::Answer answer, std::uint64_t before) {
+    if (unanswered_before_ != kNoFrame) {
+      answers_second_.unanswered += before > unanswered_before_ ? 0 : 1;
+      unanswered_before_ = kNoFrame;
+    }
+    if (steps_.came <= answers_from_) {
+      return;
+    }
+    ++answers_second_.asked;
+    if (answer == VisualiserHost::Answer::Declined) {
+      ++answers_second_.declined;
+    } else if (answer == VisualiserHost::Answer::None) {
+      unanswered_before_ = before;
+    }
+  }
+
+  // Once a second: the visualizer's answers kept for its summary and judged (answer_watch.h); a
+  // kind of trouble that begins is told in the events and the Console, with what to do about it.
+  void watch_answers() {
+    const video::Answers second = std::exchange(answers_second_, video::Answers{});
+    if (second.asked == 0) {
+      return;
+    }
+    summary_.answers += second;
+    const std::optional<video::AnswerWatch::Told> told = answer_watch_.second(second);
+    if (!told) {
+      return;
+    }
+    constexpr std::uint64_t kWhole = 100;
+    const video::Answers& over = told->over;
+    // In the stream's time (the window's wall seconds run faster at a start, which makes frames ahead):
+    // the frames asked a second at this stride, and the share of them drawn.
+    const std::uint64_t asked_rate = setup_.frames_per_second / std::max(stride_now_, 1U);
+    const std::uint64_t drew = over.asked - over.declined - over.unanswered;
+    const std::uint64_t drew_rate = ((asked_rate * drew) + (over.asked / 2)) / over.asked;
+    const std::string said =
+        told->trouble == video::AnswerWatch::Trouble::OwnPace
+            ? std::format(
+                  "{} keeps a pace of its own: it drew {}% of the frames asked of it (about {} a "
+                  "second of {}) and declined {}% (they repeat). For every frame, set its own frame "
+                  "rate or refresh limit to {} or more.",
+                  status_.visualiser, (drew * kWhole) / over.asked, drew_rate, asked_rate,
+                  (over.declined * kWhole) / over.asked, target_fps())
+            : std::format(
+                  "{} gave no picture for {}% of the frames asked of it, and did not decline them "
+                  "(they repeat): it does not draw when asked - a gap in how it is hosted, not a "
+                  "setting of its own. It drew about {} a second of {}.",
+                  status_.visualiser, (over.unanswered * kWhole) / over.asked, drew_rate, asked_rate);
+    log(LogLevel::Warning, "picture: {}", said);
+    VideoBoard::instance().add_event("Picture: " + said);
+  }
+
+  // The card's maker (its PCI vendor) for a card id of video::card_id; 0: not one listed.
+  [[nodiscard]] std::uint32_t vendor_of(std::uint64_t card) const noexcept {
+    const std::uint8_t place =
+        card != 0 ? video::route::card_index(inventory_, card) : video::route::kProcessor;
+    return place < inventory_.card_count ? inventory_.cards.at(place).vendor : 0;
+  }
+
+  // Why this visualizer's pictures were read back instead of shared on the card (copy_graphics'
+  // ShareRefused: 1 another card, 2 no sharing), where its route says they were; else 0. (The copy
+  // keeps the latest refusal of any visualizer: only a route that can be refused takes it.)
+  [[nodiscard]] static std::uint32_t refused_of(const GraphicsFigures& figures) noexcept {
+    const bool refusable = figures.route == PictureRoute::Direct3dReadback ||
+                           figures.route == PictureRoute::Direct2dReadback ||
+                           figures.route == PictureRoute::OpenGlReadback;
+    return refusable ? figures.share_refused : 0;
+  }
+
+  // Pictures that could have stayed on the card, read back: said once a pipeline for each reason,
+  // with why and what keeps them there (its summary keeps the why for the Visualizers page).
+  void tell_read_back(const GraphicsFigures& figures) {
+    constexpr std::uint32_t kOtherCard = 1;
+    constexpr std::uint32_t kNoSharing = 2;
+    const std::uint32_t refused = refused_of(figures);
+    if (refused == 0 || refused == told_refused_) {
+      return;
+    }
+    told_refused_ = static_cast<std::uint8_t>(refused);
+    std::string said;
+    if (refused == kOtherCard) {
+      const bool on_card = encode_place_ < inventory_.card_count;
+      const std::uint32_t encodes = on_card ? inventory_.cards.at(encode_place_).vendor : 0;
+      const bool integrated = on_card && inventory_.cards.at(encode_place_).shared_memory;
+      said = std::format(
+          "{} draws on the {} card and the encoder is on the {} one: its pictures are read "
+          "back and copied over, which is slower (fewer a second at large sizes). Windows "
+          "Settings > System > Display > Graphics: foobar2000 at {} keeps them on one card.",
+          status_.visualiser, video::route::vendor_name(vendor_of(figures.drawn_card)),
+          video::route::vendor_name(encodes), integrated ? "Power saving" : "High performance");
+    } else if (refused == kNoSharing) {
+      said = std::format(
+          "{}'s graphics device cannot share its pictures: they are read back from memory, "
+          "which is slower (fewer a second at large sizes).",
+          status_.visualiser);
+    } else {
+      return;
+    }
+    log(LogLevel::Warning, "picture: {}", said);
+    VideoBoard::instance().add_event("Picture: " + said);
   }
 
   void tell_steps() const {
@@ -2422,6 +2534,11 @@ class VideoPipeline::Worker {
     setup_.visualiser = visualiser;
     summary_ = video::VisualizerSummary{};
     summary_saved_seconds_ = 0;
+    answer_watch_ = video::AnswerWatch{};
+    answers_second_ = video::Answers{};
+    answers_from_ = steps_.came;
+    unanswered_before_ = kNoFrame;
+    told_refused_ = 0;
     timings_.draw = video::StageTiming{};
     timings_.encoder_time = video::StageTiming{};
     timings_.frame = video::StageTiming{};
@@ -3225,6 +3342,7 @@ class VideoPipeline::Worker {
     watch_ceiling();
     tend_draw_rate();
     tend_draw_scale();
+    watch_answers();
     stage_second_ = {};
     if (++seconds_published_ % kRotateEverySeconds == 0) {
       status_.stats.rotate();
@@ -3358,11 +3476,15 @@ class VideoPipeline::Worker {
   std::uint32_t shared_taken_ = 0;       // pictures taken on the card this second
   std::uint32_t streaming_seconds_ = 0;  // seconds a stream has been running (tend_draw_scale)
   video::DrawScale draw_scale_;
-  video::DrawRate draw_rate_;       // an even FPS where the size cannot give way (tend_draw_rate)
-  HostedFrame picture_;             // the visualiser's latest picture
-  Clock::time_point stream_began_;  // the stream being written began (its clock from 0)
-  Clock::time_point first_sound_;   // and its first sound came
-  std::vector<std::byte> nv12_;     // the same, as the encoder takes it (made when wanted)
+  video::DrawRate draw_rate_;                   // an even FPS where the size cannot give way (tend_draw_rate)
+  video::AnswerWatch answer_watch_;             // how the visualizer answers its asks, judged (watch_answers)
+  video::Answers answers_second_;               // and this second's (count_answer)
+  std::uint64_t unanswered_before_ = kNoFrame;  // none in time: the newest then (count_answer)
+  std::uint64_t answers_from_ = 0;              // steps_.came as this visualizer began (count_answer)
+  HostedFrame picture_;                         // the visualiser's latest picture
+  Clock::time_point stream_began_;              // the stream being written began (its clock from 0)
+  Clock::time_point first_sound_;               // and its first sound came
+  std::vector<std::byte> nv12_;                 // the same, as the encoder takes it (made when wanted)
   std::vector<video::EncodedFrame> encoded_;
   video::VideoParameters found_;    // a keyframe's parameter sets, read in (the memory kept)
   Piece active_;                    // the stream frames are being made for (its samples unused)
@@ -3385,6 +3507,7 @@ class VideoPipeline::Worker {
   bool hardware_allowed_ = true;                          // (the test switch encoder_software: not)
   bool keep_time_on_ = true;                              // (the test switch keep_time: off)
   PictureRoute told_way_ = PictureRoute::None;            // how pictures came when the route was last told
+  std::uint8_t told_refused_ = 0;                         // the read-back reason last told (tell_read_back)
   // The visualizer's kept settings as this pipeline's host has them (see publish_second).
   std::uint64_t element_settings_seen_ = video_settings::element_settings_revision().load();
   std::optional<video::RingMaker> ring_maker_;    // while this pipeline reads on its encoder's card
