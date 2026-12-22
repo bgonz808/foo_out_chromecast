@@ -865,13 +865,15 @@ class OutputChromecast : public output_impl {
         fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_bytes",
                                                static_cast<std::int64_t>(start_rules::kPictureStartBytes)),
         0, kMostStartBytes));
-    // A start's filler (release_start_hold): off unless asked. (Unlisted, for the device test.)
+    // A start's filler (plan_start_filler), sent once 200 ms of the sound and the picture are through:
+    // the best of 0, 200 and 1000 ms on the Chromecast Ultra (at 0, before any fragment, starts stalled).
+    // (Unlisted: start_filler 0 turns it off.)
+    constexpr std::int64_t kFillerAfterMs = 200;
     constexpr std::int64_t kMostFillerAfterMs = 5000;
-    filler_on_ = fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_filler", 0) != 0;
+    filler_on_ = fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_filler", 1) != 0;
     filler_after_ms_ = static_cast<std::uint64_t>(std::clamp<std::int64_t>(
-        fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_filler_after_ms",
-                                               static_cast<std::int64_t>(start_rules::kPictureStartMs)),
-        0, kMostFillerAfterMs));
+        fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_filler_after_ms", kFillerAfterMs), 0,
+        kMostFillerAfterMs));
     // Start with the depth this link has needed lately, not just the configured one -
     // and, for a stream that begins playback anew (a start, a seek, a skip), short of
     // it: see ramped_lead().
@@ -1431,7 +1433,7 @@ class OutputChromecast : public output_impl {
       std::make_shared<const Event>(Event::Reset::Manual);  // (get_trigger_event)
   bool wake_on_demand_ = true;                              // (update_wake_)
   bool buffering_with_picture_ = true;                      // (PcmStream picture_bounds_buffering)
-  bool filler_on_ = false;                                  // (start_filler)
+  bool filler_on_ = true;                                   // (start_filler)
   bool flac_in_use_ = false;
 
   PcmFormat format_;
