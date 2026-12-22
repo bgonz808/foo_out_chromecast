@@ -82,6 +82,10 @@ class PcmStream {
     std::chrono::milliseconds send_interval = kDefaultSendInterval;
     bool extensible_header = false;
     bool flac = false;  // send FLAC instead of WAV
+    // While the device buffers (set_pacing(false)), a stream with a picture is let go no further than
+    // while held (keep_with_picture): its picture made and a fragment, or real time. Let go, it sent
+    // whatever its buffer held - with foobar2000's buffer at 4 s, sound 8-12 s past its picture.
+    bool picture_bounds_buffering = true;
   };
 
   enum class ReadStatus : std::uint8_t {
@@ -363,6 +367,7 @@ class PcmStream {
   const std::size_t batch_frames_;  // frames per paced send
   const bool extensible_header_;
   const bool flac_;
+  const bool picture_bounds_buffering_;
   const std::shared_ptr<video::VideoFrames> video_;
   std::atomic<std::uint32_t> max_late_wake_ms_{0};
   std::atomic<std::uint32_t> waits_for_audio_{0};

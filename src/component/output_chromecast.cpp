@@ -200,6 +200,10 @@ class OutputChromecast : public output_impl {
       session_ = std::make_unique<CastSession>(CastEndpoint{.host = info->host, .port = info->port}, options);
     }
     wake_on_demand_ = fb2k::configStore::get()->getConfigInt("foo_out_chromecast.wake_on_demand", 1) != 0;
+    // (Unlisted, to compare: buffering_with_picture 0 lets the sound past its picture while the device
+    // buffers.)
+    buffering_with_picture_ =
+        fb2k::configStore::get()->getConfigInt("foo_out_chromecast.buffering_with_picture", 1) != 0;
     if (wake_on_demand_) {
       session_->wake_on_state(update_wake_);
     }
@@ -728,7 +732,8 @@ class OutputChromecast : public output_impl {
   // Pace the stream only while the device is actually playing it (or deliberately
   // paused). Whenever the device is trying to play but is not - starting up, or
   // re-buffering after a stumble - it gets everything that is ready: measured on a
-  // real device, a stumble under real-time pacing lasted 10 s, without it 0 s.
+  // real device, a stumble under real-time pacing lasted 10 s, without it 0 s. (With a
+  // picture, ready is the sound as far as its picture: PcmStream's picture_bounds_buffering.)
   void adapt_pacing(PcmStream& stream, const MediaSnapshot& media) {
     const bool settled =
         paused_ || media.player_state == PlayerState::Playing || media.player_state == PlayerState::Paused;
@@ -896,7 +901,8 @@ class OutputChromecast : public output_impl {
                            .lead_frames = static_cast<std::size_t>(lead_frames),
                            .send_interval = std::chrono::milliseconds(send_interval_ms()),
                            .extensible_header = false,
-                           .flac = settings::stream_flac()},
+                           .flac = settings::stream_flac(),
+                           .picture_bounds_buffering = buffering_with_picture_},
         begin_picture());
     if (wake_on_demand_) {
       segment.stream->wake_on_delivery(update_wake_);
@@ -1424,6 +1430,7 @@ class OutputChromecast : public output_impl {
   std::shared_ptr<const Event> update_wake_ =
       std::make_shared<const Event>(Event::Reset::Manual);  // (get_trigger_event)
   bool wake_on_demand_ = true;                              // (update_wake_)
+  bool buffering_with_picture_ = true;                      // (PcmStream picture_bounds_buffering)
   bool filler_on_ = false;                                  // (start_filler)
   bool flac_in_use_ = false;
 

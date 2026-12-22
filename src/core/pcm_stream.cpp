@@ -182,6 +182,7 @@ PcmStream::PcmStream(const PcmFormat& format, const Options& options,
                                              static_cast<std::size_t>(kOneSecond.count()))),
       extensible_header_(options.extensible_header),
       flac_(options.flac),
+      picture_bounds_buffering_(options.picture_bounds_buffering),
       video_(std::move(video)),
       ring_(capacity_bytes_) {}
 
@@ -458,7 +459,8 @@ std::size_t PcmStream::paced_allowance_frames(Clock::time_point now) const {
 }
 
 std::size_t PcmStream::kept_allowance_frames(double seconds) const {
-  if (!kept_with_picture_ || video_ == nullptr || video_->frames_per_second() == 0) {
+  const bool bounded = kept_with_picture_ || (pacing_suspended_ && picture_bounds_buffering_);
+  if (!bounded || video_ == nullptr || video_->frames_per_second() == 0) {
     return SIZE_MAX;
   }
   // Made (or held) through frame n: through n / rate seconds of the sound - and a fragment past

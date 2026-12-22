@@ -428,6 +428,55 @@ FOC_TEST(stream_held_keeps_its_sound_with_its_picture) {
   FOC_CHECK(stream.frames_read() <= 5000 + since(played) + 1);
 }
 
+// While the device buffers, it is given what is ready (set_pacing(false)); with a picture, that is the
+// sound with its picture. Let go, the sound went as far as the stream's buffer let it: with
+// foobar2000's at 4 s, 8-12 s past the picture, and the device stopped when the picture ran out (mock
+// TV, 2026-12-22). So it goes as far as when held: its picture made and a fragment, or real time.
+FOC_TEST(stream_buffering_keeps_its_sound_with_its_picture) {
+  using Clock = std::chrono::steady_clock;
+  const PcmFormat format{.sample_rate = 1000, .channels = 1, .bits_per_sample = 16};
+  // 10 pictures a second: picture n sits at n * 100 frames of the sound.
+  const auto video = std::make_shared<foc::video::VideoFrames>(16, 16, 10, 100);
+  PcmStream stream(format, {.capacity_frames = 8000, .lead_frames = 5000}, video);
+  const std::vector<float> block(8000, 0.0F);
+  FOC_CHECK(stream.write(block) == 8000);
+  const auto began = Clock::now();
+  const std::uint64_t reader = stream.attach_reader();
+  FOC_CHECK(stream.set_pacing(false));
+  std::vector<std::byte> out(16000);
+  const auto take_all = [&](PcmStream& from, std::uint64_t token) {
+    while (from.read(token, out, 0ms).status == PcmStream::ReadStatus::Data) {
+    }
+  };
+  const auto since = [](Clock::time_point from) {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - from).count());
+  };
+  const std::uint64_t past = format.sample_rate * PcmStream::kKeptPast.count();
+  // Nothing made: a fragment's sound, or real time where that is more.
+  take_all(stream, reader);
+  FOC_CHECK(stream.frames_read() >= past);
+  FOC_CHECK(stream.frames_read() <= std::max<std::uint64_t>(past, since(began)) + 1);
+  // Made through picture 10 (to 1000 frames of the sound): that far and a fragment, of all 8000.
+  video->decided(10);
+  take_all(stream, reader);
+  FOC_CHECK(stream.frames_read() >= 1000 + past);
+  FOC_CHECK(stream.frames_read() <= std::max<std::uint64_t>(1000 + past, since(began)) + 1);
+  // Playing again: paced to its lead, picture or none.
+  FOC_CHECK(stream.set_pacing(true));
+  take_all(stream, reader);
+  FOC_CHECK(stream.frames_read() >= 5000);
+  // Without the bound, buffering takes all there is.
+  const auto other_video = std::make_shared<foc::video::VideoFrames>(16, 16, 10, 100);
+  PcmStream unbound(format, {.capacity_frames = 8000, .lead_frames = 5000, .picture_bounds_buffering = false},
+                    other_video);
+  FOC_CHECK(unbound.write(block) == 8000);
+  const std::uint64_t unbound_reader = unbound.attach_reader();
+  FOC_CHECK(unbound.set_pacing(false));
+  take_all(unbound, unbound_reader);
+  FOC_CHECK(unbound.frames_read() == 8000);
+}
+
 // A stream queued behind another is fetched ahead and played later (2026-12-20): paced from
 // the fetch, each of one-stream-per-track was let hold more than the one before (3.5, 6.3,
 // 9.2 s with a 3 s lead). Waiting to play, it may have its lead; paced from when it plays.
