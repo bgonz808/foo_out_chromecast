@@ -27,6 +27,7 @@
 #include <utility>
 
 #include "core/cast/device_levels.h"
+#include "core/cast/media_messages.h"
 #include "core/cast_session.h"
 #include "core/delay_histogram.h"
 #include "core/diagnostics/stream_log.h"
@@ -353,14 +354,24 @@ class OutputChromecast : public output_impl {
     }
     adapt_pacing(*current->stream, media);
     watch_stuck(*current, snapshot);
-    check_stream_was_fetched(*current->stream);
+    check_stream_was_fetched(*current->stream, media);
     if (media.load_failed || media.idle_reason == IdleReason::Error) {
       if (current->stream->has_had_reader()) {
         // It had fetched the stream: the network between them changed or dropped, and
-        // loading it again (cast_session) did not bring it back.
+        // loading it again (cast_session) did not bring it back - nor a new stream from there.
+        if (lost_stream_given_again(*current, media)) {
+          return;
+        }
         throw pfc::exception(("Chromecast \"" + device_name_ +
                               "\" lost the stream and could not get it back (did the network change?). "
                               "Play again to restart it.")
+                                 .c_str());
+      }
+      if (media.load_unanswered) {
+        // Over the connection it does answer on: not a firewall's doing.
+        static_assert(cast::kMostLoadTries == 3, "the message says how many");
+        throw pfc::exception(("Chromecast \"" + device_name_ +
+                              "\" did not answer when told to play (asked three times). Play again to retry.")
                                  .c_str());
       }
       throw pfc::exception(("Chromecast \"" + device_name_ +
@@ -832,6 +843,42 @@ class OutputChromecast : public output_impl {
     });
   }
 
+  // A stream the device had been reading and lost is given anew from where the device was, as a stuck
+  // one is (restart_stream_in_place): what the error's "Play again" would do, within the bound of
+  // stall_rules::worth_a_new_stream. Past that, or when a new stream could not be made, the cast ends
+  // with the error as before. One it never read (a firewall, a route) is said at once.
+  [[nodiscard]] bool lost_stream_given_again(const Segment& current, const MediaSnapshot& media) {
+    constexpr std::chrono::seconds kRestartComes{10};  // the new stream's flush is due well within this
+    const auto now = std::chrono::steady_clock::now();
+    if (lost_try_ && lost_try_->load_id == current.load_id) {
+      return !lost_try_->failed->load() && now - lost_try_->at < kRestartComes;
+    }
+    const bool window = lost_try_ && now - lost_try_->first_at < stall_rules::kNextTryAfter;
+    const std::size_t given = window ? lost_try_->given : 0;
+    const auto first_at = window ? lost_try_->first_at : now;
+    if (!stall_rules::worth_a_new_stream(given, now - first_at)) {
+      return false;
+    }
+    lost_try_ = LostTry{.load_id = current.load_id,
+                        .first_at = first_at,
+                        .at = now,
+                        .given = given + 1,
+                        .failed = std::make_shared<std::atomic<bool>>(false)};
+    log(LogLevel::Info, "\"{}\" lost its stream at {:.1f} s ({}): a new stream from there", device_name_,
+        media.position_seconds, media.load_failed ? "its load failed" : "it stopped with an error");
+    const std::string event =
+        std::format("Lost the stream at {:.1f} s: a new one from there", media.position_seconds);
+    StatusBoard::instance().add_event(event);
+    VideoBoard::instance().add_event(event);
+    fb2k::inMainThread([name = device_name_, failed = lost_try_->failed] {
+      if (const std::string_view why = restart_stream_in_place(); !why.empty()) {
+        failed->store(true);
+        log(LogLevel::Info, "\"{}\" could not be given a new stream ({})", name, why);
+      }
+    });
+    return true;
+  }
+
   // The configured send interval, limited so that it cannot starve the device or
   // outgrow our own buffer: at most a quarter of the lead (each send lets the
   // device's buffer sag by one interval) and half of the buffer that has to
@@ -1125,8 +1172,10 @@ class OutputChromecast : public output_impl {
   // forever with nothing to explain why. The usual cause is Windows Firewall:
   // foobar2000 is typically allowed on Private networks only, so a home network
   // that Windows has classified as Public silently drops the device's request.
-  void check_stream_was_fetched(const PcmStream& stream) {
-    if (paused_ || stream.has_had_reader()) {
+  // Counted from the device's answer to the load: one it has not answered (sent again by the session,
+  // cast::worth_loading_again) was never told to play from its side - nor is a firewall the reason.
+  void check_stream_was_fetched(const PcmStream& stream, const MediaSnapshot& media) {
+    if (paused_ || stream.has_had_reader() || !media.acknowledged) {
       load_announced_.reset();
       return;
     }
@@ -1467,6 +1516,16 @@ class OutputChromecast : public output_impl {
   std::string album_;
   double track_seconds_ = 0.0;
   std::shared_ptr<CoverArtRequest> cover_art_;
+  // The last stream lost and given again (lost_stream_given_again): which, when, how many before it,
+  // and whether the new one could not be made (set on the main thread).
+  struct LostTry {
+    std::uint64_t load_id = 0;
+    std::chrono::steady_clock::time_point first_at;  // the first of those within the bound
+    std::chrono::steady_clock::time_point at;
+    std::size_t given = 0;  // new streams given since first_at
+    std::shared_ptr<std::atomic<bool>> failed;
+  };
+  std::optional<LostTry> lost_try_;
 
   // The picture's format for `visualiser` on this device: as kept, with the visualizer's own
   // choices (the Visualizers page: its encoder speed and size) and the device's level and ceiling.
@@ -1554,9 +1613,13 @@ std::string_view restart_stream_in_place() {
   }
   // A twentieth of a second back: a seek to the very place it plays foobar2000 does not take -
   // seen with the device stuck buffering, where that place stands still (in playback it has
-  // moved on a little by the time the seek is asked).
-  constexpr double kBackSeconds = 0.05;
-  playback->playback_seek(std::max(0.0, playback->playback_get_position() - kBackSeconds));
+  // moved on a little by the time the seek is asked). Before that much has played - a stream
+  // lost while its start is held, where the place reads 0 - a twentieth forward instead.
+  constexpr double kStepSeconds = 0.05;
+  const double now = playback->playback_get_position();
+  const double to = now >= kStepSeconds ? now - kStepSeconds : now + kStepSeconds;
+  log(LogLevel::Debug, "Stream: a new one from {:.3f} s (playing at {:.3f} s)", to, now);
+  playback->playback_seek(to);
   return {};
 }
 

@@ -94,6 +94,14 @@ FOC_TEST(media_messages_a_start_turned_down_is_made_again_a_few_times) {
   FOC_CHECK(!foc::cast::worth_starting_again(1, seconds{1}, "NOT_FOUND"));
 }
 
+FOC_TEST(media_messages_an_unanswered_load_is_sent_again_twice) {
+  FOC_CHECK(foc::cast::worth_loading_again(1));
+  FOC_CHECK(foc::cast::worth_loading_again(foc::cast::kMostLoadTries - 1));
+  FOC_CHECK(!foc::cast::worth_loading_again(foc::cast::kMostLoadTries));
+  // Given up no later than the single wait it replaces, plus one wait.
+  FOC_CHECK(foc::cast::kLoadAnswerWait * foc::cast::kMostLoadTries <= std::chrono::seconds{24});
+}
+
 FOC_TEST(media_messages_load_waits_paused_when_asked) {
   const json::Value message = foc::cast::load_message(request("audio/flac"), kBase, 3, "app-1", true);
   FOC_CHECK(message.string_at("type") == "LOAD");

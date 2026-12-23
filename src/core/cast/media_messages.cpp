@@ -94,6 +94,10 @@ bool worth_starting_again(std::size_t turned_down, std::chrono::steady_clock::du
   return turned_down < kMostStartTries && since_first < kStartTriesWithin && launch_error != "NOT_FOUND";
 }
 
+bool worth_loading_again(std::size_t tries) noexcept {
+  return tries < kMostLoadTries;
+}
+
 json::Value queue_play_now_message(const LoadRequest& request, std::string_view base, std::int64_t request_id,
                                    std::int64_t media_session) {
   json::Array items;

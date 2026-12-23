@@ -46,7 +46,6 @@ constexpr std::string_view kPlatformReceiverId = "receiver-0";
 constexpr auto kConnectTimeout = 5s;
 constexpr auto kHandshakeTimeout = 10s;
 constexpr auto kLaunchTimeout = 20s;
-constexpr auto kLoadAckTimeout = 20s;
 constexpr auto kPingInterval = 5s;
 constexpr auto kLivenessTimeout = 20s;
 // Position checks: frequent while playback is settling (after a load, a pause or
@@ -293,6 +292,14 @@ class CastSession::Worker {
     log(LogLevel::Info, "{}: the network changed: this computer is {} toward the device now (was {})",
         endpoint_.host, now->url_host(), local_address_.url_host());
     return lost("the network changed");
+  }
+
+  // When the LOAD awaiting an answer is sent again or given up on (cast::worth_loading_again); one
+  // stopped before it was answered is not sent again, its answer waited for as long as all the tries.
+  [[nodiscard]] Clock::time_point answer_due() const {
+    constexpr auto kAllTries =
+        cast::kLoadAnswerWait * static_cast<std::chrono::seconds::rep>(cast::kMostLoadTries);
+    return load_sent_ + (abandon_on_ack_ ? kAllTries : cast::kLoadAnswerWait);
   }
 
   // Recoveries of a failed stream in the last while (see cast::worth_recovering).
@@ -618,7 +625,7 @@ class CastSession::Worker {
         next = std::min(next, last_status_poll_ + status_poll_interval(now));
       }
       if (awaiting_ack_) {
-        next = std::min(next, load_sent_ + (deferred_load_ ? kSupersedeWait : kLoadAckTimeout));
+        next = std::min(next, deferred_load_ ? load_sent_ + kSupersedeWait : answer_due());
       }
       if (stop_at_) {
         next = std::min(next, *stop_at_);
@@ -830,11 +837,28 @@ class CastSession::Worker {
       last_status_poll_ = now;
       send_media_command("GET_STATUS", false);
     }
-    if (awaiting_ack_ && now - load_sent_ > kLoadAckTimeout) {
-      log(LogLevel::Error, "{}: the device did not acknowledge the stream", endpoint_.host);
-      awaiting_ack_ = false;
-      jump_pending_ = false;
-      local_.media.load_failed = true;
+    if (awaiting_ack_ && !deferred_load_ && now > answer_due()) {
+      if (abandon_on_ack_) {
+        // Stopped before the device answered: nothing to send again, and its answer (to be stopped
+        // at once) waited for no longer.
+        awaiting_ack_ = false;
+        abandon_on_ack_ = false;
+        jump_pending_ = false;
+      } else if (loaded_ && cast::worth_loading_again(load_tries_)) {
+        log(LogLevel::Info,
+            "{}: the device has not answered the stream's load in {} s; sending it again ({} of {})",
+            endpoint_.host, cast::kLoadAnswerWait.count(), load_tries_ + 1, cast::kMostLoadTries);
+        const LoadRequest again = *loaded_;
+        resending_load_ = true;
+        send_load(again, applied_paused_.value_or(true));  // as it went (always set by a load)
+        resending_load_ = false;
+      } else {
+        log(LogLevel::Error, "{}: the device did not acknowledge the stream", endpoint_.host);
+        awaiting_ack_ = false;
+        jump_pending_ = false;
+        local_.media.load_failed = true;
+        local_.media.load_unanswered = true;
+      }
     }
     return local_.phase != SessionPhase::Failed;
   }
@@ -1068,6 +1092,7 @@ class CastSession::Worker {
 
     // From here on, status for any earlier media session is stale.
     load_request_id_ = request_id;
+    load_tries_ = resending_load_ ? load_tries_ + 1 : 1;
     media_session_id_.reset();
     awaiting_ack_ = true;
     abandon_on_ack_ = false;
@@ -1576,6 +1601,8 @@ class CastSession::Worker {
   Clock::time_point began_ = Clock::now();
   // When the last few failed streams were loaded again (see recover), oldest first.
   std::array<Clock::time_point, cast::kMostRecoveries> recovery_times_{};
+  std::size_t load_tries_ = 0;   // LOADs sent for the stream awaiting an answer (cast::worth_loading_again)
+  bool resending_load_ = false;  // the LOAD being sent is the same one again
   std::optional<Clock::time_point> retry_load_at_;  // a recovery's load failed: again then
   // Streams to append to the device's queue once it has a media session, and those
   // already appended that it has not started playing yet.

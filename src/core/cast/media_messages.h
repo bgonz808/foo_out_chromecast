@@ -52,6 +52,15 @@ inline constexpr std::chrono::seconds kStartTriesWithin{15};
                                         std::chrono::steady_clock::duration since_first,
                                         std::string_view launch_error) noexcept;
 
+// A LOAD the device has not answered in kLoadAnswerWait is sent again (as a new request: an answer
+// to the one before is not waited for), and the stream is given up when kMostLoadTries have gone
+// unanswered: 24 s in all (one wait of 20 s until 0.0.113). A device answers a LOAD in well under a
+// second (the Chromecast Ultra: its reply, then the stream asked for 0.06-0.55 s after the LOAD).
+inline constexpr std::chrono::seconds kLoadAnswerWait{8};
+inline constexpr std::size_t kMostLoadTries = 3;
+// `tries`: LOADs sent for this stream so far, the first included.
+[[nodiscard]] bool worth_loading_again(std::size_t tries) noexcept;
+
 [[nodiscard]] json::Value queue_play_now_message(const LoadRequest& request, std::string_view base,
                                                  std::int64_t request_id, std::int64_t media_session);
 

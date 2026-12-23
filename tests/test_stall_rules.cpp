@@ -88,4 +88,12 @@ FOC_TEST(a_stall_is_of_one_stream) {
   FOC_CHECK(watch.look(began + seconds(3) + (rules::kStuckAfter * 2), true, 2, 1'000 + rules::kSentEnoughMs));
 }
 
+FOC_TEST(stall_rules_a_lost_stream_is_given_anew_twice_a_minute) {
+  FOC_CHECK(rules::worth_a_new_stream(0, seconds{0}));
+  FOC_CHECK(rules::worth_a_new_stream(rules::kMostNewStreams - 1, seconds{5}));
+  FOC_CHECK(!rules::worth_a_new_stream(rules::kMostNewStreams, seconds{5}));
+  FOC_CHECK(!rules::worth_a_new_stream(rules::kMostNewStreams, rules::kNextTryAfter - seconds{1}));
+  FOC_CHECK(rules::worth_a_new_stream(rules::kMostNewStreams, rules::kNextTryAfter));
+}
+
 }  // namespace

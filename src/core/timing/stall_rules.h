@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 
@@ -44,6 +45,16 @@ inline constexpr std::chrono::seconds kStuckAfter{10};
 // And another try at the soonest this long after one (a device the try did not bring back
 // is not tried every few seconds).
 inline constexpr std::chrono::seconds kNextTryAfter{60};
+
+// A stream the device had read and then lost - its load failed, or it stopped with an error, and
+// loading it again did not bring it back - is given anew from where it was: up to kMostNewStreams
+// times within kNextTryAfter of the first (three tries in all, as for a start the device turns
+// down). `given`: new streams given since that first; `since_first`: how long ago it was.
+inline constexpr std::size_t kMostNewStreams = 2;
+[[nodiscard]] constexpr bool worth_a_new_stream(std::size_t given,
+                                                std::chrono::steady_clock::duration since_first) noexcept {
+  return given < kMostNewStreams || since_first >= kNextTryAfter;
+}
 
 // Watches one device's stalls. look() is asked whenever its status is looked at.
 class StuckWatch {

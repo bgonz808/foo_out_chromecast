@@ -60,6 +60,8 @@ struct MediaSnapshot {
   bool acknowledged = false;
   // The device rejected the load.
   bool load_failed = false;
+  // With load_failed: it never answered the load, sent cast::kMostLoadTries times.
+  bool load_unanswered = false;
   PlayerState player_state = PlayerState::Unknown;
   IdleReason idle_reason = IdleReason::None;
   // Playback position as last reported, and when that report arrived.
