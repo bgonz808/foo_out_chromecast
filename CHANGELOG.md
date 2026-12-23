@@ -2,6 +2,41 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.113
+
+Faster starts and seeks when casting a visualizer, and better recovery from network and device hiccups.
+
+**Starts and seeks**
+- With a visualizer on the TV, sound now starts about 3.6 s after you press play, down from 5.3 s. After
+  a seek, playback resumes in about 2.2 s, down from 3.8 s. (Measured on a Chromecast Ultra at 2160p60
+  HEVC.)
+- If the Chromecast refuses to start casting, the plugin now tries up to three times before stopping with
+  an error.
+- If the Chromecast gets stuck buffering, the plugin now reloads the stream at the current position by
+  itself.
+
+**Playback**
+- After a network dropout or a stall, the picture now returns at its full frame rate right away.
+- Fixed: with foobar2000's output buffer at 4 s or more, a seek with a visualizer could leave the TV
+  buffering.
+
+**Visualizers**
+- Visualizers that keep a frame rate of their own, such as foo_vis_spectrum_analyzer, now deliver a new
+  picture for every frame: 30 a second at 30 fps, up from about 27, and 24 at 24 fps, up from 18.
+- When a visualizer draws fewer pictures than asked, the Console says why and what to change, and the FPS
+  column on Render > Visualizers shows the current rate, for example "Auto (30)".
+
+**Chromecast preview**
+- While a cast runs on the same graphics card, the preview shows the cast's picture instead of drawing a
+  second copy: about 2-3% less of a CPU core and up to 90 MB less memory.
+- The preview says when the cast's picture has stalled.
+
+**Timeline covers (Render > Layout)**
+- Moving CD cases no longer touch their neighbors, and overlapping cases no longer wiggle.
+- With Visualizer light set to Always and the covers still, the Timeline takes 0.3 ms of GPU time per frame
+  at 2160p, down from 2.6 ms.
+- Still, tilted cases are no longer cut off at the bottom of the covers.
+
 ## 0.0.112
 
 A major visual polish of the cast picture, made with performance in mind; there is still room to
