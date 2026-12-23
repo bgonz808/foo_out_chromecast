@@ -16,18 +16,20 @@ using std::chrono::seconds;
 // The stall right after a start (0.0.65): two seconds of sound were enough for "play"
 // while the picture stood at 1.3 s. With a picture, it counts as much as the sound.
 // And by bytes (0.0.67): the device stalled by how many megabytes it held when it began
-// to play, whatever seconds they were - the experiment's own starts as cases.
+// to play, whatever seconds they were - the experiment's own starts as cases. Since 0.0.113
+// they are bytes the device has acknowledged, and 2 MB of those begins cleanly.
 FOC_TEST(a_start_with_a_picture_waits_for_megabytes_not_seconds) {
   constexpr std::uint64_t kWanted = 2000;
   // The stalls, as measured: 1.86 s in 1.75 MB (8 Mbit/s), 2.6 s in 1.68 MB (4 Mbit/s),
-  // 2.23 s in 2.01 MB, and the first one of all (sound far ahead of the picture).
+  // and the first one of all (sound far ahead of the picture). (One more, 2.23 s in 2.01 MB,
+  // counted bytes handed to Windows, not yet on the device.)
   FOC_CHECK(!rules::enough_to_play({.sound_ms = 1860, .picture_ms = 1860, .bytes = 1'750'000}, kWanted));
   FOC_CHECK(!rules::enough_to_play({.sound_ms = 2600, .picture_ms = 2600, .bytes = 1'680'000}, kWanted));
-  FOC_CHECK(!rules::enough_to_play({.sound_ms = 2230, .picture_ms = 2230, .bytes = 2'010'000}, kWanted));
   FOC_CHECK(!rules::enough_to_play({.sound_ms = 2600, .picture_ms = 1300, .bytes = 1'400'000}, kWanted));
-  // The clean ones: 4 s in 4.08 MB; and 2160p60 HEVC, where 3 MB is little more than a second.
+  FOC_CHECK(!rules::enough_to_play({.sound_ms = 1500, .picture_ms = 1500, .bytes = 1'990'000}, kWanted));
+  // The clean ones: 4 s in 4.08 MB; and 2160p60 HEVC, where 2 MB is about a second.
   FOC_CHECK(rules::enough_to_play({.sound_ms = 4000, .picture_ms = 4000, .bytes = 4'080'000}, kWanted));
-  FOC_CHECK(rules::enough_to_play({.sound_ms = 1300, .picture_ms = 1300, .bytes = 3'200'000}, kWanted));
+  FOC_CHECK(rules::enough_to_play({.sound_ms = 1300, .picture_ms = 1300, .bytes = 2'000'000}, kWanted));
   // Megabytes of one of them alone are not a start: a second of both, at the least.
   FOC_CHECK(!rules::enough_to_play({.sound_ms = 5000, .picture_ms = 400, .bytes = 3'500'000}, kWanted));
   // Sound alone goes by its seconds, as ever (it starts in 0.64 s on a few kilobytes).

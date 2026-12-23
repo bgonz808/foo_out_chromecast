@@ -41,7 +41,12 @@ struct Made {
 // Chromecast Ultra, 2026-11-30, 1080p60 H.264 at 4 and 8 Mbit/s and 2160p60 HEVC at 20:
 // holding under 2 MB when it began to play it stalled in 14 of 20 starts, holding 2 to
 // 2.5 MB in 3 of 13, holding 3 MB or more in none of 9 - whatever seconds those were).
-inline constexpr std::uint64_t kPictureStartBytes = 3'000'000;
+// Those were bytes handed to Windows. Counted as the device acknowledges them (0.0.113), the
+// picture made ahead (kPictureStartAheadMs) and a plain one filled to the bytes, 2 MB began
+// cleanly in all of 20 starts, 20 seeks and 20 track changes (2026-12-22/23, 2160p60 HEVC at
+// 15 Mbit/s and 1080p60 H.264 at 8), a track change 0.13 s sooner than at 3 MB (median of 20
+// pairs, 14 of them sooner).
+inline constexpr std::uint64_t kPictureStartBytes = 2'000'000;
 inline constexpr std::uint64_t kPictureStartMs = 1000;  // and never on less than this of both
 
 // How far ahead of where the device plays its picture must be made: a frame later than that
