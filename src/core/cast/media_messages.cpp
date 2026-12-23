@@ -1,5 +1,7 @@
 #include "media_messages.h"
 
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -85,6 +87,11 @@ bool worth_recovering(bool had_played, PlayerState state, IdleReason reason,
                       std::size_t recent_recoveries) noexcept {
   return had_played && state == PlayerState::Idle && reason == IdleReason::Error &&
          recent_recoveries < kMostRecoveries;
+}
+
+bool worth_starting_again(std::size_t turned_down, std::chrono::steady_clock::duration since_first,
+                          std::string_view launch_error) noexcept {
+  return turned_down < kMostStartTries && since_first < kStartTriesWithin && launch_error != "NOT_FOUND";
 }
 
 json::Value queue_play_now_message(const LoadRequest& request, std::string_view base, std::int64_t request_id,

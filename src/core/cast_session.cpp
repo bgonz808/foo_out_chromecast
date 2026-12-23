@@ -349,18 +349,22 @@ class CastSession::Worker {
     return false;
   }
 
-  // A network failure. Before the session was ever up, or once reconnecting has
-  // gone on too long, that is fatal. Otherwise it is not: the device plays on from
-  // its buffer, and run() reconnects and rejoins it.
-  bool lost(std::string message) {
+  // A network failure, or the device would not launch the receiver application (`launch_error`, its
+  // reason). Before the session was ever up, or when the launch was refused, the start is made again
+  // a few times (start_again). Once reconnecting has gone on too long, it is fatal. Otherwise it is
+  // not: the device plays on from its buffer, and run() reconnects and rejoins it.
+  bool lost(std::string message, std::string_view launch_error = {}) {
     const Clock::time_point now = Clock::now();
     if (kept_until()) {
       // Nobody is playing: a kept session that loses its device is not worth getting
       // back, and nothing went wrong that anyone should be told of.
       return fail(SessionFailure::Interrupted, "lost while kept (" + message + ")");
     }
-    if (!ever_ready_ || stop_requested() || local_.phase == SessionPhase::Failed) {
+    if (stop_requested() || local_.phase == SessionPhase::Failed) {
       return fail(SessionFailure::Error, std::move(message));
+    }
+    if (!ever_ready_ || !launch_error.empty()) {
+      return start_again(std::move(message), launch_error, now);
     }
     if (!lost_at_) {
       lost_at_ = now;
@@ -369,6 +373,22 @@ class CastSession::Worker {
     if (now - *lost_at_ > kReconnectBudget) {
       return fail(SessionFailure::Error, std::move(message));
     }
+    local_.phase = SessionPhase::Reconnecting;
+    publish();
+    return false;
+  }
+
+  // A start the device turned down: made again on a new connection (run(), after kReconnectPauseMs)
+  // while cast::worth_starting_again says so - counted from the session's own start, or from when a
+  // session that had been up lost its device. Else the session fails, as it did at once before.
+  bool start_again(std::string why, std::string_view launch_error, Clock::time_point now) {
+    ++starts_turned_down_;
+    if (!cast::worth_starting_again(starts_turned_down_, now - lost_at_.value_or(began_), launch_error)) {
+      return fail(SessionFailure::Error, std::move(why));
+    }
+    log(LogLevel::Info, "{}: {}; trying again ({} of {})", endpoint_.host, why, starts_turned_down_ + 1,
+        cast::kMostStartTries);
+    local_.started_again = now;
     local_.phase = SessionPhase::Reconnecting;
     publish();
     return false;
@@ -390,7 +410,7 @@ class CastSession::Worker {
     abandon_on_ack_ = false;
     deferred_load_.reset();
     stop_at_.reset();
-    rejoining_ = true;
+    rejoining_ = ever_ready_;  // (never up: nothing to rejoin, the start is made again from its launch)
   }
 
   // The session's row (holdings.h): being set up until the receiver is ready - when it
@@ -1190,10 +1210,9 @@ class CastSession::Worker {
 
   [[nodiscard]] bool on_receiver_message(std::string_view type, json::View payload) {
     if (type == "LAUNCH_ERROR") {
-      json::Unescaped reason;
-      return fail(SessionFailure::Error, "the device could not start the receiver application (" +
-                                             std::string(payload["reason"].text(reason).value_or("unknown")) +
-                                             ")");
+      json::Unescaped room;
+      const std::string reason(payload["reason"].text(room).value_or("unknown"));
+      return lost("the device could not start the receiver application (" + reason + ")", reason);
     }
     if (type != "RECEIVER_STATUS") {
       return true;
@@ -1264,6 +1283,7 @@ class CastSession::Worker {
     send_simple(kNamespaceConnection, transport_id_, "CONNECT");
     local_.phase = SessionPhase::Ready;
     ever_ready_ = true;
+    starts_turned_down_ = 0;
     if (rejoining_) {
       rejoining_ = false;
       adopt_on_status_ = true;
@@ -1551,6 +1571,9 @@ class CastSession::Worker {
   std::optional<Clock::time_point> stop_at_;
   // When the connection was lost, while reconnecting.
   std::optional<Clock::time_point> lost_at_;
+  // Starts turned down since the receiver was last ready (start_again), and when this session began.
+  std::size_t starts_turned_down_ = 0;
+  Clock::time_point began_ = Clock::now();
   // When the last few failed streams were loaded again (see recover), oldest first.
   std::array<Clock::time_point, cast::kMostRecoveries> recovery_times_{};
   std::optional<Clock::time_point> retry_load_at_;  // a recovery's load failed: again then

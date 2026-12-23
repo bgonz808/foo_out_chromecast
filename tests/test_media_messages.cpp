@@ -1,5 +1,7 @@
 // What starting a stream sends a Cast device (core/cast/media_messages.h): a LOAD, or
 // a skip played within the device's queue - and when each is used.
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
 
@@ -77,6 +79,19 @@ FOC_TEST(media_messages_a_stream_that_played_and_failed_is_recovered) {
   FOC_CHECK(!foc::cast::worth_recovering(true, PlayerState::Idle, IdleReason::Finished, 0));
   FOC_CHECK(!foc::cast::worth_recovering(true, PlayerState::Idle, IdleReason::Interrupted, 0));
   FOC_CHECK(!foc::cast::worth_recovering(true, PlayerState::Playing, IdleReason::None, 0));
+}
+
+// A start the device turned down is made again: a few times, soon after the first try, and
+// never for a receiver application it does not know.
+FOC_TEST(media_messages_a_start_turned_down_is_made_again_a_few_times) {
+  using std::chrono::seconds;
+  constexpr std::size_t kMost = foc::cast::kMostStartTries;
+  FOC_CHECK(foc::cast::worth_starting_again(1, seconds{1}, "CANCELLED"));
+  FOC_CHECK(foc::cast::worth_starting_again(1, seconds{5}, ""));  // could not connect, say
+  FOC_CHECK(foc::cast::worth_starting_again(kMost - 1, seconds{1}, "unknown"));
+  FOC_CHECK(!foc::cast::worth_starting_again(kMost, seconds{1}, "CANCELLED"));
+  FOC_CHECK(!foc::cast::worth_starting_again(1, foc::cast::kStartTriesWithin, ""));
+  FOC_CHECK(!foc::cast::worth_starting_again(1, seconds{1}, "NOT_FOUND"));
 }
 
 FOC_TEST(media_messages_load_waits_paused_when_asked) {

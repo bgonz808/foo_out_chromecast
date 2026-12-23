@@ -339,7 +339,7 @@ class OutputChromecast : public output_impl {
       }
       throw pfc::exception(("Chromecast \"" + device_name_ + "\": " + snapshot.error).c_str());
     }
-    release_start_hold(false);
+    release_start_hold(false, snapshot.started_again);
     watch_picture();
     follow_settings();
     const MediaSnapshot& media = snapshot.media;
@@ -472,7 +472,7 @@ class OutputChromecast : public output_impl {
     if (!segments_.empty()) {
       // End of the stream: the device plays out its buffer, then reports FINISHED.
       segments_.back().stream->finish();
-      release_start_hold(true);  // nothing more is coming to wait for
+      release_start_hold(true, std::nullopt);  // nothing more is coming to wait for
     }
   }
 
@@ -971,7 +971,7 @@ class OutputChromecast : public output_impl {
   // all the same). A fast source gets there in
   // milliseconds; a slow one starts a little later, but once. The time limit keeps a
   // source that cannot deliver even that from holding the start for long.
-  void release_start_hold(bool now) {
+  void release_start_hold(bool now, std::optional<std::chrono::steady_clock::time_point> started_again) {
     constexpr std::uint64_t kMillisecondsPerSecond = 1000;
     constexpr std::chrono::seconds kLongestHold{5};
     if (!start_hold_) {
@@ -1007,7 +1007,11 @@ class OutputChromecast : public output_impl {
           .sound_written_ms =
               (segments_.front().stream->frames_written() * kMillisecondsPerSecond) / format_.sample_rate};
     }
-    if (!now && !start_rules::enough_to_play(so_far, start_ms_, start_bytes_, made) && held < kLongestHold) {
+    // The longest hold counts from the start, or from when the device turned it down and it was made
+    // again (CastSession: cast::worth_starting_again) - then that start gets its whole wait too.
+    const auto waited = looked - std::max(*start_hold_, started_again.value_or(*start_hold_));
+    if (!now && !start_rules::enough_to_play(so_far, start_ms_, start_bytes_, made) &&
+        waited < kLongestHold) {
       return;
     }
     const std::chrono::steady_clock::time_point began = *start_hold_;

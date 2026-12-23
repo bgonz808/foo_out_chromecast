@@ -37,7 +37,8 @@ enum class SessionPhase : std::uint8_t {
   Launching,   // waiting for the receiver application to start
   Ready,       // receiver application is running and accepts media commands
   // The connection was lost after the session had been up. The device keeps playing
-  // what it holds; the session is reconnecting and will rejoin it.
+  // what it holds; the session is reconnecting and will rejoin it. (Or the device turned
+  // down a start, and it is made again: cast::worth_starting_again.)
   Reconnecting,
   Failed  // terminal; see SessionSnapshot::error
 };
@@ -77,6 +78,8 @@ struct SessionSnapshot {
   SessionFailure failure = SessionFailure::None;
   std::string error;
   MediaSnapshot media;
+  // When a start the device turned down was last made again (cast::worth_starting_again).
+  std::optional<std::chrono::steady_clock::time_point> started_again;
   // Device volume in [0, 1] and mute state, once the device has reported them.
   std::optional<double> volume_level;
   std::optional<bool> volume_muted;

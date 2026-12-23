@@ -3,6 +3,7 @@
 // two a load becomes. Kept apart from the session so they can be tested.
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -38,6 +39,18 @@ namespace foc::cast {
 inline constexpr std::size_t kMostRecoveries = 3;
 [[nodiscard]] bool worth_recovering(bool had_played, PlayerState state, IdleReason reason,
                                     std::size_t recent_recoveries) noexcept;
+
+// A start the device turned down - it would not launch the receiver application, closed the
+// connection, or could not be reached - is made again on a new connection: the Chromecast Ultra
+// once refused a launch 6 s after its idle screen had come back (2026-12-22), and the cast then
+// ended with an error. Worth it while fewer than kMostStartTries have been turned down and the
+// first try began less than kStartTriesWithin ago; never for a receiver application the device
+// does not know (`launch_error` NOT_FOUND - empty when it was not the launch that failed).
+inline constexpr std::size_t kMostStartTries = 3;
+inline constexpr std::chrono::seconds kStartTriesWithin{15};
+[[nodiscard]] bool worth_starting_again(std::size_t turned_down,
+                                        std::chrono::steady_clock::duration since_first,
+                                        std::string_view launch_error) noexcept;
 
 [[nodiscard]] json::Value queue_play_now_message(const LoadRequest& request, std::string_view base,
                                                  std::int64_t request_id, std::int64_t media_session);
