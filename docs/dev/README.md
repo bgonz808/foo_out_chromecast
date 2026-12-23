@@ -20,9 +20,17 @@ web server, tells the device to play from it, and feeds that stream as foobar200
 
 **Picture**
 
-5. **Hosting:** the visualizer runs as a private second copy in a hidden window on a thread of its own.
-   The component stands in for foobar2000 towards it, so it can be asked to draw any moment of the sound
-   already buffered. The user's own panel is never touched.
+5. **Hosting:** the visualizer runs as a private second copy of its DLL, in a hidden window on a thread of
+   its own. The component stands in for foobar2000 towards it, so it can be asked to draw any moment of the
+   sound already buffered. The user's own panel is never touched.
+
+   Each visualizer keeps time its own way: a fixed schedule at its own frame-rate limit, a thread-pool
+   timer, a window timer, or a drawing thread. So the component takes over the copy's sense of time
+   (import-table hooking). It rewrites the copy's import table, and the method tables of the swap chains
+   and render targets the copy creates. The copy's clocks then read the time of the frame being made, its
+   timers fire and its short waits end when a frame is wanted, and it never thinks it is covered. Only the
+   copy's own calls are redirected: no code is patched, and the file on disk, the original component and
+   every other module are left alone. The redirect covers x86 and x64 code.
 6. **Capture:** the finished picture is taken where the visualizer presents it (Direct3D, Direct2D,
    OpenGL or GDI), on the graphics card wherever it can stay there.
 7. **Composition** draws the layout around it (the cover, text and progress, or the Timeline) on the
