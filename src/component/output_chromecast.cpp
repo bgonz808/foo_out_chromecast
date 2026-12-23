@@ -156,9 +156,23 @@ class LinkProfile {
     return delays_.counts();
   }
 
+  // The bytes a start with a picture waits for on this device: `base`, or more after a start of
+  // late that stalled (start_rules::StartStepUp).
+  [[nodiscard]] std::uint64_t start_bytes(std::uint64_t base) const FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return step_up_.wanted(base, std::chrono::steady_clock::now());
+  }
+  // A start that stopped to buffer right after it was told to play, on `had` bytes: what the
+  // next start waits for.
+  std::uint64_t start_stalled(std::uint64_t base, std::uint64_t had) FOC_EXCLUDES(mutex_) {
+    const MutexLock lock(mutex_);
+    return step_up_.stalled(base, had, std::chrono::steady_clock::now());
+  }
+
  private:
   mutable Mutex mutex_;
   DelayHistogram delays_ FOC_GUARDED_BY(mutex_);
+  start_rules::StartStepUp step_up_ FOC_GUARDED_BY(mutex_);
   std::chrono::steady_clock::time_point rotated_ FOC_GUARDED_BY(mutex_) = std::chrono::steady_clock::now();
 };
 
@@ -353,6 +367,7 @@ class OutputChromecast : public output_impl {
       current->stream->restart_clock();  // a queued stream's turn has come
     }
     adapt_pacing(*current->stream, media);
+    watch_start(*current, media);
     watch_stuck(*current, snapshot);
     check_stream_was_fetched(*current->stream, media);
     if (media.load_failed || media.idle_reason == IdleReason::Error) {
@@ -801,6 +816,52 @@ class OutputChromecast : public output_impl {
     return true;
   }
 
+  // A start told to play on what its rules ask (release_start_hold), with a picture: if the device
+  // says it plays and then stops to buffer within start_rules::kStartStallWithin, it wanted more
+  // first, and the next starts on it wait for more (LinkProfile::start_stalled). Said in the Console
+  // and on the pages, whatever its place (report_stall tells only those past its first second).
+  void watch_start(const Segment& current, const MediaSnapshot& media) {
+    if (!start_watch_) {
+      return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now - start_watch_->told > start_rules::kStartStallWithin || paused_) {
+      start_watch_.reset();
+      return;
+    }
+    if (current.load_id != start_watch_->load_id) {
+      return;  // the device's word is still of the stream before
+    }
+    if (media.player_state == PlayerState::Playing) {
+      start_watch_->playing = true;
+      return;
+    }
+    if (media.player_state != PlayerState::Buffering || !start_watch_->playing) {
+      return;
+    }
+    const StartWatch watched = *start_watch_;
+    start_watch_.reset();
+    constexpr double kMegabyte = 1e6;
+    const std::uint64_t before = start_bytes_;
+    const std::uint64_t next = link_->start_stalled(set_start_bytes_, watched.had);
+    const double after_s = std::chrono::duration<double>(now - watched.told).count();
+    const double had_mb = static_cast<double>(watched.had) / kMegabyte;
+    const double next_mb = static_cast<double>(next) / kMegabyte;
+    log(LogLevel::Info,
+        "\"{}\" stopped to buffer {:.1f} s after it was told to play, holding {:.2f} MB of the stream: "
+        "its next starts with a picture wait for {:.2f} MB, not {:.2f} MB (for {} minutes, at most {:.0f} "
+        "MB)",
+        device_name_, after_s, had_mb, next_mb, static_cast<double>(before) / kMegabyte,
+        start_rules::kStepUpKept.count(), static_cast<double>(start_rules::kMostStepUpBytes) / kMegabyte);
+    // At the most it steps to, it may have held more than that and still stopped.
+    const std::string_view most = next >= start_rules::kMostStepUpBytes ? " (the most)" : "";
+    StatusBoard::instance().add_event(std::format(
+        "device stopped to buffer right after the start: next starts wait for {:.1f} MB{}", next_mb, most));
+    VideoBoard::instance().add_event(std::format(
+        "Stopped to buffer {:.1f} s after the start, holding {:.2f} MB: the next starts wait for {:.2f} MB{}",
+        after_s, had_mb, next_mb, most));
+  }
+
   // A device that goes on buffering after it has been sent enough to go on is stuck: a
   // Chromecast stops trying after a minute of buffering (stall_rules.h). Its stream is loaded again
   // from where it stands - foobar2000 seeks to where it is playing, which is the device's
@@ -908,10 +969,15 @@ class OutputChromecast : public output_impl {
         fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_ms", kStartMs), kLeastStartMs,
         kMostStartMs));
     constexpr std::int64_t kMostStartBytes = 20'000'000;
-    start_bytes_ = static_cast<std::uint64_t>(std::clamp<std::int64_t>(
+    set_start_bytes_ = static_cast<std::uint64_t>(std::clamp<std::int64_t>(
         fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_bytes",
                                                static_cast<std::int64_t>(start_rules::kPictureStartBytes)),
         0, kMostStartBytes));
+    // Or more, on a device that stalled right after a start of late (watch_start).
+    start_bytes_ = link_->start_bytes(set_start_bytes_);
+    if (kind == RequestKind::Load) {
+      start_watch_.reset();
+    }
     // A start's filler (plan_start_filler), sent once 200 ms of the sound and the picture are through:
     // the best of 0, 200 and 1000 ms on the Chromecast Ultra (at 0, before any fragment, starts stalled).
     // (Unlisted: start_filler 0 turns it off.)
@@ -1057,14 +1123,18 @@ class OutputChromecast : public output_impl {
     // The longest hold counts from the start, or from when the device turned it down and it was made
     // again (CastSession: cast::worth_starting_again) - then that start gets its whole wait too.
     const auto waited = looked - std::max(*start_hold_, started_again.value_or(*start_hold_));
-    if (!now && !start_rules::enough_to_play(so_far, start_ms_, start_bytes_, made) &&
-        waited < kLongestHold) {
+    const bool enough = start_rules::enough_to_play(so_far, start_ms_, start_bytes_, made);
+    if (!now && !enough && waited < kLongestHold) {
       return;
     }
     const std::chrono::steady_clock::time_point began = *start_hold_;
     start_hold_.reset();
     tell_start_hold(began, held);
     session_->set_paused(paused_);
+    // Told to play on what its rules ask, with a picture: watched for a stop to buffer right after.
+    if (enough && !now && !paused_ && so_far.picture_ms && start_bytes_ != 0) {
+      start_watch_ = StartWatch{.load_id = segments_.front().load_id, .told = looked, .had = delivered.bytes};
+    }
     // What it was sent while held is its lead; from here it is paced as it plays.
     segments_.front().stream->restart_clock();
     trace::start_released(
@@ -1101,6 +1171,12 @@ class OutputChromecast : public output_impl {
     };
     std::string line = std::format("Start: held {} ms, looked at {} times, at most {} ms apart", ms(held),
                                    hold_looks_.count, ms(hold_looks_.longest_gap));
+    if (start_bytes_ > set_start_bytes_ && set_start_bytes_ != 0) {
+      constexpr double kMegabyte = 1e6;
+      line += std::format(
+          "; waited for {:.2f} MB, not {:.2f} MB: the device stopped to buffer after a start of late",
+          static_cast<double>(start_bytes_) / kMegabyte, static_cast<double>(set_start_bytes_) / kMegabyte);
+    }
     if (const PcmStream::FillerReport filler =
             segments_.empty() ? PcmStream::FillerReport{} : segments_.front().stream->filler_report();
         filler.bytes != 0) {
@@ -1435,6 +1511,14 @@ class OutputChromecast : public output_impl {
   const double buffer_seconds_;
   std::chrono::steady_clock::time_point last_level_trace_;
   std::optional<std::chrono::steady_clock::time_point> stall_started_;
+  // A start just told to play, watched for a stop to buffer right after (watch_start).
+  struct StartWatch {
+    std::uint64_t load_id = 0;
+    std::chrono::steady_clock::time_point told;
+    std::uint64_t had = 0;  // bytes delivered when it was told
+    bool playing = false;   // the device has said it plays since
+  };
+  std::optional<StartWatch> start_watch_;
   stall_rules::StuckWatch stuck_watch_;
   trace::StreamConfig in_use_;
   unsigned level_traces_ = 0;
@@ -1473,6 +1557,7 @@ class OutputChromecast : public output_impl {
   bool ramping_ = false;              // the stream began shallow and is deepening
   std::optional<std::chrono::steady_clock::time_point> steady_since_;  // playing, measured once a second
   std::uint64_t start_ms_ = 0;         // what must be delivered before "play" (see start_segment)
+  std::uint64_t set_start_bytes_ = 0;  // (as set; start_bytes_ is more on a device that stalled)
   std::uint64_t start_bytes_ = 0;      // and, with a picture, how many bytes of the stream
   std::uint64_t filler_after_ms_ = 0;  // a start's filler: sent once this much sound and picture went
   // How often the held start was looked at (release_start_hold), and the longest wait between.

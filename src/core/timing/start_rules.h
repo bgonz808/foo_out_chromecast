@@ -49,6 +49,41 @@ struct Made {
 inline constexpr std::uint64_t kPictureStartBytes = 2'000'000;
 inline constexpr std::uint64_t kPictureStartMs = 1000;  // and never on less than this of both
 
+// Another device may want more before it plays. One that stops to buffer within kStartStallWithin
+// of being told to play (the Chromecast Ultra, told on too little: 0.25 s after it said it played,
+// for 0.6-0.7 s) had too little: the next starts on it with a picture wait for kStepUpBytes more than
+// that one had, up to kMostStepUpBytes, until kStepUpKept after its last such stall.
+inline constexpr std::chrono::seconds kStartStallWithin{5};
+inline constexpr std::uint64_t kStepUpBytes = 1'000'000;
+inline constexpr std::uint64_t kMostStepUpBytes = 4'000'000;
+inline constexpr std::chrono::minutes kStepUpKept{30};
+
+class StartStepUp {
+ public:
+  using Clock = std::chrono::steady_clock;
+
+  // What a start with a picture waits for: `base` (the bytes it waits for as set; 0: none), or
+  // more after a start that stalled.
+  [[nodiscard]] std::uint64_t wanted(std::uint64_t base, Clock::time_point now) const noexcept {
+    if (base == 0 || !since_ || now - *since_ >= kStepUpKept) {
+      return base;
+    }
+    return std::max(base, bytes_);
+  }
+
+  // A start that stopped to buffer right after it was told to play, on `had` bytes of the stream
+  // delivered: what the next start waits for.
+  std::uint64_t stalled(std::uint64_t base, std::uint64_t had, Clock::time_point now) noexcept {
+    bytes_ = std::min(kMostStepUpBytes, std::max(wanted(base, now), had) + kStepUpBytes);
+    since_ = now;
+    return wanted(base, now);
+  }
+
+ private:
+  std::uint64_t bytes_ = 0;
+  std::optional<Clock::time_point> since_;
+};
+
 // How far ahead of where the device plays its picture must be made: a frame later than that
 // could not be sent before the device reached it, and is given up (the picture pipeline's
 // frames_given_up) - the frame before stays on screen. So a device that begins to play must

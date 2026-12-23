@@ -70,6 +70,29 @@ FOC_TEST(a_start_with_a_picture_waits_for_the_picture_made_to_the_margin) {
   FOC_CHECK(rules::enough_to_play(delivered, kWanted, kBytes));
 }
 
+// A device that wants more than the Chromecast Ultra before it plays: after a start that stalled,
+// a megabyte more than that one had, up to 4 MB, for half an hour after its last such stall.
+FOC_TEST(a_start_that_stalls_makes_the_next_ones_wait_for_more) {
+  using Clock = rules::StartStepUp::Clock;
+  constexpr std::uint64_t kBase = rules::kPictureStartBytes;
+  const Clock::time_point t0{};
+  rules::StartStepUp step;
+  FOC_CHECK(step.wanted(kBase, t0) == kBase);  // as set, until one stalls
+  // Told to play on 2.07 MB, it stalled: 3.07 MB from now.
+  FOC_CHECK(step.stalled(kBase, 2'070'000, t0) == 3'070'000);
+  FOC_CHECK(step.wanted(kBase, t0 + std::chrono::minutes(29)) == 3'070'000);
+  // Again on that much: up to the most, and no further.
+  FOC_CHECK(step.stalled(kBase, 3'100'000, t0 + std::chrono::minutes(1)) == rules::kMostStepUpBytes);
+  FOC_CHECK(step.stalled(kBase, 4'200'000, t0 + std::chrono::minutes(2)) == rules::kMostStepUpBytes);
+  // Kept for half an hour after the last stall, then as set again.
+  FOC_CHECK(step.wanted(kBase, t0 + std::chrono::minutes(31)) == rules::kMostStepUpBytes);
+  FOC_CHECK(step.wanted(kBase, t0 + std::chrono::minutes(32)) == kBase);
+  // More set than the most it steps to: as set. None set (the bytes not gone by): none.
+  rules::StartStepUp other;
+  FOC_CHECK(other.stalled(5'000'000, 5'100'000, t0) == 5'000'000);
+  FOC_CHECK(other.stalled(0, 1'000'000, t0) == 0);
+}
+
 // The buffer after a start, a seek or a skip: shallow, then deeper while playback is steady.
 FOC_TEST(the_lead_begins_shallow_and_deepens_while_playback_is_steady) {
   constexpr std::uint32_t kTarget = 20000;
