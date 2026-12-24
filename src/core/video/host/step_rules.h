@@ -10,6 +10,8 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
+#include <utility>
 
 namespace foc::video::step_rules {
 
@@ -70,6 +72,36 @@ enum class Pause : std::uint8_t {
 }
 [[nodiscard]] constexpr std::uint32_t time_let_pass_ms(std::uint32_t pause_ms) noexcept {
   return pause_ms + 1;
+}
+
+// A visualizer may pace itself with a waitable timer of its own (MilkDrop 2: one due every
+// 1000 / its frame rate limit ms - 33, 30 a second, as it comes - waited for together with a
+// stop and a wake for as long as it takes; so it drew 30 pictures a second however fast they
+// were asked for, and a 60p cast showed each twice and was never made ahead: 2026-12-23).
+// Stepped, a wait for such a timer is a pause between frames: the one it was set for, in
+// milliseconds - its period, or for a timer due once its due time from now (`due`: in 100 ns,
+// negative from now, as Windows takes it). 0: none (due at a time of day: not a pause).
+[[nodiscard]] constexpr std::uint32_t timer_pause_ms(std::int64_t due, std::int32_t period_ms) noexcept {
+  constexpr std::int64_t kPerMillisecond = 10'000;
+  if (period_ms > 0) {
+    return static_cast<std::uint32_t>(period_ms);
+  }
+  if (due >= 0) {
+    return 0;
+  }
+  const std::int64_t from_now =
+      due == std::numeric_limits<std::int64_t>::min() ? std::numeric_limits<std::int64_t>::max() : -due;
+  const std::int64_t ms = (from_now / kPerMillisecond) + (from_now % kPerMillisecond != 0 ? 1 : 0);
+  return std::cmp_greater(ms, std::numeric_limits<std::uint32_t>::max())
+             ? std::numeric_limits<std::uint32_t>::max()
+             : static_cast<std::uint32_t>(ms);
+}
+
+// A wait for several things one of which is such a timer is made without it, as the pause
+// it stands for (copy_graphics.cpp). The visualizer is told which of all it waited for came:
+// the `index`th of the others is this one of all, the timer at `timer` left out.
+[[nodiscard]] constexpr std::uint32_t index_among_all(std::uint32_t index, std::uint32_t timer) noexcept {
+  return index < timer ? index : index + 1;
 }
 
 // Whoever asked takes as the answer a picture finished after the ask (`number` is

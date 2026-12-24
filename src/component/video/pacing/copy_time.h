@@ -74,6 +74,11 @@ inline constexpr std::size_t kCopyClocks = 32;
 // could not be had (the copy then keeps real time, and cannot be stepped exactly).
 [[nodiscard]] CopyClock* watch_copy_time(HMODULE copy);
 
+// The pause between frames a waitable timer stands for (step_rules::timer_pause_ms), in ms,
+// if a copy set it for one (50 ms or less, with nothing to call back); 0 if none did. A wait
+// for it is then such a pause (copy_graphics.cpp). Any thread: one sets it, another waits.
+[[nodiscard]] std::uint32_t frame_timer_pause_ms(HANDLE timer) noexcept;
+
 // Frames on demand: so much of the copy's time passes, for the copy whose code `caller`
 // is in (an address in its image) - if it is stepped; never past its next frame's time.
 // True if it waits for its clock in vain (CopyClock::let_pass).

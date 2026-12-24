@@ -805,27 +805,32 @@ HANDLE precise_timer() noexcept {
   return timer.get();
 }
 
-// A short wait (half a millisecond, longer each time in a row: step_rules.h) for `object` (null: for
-// nothing), on this thread's precise timer (the system's own tick may be 15.6 ms). WAIT_TIMEOUT when the time
-// is up.
-DWORD short_wait(HANDLE object, BOOL alertable) noexcept {
+// A wait for any of `objects` (none: a sleep), or until `end` is signalled - WAIT_TIMEOUT then,
+// as when `lasts` runs out. At most MAXIMUM_WAIT_OBJECTS - 1 objects (the caller sees to it).
+DWORD wait_or_end(std::span<const HANDLE> objects, HANDLE end, DWORD lasts, BOOL alertable) noexcept {
+  std::array<HANDLE, MAXIMUM_WAIT_OBJECTS> handles{};
+  const auto count = static_cast<DWORD>(std::min(objects.size(), handles.size() - 1));
+  std::copy_n(objects.begin(), count, handles.begin());
+  handles.at(count) = end;
+  const DWORD result = WaitForMultipleObjectsEx(count + 1, handles.data(), FALSE, lasts, alertable);
+  return result == WAIT_OBJECT_0 + count ? WAIT_TIMEOUT : result;
+}
+
+// A short wait (half a millisecond, longer each time in a row: step_rules.h) for any of
+// `objects` (none: for nothing), on this thread's precise timer (the system's own tick may
+// be 15.6 ms). WAIT_TIMEOUT when the time is up.
+DWORD short_wait(std::span<const HANDLE> objects, BOOL alertable) noexcept {
   HANDLE timer = precise_timer();  // NOLINT(misc-const-correctness): a handle, not a pointer to const
   LARGE_INTEGER due{};
   due.QuadPart = -video::step_rules::short_pause(t_shorts);  // from now, in 100 ns
   if (timer == nullptr || SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) == 0) {
-    if (object != nullptr) {
-      return WaitForSingleObjectEx(object, 1, alertable);
+    if (!objects.empty()) {
+      return WaitForMultipleObjectsEx(static_cast<DWORD>(objects.size()), objects.data(), FALSE, 1,
+                                      alertable);
     }
     return SleepEx(1, alertable) == 0 ? WAIT_TIMEOUT : WAIT_IO_COMPLETION;
   }
-  if (object == nullptr) {
-    return WaitForSingleObjectEx(timer, INFINITE, alertable) == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION
-                                                                                   : WAIT_TIMEOUT;
-  }
-  const std::array<HANDLE, 2> either{object, timer};
-  const DWORD result =
-      WaitForMultipleObjectsEx(static_cast<DWORD>(either.size()), either.data(), FALSE, INFINITE, alertable);
-  return result == WAIT_OBJECT_0 + 1 ? WAIT_TIMEOUT : result;
+  return wait_or_end(objects, timer, INFINITE, alertable);
 }
 
 // Frames on demand: a pause of a thread that draws, made by code at `caller`, lets so much
@@ -870,51 +875,50 @@ DWORD vain_pause(DWORD milliseconds) noexcept {
   return milliseconds == 0 ? kFrameWaitMs : milliseconds;
 }
 
-// A visualizer's wait for `object`, as its pause between frames is to go (`caller`: whose).
-DWORD paused_wait(HANDLE object, DWORD milliseconds, BOOL alertable, const void* caller) noexcept {
+// A visualizer's wait for any of `objects` (none: a sleep), as its pause between frames of
+// `milliseconds` is to go (`caller`: whose): WAIT_TIMEOUT when the pause is over (asked for
+// at the next ask). Nullopt: not such a pause - the caller waits as asked.
+std::optional<DWORD> paused(std::span<const HANDLE> objects, DWORD milliseconds, BOOL alertable,
+                            const void* caller) noexcept {
+  if (objects.size() >= MAXIMUM_WAIT_OBJECTS) {
+    return std::nullopt;  // (no room for what ends the pause)
+  }
   if (let_its_time_pass(caller, milliseconds)) {
-    const std::array<HANDLE, 2> either{object, t_next_ask};
     const DWORD lasts = vain_pause(milliseconds);
-    const DWORD result =
-        WaitForMultipleObjectsEx(static_cast<DWORD>(either.size()), either.data(), FALSE, lasts, alertable);
-    return result == WAIT_OBJECT_0 + 1 ? WAIT_TIMEOUT : result;  // (asked: the pause is over)
+    return wait_or_end(objects, t_next_ask, lasts, alertable);
   }
   switch (step_pause(milliseconds)) {
     case Pause::Short:
-      return short_wait(object, alertable);
-    case Pause::UntilNextAsk: {
-      const std::array<HANDLE, 2> either{object, t_next_ask};
-      const DWORD result = WaitForMultipleObjectsEx(static_cast<DWORD>(either.size()), either.data(), FALSE,
-                                                    milliseconds, alertable);
-      return result == WAIT_OBJECT_0 + 1 ? WAIT_TIMEOUT : result;  // (asked: the pause is over)
-    }
+      return short_wait(objects, alertable);
+    case Pause::UntilNextAsk:
+      return wait_or_end(objects, t_next_ask, milliseconds, alertable);
     case Pause::AsAsked:
       break;
+  }
+  return std::nullopt;
+}
+
+// A visualizer's wait for `object`, as its pause between frames is to go (`caller`: whose).
+DWORD paused_wait(HANDLE object, DWORD milliseconds, BOOL alertable, const void* caller) noexcept {
+  if (const std::optional<DWORD> result = paused(std::span(&object, 1), milliseconds, alertable, caller)) {
+    return *result;
   }
   return WaitForSingleObjectEx(object, cut_short(milliseconds) ? 0 : milliseconds, alertable);
 }
 
 // A visualizer's sleep, likewise. Returns SleepEx's answer.
 DWORD paused_sleep(DWORD milliseconds, BOOL alertable, const void* caller) noexcept {
-  if (let_its_time_pass(caller, milliseconds)) {
-    const DWORD lasts = vain_pause(milliseconds);
-    return WaitForSingleObjectEx(t_next_ask, lasts, alertable) == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION : 0;
-  }
-  switch (step_pause(milliseconds)) {
-    case Pause::Short:
-      return short_wait(nullptr, alertable) == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION : 0;
-    case Pause::UntilNextAsk:
-      return WaitForSingleObjectEx(t_next_ask, milliseconds, alertable) == WAIT_IO_COMPLETION
-                 ? WAIT_IO_COMPLETION
-                 : 0;
-    case Pause::AsAsked:
-      break;
+  if (const std::optional<DWORD> result = paused({}, milliseconds, alertable, caller)) {
+    return *result == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION : 0;
   }
   return SleepEx(cut_short(milliseconds) ? 0 : milliseconds, alertable);
 }
 
 // Whether `object` is a waitable timer (asked of Windows once per handle, remembered for
-// the last few on this thread): a visualizer that paces itself with one waits on it.
+// the last few on this thread): a visualizer that paces itself with one waits on it. A
+// precise one (CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: MilkDrop 2's) is of the kind
+// "IRTimer", not "Timer" - asked for "Timer" alone, no wait for MilkDrop's was one
+// (2026-12-23).
 bool is_timer(HANDLE object) noexcept {
   struct Known {
     HANDLE handle = nullptr;
@@ -946,8 +950,10 @@ bool is_timer(HANDLE object) noexcept {
     if (reinterpret_cast<QueryObject>(found)(object, kTypeInformation, answer.data(), kRoom, &length) >= 0) {
       UNICODE_STRING name{};
       std::memcpy(&name, answer.data(), sizeof(name));
-      timer =
-          name.Buffer != nullptr && std::wstring_view(name.Buffer, name.Length / sizeof(wchar_t)) == L"Timer";
+      const std::wstring_view kind = name.Buffer != nullptr
+                                         ? std::wstring_view(name.Buffer, name.Length / sizeof(wchar_t))
+                                         : std::wstring_view();
+      timer = kind == L"Timer" || kind == L"IRTimer";
     }
   }
   known.at(next) = Known{.handle = object, .timer = timer};
@@ -973,16 +979,100 @@ void hold_while_idle(bool pause) noexcept {
          (result == WAIT_OBJECT_0 && is_timer(object));
 }
 
+// A visualizer's wait for any of `objects`, one of which is a waitable timer its copy set
+// for a pause between frames (frame_timer_pause_ms; MilkDrop 2 waits for its timer, a stop
+// and a wake, as long as it takes). While its thread draws for a stepped sink the timer is
+// left out and the pause it stands for made instead: over, the timer has fired. Nullopt:
+// no such timer, or not stepped - the caller waits as asked (the timer as it was set).
+std::optional<DWORD> timer_paced(std::span<const HANDLE> objects, DWORD milliseconds, BOOL alertable,
+                                 const void* caller) noexcept {
+  if (!t_draws || !stepping() || objects.empty() || objects.size() > MAXIMUM_WAIT_OBJECTS) {
+    return std::nullopt;
+  }
+  for (std::size_t at = 0; at < objects.size(); ++at) {
+    const std::uint32_t pause_ms = frame_timer_pause_ms(objects[at]);
+    if (pause_ms == 0 || pause_ms > milliseconds || !is_timer(objects[at])) {
+      continue;
+    }
+    std::array<HANDLE, MAXIMUM_WAIT_OBJECTS> others{};
+    const auto at_offset = static_cast<std::ptrdiff_t>(at);
+    std::copy(objects.begin(), objects.begin() + at_offset, others.begin());
+    std::copy(objects.begin() + at_offset + 1, objects.end(), others.begin() + at_offset);
+    const std::optional<DWORD> result =
+        paused(std::span<const HANDLE>(others).first(objects.size() - 1), pause_ms, alertable, caller);
+    if (!result) {
+      return std::nullopt;
+    }
+    const auto timer = static_cast<std::uint32_t>(at);
+    const auto others_count = static_cast<DWORD>(objects.size() - 1);
+    if (*result == WAIT_TIMEOUT) {
+      return WAIT_OBJECT_0 + timer;
+    }
+    if (*result >= WAIT_OBJECT_0 && *result < WAIT_OBJECT_0 + others_count) {
+      return WAIT_OBJECT_0 + video::step_rules::index_among_all(*result - WAIT_OBJECT_0, timer);
+    }
+    if (*result >= WAIT_ABANDONED_0 && *result < WAIT_ABANDONED_0 + others_count) {
+      return WAIT_ABANDONED_0 + video::step_rules::index_among_all(*result - WAIT_ABANDONED_0, timer);
+    }
+    return *result;  // (WAIT_IO_COMPLETION, WAIT_FAILED)
+  }
+  return std::nullopt;
+}
+
+// Whether a wait's `result` is one of `objects` that is a frame's timer firing (for the hold while idle).
+[[nodiscard]] bool frame_timer_fired(std::span<const HANDLE> objects, DWORD result) noexcept {
+  if (!t_draws || t_wake == nullptr || !t_wake->idle() || result < WAIT_OBJECT_0 ||
+      result - WAIT_OBJECT_0 >= objects.size()) {
+    return false;  // (asked first: is_timer is not free)
+  }
+  return frame_timer_pause_ms(objects[result - WAIT_OBJECT_0]) != 0 &&
+         is_timer(objects[result - WAIT_OBJECT_0]);
+}
+
 DWORD WINAPI wait_single(HANDLE object, DWORD milliseconds) {
+  if (const std::optional<DWORD> paced =
+          timer_paced(std::span(&object, 1), milliseconds, FALSE, _ReturnAddress())) {
+    hold_while_idle(*paced == WAIT_OBJECT_0);
+    return *paced;
+  }
   const DWORD result = paused_wait(object, milliseconds, FALSE, _ReturnAddress());
   hold_while_idle(frame_pause(object, milliseconds, result));
   return result;
 }
 
 DWORD WINAPI wait_single_ex(HANDLE object, DWORD milliseconds, BOOL alertable) {
+  if (const std::optional<DWORD> paced =
+          timer_paced(std::span(&object, 1), milliseconds, alertable, _ReturnAddress())) {
+    hold_while_idle(*paced == WAIT_OBJECT_0);
+    return *paced;
+  }
   const DWORD result = paused_wait(object, milliseconds, alertable, _ReturnAddress());
   hold_while_idle(frame_pause(object, milliseconds, result));
   return result;
+}
+
+DWORD wait_any(DWORD count, const HANDLE* objects, BOOL all, DWORD milliseconds, BOOL alertable,
+               const void* caller) noexcept {
+  if (objects == nullptr || count == 0 || count > MAXIMUM_WAIT_OBJECTS || all != FALSE) {
+    return WaitForMultipleObjectsEx(count, objects, all, milliseconds, alertable);
+  }
+  const std::span<const HANDLE> those(objects, count);
+  if (const std::optional<DWORD> paced = timer_paced(those, milliseconds, alertable, caller)) {
+    hold_while_idle(frame_timer_fired(those, *paced));
+    return *paced;
+  }
+  const DWORD result = WaitForMultipleObjectsEx(count, objects, all, milliseconds, alertable);
+  hold_while_idle(frame_timer_fired(those, result));
+  return result;
+}
+
+DWORD WINAPI wait_multiple(DWORD count, const HANDLE* objects, BOOL all, DWORD milliseconds) {
+  return wait_any(count, objects, all, milliseconds, FALSE, _ReturnAddress());
+}
+
+DWORD WINAPI wait_multiple_ex(DWORD count, const HANDLE* objects, BOOL all, DWORD milliseconds,
+                              BOOL alertable) {
+  return wait_any(count, objects, all, milliseconds, alertable, _ReturnAddress());
 }
 
 void WINAPI sleep_for(DWORD milliseconds) {
@@ -2362,7 +2452,7 @@ void wait_out(Clock::time_point began) {
   // Frames on demand: short while a picture is wanted, else until one next is.
   switch (step_pause(1)) {
     case Pause::Short:
-      (void)short_wait(nullptr, FALSE);
+      (void)short_wait({}, FALSE);
       return;
     case Pause::UntilNextAsk:
       WaitForSingleObject(t_next_ask,
@@ -2722,7 +2812,7 @@ void watch_copy_graphics(HMODULE copy, HWND main_window) {
   }
   // The functions' addresses, as an import table holds them.
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
-  const std::array<video::ImportRedirect, 29> redirects{
+  const std::array<video::ImportRedirect, 31> redirects{
       video::ImportRedirect{.library = "GDI32.dll",
                             .function = "SwapBuffers",
                             .replacement = reinterpret_cast<void*>(&swap_buffers)},
@@ -2792,6 +2882,12 @@ void watch_copy_graphics(HMODULE copy, HWND main_window) {
       video::ImportRedirect{.library = "KERNEL32.dll",
                             .function = "WaitForSingleObjectEx",
                             .replacement = reinterpret_cast<void*>(&wait_single_ex)},
+      video::ImportRedirect{.library = "KERNEL32.dll",
+                            .function = "WaitForMultipleObjects",
+                            .replacement = reinterpret_cast<void*>(&wait_multiple)},
+      video::ImportRedirect{.library = "KERNEL32.dll",
+                            .function = "WaitForMultipleObjectsEx",
+                            .replacement = reinterpret_cast<void*>(&wait_multiple_ex)},
       video::ImportRedirect{
           .library = "KERNEL32.dll", .function = "Sleep", .replacement = reinterpret_cast<void*>(&sleep_for)},
       video::ImportRedirect{.library = "KERNEL32.dll",

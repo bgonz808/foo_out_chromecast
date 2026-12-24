@@ -155,6 +155,110 @@ BOOL WINAPI kill_timer(HWND window, UINT_PTR id) {
   return KillTimer(window, id);
 }
 
+// ---- Waitable timers (SetWaitableTimer): a visualizer may pace itself with one, and
+// wait for it as long as it takes (MilkDrop 2, with a stop and a wake: step_rules.h). Each
+// set for a frame's pause is remembered while set, process-wide (one thread sets it, another
+// waits); a copy keeps one or two, so a few are kept and the oldest written over. The handle
+// may be closed and its number used again: a wait asks Windows whether it is a timer still.
+struct FrameTimer {
+  HANDLE handle = nullptr;
+  std::uint32_t pause_ms = 0;
+};
+constexpr std::size_t kFrameTimers = 8;
+class FrameTimers {
+ public:
+  void remember(HANDLE timer, std::uint32_t pause_ms) {
+    const MutexLock lock(mutex_);
+    FrameTimer* slot = nullptr;
+    for (FrameTimer& known : timers_) {
+      if (known.handle == timer) {
+        slot = &known;
+        break;
+      }
+    }
+    if (slot == nullptr) {
+      if (pause_ms == 0) {
+        return;
+      }
+      slot = &timers_.at(next_);
+      next_ = (next_ + 1) % timers_.size();
+    }
+    *slot = pause_ms == 0 ? FrameTimer{} : FrameTimer{.handle = timer, .pause_ms = pause_ms};
+    std::size_t set = 0;
+    for (const FrameTimer& known : timers_) {
+      set += known.handle != nullptr ? 1 : 0;
+    }
+    set_.store(set, std::memory_order_relaxed);
+  }
+  [[nodiscard]] std::uint32_t pause_ms(HANDLE timer) {
+    if (timer == nullptr || set_.load(std::memory_order_relaxed) == 0) {
+      return 0;  // (no copy paces itself so: every wait of every copy asks)
+    }
+    const MutexLock lock(mutex_);
+    for (const FrameTimer& known : timers_) {
+      if (known.handle == timer) {
+        return known.pause_ms;
+      }
+    }
+    return 0;
+  }
+
+ private:
+  Mutex mutex_;
+  std::array<FrameTimer, kFrameTimers> timers_ FOC_GUARDED_BY(mutex_){};
+  std::size_t next_ FOC_GUARDED_BY(mutex_) = 0;
+  std::atomic<std::size_t> set_{0};
+};
+
+FrameTimers& frame_timers() noexcept {
+  static FrameTimers all;
+  return all;
+}
+
+// A copy's timer was set (`set`: Windows' answer). One that calls back (an APC on the thread
+// that set it) is waited for as set: a pause made instead would not call it.
+void note_waitable_timer(HANDLE timer, BOOL set, const LARGE_INTEGER* due, LONG period_ms,
+                         PTIMERAPCROUTINE completion) {
+  if (set == FALSE || timer == nullptr) {
+    return;
+  }
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access): LARGE_INTEGER is Windows' union
+  const std::uint32_t pause = completion != nullptr || due == nullptr
+                                  ? 0
+                                  : video::step_rules::timer_pause_ms(due->QuadPart, period_ms);
+  const bool frame = pause != 0 && pause <= kFrameTimerMs;
+  try {
+    frame_timers().remember(timer, frame ? pause : 0);
+  } catch (...) {  // NOLINT(bugprone-empty-catch): unremembered, it is waited for as set, as before
+  }
+  if (frame) {
+    note_period(period_ms > 0 ? "a waitable timer every" : "a waitable timer, once, in", pause);
+  }
+}
+
+BOOL WINAPI set_waitable_timer(HANDLE timer, const LARGE_INTEGER* due, LONG period_ms,
+                               PTIMERAPCROUTINE completion, LPVOID argument, BOOL resume) {
+  const BOOL set = SetWaitableTimer(timer, due, period_ms, completion, argument, resume);
+  note_waitable_timer(timer, set, due, period_ms, completion);
+  return set;
+}
+
+BOOL WINAPI set_waitable_timer_ex(HANDLE timer, const LARGE_INTEGER* due, LONG period_ms,
+                                  PTIMERAPCROUTINE completion, LPVOID argument, PREASON_CONTEXT wake,
+                                  ULONG tolerable_delay) {
+  const BOOL set = SetWaitableTimerEx(timer, due, period_ms, completion, argument, wake, tolerable_delay);
+  note_waitable_timer(timer, set, due, period_ms, completion);
+  return set;
+}
+
+BOOL WINAPI cancel_waitable_timer(HANDLE timer) {
+  try {
+    frame_timers().remember(timer, 0);
+  } catch (...) {  // NOLINT(bugprone-empty-catch): a timer not set is not waited for
+  }
+  return CancelWaitableTimer(timer);
+}
+
 // ---- A timer on the thread pool (CreateTimerQueueTimer): a visualizer may pause
 // between frames with one (projectM sets one, once, 10 ms on, after every frame: its
 // frame rate limit). While its copy is stepped such a pause (50 ms or less) is over at
@@ -280,6 +384,14 @@ bool CopyClock::let_pass(std::chrono::microseconds pause) {
          counter_.let_pass((pause.count() * ticks_per_second()) / kMicrosPerSecond);
 }
 
+std::uint32_t frame_timer_pause_ms(HANDLE timer) noexcept {
+  try {
+    return frame_timers().pause_ms(timer);
+  } catch (...) {
+    return 0;  // (not known: waited for as set)
+  }
+}
+
 void note_copy_told_time(const void* caller) noexcept {
   if (CopyClock* clock = copy_of(caller); clock != nullptr) {
     clock->note_told();
@@ -311,7 +423,7 @@ CopyClock* watch_copy_time(HMODULE copy) {
     }
   }
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): functions as untyped addresses
-  constexpr std::size_t kRedirects = 12;
+  constexpr std::size_t kRedirects = 18;
   const std::array<video::ImportRedirect, kRedirects> redirects{
       video::ImportRedirect{.library = "KERNEL32.dll",
                             .function = "QueryPerformanceCounter",
@@ -348,7 +460,25 @@ CopyClock* watch_copy_time(HMODULE copy) {
                             .replacement = reinterpret_cast<void*>(&queue_timer)},
       video::ImportRedirect{.library = "api-ms-win-core-threadpool-legacy-l1-1-0.dll",
                             .function = "CreateTimerQueueTimer",
-                            .replacement = reinterpret_cast<void*>(&queue_timer)}};
+                            .replacement = reinterpret_cast<void*>(&queue_timer)},
+      video::ImportRedirect{.library = "KERNEL32.dll",
+                            .function = "SetWaitableTimer",
+                            .replacement = reinterpret_cast<void*>(&set_waitable_timer)},
+      video::ImportRedirect{.library = "api-ms-win-core-synch-l1-1-0.dll",
+                            .function = "SetWaitableTimer",
+                            .replacement = reinterpret_cast<void*>(&set_waitable_timer)},
+      video::ImportRedirect{.library = "KERNEL32.dll",
+                            .function = "SetWaitableTimerEx",
+                            .replacement = reinterpret_cast<void*>(&set_waitable_timer_ex)},
+      video::ImportRedirect{.library = "api-ms-win-core-synch-l1-1-0.dll",
+                            .function = "SetWaitableTimerEx",
+                            .replacement = reinterpret_cast<void*>(&set_waitable_timer_ex)},
+      video::ImportRedirect{.library = "KERNEL32.dll",
+                            .function = "CancelWaitableTimer",
+                            .replacement = reinterpret_cast<void*>(&cancel_waitable_timer)},
+      video::ImportRedirect{.library = "api-ms-win-core-synch-l1-1-0.dll",
+                            .function = "CancelWaitableTimer",
+                            .replacement = reinterpret_cast<void*>(&cancel_waitable_timer)}};
   // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
   (void)video::redirect_imports(copy, redirects);
   return clock;

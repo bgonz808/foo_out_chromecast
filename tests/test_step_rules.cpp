@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 
 #include "core/video/host/stepped_counter.h"
 #include "testing.h"
@@ -10,11 +11,13 @@ namespace {
 
 using foc::video::SteppedCounter;
 using foc::video::step_rules::answers;
+using foc::video::step_rules::index_among_all;
 using foc::video::step_rules::let_go;
 using foc::video::step_rules::Pause;
 using foc::video::step_rules::pause;
 using foc::video::step_rules::taken;
 using foc::video::step_rules::time_let_pass_ms;
+using foc::video::step_rules::timer_pause_ms;
 using foc::video::step_rules::waits_for_its_clock;
 
 // One thing that draws, as copy_graphics.cpp drives it: asked for pictures, let go, held.
@@ -273,6 +276,33 @@ FOC_TEST(step_rules_a_visualizer_on_its_own_schedule_answers_every_ask) {
   const ScheduleRun before = run_scheduled(30, 60, false);
   FOC_CHECK(before.answered < before.asks * 9 / 10);
   FOC_CHECK(run_scheduled(60, 60, false).answered == 600);  // 60 with 60 was right already
+}
+
+FOC_TEST(step_rules_a_timer_that_paces_a_visualizer_stands_for_its_pause) {
+  FOC_CHECK(timer_pause_ms(-170'000, 17) == 17);  // MilkDrop 2 at 60: every 17 ms, first in 17
+  FOC_CHECK(timer_pause_ms(0, 17) == 17);         // every 17 ms, the first at once
+  FOC_CHECK(timer_pause_ms(-165'000, 0) == 17);   // once, in 16.5 ms: a whole 17
+  FOC_CHECK(timer_pause_ms(-10'000, 0) == 1);
+  FOC_CHECK(timer_pause_ms(-1, 0) == 1);
+  FOC_CHECK(timer_pause_ms(-500'000, 0) == 50);
+  FOC_CHECK(timer_pause_ms(-1'000'000, 0) == 100);  // (longer than a frame's: the caller's to judge)
+  // Due at a time of day (2026, as Windows counts it), or at its start: not a pause.
+  FOC_CHECK(timer_pause_ms(134'107'000'000'000'000, 0) == 0);
+  FOC_CHECK(timer_pause_ms(0, 0) == 0);
+  FOC_CHECK(timer_pause_ms(-170'000, -5) == 17);  // (a period below zero is none)
+  FOC_CHECK(timer_pause_ms(std::numeric_limits<std::int64_t>::min(), 0) ==
+            std::numeric_limits<std::uint32_t>::max());
+}
+
+FOC_TEST(step_rules_a_wait_made_without_its_timer_answers_as_with_it) {
+  // MilkDrop 2 waits for {stop, timer, wake}; made as a pause, for {stop, wake}.
+  FOC_CHECK(index_among_all(0, 1) == 0);  // the stop
+  FOC_CHECK(index_among_all(1, 1) == 2);  // the wake
+  // The timer first, or last.
+  FOC_CHECK(index_among_all(0, 0) == 1);
+  FOC_CHECK(index_among_all(1, 0) == 2);
+  FOC_CHECK(index_among_all(0, 2) == 0);
+  FOC_CHECK(index_among_all(1, 2) == 1);
 }
 
 }  // namespace
