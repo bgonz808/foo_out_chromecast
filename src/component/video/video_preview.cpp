@@ -43,10 +43,12 @@
 #include "component/video/compose/layout_painter.h"
 #include "component/video/layout/layout_choice.h"
 #include "component/video/layout/layout_scope.h"
+#include "component/video/layout/release_watch.h"
 #include "component/video/preview/preview_picture.h"
 #include "component/video/preview/ui_cost.h"
 #include "component/video/visualizers/waveform_bar.h"
 #include "core/attributes.h"
+#include "core/timing/track_gap.h"
 #include "core/video/layout/band_grid.h"
 #include "layout_colours.h"
 #include "pacing/display_pacer.h"
@@ -425,6 +427,7 @@ class Preview {
       }
     }
     host_wave(client, setup);
+    setup.playing = read_playing();  // (its first picture shows the track, not "Nothing is playing")
     picture_ = std::make_unique<preview::PreviewPicture>(std::move(setup));
     place_children(client);
     InvalidateRect(window, nullptr, FALSE);
@@ -460,6 +463,16 @@ class Preview {
 
   // What is playing, to the picture's thread. True if it moves (playing, not paused).
   bool hand_over() {
+    const preview::Playing playing = read_playing();
+    if (picture_ != nullptr) {
+      picture_->set_playing(playing);
+    }
+    return playing.playing && !playing.paused;
+  }
+
+  // What is playing, as the picture is to show it: between two tracks of a skip, the one a Next goes
+  // to or the one before (core/timing/track_gap.h).
+  preview::Playing read_playing() {
     const playback_control::ptr playback = playback_control::get();
     preview::Playing playing;
     playing.playing = playback->is_playing();
@@ -468,14 +481,109 @@ class Preview {
       playing.position = playback->playback_get_position();
       playing.length = playback->playback_get_length();
     }
-    if (!playback->get_now_playing(playing.track)) {
+    const bool named = playback->get_now_playing(playing.track);
+    if (named) {
+      named_ = playing.track;
+      named_position_ = playing.position;
+      named_length_ = playing.length;
+    } else {
       playing.track.release();
+      std::optional<std::chrono::steady_clock::duration> skipping_for;
+      if (skipping_since_.has_value()) {
+        skipping_for = std::chrono::steady_clock::now() - *skipping_since_;
+      }
+      switch (track_gap::shown(track_gap::Moment{.playing = playing.playing,
+                                                 .skipping_for = skipping_for,
+                                                 .next_known = next_.is_valid(),
+                                                 .before_known = named_.is_valid()})) {
+        case track_gap::Shown::Next:
+          playing.track = next_;
+          playing.position = 0.0;
+          playing.length = std::max(0.0, next_->get_length());
+          break;
+        case track_gap::Shown::Before:
+          playing.track = named_;
+          playing.position = named_position_;
+          playing.length = named_length_;
+          break;
+        case track_gap::Shown::Named:
+        case track_gap::Shown::Nothing:
+          break;
+      }
     }
-    if (picture_ != nullptr) {
-      picture_->set_playing(playing);
-    }
-    return playing.playing && !playing.paused;
+    return playing;
   }
+
+  // ---- foobar2000's word as playback changes (PlaybackNews), on its main thread as all of this is
+
+  // A stop: to start another track (a skip, its track not named yet), or for good.
+  void playback_stopped(play_control::t_stop_reason reason) {
+    if (reason == play_control::stop_reason_starting_another) {
+      if (!skipping_since_.has_value()) {
+        next_.release();
+      }
+      skipping_since_ = std::chrono::steady_clock::now();  // (a skip again: the hold from there)
+      return;
+    }
+    skipping_since_.reset();
+    next_.release();
+    named_.release();
+    tell_now();
+  }
+
+  // A start. After a stop to start another track: a Next goes to the track after the one playing (or
+  // after where an earlier Next of this skip went), if it is known ahead; any other start, to a track
+  // not known here (the one before stays shown).
+  void playback_starting(play_control::t_track_command command) {
+    if (!skipping_since_.has_value()) {
+      return;
+    }
+    if (command != play_control::track_command_next) {
+      next_.release();
+      return;
+    }
+    (void)layout::latest_neighborhood(around_.version, around_);
+    const metadb_handle_ptr from = next_.is_valid() ? next_ : named_;
+    const std::optional<std::size_t> to = track_gap::next_after(
+        std::span<const metadb_handle_ptr>(around_.tracks.data(), around_.count), around_.playing, from);
+    if (to.has_value()) {
+      next_ = around_.tracks.at(*to);
+    } else {
+      next_.release();
+    }
+    tell_now();
+  }
+
+  // A track named: the skip is over.
+  void playback_named() {
+    skipping_since_.reset();
+    next_.release();
+    tell_now();
+  }
+
+  // The picture told now, not at the next tick (up to a quarter of a second later).
+  void tell_now() {
+    if (picture_ != nullptr) {
+      (void)hand_over();
+    }
+  }
+
+  class PlaybackNews : public play_callback_impl_base {
+   public:
+    explicit PlaybackNews(Preview& preview FOC_LIFETIMEBOUND)
+        : play_callback_impl_base(static_cast<unsigned>(flag_on_playback_starting) |
+                                  static_cast<unsigned>(flag_on_playback_new_track) |
+                                  static_cast<unsigned>(flag_on_playback_stop)),
+          preview_(preview) {}
+    void on_playback_starting(play_control::t_track_command command, bool /*paused*/) override {
+      preview_.playback_starting(command);
+    }
+    void on_playback_new_track(metadb_handle_ptr /*track*/) override { preview_.playback_named(); }
+    void on_playback_stop(play_control::t_stop_reason reason) override { preview_.playback_stopped(reason); }
+
+   private:
+    Preview& preview_;
+  };
 
   // The hosted visualizer's window over its place in the picture, as the window fits it.
   void place_children(SIZE client) {
@@ -509,6 +617,16 @@ class Preview {
   std::atomic<bool> visualiser_told_{false};
   std::atomic<bool> layout_told_{false};
   std::vector<fb2k::objRef> notes_;  // the subscriptions (last: ended first, before what they set)
+  // A skip (hand_over): since when, with no track named since; the track last named, where it was
+  // then and its length; where the skip's Next goes, if known; the tracks around (copied into).
+  std::optional<std::chrono::steady_clock::time_point> skipping_since_;
+  metadb_handle_ptr named_;
+  double named_position_ = 0.0;
+  double named_length_ = 0.0;
+  metadb_handle_ptr next_;
+  layout::Neighborhood around_;
+  // Told of playback changes (the very last: ended first, before what it sets).
+  std::unique_ptr<PlaybackNews> news_ = std::make_unique<PlaybackNews>(*this);
 };
 
 // What the right-click menu offers. The output is 1080p, so nothing larger can show

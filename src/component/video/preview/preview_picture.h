@@ -50,6 +50,15 @@ enum class Place : std::uint8_t {
 // The picture's size: `height` pixels high (a simulated size), or 0 - as the window fits it.
 [[nodiscard]] SIZE picture_size(int height, SIZE client) noexcept;
 
+// What foobar2000's UI thread read of the playback (playback_control is the UI thread's only).
+struct Playing {
+  double position = 0.0;
+  double length = 0.0;
+  metadb_handle_ptr track;
+  bool playing = false;
+  bool paused = false;
+};
+
 struct PictureSetup {
   layout::LayoutChoice choice;
   visualisation_stream::ptr stream;  // the sound: the stand-in's spectrum, the copy's feed
@@ -60,20 +69,12 @@ struct PictureSetup {
   SIZE wave_size{};
   HWND window = nullptr;
   SIZE client{};
-  GUID visualizer{};                             // Copy: the copy's (a cast of it is shown instead: CastTap)
-  int height = 0;                                // see picture_size
+  Playing playing{};  // as it starts (then set_playing): its first picture knows the track
+  GUID visualizer{};  // Copy: the copy's (a cast of it is shown instead: CastTap)
+  int height = 0;     // see picture_size
   static constexpr int kPicturesPerSecond = 30;  // a preview, not the stream
   int pictures_per_second = kPicturesPerSecond;
   Place place = Place::StandIn;
-};
-
-// What foobar2000's UI thread read of the playback (playback_control is the UI thread's only).
-struct Playing {
-  double position = 0.0;
-  double length = 0.0;
-  metadb_handle_ptr track;
-  bool playing = false;
-  bool paused = false;
 };
 
 class PreviewPicture {

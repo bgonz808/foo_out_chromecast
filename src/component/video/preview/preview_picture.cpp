@@ -1066,6 +1066,8 @@ PreviewPicture::PreviewPicture(PictureSetup setup)
   {
     const MutexLock lock(mutex_);
     given_.client = setup_.client;
+    given_.playing = setup_.playing;
+    given_.read_at = Clock::now();
   }
   if (quit_ == nullptr || nudge_ == nullptr) {
     fail(L"The preview's thread could not be started.");
@@ -1103,9 +1105,17 @@ void PreviewPicture::run() {
 
 void PreviewPicture::set_playing(const Playing& playing) {
   const Clock::time_point now = Clock::now();
-  const MutexLock lock(mutex_);
-  given_.playing = playing;
-  given_.read_at = now;
+  bool changed = false;
+  {
+    const MutexLock lock(mutex_);
+    changed = playing.track != given_.playing.track || playing.playing != given_.playing.playing ||
+              playing.paused != given_.playing.paused;
+    given_.playing = playing;
+    given_.read_at = now;
+  }
+  if (changed) {
+    SetEvent(nudge_);  // a new track, or playing or paused: shown now, not at the next picture's moment
+  }
 }
 
 void PreviewPicture::set_client(SIZE client) {
