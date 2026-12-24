@@ -842,6 +842,17 @@ class OutputChromecast : public output_impl {
     const StartWatch watched = *start_watch_;
     start_watch_.reset();
     constexpr double kMegabyte = 1e6;
+    if (!step_up_on_) {
+      const double told_s = std::chrono::duration<double>(now - watched.told).count();
+      log(LogLevel::Info,
+          "\"{}\" stopped to buffer {:.1f} s after it was told to play, holding {:.2f} MB of the stream "
+          "(start_step_up 0: the next starts wait as set)",
+          device_name_, told_s, static_cast<double>(watched.had) / kMegabyte);
+      VideoBoard::instance().add_event(
+          std::format("Stopped to buffer {:.1f} s after the start, holding {:.2f} MB", told_s,
+                      static_cast<double>(watched.had) / kMegabyte));
+      return;
+    }
     const std::uint64_t before = start_bytes_;
     const std::uint64_t next = link_->start_stalled(set_start_bytes_, watched.had);
     const double after_s = std::chrono::duration<double>(now - watched.told).count();
@@ -973,8 +984,10 @@ class OutputChromecast : public output_impl {
         fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_bytes",
                                                static_cast<std::int64_t>(start_rules::kPictureStartBytes)),
         0, kMostStartBytes));
-    // Or more, on a device that stalled right after a start of late (watch_start).
-    start_bytes_ = link_->start_bytes(set_start_bytes_);
+    // Or more, on a device that stalled right after a start of late (watch_start). (Unlisted, to find
+    // out what a device wants: start_step_up 0 tells such a stall but waits as set.)
+    step_up_on_ = fb2k::configStore::get()->getConfigInt("foo_out_chromecast.start_step_up", 1) != 0;
+    start_bytes_ = step_up_on_ ? link_->start_bytes(set_start_bytes_) : set_start_bytes_;
     if (kind == RequestKind::Load) {
       start_watch_.reset();
     }
@@ -1558,6 +1571,7 @@ class OutputChromecast : public output_impl {
   std::optional<std::chrono::steady_clock::time_point> steady_since_;  // playing, measured once a second
   std::uint64_t start_ms_ = 0;         // what must be delivered before "play" (see start_segment)
   std::uint64_t set_start_bytes_ = 0;  // (as set; start_bytes_ is more on a device that stalled)
+  bool step_up_on_ = true;             // (start_step_up)
   std::uint64_t start_bytes_ = 0;      // and, with a picture, how many bytes of the stream
   std::uint64_t filler_after_ms_ = 0;  // a start's filler: sent once this much sound and picture went
   // How often the held start was looked at (release_start_hold), and the longest wait between.
