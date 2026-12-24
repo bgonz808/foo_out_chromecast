@@ -42,12 +42,14 @@ constexpr std::size_t kCases = (2 * kColumns) + 1;
 constexpr float kTilt = 10.0F * kRadiansPerDegree;
 constexpr float kPercent = 100.0F;
 
-// A band's cases as CaseStyle places them (its canvas pixels): a row of ten each side, the current
-// between; each `thick`-th of a side's cases (0: none) a box set's (24 mm more), the rest usual.
+// A band's cases as CaseStyle places them (its canvas pixels): a row of ten columns each side - those
+// of them reaching into the picture - the current between; each `thick`-th of a side's cases (0: none)
+// a box set's (24 mm more), the rest usual.
 struct Band {
   std::array<RoomCase, kCases> cases{};
   std::array<std::uint32_t, kCases> phases{};
   std::array<float, kCases> shares{};
+  std::size_t count = 0;  // of them laid out
 };
 Band band_of(std::uint32_t overlap, std::uint32_t thick, Liveliness liveliness) {
   BandShape shape;
@@ -72,21 +74,24 @@ Band band_of(std::uint32_t overlap, std::uint32_t thick, Liveliness liveliness) 
                                  .reach = motion_reach(liveliness)};
     band.phases.at(at) = phase;
   };
-  for (std::uint32_t at = 0; at < kColumns; ++at) {
+  const std::uint32_t laid = geometry.slots;  // (one row: a slot a column)
+  for (std::uint32_t at = 0; at < laid; ++at) {
     const bool boxed = thick != 0 && at % thick == 0;
     place(at, geometry.history.at(at), rest_pose(turn, false), boxed, at);
-    place(kColumns + at, geometry.next.at(at), rest_pose(turn, true), boxed, kMostSlots + at);
+    place(laid + at, geometry.next.at(at), rest_pose(turn, true), boxed, kMostSlots + at);
   }
-  place(std::size_t{2} * kColumns, geometry.cover, rest_pose(kTilt, false), false, 2 * kMostSlots);
-  motion_room(band.cases, band.shares);
+  place(std::size_t{2} * laid, geometry.cover, rest_pose(kTilt, false), false, 2 * kMostSlots);
+  band.count = (std::size_t{2} * laid) + 1;
+  motion_room(std::span<const RoomCase>(band.cases).first(band.count),
+              std::span<float>(band.shares).first(band.count));
   return band;
 }
 
 // How many times, over a minute at 15 poses a second, two cases that are apart at rest meet.
 int meetings(const Band& band, Liveliness liveliness) {
   int met = 0;
-  for (std::size_t one = 0; one < kCases; ++one) {
-    for (std::size_t other = one + 1; other < kCases; ++other) {
+  for (std::size_t one = 0; one < band.count; ++one) {
+    for (std::size_t other = one + 1; other < band.count; ++other) {
       const RoomCase& mine = band.cases.at(one);
       const RoomCase& theirs = band.cases.at(other);
       if (!cases_apart(mine, mine.rest, theirs, theirs.rest, kRoomClearance)) {
@@ -109,7 +114,8 @@ FOC_TEST(room_whole_where_the_grid_leaves_room) {
   for (const std::uint32_t thick : {0U, 1U}) {
     for (const Liveliness liveliness : {Liveliness::Subtle, Liveliness::Lively}) {
       const Band band = band_of(0, thick, liveliness);
-      for (const float share : band.shares) {
+      FOC_CHECK(band.count >= 3U);
+      for (const float share : std::span<const float>(band.shares).first(band.count)) {
         FOC_CHECK(share == 1.0F);
       }
     }
@@ -157,7 +163,8 @@ FOC_TEST(room_less_for_a_thicker_neighbor) {
   for (const std::uint32_t overlap : {10U, 50U, 80U}) {
     const Band usual = band_of(overlap, 0, Liveliness::Lively);
     const Band mixed = band_of(overlap, 3, Liveliness::Lively);
-    for (std::size_t at = 0; at < kCases; ++at) {
+    FOC_CHECK(mixed.count == usual.count);
+    for (std::size_t at = 0; at < usual.count; ++at) {
       FOC_CHECK(mixed.shares.at(at) <= usual.shares.at(at));
     }
   }

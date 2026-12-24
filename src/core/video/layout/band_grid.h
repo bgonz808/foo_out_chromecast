@@ -126,11 +126,11 @@ struct BandGeometry {
   Box text_after;  // C2 with the cover centered: the later lines; empty otherwise
   std::array<Box, kMostSlots> history{};  // the releases before: slot 0 the nearest
   std::array<Box, kMostSlots> next{};     // the releases to come: slot 0 the nearest
-  std::uint32_t slots = 0;                // a side's slots in use (columns x rows)
-  std::uint32_t rows = 0;                 // a column's slots
-  float cell = 0.0F;                      // a slot's side
-  float pitch = 0.0F;                     // from one column to the next (less than a cell: overlapped)
-  bool narrowed = false;                  // the columns hold the covers' size back, not the rows
+  std::uint32_t slots = 0;  // a side's slots in use: the columns that reach into the picture x rows
+  std::uint32_t rows = 0;   // a column's slots
+  float cell = 0.0F;        // a slot's side
+  float pitch = 0.0F;       // from one column to the next (less than a cell: overlapped)
+  bool clipped = false;     // the outer columns run past the picture's sides
   // The text is split either side of the cover (C2, the cover centered).
   [[nodiscard]] constexpr bool split() const noexcept { return !text_after.empty(); }
 };
@@ -261,10 +261,12 @@ struct Rows {
   geometry.ground = placed.ground;
   geometry.times_on = placed.times_on;
 
-  // The grids: cells as large as the rows allow, smaller where the columns would leave the
-  // middle too narrow; then the size's share of that. A column is a cell and its space wide, the
-  // space half on each side - overlapped, the columns after the outermost come nearer by the
-  // overlap's share of that; what the covers leave is the middle's.
+  // The grids: cells as large as the rows allow, then the size's share of that, whatever the columns
+  // (the user, 2026-12-23: from 7 columns the cases were "too narrow for the artwork and spine to
+  // shine"). A column is a cell and its space wide, the space half on each side - overlapped, the
+  // columns after the outermost come nearer by the overlap's share of that; what the covers leave is
+  // the middle's. Columns that would leave the middle too narrow run on past the picture's sides, cut
+  // there; those wholly past them are not laid out (nor their covers read).
   float grid_width = 0.0F;
   if (columns != 0) {
     const auto row_count = static_cast<float>(rows);
@@ -281,24 +283,34 @@ struct Rows {
     const float least = split ? kLeastSplitMiddle : kLeastMiddle;
     const float side_room = (kCanvasWidth - (2.0F * kMargin) - (2.0F * kMiddleGap) - least) / 2.0F;
     const float columns_wide = (1.0F + across) * (1.0F + ((column_count - 1.0F) * kept));  // in cells
-    const float by_columns = side_room / columns_wide;
-    geometry.narrowed = by_columns < by_rows;
-    geometry.cell = std::min(by_rows, by_columns) * size;
+    geometry.cell = by_rows * size;
     geometry.pitch = geometry.cell * (1.0F + across) * kept;
-    grid_width = geometry.cell * columns_wide;
+    const float whole_width = geometry.cell * columns_wide;
+    geometry.clipped = whole_width > side_room;
+    grid_width = std::min(whole_width, side_room);  // on this side of the middle (the rest: past the side)
     const float row_pitch = geometry.cell * (1.0F + down);
     const float grid_height = geometry.cell + ((row_count - 1.0F) * row_pitch);
     const float grid_top = geometry.band.top + ((geometry.band.height() - grid_height) / 2.0F);
     const float beside = (geometry.cell * across) / 2.0F;  // the square, centered in its column
     const float pitch = geometry.pitch;
-    geometry.slots = columns * rows;
-    geometry.rows = rows;
+    // The history's grid ends at the middle's gap, the next's begins there; each runs outward.
+    const float history_start = kMargin + grid_width - whole_width;
     const float next_left = kCanvasWidth - kMargin - grid_width;
+    // The columns reaching into the picture: the nearest first, so the count of them.
+    std::uint32_t reaching = 0;
+    while (reaching < columns && history_start +
+                                         ((column_count - 1.0F - static_cast<float>(reaching)) * pitch) +
+                                         beside + geometry.cell >
+                                     0.0F) {
+      ++reaching;
+    }
+    geometry.slots = reaching * rows;
+    geometry.rows = rows;
     for (std::uint32_t slot = 0; slot < geometry.slots; ++slot) {
       const std::uint32_t column_out = slot / rows;  // columns away from the middle
       const auto outward = static_cast<float>(column_out);
       const float top = grid_top + (static_cast<float>(slot % rows) * row_pitch);
-      const float history_left = kMargin + ((column_count - 1.0F - outward) * pitch) + beside;
+      const float history_left = history_start + ((column_count - 1.0F - outward) * pitch) + beside;
       const float next_square = next_left + (outward * pitch) + beside;
       geometry.history.at(slot) = Box{.left = history_left,
                                       .top = top,

@@ -1196,19 +1196,30 @@ void LayoutC::paint_part(ID2D1DeviceContext& canvas, float scale, Painter::Part 
     }
   }
   canvas.PopAxisAlignedClip();
-  // (Lit again, the cases' parts may overhang the band into the times' strip, drawn before it: the times
-  // again there, over them, as a whole picture has them.)
-  if (part == Painter::Part::Band && relit_.has_value()) {
+  if (part == Painter::Part::Band) {
+    times_over_cases(canvas, now);
+  }
+}
+
+// The cases may overhang the band into the times' strip, drawn before it - the outermost of columns cut at
+// the picture's side reach its corners: the times again there, over them, as a whole picture has them. Lit
+// again, where the parts lit are; drawn whole, where the cases lie.
+void LayoutC::times_over_cases(ID2D1DeviceContext& canvas, const NowPlaying& now) {
+  const auto times_over = [&](const Box& area) {
+    canvas.PushAxisAlignedClip(D2D1::RectF(area.left, area.top, area.right, area.bottom),
+                               D2D1_ANTIALIAS_MODE_ALIASED);
+    times(canvas, now);
+    canvas.PopAxisAlignedClip();
+  };
+  if (relit_.has_value()) {
     const CoverStyle::Relit& parts = *relit_;
     for (std::size_t at = 0; at < parts.count; ++at) {
-      const Box& relit = parts.parts.at(at);
-      if (meets(relit, geometry_.times)) {
-        canvas.PushAxisAlignedClip(D2D1::RectF(relit.left, relit.top, relit.right, relit.bottom),
-                                   D2D1_ANTIALIAS_MODE_ALIASED);
-        times(canvas, now);
-        canvas.PopAxisAlignedClip();
+      if (meets(parts.parts.at(at), geometry_.times)) {
+        times_over(parts.parts.at(at));
       }
     }
+  } else if (band_reaches_times()) {
+    times_over(style_->reach());
   }
 }
 

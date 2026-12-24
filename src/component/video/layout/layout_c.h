@@ -202,6 +202,7 @@ class LayoutC {
   void bar(ID2D1DeviceContext& canvas, const NowPlaying& now);
   void wave(ID2D1DeviceContext& canvas);
   void times(ID2D1DeviceContext& canvas, const NowPlaying& now);
+  void times_over_cases(ID2D1DeviceContext& canvas, const NowPlaying& now);
   // The litany in a column of the middle: `first` to `last` lines (Line order), and the badges
   // (`which`: the column's panel and layer).
   void column(ID2D1DeviceContext& canvas, const video::layout::Box& area, std::size_t first, std::size_t last,

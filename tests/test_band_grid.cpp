@@ -50,7 +50,7 @@ FOC_TEST(band_default_shape) {
   // Two rows and 6% of one between them, 12 units above and below: 344 / 2.06. A column: 1.1.
   constexpr float kCell = 344.0F / 2.06F;
   constexpr float kPitch = kCell * 1.1F;
-  FOC_CHECK(near(band.cell, kCell) && !band.narrowed);
+  FOC_CHECK(near(band.cell, kCell) && !band.clipped);
   FOC_CHECK(near(band.middle.left, 24.0F + (2.0F * kPitch) + 24.0F));
   FOC_CHECK(near(band.middle.right, kCanvasWidth - band.middle.left));
   // The nearest release: the column next to the middle, the top row; then down; then outward.
@@ -165,14 +165,20 @@ void check_grids(const BandShape& shape) {
   const std::uint32_t columns = shape.columns;
   const std::uint32_t rows = shape.rows;
   const BandGeometry band = band_geometry(shape);
-  FOC_CHECK(band.slots == columns * rows);
+  // Every column that reaches into the picture, the nearest at least; all of them unless cut.
+  FOC_CHECK(band.slots <= columns * rows && band.slots % rows == 0U);
+  FOC_CHECK(band.clipped ? band.slots >= rows : band.slots == columns * rows);
   FOC_CHECK(band.middle.width() >= 640.0F - kNear);
   for (std::uint32_t slot = 0; slot < band.slots; ++slot) {
     const Box& before = band.history.at(slot);
     const Box& after = band.next.at(slot);
     FOC_CHECK(near(before.left, kCanvasWidth - after.right) && near(before.top, after.top));
-    FOC_CHECK(inside(before, band.band) && inside(after, band.band));
-    FOC_CHECK(before.left >= 24.0F - kNear);
+    FOC_CHECK(before.top >= band.band.top - kNear && before.bottom <= band.band.bottom + kNear);
+    FOC_CHECK(before.right > 0.0F && after.left < kCanvasWidth);  // (in the picture, if cut)
+    if (!band.clipped) {
+      FOC_CHECK(inside(before, band.band) && inside(after, band.band));
+      FOC_CHECK(before.left >= 24.0F - kNear);
+    }
     FOC_CHECK(apart(before, band.middle) && apart(after, band.middle));
     FOC_CHECK(near(before.width(), before.height()));
     for (std::uint32_t other = slot + 1; other < band.slots; ++other) {
@@ -232,8 +238,10 @@ FOC_TEST(band_overlap_takes_a_share_of_the_pitch) {
     }
     const Box& nearest = stacked.history.at(0);
     FOC_CHECK(nearest.right <= stacked.middle.left - 24.0F + kNear);
-    FOC_CHECK(stacked.history.at(stacked.slots - 1).left >= 24.0F - kNear);
-    FOC_CHECK(stacked.next.at(stacked.slots - 1).right <= kCanvasWidth - 24.0F + kNear);
+    if (!stacked.clipped) {
+      FOC_CHECK(stacked.history.at(stacked.slots - 1).left >= 24.0F - kNear);
+      FOC_CHECK(stacked.next.at(stacked.slots - 1).right <= kCanvasWidth - 24.0F + kNear);
+    }
   }
   // Over the most: taken as the most.
   BandShape over = apart_shape;
@@ -259,13 +267,31 @@ FOC_TEST(band_nearer_slots_are_nearer_the_middle) {
   FOC_CHECK(band.history.at(0).top < band.history.at(1).top);
 }
 
-FOC_TEST(band_more_columns_make_smaller_cells_not_a_narrow_middle) {
-  const BandGeometry two = band_geometry(BandShape{.columns = 2, .rows = 1});
-  const BandGeometry four = band_geometry(BandShape{.columns = 4, .rows = 1});
-  FOC_CHECK(four.cell < two.cell && four.narrowed);
-  FOC_CHECK(near(four.middle.width(), 640.0F) || four.middle.width() > 640.0F);
+FOC_TEST(band_more_columns_keep_the_cell_and_run_past_the_sides) {
+  // A shelf: one row, 85% overlapped, no spaces. Five columns fit; ten run past the picture's sides.
+  const BandShape shelf{.columns = 5, .rows = 1, .across = 0, .down = 0, .overlap = 85};
+  BandShape wide = shelf;
+  wide.columns = kMostColumns;
+  const BandGeometry five = band_geometry(shelf);
+  const BandGeometry ten = band_geometry(wide);
+  FOC_CHECK(!five.clipped && ten.clipped);
+  FOC_CHECK(near(ten.cell, five.cell));  // as large as the rows allow, whatever the columns
+  FOC_CHECK(near(ten.middle.width(), 640.0F));
+  // Every column reaches into the picture: the outermost cut at its side.
+  FOC_CHECK(ten.slots == kMostColumns);
+  FOC_CHECK(ten.history.at(kMostColumns - 1).left < 0.0F && ten.history.at(kMostColumns - 1).right > 0.0F);
+  FOC_CHECK(ten.next.at(kMostColumns - 1).left < kCanvasWidth &&
+            ten.next.at(kMostColumns - 1).right > kCanvasWidth);
+  // Side by side, the columns wholly past the sides are not laid out: two of ten reach in.
+  const BandGeometry apart = band_geometry(BandShape{.columns = kMostColumns, .rows = 1, .across = 0});
+  FOC_CHECK(apart.clipped && apart.slots == 2U && near(apart.cell, five.cell));
+  FOC_CHECK(apart.history.at(1).right > 0.0F && apart.history.at(1).left < 0.0F);
+  // Two rows (cells of 167): four of the ten columns reach in, a column's two slots together.
+  const BandGeometry two_rows = band_geometry(BandShape{.columns = kMostColumns, .rows = 2, .across = 0});
+  FOC_CHECK(two_rows.slots == 8U && two_rows.history.at(7).right > 0.0F &&
+            two_rows.history.at(7).left < 0.0F);
   const BandGeometry none = band_geometry(BandShape{.columns = 0});
-  FOC_CHECK(none.slots == 0U && none.middle.width() > four.middle.width());
+  FOC_CHECK(none.slots == 0U && none.middle.width() > ten.middle.width());
 }
 
 FOC_TEST(band_every_place_keeps_cover_and_text_in_the_middle) {
