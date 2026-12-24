@@ -49,6 +49,19 @@ UINT cover_side(float cell, float scale) {
 
 }  // namespace
 
+void LayoutFeed::retune(const LayoutChoice& choice, float scale, CastComposer& composer) {
+  if (choice.lines != lines_) {
+    lines_ = choice.lines;
+    video::layout::assemble(fields_, lines_, litany_);
+    composer.set_litany(litany_);
+  }
+  const video::layout::BandGeometry geometry = video::layout::band_geometry(choice.shape());
+  band_.reshape(
+      geometry.slots, cover_side(geometry.cell, scale), choice.cases,
+      BandWorker::SpineScripts{std::string(choice.spine_script(0)), std::string(choice.spine_script(1)),
+                               std::string(choice.spine_script(2))});
+}
+
 LayoutFeed::LayoutFeed(const LayoutChoice& choice, float scale)
     : band_(video::layout::band_geometry(choice.shape()).slots,
             cover_side(video::layout::band_geometry(choice.shape()).cell, scale), choice.cases,

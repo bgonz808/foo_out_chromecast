@@ -30,7 +30,11 @@ class FlatStyle final : public CoverStyle {
   void forget_target() noexcept override;
   void set_current(ID2D1DeviceContext& target, const CoverPixels& cover) override;
   void keep(ID2D1DeviceContext& target, std::uint64_t key, const CoverPixels& cover,
-            const video::layout::ReleaseText* text) override;
+            const std::shared_ptr<const video::layout::ReleaseText>& text) override;
+  void retune(ID2D1DeviceContext& target, const CaseLook& look, const video::layout::BandGeometry& geometry,
+              float scale, bool fill, const CoverLay& lay) override;
+  // The covers' lay changed in place (the 3D style's own flat covers, too).
+  void relay(const CoverLay& lay) noexcept;
   void draw(ID2D1DeviceContext& target, const video::layout::BandGeometry& geometry, bool fill,
             std::span<const std::uint64_t> history, std::span<const std::uint64_t> next,
             double seconds) override;

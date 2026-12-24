@@ -34,6 +34,7 @@
 #include "component/video/compose/layout_painter.h"
 #include "component/video/layout/cover_worker.h"
 #include "component/video/layout/layout_feed.h"
+#include "component/video/layout/layout_scope.h"
 #include "component/video/pacing/display_pacer.h"
 #include "component/video/preview/place_overlay.h"
 #include "component/video/video_board.h"
@@ -124,7 +125,10 @@ SIZE picture_size(int height, SIZE client) noexcept {
 class PreviewPicture::Work {
  public:
   explicit Work(PreviewPicture& owner FOC_LIFETIMEBOUND)
-      : owner_(owner), setup_(owner.setup_), tick_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
+      : owner_(owner),
+        setup_(owner.setup_),
+        choice_(owner.setup_.choice),
+        tick_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
     for (std::size_t index = 0; index < layout::kScripts.size(); ++index) {
       titleformat_compiler::get()->compile_safe(scripts_.at(index), layout::kScripts.at(index));
     }
@@ -160,6 +164,7 @@ class PreviewPicture::Work {
   void learn(const metadb_handle_ptr& track);
   void times(Clock::time_point now, bool moving);
   void take_layout(Clock::time_point now);
+  void relayout();
   [[nodiscard]] bool show_cast(bool moving);
   void want_cast();
   [[nodiscard]] bool show_whole(const video::SharedPicture& picture);
@@ -182,7 +187,8 @@ class PreviewPicture::Work {
 
   PreviewPicture& owner_;
   const PictureSetup& setup_;
-  HANDLE tick_ = nullptr;  // a picture's moment (the pacer sets it)
+  layout::LayoutChoice choice_;  // the layout drawn (setup_'s, until it changes in place: relayout)
+  HANDLE tick_ = nullptr;        // a picture's moment (the pacer sets it)
   std::unique_ptr<DisplayPacer> pacer_;
   Given given_;
 
@@ -406,7 +412,7 @@ bool PreviewPicture::Work::build(SIZE size) {
   let_go_picture();
   const auto width = static_cast<std::uint32_t>(size.cx);
   const auto height = static_cast<std::uint32_t>(size.cy);
-  const layout::LayoutChoice& choice = setup_.choice;
+  const layout::LayoutChoice& choice = choice_;
   composer_ = std::make_unique<CastComposer>(*device_.Get(), width, height, choice);
   if (!composer_->ready()) {
     const std::string why = composer_->problem();
@@ -435,6 +441,59 @@ bool PreviewPicture::Work::build(SIZE size) {
   rebuild_ = false;
   placed_for_ = SIZE{};  // placed again for its size
   return true;
+}
+
+// The layout changed (PreviewPicture::relayout): taken by the composer in place, as the cast's is
+// (video_pipeline.cpp take_recompose) - its covers, text and band kept, the copy resized where its place
+// changed; else the picture made again for it.
+void PreviewPicture::Work::relayout() {
+  std::optional<layout::LayoutChoice> to = owner_.take_relayout();
+  if (!to || *to == choice_) {
+    return;
+  }
+  const layout::LayoutChoice was = choice_;
+  choice_ = *to;
+  if (composer_ == nullptr || rebuild_) {
+    return;  // (made for it as it is next made)
+  }
+  const Clock::time_point began = Clock::now();
+  if (!composer_->retune(was, choice_)) {
+    rebuild_ = true;
+    return;
+  }
+  const float scale = static_cast<float>(composed_.cy) / video::layout::kCanvasHeight;
+  if (feed_ != nullptr) {
+    feed_->retune(choice_, scale, *composer_);
+  }
+  if (covers_ != nullptr && cover_worker_ != nullptr) {
+    const UINT side = video::layout::cover_pixels(choice_.shape(), scale);
+    const layout::LayoutParts parts = layout::layout_parts(was, choice_);
+    bool again = false;
+    {
+      const MutexLock lock(covers_->mutex);
+      again = covers_->side != side || (parts & (layout::part::kShape | layout::part::kCurrent)) != 0;
+      covers_->again = covers_->again || again;
+      covers_->side = side;
+      cover_generation_ = again ? ++covers_->generation : cover_generation_;
+    }
+    if (again) {
+      cover_worker_->ask(learned_, cover_generation_);
+    }
+  }
+  // The copy draws for its place's new size (its own while the cast's pictures are not shown whole).
+  if (setup_.place == Place::Copy && setup_.copy != nullptr && !stand_in_ && !whole_) {
+    const auto width = static_cast<std::uint32_t>(composed_.cx);
+    const auto height = static_cast<std::uint32_t>(composed_.cy);
+    const SIZE before = CastComposer::visualiser_size(width, height, was.shape());
+    const SIZE after = CastComposer::visualiser_size(width, height, choice_.shape());
+    if (after.cx != before.cx || after.cy != before.cy) {
+      setup_.copy->resize(after.cx, after.cy);
+    }
+  }
+  present_ = true;
+  VideoBoard::instance().add_event(
+      std::format("Preview: the layout changed in place in {:.1f} ms - its covers and visualizer kept",
+                  std::chrono::duration<double, std::milli>(Clock::now() - began).count()));
 }
 
 // The visual over the picture's place in the window, the picture scaled to fill it (at the size
@@ -469,6 +528,7 @@ void PreviewPicture::Work::picture(Clock::time_point started, bool moving) {
     return;
   }
   tell_track();
+  relayout();
   const bool make =
       composer_ == nullptr || rebuild_ || (!same(wanted_, composed_) && now - wanted_since_ >= kSettle);
   if (make && (now - failed_at_ < kRetryEvery || !build(wanted_))) {
@@ -665,8 +725,8 @@ void PreviewPicture::Work::give_back_copies() {
 
 // And taken again when the cast's pictures stop: at the sizes they were started at.
 void PreviewPicture::Work::take_copies() {
-  const SIZE place = CastComposer::visualiser_size(
-      static_cast<std::uint32_t>(wanted_.cx), static_cast<std::uint32_t>(wanted_.cy), setup_.choice.shape());
+  const SIZE place = CastComposer::visualiser_size(static_cast<std::uint32_t>(wanted_.cx),
+                                                   static_cast<std::uint32_t>(wanted_.cy), choice_.shape());
   setup_.copy->start(setup_.visualizer, place.cx, place.cy);
   if (setup_.wave != nullptr && setup_.wave_size.cx > 0 && setup_.wave_size.cy > 0) {
     setup_.wave->start(setup_.wave_element, setup_.wave_size.cx, setup_.wave_size.cy,
@@ -692,8 +752,8 @@ void PreviewPicture::Work::tell_track() {
 // What the preview wants of a cast of its visualizer: its place's size and the whole picture's (the
 // window's), and the device a whole one is handed over on.
 void PreviewPicture::Work::want_cast() {
-  const SIZE place = CastComposer::visualiser_size(
-      static_cast<std::uint32_t>(wanted_.cx), static_cast<std::uint32_t>(wanted_.cy), setup_.choice.shape());
+  const SIZE place = CastComposer::visualiser_size(static_cast<std::uint32_t>(wanted_.cx),
+                                                   static_cast<std::uint32_t>(wanted_.cy), choice_.shape());
   if (place.cx <= 0 || place.cy <= 0) {
     return;
   }
@@ -754,7 +814,7 @@ void PreviewPicture::Work::note_over(SIZE size, double ahead, std::chrono::secon
     return;
   }
   // (In the canvas's units, scaled to the picture.)
-  const video::layout::Box place = video::layout::visualiser_area(setup_.choice.shape());
+  const video::layout::Box place = video::layout::visualiser_area(choice_.shape());
   const D2D1_RECT_F area = D2D1::RectF(place.left, place.top, place.right, place.bottom);
   const D2D1_RECT_F band = PlaceOverlay::note_band(area);
   const float scale = static_cast<float>(size.cy) / video::layout::kCanvasHeight;
@@ -987,6 +1047,16 @@ void PreviewPicture::Work::note_shown(bool moving) {
     longest_ = std::max(longest_, gap);
   }
   last_shown_ = moving ? now : Clock::time_point{};
+}
+
+void PreviewPicture::relayout(const layout::LayoutChoice& choice) {
+  const MutexLock lock(mutex_);
+  relayout_ = choice;
+}
+
+std::optional<layout::LayoutChoice> PreviewPicture::take_relayout() {
+  const MutexLock lock(mutex_);
+  return std::exchange(relayout_, std::nullopt);
 }
 
 PreviewPicture::PreviewPicture(PictureSetup setup)

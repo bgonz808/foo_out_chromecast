@@ -19,11 +19,13 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 
 #include "component/video/compose/layout_painter.h"
 #include "component/video/layout/band_clock.h"
+#include "component/video/layout/layout_choice.h"
 #include "core/video/layout/backdrop.h"
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/inlay.h"
@@ -72,9 +74,15 @@ class CoverStyle {
     static_cast<void>(text);
   }
   // A release's cover (and its text, if known), kept under `key` (its bytes' hash) for drawing in
-  // a slot: made on `target`'s device once - a key kept already costs nothing. Outside BeginDraw.
+  // a slot: made on `target`'s device once - a key kept already costs nothing, unless its cover comes
+  // at another size or its text is other. Outside BeginDraw.
   virtual void keep(ID2D1DeviceContext& target, std::uint64_t key, const CoverPixels& cover,
-                    const video::layout::ReleaseText* text) = 0;
+                    const std::shared_ptr<const video::layout::ReleaseText>& text) = 0;
+  // The layout changed in place (layout_scope.h): the cases' look, the places, the covers' lay. The
+  // covers kept stay; what was made from what changed is made again. Outside BeginDraw.
+  virtual void retune(ID2D1DeviceContext& target, const CaseLook& look,
+                      const video::layout::BandGeometry& geometry, float scale, bool fill,
+                      const CoverLay& lay) = 0;
   // Draws the covers (inside the target's BeginDraw, canvas units): the current one in
   // `geometry.cover` (filling it, cut to its shape, when it is the whole middle), and a release
   // per slot - `history` and `next` hold each slot's key, nearest first (0: a release with no

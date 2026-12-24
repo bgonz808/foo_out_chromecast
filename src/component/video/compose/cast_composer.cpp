@@ -23,6 +23,7 @@
 
 #include "component/video/layout/case_style.h"
 #include "component/video/layout/flat_style.h"
+#include "component/video/layout/layout_scope.h"
 #include "component/video/layout_colours.h"
 #include "core/timing/life_stages.h"
 #include "core/video/layout/band_grid.h"
@@ -156,6 +157,23 @@ void CastComposer::set_litany(const video::layout::Litany& litany) {
     layout_c_->set_litany(litany);
     whole_ = true;
   }
+}
+
+bool CastComposer::retune(const layout::LayoutChoice& before, const layout::LayoutChoice& choice) {
+  if (layout_c_ == nullptr || target_ == nullptr || !before.layout_c() || !choice.layout_c() ||
+      !layout::in_place(layout::layout_parts(before, choice))) {
+    return false;
+  }
+  D3D11_TEXTURE2D_DESC description{};
+  output_->GetDesc(&description);
+  place_ = visualiser_size(description.Width, description.Height, choice.shape());
+  const video::layout::Box area = video::layout::visualiser_area(choice.shape());
+  area_ = D2D1::RectF(area.left, area.top, area.right, area.bottom);
+  if (!layout_c_->retune(*context_.Get(), choice, scale_)) {
+    return false;
+  }
+  whole_ = true;
+  return true;
 }
 
 void CastComposer::set_band(const layout::BandPlan& plan) {

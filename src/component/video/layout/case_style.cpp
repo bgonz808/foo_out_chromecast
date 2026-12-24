@@ -376,19 +376,67 @@ SpineInk spine_ground(ID2D1DeviceContext& target, const D2D1_RECT_F& place,
 
 CaseStyle::CaseStyle(ID3D11Device& device, const CaseLook& look, const video::layout::BandGeometry& geometry,
                      float scale, bool fill, const CoverLay& lay)
-    : look_(look),
-      reach_(video::layout::motion_reach(look.liveliness)),
-      stack_(video::layout::stack_look(lay.overlap, lay.scatter, lay.askew, lay.perspective)),
-      slots_(geometry.slots),
-      fill_(fill),
-      device_(&device),
-      flat_(lay) {
+    : look_(look), slots_(geometry.slots), fill_(fill), device_(&device), flat_(lay) {
+  place(geometry, scale, lay);
+  if (!ready_pipeline()) {
+    broken_ = true;
+  }
+}
+
+void CaseStyle::retune(ID2D1DeviceContext& target, const CaseLook& look,
+                       const video::layout::BandGeometry& geometry, float scale, bool fill,
+                       const CoverLay& lay) {
+  const CaseLook was = look_;
+  const float grid_was = grid_side_;
+  const float current_was = current_spot_.slot.width();
+  look_ = look;
+  slots_ = geometry.slots;
+  fill_ = fill;
+  flat_.relay(lay);
+  place(geometry, scale, lay);
+  // The tiles worked out again as the cases are next drawn; the meshes made again for another
+  // thickness (a new size of slot makes its own: make_mesh); the room found again; the band drawn whole.
+  const bool thicker = look.thickness != was.thickness;
+  for (Form& form : forms_) {
+    form.placed = false;
+    if (thicker) {
+      form.grid_mesh = Mesh{};
+      form.current_mesh = Mesh{};
+    }
+  }
+  room_found_ = false;
+  let_go_kept();
+  if (broken_) {
+    return;
+  }
+  // The inlays drawn for another case or slot, or spines that read or look otherwise, drawn again.
+  constexpr float kSameSide = 0.01F;  // pixels
+  const auto resized = [](float one, float other) { return std::abs(one - other) > kSameSide; };
+  const bool spines = look.spine_reads != was.spine_reads || look.spine_ground != was.spine_ground;
+  if (thicker || spines || resized(grid_side_, grid_was)) {
+    for (Kept& kept : kept_) {
+      if (kept.key != 0 && kept.text != nullptr) {
+        kept.textures.inlay =
+            inlay_texture(target, *kept.text, forms_.at(kept.form).shape, grid_side_, kept.art);
+      }
+    }
+  }
+  if (!fill_ && current_text_key_ != 0 &&
+      (current_.inlay == nullptr || thicker || spines || resized(current_spot_.slot.width(), current_was))) {
+    current_.inlay = inlay_texture(target, current_text_, forms_.at(current_form_).shape,
+                                   current_spot_.slot.width(), current_art_);
+  }
+}
+
+void CaseStyle::place(const video::layout::BandGeometry& geometry, float scale, const CoverLay& lay) {
+  reach_ = video::layout::motion_reach(look_.liveliness);
+  stack_ = video::layout::stack_look(lay.overlap, lay.scatter, lay.askew, lay.perspective);
   // Each thickness's measures: the setting's, and a step more for each pair of discs past two.
   for (std::uint32_t steps = 0; steps < forms_.size(); ++steps) {
     forms_.at(steps).shape.thickness =
-        static_cast<float>(video::layout::case_thickness(look.thickness, steps)) / kTenths;
+        static_cast<float>(video::layout::case_thickness(look_.thickness, steps)) / kTenths;
   }
-  const float tilt = static_cast<float>(look.tilt) * video::layout::kRadiansPerDegree;
+  const float tilt = static_cast<float>(look_.tilt) * video::layout::kRadiansPerDegree;
   // (A case's frame asks only its width: the same for every thickness.)
   const video::layout::CaseShape& shape = forms_.front().shape;
   const auto spot_for = [&shape](const Box& slot, const CasePose& rest) {
@@ -414,7 +462,6 @@ CaseStyle::CaseStyle(ID3D11Device& device, const CaseLook& look, const video::la
   current_spot_ = spot_for(scaled(geometry.cover, scale), video::layout::rest_pose(tilt, false));
   // (Moving until the first picture's cases find how much room they have.)
   moves_ = look_.liveliness != video::layout::Liveliness::Off;
-  broken_ = !ready_pipeline();
 }
 
 void CaseStyle::make_room(std::span<const std::uint64_t> history, std::span<const std::uint64_t> next,
@@ -1107,12 +1154,9 @@ void CaseStyle::draw_spine(ID2D1DeviceContext& target, const video::layout::Inla
   }
 }
 
-video::layout::SpineArt CaseStyle::spine_art(const CoverPixels& cover, const Box& crop) const noexcept {
+video::layout::SpineArt CaseStyle::spine_art(const CoverPixels& cover, const Box& crop) noexcept {
   video::layout::SpineArt art;
-  if (look_.spine_ground == video::layout::SpineGround::Art) {
-    video::layout::make_spine_art(std::as_bytes(std::span(cover.pixels)), cover.width, cover.height, crop,
-                                  art);
-  }
+  video::layout::make_spine_art(std::as_bytes(std::span(cover.pixels)), cover.width, cover.height, crop, art);
   return art;
 }
 
@@ -1186,7 +1230,7 @@ void CaseStyle::set_current(ID2D1DeviceContext& target, const CoverPixels& cover
                                            static_cast<float>(cover.width), static_cast<float>(cover.height));
   // (Its text came first: its inlay drawn again, its spines from this cover.)
   current_art_ = spine_art(cover, current_.crop);
-  if (current_text_key_ != 0 && current_art_.known) {
+  if (current_text_key_ != 0 && current_art_.known && look_.spine_ground == video::layout::SpineGround::Art) {
     current_.inlay = inlay_texture(target, current_text_, forms_.at(current_form_).shape,
                                    current_spot_.slot.width(), current_art_);
   }
@@ -1194,25 +1238,75 @@ void CaseStyle::set_current(ID2D1DeviceContext& target, const CoverPixels& cover
 
 void CaseStyle::set_current_text(ID2D1DeviceContext& target, const video::layout::ReleaseText& text) {
   const std::uint64_t key = video::layout::release_text_key(text);
-  if (fill_ || broken_ || key == current_text_key_) {
+  if (broken_ || key == current_text_key_) {
     return;
   }
   current_text_key_ = key;
   kept_ready_ = false;
-  // Its case as thick as its discs (drawn so from the next picture), its inlay laid out for it.
+  // Its case as thick as its discs (drawn so from the next picture), its inlay laid out for it. Kept
+  // while the cover fills the middle (no case), for a layout changed in place to draw it again.
   current_form_ = std::min(video::layout::disc_steps(text.discs), video::layout::kMostDiscSteps);
   current_text_ = text;
-  current_.inlay =
-      inlay_texture(target, text, forms_.at(current_form_).shape, current_spot_.slot.width(), current_art_);
+  current_.inlay = fill_ ? nullptr
+                         : inlay_texture(target, text, forms_.at(current_form_).shape,
+                                         current_spot_.slot.width(), current_art_);
+}
+
+namespace {
+
+// A release's case as thick as its discs.
+std::uint32_t form_for(const video::layout::ReleaseText& text) noexcept {
+  return std::min(video::layout::disc_steps(text.discs), video::layout::kMostDiscSteps);
+}
+
+// A cover's square, of its pixels.
+video::layout::Box crop_for(const CoverPixels& cover) noexcept {
+  return video::layout::fill_crop(
+      video::layout::Box{.left = 0.0F, .top = 0.0F, .right = 1.0F, .bottom = 1.0F},
+      static_cast<float>(cover.width), static_cast<float>(cover.height));
+}
+
+}  // namespace
+
+void CaseStyle::rekeep(ID2D1DeviceContext& target, Kept& known, const CoverPixels& cover,
+                       const std::shared_ptr<const video::layout::ReleaseText>& text) {
+  const bool resized = known.width != cover.width || known.height != cover.height;
+  const bool retold =
+      text != nullptr && (known.text == nullptr || video::layout::release_text_key(*text) !=
+                                                       video::layout::release_text_key(*known.text));
+  if (!resized && !retold) {
+    return;
+  }
+  kept_ready_ = false;
+  if (resized) {
+    known.textures.crop = crop_for(cover);
+    known.textures.cover = cover_texture(cover);
+    known.art = spine_art(cover, known.textures.crop);
+    known.width = cover.width;
+    known.height = cover.height;
+  }
+  if (retold) {
+    known.text = text;
+    known.form = form_for(*text);
+  }
+  // (Its inlay drawn again for its text, or for its spines' ground when that is the cover's edges.)
+  if (known.text != nullptr && (retold || look_.spine_ground == video::layout::SpineGround::Art)) {
+    known.textures.inlay =
+        inlay_texture(target, *known.text, forms_.at(known.form).shape, grid_side_, known.art);
+  }
 }
 
 void CaseStyle::keep(ID2D1DeviceContext& target, std::uint64_t key, const CoverPixels& cover,
-                     const video::layout::ReleaseText* text) {
+                     const std::shared_ptr<const video::layout::ReleaseText>& text) {
   if (broken_) {
     flat_.keep(target, key, cover, text);
     return;
   }
-  if (key == 0 || find(key) != nullptr) {
+  if (key == 0) {
+    return;
+  }
+  if (Kept* const known = find(key)) {
+    rekeep(target, *known, cover, text);  // kept already: made again only at another size, or for other text
     return;
   }
   kept_ready_ = false;
@@ -1231,21 +1325,20 @@ void CaseStyle::keep(ID2D1DeviceContext& target, std::uint64_t key, const CoverP
     return;  // (cannot be: there are more places than slots)
   }
   // Its case as thick as its discs; its inlay laid out for that case.
-  const std::uint32_t form =
-      text != nullptr ? std::min(video::layout::disc_steps(text->discs), video::layout::kMostDiscSteps) : 0;
-  const Box crop =
-      video::layout::fill_crop(Box{.left = 0.0F, .top = 0.0F, .right = 1.0F, .bottom = 1.0F},
-                               static_cast<float>(cover.width), static_cast<float>(cover.height));
-  *place =
-      Kept{.textures = Textures{.cover = cover_texture(cover),
-                                .inlay = text != nullptr ? inlay_texture(target, *text, forms_.at(form).shape,
-                                                                         grid_side_, spine_art(cover, crop))
-                                                         : nullptr,
-                                .crop = crop},
-           .left_at = Clock::now(),
-           .key = key,
-           .form = form,
-           .shown = false};
+  const std::uint32_t form = text != nullptr ? form_for(*text) : 0;
+  const Box crop = crop_for(cover);
+  const video::layout::SpineArt art = spine_art(cover, crop);
+  ComPtr<ID3D11ShaderResourceView> inlay =
+      text != nullptr ? inlay_texture(target, *text, forms_.at(form).shape, grid_side_, art) : nullptr;
+  *place = Kept{.textures = Textures{.cover = cover_texture(cover), .inlay = std::move(inlay), .crop = crop},
+                .text = text,
+                .art = art,
+                .left_at = Clock::now(),
+                .key = key,
+                .form = form,
+                .width = cover.width,
+                .height = cover.height,
+                .shown = false};
 }
 
 void CaseStyle::find_near(std::span<Drawn> drawn) noexcept {

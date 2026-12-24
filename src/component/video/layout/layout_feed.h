@@ -26,6 +26,10 @@ class LayoutFeed {
   void learn(const metadb_handle_ptr& track, CastComposer& composer);
   // A band ready is handed to the composer. True if so (the picture is to be drawn again).
   [[nodiscard]] bool take(CastComposer& composer);
+  // The layout changed in place (the composer took it: CastComposer::retune): the lines shown put
+  // together again from the track's fields kept, the band's slots and sizes given to its worker (the
+  // covers on the card stay until their new size comes: band_worker.h).
+  void retune(const LayoutChoice& choice, float scale, CastComposer& composer);
 
  private:
   std::array<titleformat_object::ptr, video::layout::kFields> scripts_;

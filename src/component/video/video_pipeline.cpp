@@ -32,6 +32,7 @@
 #include "component/video/layout/cover_worker.h"
 #include "component/video/layout/layout_choice.h"
 #include "component/video/layout/layout_feed.h"
+#include "component/video/layout/layout_scope.h"
 #include "component/video/visualizers/waveform_bar.h"
 #include "copy_graphics.h"
 #include "core/attributes.h"
@@ -2468,11 +2469,13 @@ class VideoPipeline::Worker {
     take_switch();
   }
 
-  // The layout made again here and now (Render > Layout, or the preview's menu, while a cast
-  // plays): a new composer and band on the same card, the track's text, band and cover given to it
-  // again (the covers kept: cover_store.h), the visualizer resized where its place changed (Now
-  // playing and the Timeline place it differently). The stream, the encoder and the visualizer go
-  // on.
+  // The layout changed here and now (Render > Layout, or the preview's menu, while a cast plays). In
+  // place where it can be (layout_scope.h; the user, 2026-12-23: a full refresh for a slight change is
+  // "wasted redundant work"): the composer running takes it, its covers, text and band kept, and only
+  // what the change reaches made again - the covers beside at a new size as it comes (band_worker.h).
+  // Another style or the timeline on or off: a new composer and band on the same card, the track's
+  // text, band and cover given to it again (the covers kept: cover_store.h). Either way the visualizer
+  // is resized where its place changed. The stream, the encoder and the visualizer go on.
   void take_recompose() FOC_EXCLUDES(mutex_) {
     layout::LayoutChoice choice;
     {
@@ -2486,23 +2489,48 @@ class VideoPipeline::Worker {
     if (choice == setup_.layout_choice) {
       return;
     }
+    const layout::LayoutChoice was = setup_.layout_choice;
     setup_.layout_choice = choice;
     if (composer_ == nullptr || layout_device_ == nullptr) {
       return;  // (no layout drawn: a picture made later takes it)
     }
     const Clock::time_point began = Clock::now();
     const SIZE before = hosted_;
-    layout_feed_.reset();
-    {
-      const life_stages::Timed timed(Part::Composer, Way::LetGo);
-      composer_.reset();
+    const layout::LayoutParts parts = layout::layout_parts(was, choice);
+    const bool in_place = composer_->retune(was, choice);
+    if (in_place) {
+      const float scale = static_cast<float>(setup_.height) / video::layout::kCanvasHeight;
+      hosted_ = CastComposer::visualiser_size(setup_.width, setup_.height, choice.shape());
+      if (layout_feed_ != nullptr) {
+        layout_feed_->retune(choice, scale, *composer_);
+      }
+      // The current cover given again where its place or its size changed (its backdrop's light is
+      // the band's new place's); kept on the card meanwhile.
+      const UINT side = video::layout::cover_pixels(choice.shape(), scale);
+      bool again = false;
+      {
+        const MutexLock lock(cover_->mutex);
+        again = cover_->side != side || (parts & (layout::part::kShape | layout::part::kCurrent)) != 0;
+        cover_->again = cover_->again || again;
+        cover_->side = side;
+      }
+      if (again) {
+        request_cover(learned_);
+      }
+      layout_changed_ = true;
+    } else {
+      layout_feed_.reset();
+      {
+        const life_stages::Timed timed(Part::Composer, Way::LetGo);
+        composer_.reset();
+      }
+      start_layout(layout_device_);
+      {
+        const MutexLock lock(cover_->mutex);
+        cover_->again = true;  // the new composer has none: the cover shown is given again
+      }
+      learn_track(learned_);
     }
-    start_layout(layout_device_);
-    {
-      const MutexLock lock(cover_->mutex);
-      cover_->again = true;  // the new composer has none: the cover shown is given again
-    }
-    learn_track(learned_);
     keys_.cover_changed(frames_made_);  // (a change as large as a new cover: a keyframe there)
     if ((hosted_.cx != before.cx || hosted_.cy != before.cy) &&
         host_.state() == VisualiserHost::State::Running) {
@@ -2515,10 +2543,18 @@ class VideoPipeline::Worker {
       }
       resize_size(wanted, "its place in the layout changed");
     }
-    VideoBoard::instance().add_event(std::format(
-        "Picture: the layout made again in place in {:.0f} ms - the stream, encoder and visualizer kept{}",
-        std::chrono::duration<double, std::milli>(Clock::now() - began).count(),
-        composer_ == nullptr ? " (it could not be: the visualizer alone)" : ""));
+    if (in_place) {
+      start_wave();  // (the bar's look or size may have changed: kept, resized, started or stopped)
+    }
+    VideoBoard::instance().add_event(
+        in_place
+            ? std::format("Picture: the layout changed in place in {:.1f} ms - the covers, stream, encoder "
+                          "and visualizer kept",
+                          std::chrono::duration<double, std::milli>(Clock::now() - began).count())
+            : std::format("Picture: the layout made again in place in {:.0f} ms - the stream, encoder and "
+                          "visualizer kept{}",
+                          std::chrono::duration<double, std::milli>(Clock::now() - began).count(),
+                          composer_ == nullptr ? " (it could not be: the visualizer alone)" : ""));
   }
 
   // Another visualizer, here and now (the user, 2026-12-09: a visualizer change was a new stream

@@ -66,6 +66,11 @@ class LayoutC {
 
   // The current cover (and the band's backdrop made from it); empty pixels: none.
   void set_cover(ID2D1DeviceContext& target, const CoverPixels& cover);
+  // The layout changed in place (layout_scope.h: neither the style nor the timeline): what it reads of
+  // `choice` taken again, what it made from it let go, its style retuned at `scale` (canvas units to
+  // pixels). The track's text, the band's releases and the covers on the card stay. False: the text
+  // could not be set up again.
+  [[nodiscard]] bool retune(ID2D1DeviceContext& target, const LayoutChoice& choice, float scale);
   // The track's text.
   void set_litany(const video::layout::Litany& litany);
   // The releases around the track; their covers go to the card (the plan's pixels may go after).
@@ -264,7 +269,8 @@ class LayoutC {
   Microsoft::WRL::ComPtr<ID2D1Bitmap> backdrop_;
   Microsoft::WRL::ComPtr<ID2D1Bitmap1> stretched_;  // the backdrop stretched (stretched())
   D2D1_SIZE_U stretched_size_{};
-  const ID2D1Bitmap* stretched_from_ = nullptr;  // (compared only: the backdrop it was made from)
+  D2D1_SIZE_U cover_size_{.width = 1, .height = 1};  // the current cover's (its crop, made again: retune)
+  const ID2D1Bitmap* stretched_from_ = nullptr;      // (compared only: the backdrop it was made from)
   std::uint32_t history_count_ = 0;
   std::uint32_t next_count_ = 0;
   video::layout::Contrast contrast_;

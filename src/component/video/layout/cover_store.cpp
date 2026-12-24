@@ -8,9 +8,11 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 
 #include "core/sync.h"
+#include "core/video/layout/kept_side.h"
 
 namespace foc::layout {
 
@@ -90,7 +92,7 @@ void CoverStore::keep_pixels(std::uint64_t key, UINT side, bool ground,
   }
   *place = Decoded{.pixels = std::move(pixels), .used = now, .key = key, .side = side, .ground = ground};
   // Over the ceiling: the others used least lately go first.
-  while (bytes() > kMostBytes) {
+  while (pixel_bytes() > kMostBytes) {
     Decoded* oldest = nullptr;
     for (Decoded& kept : decoded_) {
       if (kept.pixels != nullptr && &kept != place && (oldest == nullptr || kept.used < oldest->used)) {
@@ -101,6 +103,93 @@ void CoverStore::keep_pixels(std::uint64_t key, UINT side, bool ground,
       break;
     }
     *oldest = Decoded{};
+  }
+}
+
+CoverStore::Near CoverStore::nearest(std::uint64_t key, UINT side, bool ground) {
+  std::array<std::uint32_t, kDecoded> sides{};
+  const MutexLock lock(mutex_);
+  for (std::size_t at = 0; at < decoded_.size(); ++at) {
+    const Decoded& kept = decoded_.at(at);
+    if (kept.pixels != nullptr && kept.key == key && (kept.ground || !ground)) {
+      sides.at(at) = kept.side;
+    }
+  }
+  const std::optional<video::layout::KeptSide> found = video::layout::kept_side(sides, side);
+  if (!found) {
+    return {};
+  }
+  Decoded& kept = decoded_.at(found->index);
+  kept.used = Clock::now();
+  return Near{.pixels = kept.pixels, .side = kept.side, .serves = found->serves};
+}
+
+album_art_data_ptr CoverStore::bytes(std::uint64_t key) {
+  const MutexLock lock(mutex_);
+  const auto found = std::ranges::find(files_, key, &File::key);
+  if (key == 0 || found == files_.end()) {
+    return {};
+  }
+  found->used = Clock::now();
+  return found->bytes;
+}
+
+void CoverStore::keep_bytes(std::uint64_t key, const album_art_data_ptr& bytes) {
+  if (key == 0 || bytes.is_empty() || bytes->size() == 0 || bytes->size() > kMostFileBytes) {
+    return;
+  }
+  const Clock::time_point now = Clock::now();
+  const MutexLock lock(mutex_);
+  if (closed_) {
+    return;
+  }
+  // Its own place, else a free one, else the one used least lately.
+  File* place = &files_.front();
+  for (File& kept : files_) {
+    if (kept.key == key) {
+      place = &kept;
+      break;
+    }
+    if (place->key != 0 && (kept.key == 0 || kept.used < place->used)) {
+      place = &kept;
+    }
+  }
+  *place = File{.bytes = bytes, .used = now, .key = key};
+  // Over the ceiling: the others used least lately go first.
+  while (file_bytes() > kMostFileBytes) {
+    File* oldest = nullptr;
+    for (File& kept : files_) {
+      if (kept.key != 0 && &kept != place && (oldest == nullptr || kept.used < oldest->used)) {
+        oldest = &kept;
+      }
+    }
+    if (oldest == nullptr) {
+      break;
+    }
+    *oldest = File{};
+  }
+}
+
+void CoverStore::touch(std::span<const std::uint64_t> keys) noexcept {
+  const Clock::time_point now = Clock::now();
+  const auto shown = [keys](std::uint64_t key) {
+    return key != 0 && std::ranges::find(keys, key) != keys.end();
+  };
+  const MutexLock lock(mutex_);
+  for (Key& kept : keys_) {
+    if (kept.track.is_valid() && shown(kept.key)) {
+      kept.used = now;
+    }
+  }
+  for (Decoded& kept : decoded_) {
+    if (kept.pixels != nullptr && shown(kept.key)) {
+      kept.used = now;
+    }
+  }
+  for (File& kept : files_) {
+    if (shown(kept.key)) {
+      kept.used = now;
+    }
   }
 }
 
@@ -116,6 +205,11 @@ void CoverStore::let_go_unused(Clock::time_point now) noexcept {
       kept = Decoded{};
     }
   }
+  for (File& kept : files_) {
+    if (kept.key != 0 && now - kept.used > kUnused) {
+      kept = File{};
+    }
+  }
 }
 
 void CoverStore::close() noexcept {
@@ -123,13 +217,24 @@ void CoverStore::close() noexcept {
   closed_ = true;
   keys_.fill(Key{});
   decoded_.fill(Decoded{});
+  files_.fill(File{});
 }
 
-std::size_t CoverStore::bytes() const noexcept {
+std::size_t CoverStore::pixel_bytes() const noexcept {
   std::size_t total = 0;
   for (const Decoded& kept : decoded_) {
     if (kept.pixels != nullptr) {
       total += kept.pixels->pixels.size();
+    }
+  }
+  return total;
+}
+
+std::size_t CoverStore::file_bytes() const noexcept {
+  std::size_t total = 0;
+  for (const File& kept : files_) {
+    if (kept.key != 0 && kept.bytes.is_valid()) {
+      total += kept.bytes->size();
     }
   }
   return total;

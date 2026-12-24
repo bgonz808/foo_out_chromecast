@@ -57,6 +57,10 @@ class CastComposer {
                                      const video::layout::BandShape& shape);
 
   void set_cover(const layout::CoverPixels& cover);
+  // The layout changed from `before` to `choice` here and now: taken by this composer if it can be
+  // (layout_scope.h: the same style, the timeline neither on nor off) - its covers, its track's text
+  // and its band kept. False: it cannot be (a new composer, then).
+  [[nodiscard]] bool retune(const layout::LayoutChoice& before, const layout::LayoutChoice& choice);
   // Layout C's (nothing in the classic layout): the track's text, and the releases around it.
   void set_litany(const video::layout::Litany& litany);
   void set_band(const layout::BandPlan& plan);

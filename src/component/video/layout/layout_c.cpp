@@ -148,6 +148,65 @@ LayoutC::LayoutC(const LayoutChoice& choice, std::unique_ptr<CoverStyle> style)
   shadow_state_.fixed = shadows_.fixed();
 }
 
+bool LayoutC::retune(ID2D1DeviceContext& target, const LayoutChoice& choice, float scale) {
+  const std::wstring family(choice.family_name().empty() ? video::layout::kPluginFont : choice.family_name());
+  const bool text = family != family_ || !(choice.text_sizes == sizes_);
+  family_ = family;
+  sizes_ = choice.text_sizes;
+  geometry_ = video::layout::band_geometry(choice.shape());
+  backdrop_crop_ = video::layout::fill_crop(geometry_.ground, 1.0F, 1.0F);
+  cover_crop_ = video::layout::fill_crop(geometry_.cover, static_cast<float>(cover_size_.width),
+                                         static_cast<float>(cover_size_.height));
+  layers_ = {TextLayer(look_of(choice)), TextLayer(look_of(choice))};
+  contrast_ = choice.contrast;
+  times_edge_ = choice.edge;
+  times_black_ = choice.colour == video::layout::TextColour::Black;
+  accent_from_ = choice.accent;
+  fill_ = choice.place == video::layout::CoverPlace::Fill;
+  over_ = choice.text_on_cover();
+  panel_ = choice.frost == video::layout::Frost::Panel;
+  tight_bar_ = choice.bar_fit == video::layout::BarFit::Tight;
+  drop_wave_ = choice.bar_ground == video::layout::BarGround::Drop;
+  // The shadows' scale: the setting's if it changed (a scale found as the band drew is kept).
+  const std::uint32_t shadow = choice.cases_look.shadow_scale;
+  if (shadow == 0 ? shadows_.fixed() : (!shadows_.fixed() || shadows_.scale() != shadow)) {
+    shadows_ = shadow == 0 ? video::layout::ShadowScale::from(style_->finest_shadow_scale())
+                           : video::layout::ShadowScale::fixed_at(shadow);
+    style_->set_shadow_scale(shadows_.scale());
+    shadow_state_.scale = shadows_.scale();
+    shadow_state_.fixed = shadows_.fixed();
+  }
+  // The band as many slots as it has now (the next plan fills them); what was laid out or kept for
+  // the old places, let go.
+  history_count_ = std::min(history_count_, geometry_.slots);
+  next_count_ = std::min(next_count_, geometry_.slots);
+  labels_ = {};
+  scrims_ = {};
+  fits_.fill(1.0F);
+  for (KeptText& kept : kept_text_) {
+    kept.valid = false;
+  }
+  stretched_.Reset();
+  stretched_from_ = nullptr;
+  relit_.reset();
+  find_ = true;
+  style_->retune(target, choice.cases_look, geometry_, scale, fill_,
+                 CoverLay{.fill_edge = choice.fill_edge,
+                          .overlap = choice.overlap,
+                          .scatter = choice.scatter,
+                          .askew = choice.askew,
+                          .perspective = choice.perspective});
+  if (text) {
+    // Another font or sizes: the formats made again.
+    for (auto& format : formats_) {
+      format.Reset();
+    }
+    text_factory_.Reset();
+    return prepare_text();
+  }
+  return true;
+}
+
 bool LayoutC::prepare_text() {
   if (text_factory_ != nullptr) {
     return true;
@@ -230,6 +289,7 @@ void LayoutC::set_cover(ID2D1DeviceContext& target, const CoverPixels& cover) {
                            ? video::layout::surround_of(cover.ground->backdrop, backdrop_crop_)
                            : video::layout::Surround{});
   art_accent_ = cover.ground != nullptr ? cover.ground->accent : video::layout::ArtAccent{};
+  cover_size_ = D2D1::SizeU(cover.width, cover.height);
   cover_crop_ = video::layout::fill_crop(geometry_.cover, static_cast<float>(cover.width),
                                          static_cast<float>(cover.height));
   if (cover.ground == nullptr || !cover.ground->backdrop.known) {
@@ -265,7 +325,7 @@ void LayoutC::set_band(ID2D1DeviceContext& target, const BandPlan& plan) {
     for (std::size_t at = 0; at < slots.size(); ++at) {
       keys[at] = slots[at].key;
       if (slots[at].pixels != nullptr) {
-        style_->keep(target, slots[at].key, *slots[at].pixels, slots[at].text.get());
+        style_->keep(target, slots[at].key, *slots[at].pixels, slots[at].text);
       }
     }
   };

@@ -42,6 +42,7 @@
 #include "component/video/compose/cast_composer.h"
 #include "component/video/compose/layout_painter.h"
 #include "component/video/layout/layout_choice.h"
+#include "component/video/layout/layout_scope.h"
 #include "component/video/preview/preview_picture.h"
 #include "component/video/preview/ui_cost.h"
 #include "component/video/visualizers/waveform_bar.h"
@@ -279,14 +280,45 @@ class Preview {
     restart_hosted();
   }
 
-  // The layout as kept now (Render > Layout, or this menu): when it changed, the picture is made
-  // again for it - a new composer, as the cast makes one per stream.
+  // The layout as kept now (Render > Layout, or this menu): when it changed, the picture takes it in
+  // place where it can (layout_scope.h), as the cast's does - its covers and visualizer kept; else it
+  // is made again for it, with its visualizer. A waveform hosted for the bar, if its look or size
+  // changed, is started again with the rest.
   void look_at_layout() {
     const layout::LayoutChoice kept = layout::layout_choice();
-    if (kept != choice_) {
-      choice_ = kept;
-      restart_hosted();
+    if (kept == choice_) {
+      return;
     }
+    const layout::LayoutChoice was = std::exchange(choice_, kept);
+    if (picture_ != nullptr && layout::in_place(layout::layout_parts(was, kept)) && same_wave(was, kept)) {
+      picture_->relayout(kept);
+      RECT area{};
+      GetClientRect(window_, &area);
+      place_children(SIZE{.cx = area.right, .cy = area.bottom});  // (a visualizer's own window moved)
+      return;
+    }
+    restart_hosted();
+  }
+
+  // The bar's waveform the same in both: hosted in both or neither, at the same size.
+  [[nodiscard]] bool same_wave(const layout::LayoutChoice& was, const layout::LayoutChoice& now) const {
+    const auto hosted = [](const layout::LayoutChoice& choice) {
+      return choice.layout_c() && choice.bar_look == video::layout::BarLook::Waveform;
+    };
+    if (hosted(was) != hosted(now)) {
+      return false;
+    }
+    if (!hosted(now)) {
+      return true;
+    }
+    RECT area{};
+    GetClientRect(window_, &area);
+    const SIZE size = preview::picture_size(height_, SIZE{.cx = area.right, .cy = area.bottom});
+    const auto width = static_cast<std::uint32_t>(size.cx);
+    const auto height = static_cast<std::uint32_t>(size.cy);
+    const SIZE before = CastComposer::bar_size(width, height, was.shape());
+    const SIZE after = CastComposer::bar_size(width, height, now.shape());
+    return before.cx == after.cx && before.cy == after.cy;
   }
 
   // One tick of the timer: hand over what is playing; start the picture if it is not running.

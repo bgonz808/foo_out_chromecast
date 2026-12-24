@@ -19,6 +19,7 @@ add_executable(foc_tests
   test_band_grid.cpp
   test_box_parts.cpp
   test_settings_scope.cpp
+  test_layout_scope.cpp
   test_case_thickness.cpp
   test_case_room.cpp
   test_case_view.cpp

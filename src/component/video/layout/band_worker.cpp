@@ -27,6 +27,7 @@
 #include "core/thread_name.h"
 #include "core/video/layout/case_thickness.h"
 #include "core/video/layout/inlay.h"
+#include "core/video/layout/kept_side.h"
 #include "core/video/layout/litany.h"
 #include "core/video/layout/release_runs.h"
 #include "core/video/layout/spine.h"
@@ -87,7 +88,9 @@ bool BandPlan::same_slots(const BandPlan& other) const noexcept {
 }
 
 BandWorker::BandWorker(std::uint32_t slots, UINT side, bool texts, SpineScripts spine)
-    : spine_texts_(std::move(spine)),
+    : shape_{
+          .spine = spine, .slots = std::min(slots, video::layout::kMostSlots), .side = side, .texts = texts},
+      spine_texts_(std::move(spine)),
       slots_(std::min(slots, video::layout::kMostSlots)),
       side_(side),
       texts_(texts),
@@ -115,6 +118,51 @@ void BandWorker::ask(const metadb_handle_ptr& track) {
   asked_.notify_one();
 }
 
+void BandWorker::reshape(std::uint32_t slots, UINT side, bool texts, const SpineScripts& spine) {
+  {
+    const MutexLock lock(mutex_);
+    const Shape wanted{
+        .spine = spine, .slots = std::min(slots, video::layout::kMostSlots), .side = side, .texts = texts};
+    if (wanted.slots == shape_.slots && wanted.side == shape_.side && wanted.texts == shape_.texts &&
+        wanted.spine == shape_.spine) {
+      return;
+    }
+    shape_ = wanted;
+    reshaped_ = true;
+    pending_ = true;  // (with the track asked last)
+    asked_at_ = Clock::now();
+  }
+  asked_.notify_one();
+}
+
+bool BandWorker::take_shape() {
+  const MutexLock lock(mutex_);
+  if (!std::exchange(reshaped_, false)) {
+    return false;
+  }
+  const bool texts = shape_.texts != texts_ || shape_.spine != spine_texts_;
+  slots_ = shape_.slots;
+  side_ = shape_.side;
+  texts_ = shape_.texts;
+  spine_texts_ = shape_.spine;
+  if (texts) {
+    // Every release's text made again: the covers handed again with it (kept: nothing decoded).
+    handed_.fill(Handed{});
+  }
+  return true;
+}
+
+void BandWorker::touch_shown() {
+  std::array<std::uint64_t, kHanded> shown{};
+  {
+    const MutexLock lock(mutex_);
+    for (std::size_t at = 0; at < handed_.size(); ++at) {
+      shown.at(at) = handed_.at(at).in_band ? handed_.at(at).key : 0;
+    }
+  }
+  CoverStore::instance().touch(shown);
+}
+
 bool BandWorker::take(BandPlan& out) {
   const MutexLock lock(mutex_);
   if (!fresh_) {
@@ -138,7 +186,11 @@ bool BandWorker::take(BandPlan& out) {
     handed.in_band = shown;
   }
   const auto note = [this, now](const SlotCover& slot) FOC_REQUIRES(mutex_) {
-    if (slot.pixels == nullptr || std::ranges::find(handed_, slot.key, &Handed::key) != handed_.end()) {
+    if (slot.pixels == nullptr) {
+      return;
+    }
+    if (const auto known = std::ranges::find(handed_, slot.key, &Handed::key); known != handed_.end()) {
+      known->side = slot.side;  // (handed again, at another size)
       return;
     }
     // A free place, else the one out of the band the longest.
@@ -152,17 +204,19 @@ bool BandWorker::take(BandPlan& out) {
         place = &handed;
       }
     }
-    *place = Handed{.left_at = now, .key = slot.key, .in_band = true};
+    *place = Handed{.left_at = now, .key = slot.key, .side = slot.side, .in_band = true};
   };
   std::ranges::for_each(std::span(out.history).first(out.history_count), note);
   std::ranges::for_each(std::span(out.next).first(out.next_count), note);
   return true;
 }
 
-bool BandWorker::handed(std::uint64_t key) {
+UINT BandWorker::handed_side(std::uint64_t key) {
   const MutexLock lock(mutex_);
   const auto found = std::ranges::find(handed_, key, &Handed::key);
-  return found != handed_.end() && (found->in_band || Clock::now() - found->left_at < kHandedTrust);
+  return found != handed_.end() && (found->in_band || Clock::now() - found->left_at < kHandedTrust)
+             ? found->side
+             : 0;
 }
 
 void BandWorker::run() {
@@ -195,6 +249,7 @@ void BandWorker::run() {
           plan_asked_at_ = asked_at_;
         }
       }
+      follow_shape();
       if (asked || (track.is_valid() && neighborhood_version() != hood_.version)) {
         try {
           cost_.asked = asked;
@@ -208,6 +263,7 @@ void BandWorker::run() {
         }
       }
       let_go_reads(Clock::now());
+      touch_shown();
       CoverStore::instance().let_go_unused(Clock::now());
     }
     for (Read& read : reads_) {
@@ -229,9 +285,11 @@ void BandWorker::compile_scripts() {
       titleformat_compiler::get()->compile_safe(text_scripts_.at(at), kTextScripts.at(at));
     }
     // (A script that does not compile: that part empty.)
-    for (std::size_t at = 0; texts_ && at < spine_scripts_.size(); ++at) {
-      if (!spine_texts_.at(at).empty()) {
+    for (std::size_t at = 0; at < spine_scripts_.size(); ++at) {
+      if (texts_ && !spine_texts_.at(at).empty()) {
         titleformat_compiler::get()->compile_safe(spine_scripts_.at(at), spine_texts_.at(at).c_str());
+      } else {
+        spine_scripts_.at(at).release();  // (emptied, after a reshape)
       }
     }
   } catch (const std::exception&) {
@@ -283,6 +341,7 @@ BandWorker::Read& BandWorker::read(const metadb_handle_ptr& track) {
   }
   fetch(*place);
   CoverStore::instance().keep_key(track, place->key);
+  CoverStore::instance().keep_bytes(place->key, place->bytes);
   return *place;
 }
 
@@ -402,75 +461,170 @@ std::shared_ptr<const video::layout::ReleaseText> BandWorker::release_text(std::
   return made;
 }
 
-SlotCover BandWorker::slot(std::size_t place, std::uint64_t key, IWICImagingFactory* imaging) {
-  SlotCover made{.pixels = nullptr, .text = nullptr, .key = key};
-  if (key == 0 || imaging == nullptr || handed(key)) {
+SlotCover BandWorker::slot(std::size_t place, std::uint64_t key, bool& waits) {
+  waits = false;
+  SlotCover made{.pixels = nullptr, .text = nullptr, .key = key, .side = 0};
+  if (key == 0) {
+    return made;
+  }
+  // On the card already at a size that serves: nothing to hand.
+  const UINT had = handed_side(key);
+  const std::array<std::uint32_t, 1> handed_at{had};
+  if (had != 0 && video::layout::kept_side(handed_at, side_).value_or(video::layout::KeptSide{}).serves) {
+    cost_.serving += had != side_ ? 1 : 0;
     return made;
   }
   // Decoded lately at this size, by this picture or another: as it was.
   if (std::shared_ptr<const CoverPixels> kept = CoverStore::instance().pixels(key, side_, false)) {
     ++cost_.kept;
     made.pixels = std::move(kept);
+    made.side = side_;
     made.text = release_text(place);
     return made;
   }
-  const metadb_handle_ptr& track = hood_.tracks.at(place);
-  Read& cover = read(track);
-  if (cover.bytes.is_empty() && cover.key == key) {
-    fetch(cover);  // known by its key alone: its bytes now, to be decoded
-  }
-  if (cover.bytes.is_empty() || cover.key != key) {
-    return made;
-  }
-  auto pixels = std::make_shared<CoverPixels>();
-  ++cost_.decodes;
-  const Clock::time_point decoding = Clock::now();
-  decode_cover(*imaging, std::span(static_cast<const std::byte*>(cover.bytes->data()), cover.bytes->size()),
-               *pixels, side_, false);
-  cost_.decode_time += std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - decoding);
-  if (!pixels->pixels.empty()) {
-    CoverStore::instance().keep_pixels(key, side_, false, pixels);
-    made.pixels = std::move(pixels);
+  // Kept at another size: one that serves as it is; else the nearest for now if the picture has none of
+  // it (one it has stays until the size wanted comes), and the size wanted decoded after.
+  CoverStore::Near other = CoverStore::instance().nearest(key, side_, false);
+  waits = !other.serves;
+  if (other.pixels != nullptr && (other.serves || had == 0)) {
+    ++(other.serves ? cost_.kept : cost_.for_now);
+    made.pixels = std::move(other.pixels);
+    made.side = other.side;
     made.text = release_text(place);
   }
   return made;
 }
 
+bool BandWorker::decode(std::size_t place, SlotCover& made, IWICImagingFactory* imaging) {
+  if (imaging == nullptr || made.key == 0) {
+    return false;
+  }
+  // Its file's bytes kept (cover_store.h), else read: the file may be on another computer.
+  album_art_data_ptr bytes = CoverStore::instance().bytes(made.key);
+  if (bytes.is_empty()) {
+    Read& cover = read(hood_.tracks.at(place));
+    if (cover.bytes.is_empty() && cover.key == made.key) {
+      fetch(cover);  // known by its key alone: its bytes now, to be decoded
+      CoverStore::instance().keep_bytes(cover.key, cover.bytes);
+    }
+    if (cover.bytes.is_empty() || cover.key != made.key) {
+      return false;
+    }
+    bytes = cover.bytes;
+  }
+  auto pixels = std::make_shared<CoverPixels>();
+  ++cost_.decodes;
+  const Clock::time_point decoding = Clock::now();
+  decode_cover(*imaging, std::span(static_cast<const std::byte*>(bytes->data()), bytes->size()), *pixels,
+               side_, false);
+  cost_.decode_time += std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - decoding);
+  if (pixels->pixels.empty()) {
+    return false;
+  }
+  CoverStore::instance().keep_pixels(made.key, side_, false, pixels);
+  made.pixels = std::move(pixels);
+  made.side = side_;
+  if (made.text == nullptr) {
+    made.text = release_text(place);
+  }
+  return true;
+}
+
+void BandWorker::fill(BandPlan& made, bool history, std::span<const std::uint32_t> places) {
+  std::array<SlotCover, video::layout::kMostSlots>& slots = history ? made.history : made.next;
+  std::uint32_t& count = history ? made.history_count : made.next_count;
+  const auto queued = [this](std::uint64_t key) {
+    return std::ranges::any_of(std::span(waiting_).first(waiting_count_), [this, key](const Waiting& wait) {
+      return keys_.at(wait.place).cover == key;
+    });
+  };
+  for (const std::uint32_t place : places) {
+    const std::uint64_t key = keys_.at(place).cover;
+    const auto twice = [key](const SlotCover& slot) { return slot.key == key && slot.pixels != nullptr; };
+    const std::span<SlotCover> before = std::span(made.history).first(made.history_count);
+    const std::span<SlotCover> ahead = std::span(made.next).first(made.next_count);
+    if (const auto found = std::ranges::find_if(before, twice); key != 0 && found != before.end()) {
+      slots.at(count++) = *found;
+      continue;
+    }
+    if (const auto found = std::ranges::find_if(ahead, twice); key != 0 && found != ahead.end()) {
+      slots.at(count++) = *found;
+      continue;
+    }
+    bool waits = false;
+    slots.at(count) = slot(place, key, waits);
+    if (waits && waiting_count_ < waiting_.size() && !queued(key)) {
+      waiting_.at(waiting_count_++) = Waiting{.place = place, .at = count, .history = history};
+    }
+    ++count;
+  }
+}
+
+bool BandWorker::decode_waiting(BandPlan& made, IWICImagingFactory* imaging) {
+  bool decoded = false;
+  for (std::size_t at = 0; at < waiting_count_; ++at) {
+    const Waiting& wait = waiting_.at(at);
+    SlotCover& slot = wait.history ? made.history.at(wait.at) : made.next.at(wait.at);
+    if (!decode(wait.place, slot, imaging)) {
+      continue;
+    }
+    decoded = true;
+    // The same release in another slot (played twice): the same pixels, or the card would get both sizes.
+    const SlotCover made_once = slot;
+    const auto same = [&made_once](SlotCover& other) {
+      other = other.key == made_once.key ? made_once : other;
+    };
+    std::ranges::for_each(std::span(made.history).first(made.history_count), same);
+    std::ranges::for_each(std::span(made.next).first(made.next_count), same);
+  }
+  return decoded;
+}
+
 void BandWorker::plan(const metadb_handle_ptr& track, IWICImagingFactory* imaging) {
   (void)latest_neighborhood(hood_.version, hood_);
-  cost_ = Cost{.asked = cost_.asked};
+  cost_ = Cost{.reshaped = cost_.reshaped, .asked = cost_.asked};
   const Clock::time_point began = Clock::now();
   const std::size_t current = find(track);
   BandPlan made;
+  waiting_count_ = 0;
   if (current < hood_.count) {
     key_tracks(current);
     const video::layout::Releases around =
         video::layout::releases_around(std::span(keys_).first(hood_.count), current, slots_);
-    // A cover decoded once in a plan, if a release shows twice (played again, after another).
-    const auto fill = [&](std::array<SlotCover, video::layout::kMostSlots>& slots, std::uint32_t& count,
-                          std::span<const std::uint32_t> places) {
-      for (const std::uint32_t place : places) {
-        const std::uint64_t key = keys_.at(place).cover;
-        const auto twice = [key](const SlotCover& slot) { return slot.key == key && slot.pixels != nullptr; };
-        const auto before = std::ranges::find_if(std::span(made.history).first(made.history_count), twice);
-        const auto ahead = std::ranges::find_if(std::span(made.next).first(made.next_count), twice);
-        if (key != 0 && before != std::span(made.history).first(made.history_count).end()) {
-          slots.at(count++) = *before;
-        } else if (key != 0 && ahead != std::span(made.next).first(made.next_count).end()) {
-          slots.at(count++) = *ahead;
-        } else {
-          slots.at(count++) = slot(place, key, imaging);
-        }
-      }
-    };
-    fill(made.history, made.history_count, std::span(around.before).first(around.before_count));
-    fill(made.next, made.next_count, std::span(around.after).first(around.after_count));
+    fill(made, true, std::span(around.before).first(around.before_count));
+    fill(made, false, std::span(around.after).first(around.after_count));
     made.current = release_text(current);
     made.current_key = made.current != nullptr ? video::layout::release_text_key(*made.current) : 0;
   }
-  for (Read& read : reads_) {
-    read.bytes.release();  // the files' bytes only while a plan is made
+  // What is kept, at once, when there is more to come (publish hands nothing that is not new): then the
+  // sizes still wanted.
+  const std::size_t waiting = waiting_count_;
+  if (waiting != 0) {
+    publish(made, began, waiting);
   }
+  const bool decoded = decode_waiting(made, imaging);
+  for (Read& read : reads_) {
+    read.bytes.release();  // the files' bytes only while a plan is made (the store keeps its own)
+  }
+  if (waiting == 0 || decoded) {
+    publish(std::move(made), began, 0);
+  }
+  if (std::exchange(cost_.reshaped, false) && cost_.serving != 0) {
+    VideoBoard::instance().add_event(std::format(
+        "Band: the layout changed in place: {} covers on the card serve at their size as they are "
+        "(slots {} pixels now)",
+        cost_.serving, side_));
+  }
+}
+
+void BandWorker::follow_shape() {
+  if (take_shape()) {
+    compile_scripts();  // (the spines' may have changed)
+    cost_.reshaped = true;
+  }
+}
+
+void BandWorker::publish(BandPlan made, Clock::time_point began, std::size_t waiting) {
   const auto has_pixels = [](const SlotCover& slot) { return slot.pixels != nullptr; };
   const bool new_pixels =
       std::ranges::any_of(made.history, has_pixels) || std::ranges::any_of(made.next, has_pixels);
@@ -486,10 +640,15 @@ void BandWorker::plan(const metadb_handle_ptr& track, IWICImagingFactory* imagin
   const std::string why = cost_.asked
                               ? std::format("asked {:.0f} ms before", ms(since(plan_asked_at_, began)))
                               : std::string("the tracks around changed");
-  VideoBoard::instance().add_event(std::format(
-      "Band: a plan in {:.1f} ms ({}): {} covers read ({:.1f} ms), {} decoded ({:.1f} ms), {} kept",
-      ms(since(began, Clock::now())), why, cost_.reads, ms(cost_.read_time), cost_.decodes,
-      ms(cost_.decode_time), cost_.kept));
+  VideoBoard::instance().add_event(
+      waiting != 0
+          ? std::format(
+                "Band: what is kept in {:.1f} ms ({}): {} kept, {} at another size for now; {} to decode",
+                ms(since(began, Clock::now())), why, cost_.kept, cost_.for_now, waiting)
+          : std::format("Band: a plan in {:.1f} ms ({}): {} covers read ({:.1f} ms), {} decoded ({:.1f} ms), "
+                        "{} kept, {} at another size for now",
+                        ms(since(began, Clock::now())), why, cost_.reads, ms(cost_.read_time), cost_.decodes,
+                        ms(cost_.decode_time), cost_.kept, cost_.for_now));
   last_ = made;
   last_.current.reset();
   for (SlotCover& slot : last_.history) {

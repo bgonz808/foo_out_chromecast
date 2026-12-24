@@ -25,6 +25,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 
 #include "component/video/layout/cover_style.h"
@@ -53,7 +54,9 @@ class CaseStyle final : public CoverStyle {
   void set_current(ID2D1DeviceContext& target, const CoverPixels& cover) override;
   void set_current_text(ID2D1DeviceContext& target, const video::layout::ReleaseText& text) override;
   void keep(ID2D1DeviceContext& target, std::uint64_t key, const CoverPixels& cover,
-            const video::layout::ReleaseText* text) override;
+            const std::shared_ptr<const video::layout::ReleaseText>& text) override;
+  void retune(ID2D1DeviceContext& target, const CaseLook& look, const video::layout::BandGeometry& geometry,
+              float scale, bool fill, const CoverLay& lay) override;
   void draw(ID2D1DeviceContext& target, const video::layout::BandGeometry& geometry, bool fill,
             std::span<const std::uint64_t> history, std::span<const std::uint64_t> next,
             double seconds) override;
@@ -90,11 +93,17 @@ class CaseStyle final : public CoverStyle {
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> inlay;
     video::layout::Box crop{.left = 0.0F, .top = 0.0F, .right = 1.0F, .bottom = 1.0F};  // the cover's square
   };
+  // A release kept for the slots: its textures, and what they were made from - its text and its
+  // cover's edges, for an inlay drawn again (the layout changed in place: retune); its cover's size.
   struct Kept {
     Textures textures;
+    std::shared_ptr<const video::layout::ReleaseText> text;  // (none: not asked for)
+    video::layout::SpineArt art;
     Clock::time_point left_at;  // when it last left the band (shown: while it is in it)
     std::uint64_t key = 0;
     std::uint32_t form = 0;  // its case's thickness: forms_'s
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
     bool shown = false;
   };
   // Where a slot's case is seen - its frame, the print's square (pixels), its pose at rest -
@@ -155,9 +164,15 @@ class CaseStyle final : public CoverStyle {
   void draw_spine(ID2D1DeviceContext& target, const video::layout::InlayLayout& inlay,
                   const video::layout::Box& spine, float narrower, const video::layout::ReleaseText& text,
                   std::span<const std::uint32_t> strip, ID2D1SolidColorBrush& brush);
-  // A cover's edges, when its spines' ground is the art (else unknown).
-  [[nodiscard]] video::layout::SpineArt spine_art(const CoverPixels& cover,
-                                                  const video::layout::Box& crop) const noexcept;
+  // A cover's edges, for its spines' ground when that is the art (made whatever the ground: the look
+  // may change in place).
+  [[nodiscard]] static video::layout::SpineArt spine_art(const CoverPixels& cover,
+                                                         const video::layout::Box& crop) noexcept;
+  // A release kept already, given again: its cover made again at another size, its inlay for other text.
+  void rekeep(ID2D1DeviceContext& target, Kept& known, const CoverPixels& cover,
+              const std::shared_ptr<const video::layout::ReleaseText>& text);
+  // The places, the stack and each thickness's measures, from the look, the geometry and the lay.
+  void place(const video::layout::BandGeometry& geometry, float scale, const CoverLay& lay);
   // The kept releases and the thicknesses in the band now (`current`: with the current's case).
   [[nodiscard]] Shown mark_shown(std::span<const std::uint64_t> history, std::span<const std::uint64_t> next,
                                  bool current);

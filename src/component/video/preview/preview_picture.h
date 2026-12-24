@@ -24,6 +24,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -93,6 +94,9 @@ class PreviewPicture {
   // The UI thread, as it looks (nothing allocated: a track's reference is copied).
   void set_playing(const Playing& playing) FOC_EXCLUDES(mutex_);
   void set_client(SIZE client) FOC_EXCLUDES(mutex_);
+  // The layout changed (Render > Layout, or the preview's menu): taken in place at the next picture, as
+  // the cast's is (CastComposer::retune), or the picture made again for it where it cannot be.
+  void relayout(const layout::LayoutChoice& choice) FOC_EXCLUDES(mutex_);
   // False once the picture cannot be made or shown; problem() says why.
   [[nodiscard]] bool working() const noexcept { return !broken_.load(); }
   [[nodiscard]] std::wstring problem() const FOC_EXCLUDES(mutex_);
@@ -109,10 +113,12 @@ class PreviewPicture {
   void run();
   void take(Given& out) const FOC_EXCLUDES(mutex_);
   void fail(const std::wstring& why) FOC_EXCLUDES(mutex_);
+  [[nodiscard]] std::optional<layout::LayoutChoice> take_relayout() FOC_EXCLUDES(mutex_);
 
   PictureSetup setup_;
   mutable Mutex mutex_;
   Given given_ FOC_GUARDED_BY(mutex_);
+  std::optional<layout::LayoutChoice> relayout_ FOC_GUARDED_BY(mutex_);
   std::wstring problem_ FOC_GUARDED_BY(mutex_);
   std::atomic<bool> quitting_{false};
   std::atomic<bool> broken_{false};

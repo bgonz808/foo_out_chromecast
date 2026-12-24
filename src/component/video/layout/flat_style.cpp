@@ -87,6 +87,28 @@ void FlatStyle::forget_target() noexcept {
   current_brush_.Reset();
 }
 
+void FlatStyle::retune(ID2D1DeviceContext& target, const CaseLook& look,
+                       const video::layout::BandGeometry& geometry, float scale, bool fill,
+                       const CoverLay& lay) {
+  static_cast<void>(target);
+  static_cast<void>(look);
+  static_cast<void>(geometry);
+  static_cast<void>(scale);
+  static_cast<void>(fill);
+  relay(lay);
+}
+
+void FlatStyle::relay(const CoverLay& lay) noexcept {
+  lay_ = lay;
+  stack_ = video::layout::stack_look(lay.overlap, lay.scatter, lay.askew, lay.perspective);
+  // (The Fill cover's masks made again for its edge as it is next drawn.)
+  fill_mask_.Reset();
+  sharp_mask_.Reset();
+  mask_size_ = {};
+  frosted_.Reset();
+  frosted_brush_.Reset();
+}
+
 bool FlatStyle::brush(ID2D1DeviceContext& target) {
   return brush_ != nullptr || target.CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &brush_) >= 0;
 }
@@ -114,9 +136,17 @@ void FlatStyle::set_current(ID2D1DeviceContext& target, const CoverPixels& cover
 }
 
 void FlatStyle::keep(ID2D1DeviceContext& target, std::uint64_t key, const CoverPixels& cover,
-                     const video::layout::ReleaseText* text) {
+                     const std::shared_ptr<const video::layout::ReleaseText>& text) {
   static_cast<void>(text);  // (flat covers have no inlay)
-  if (key == 0 || find(key) != nullptr) {
+  if (key == 0) {
+    return;
+  }
+  if (Kept* const known = find(key)) {
+    // Kept already: made again only at another size (the layout's slots changed).
+    const D2D1_SIZE_U size = known->bitmap != nullptr ? known->bitmap->GetPixelSize() : D2D1_SIZE_U{};
+    if (size.width != cover.width || size.height != cover.height) {
+      known->bitmap = make_bitmap(target, cover);
+    }
     return;
   }
   // A free place, else the one out of the band the longest.

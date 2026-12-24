@@ -5,6 +5,11 @@
 // decoded once and handed to the picture once; the picture keeps it on the card while it is in
 // the band, and both let it go a while after it leaves (nothing held forever). The picture's
 // thread asks with its track and takes a plan when one is ready; it never waits.
+//
+// A plan is handed in two steps when it can be: first what is kept (cover_store.h) - the size wanted,
+// one that serves as it is, else the nearest for now (core/video/layout/kept_side.h) - then the sizes
+// still wanted, decoded from the files' bytes kept, or read. A slot's size changed in place (reshape)
+// leaves the covers the picture has where they are until their new size is handed.
 #pragma once
 
 #include <SDK/foobar2000.h>
@@ -38,6 +43,7 @@ struct SlotCover {
   // Its text for a jewel case's inlay (the 3D style's; handed with the pixels); null: not asked for.
   std::shared_ptr<const video::layout::ReleaseText> text;
   std::uint64_t key = 0;  // its cover's bytes' hash; 0: it has none
+  UINT side = 0;          // the size its pixels were decoded at (none: 0)
 };
 
 struct BandPlan {
@@ -70,6 +76,10 @@ class BandWorker {
 
   // The picture shows `track` now: the band around it.
   void ask(const metadb_handle_ptr& track) FOC_EXCLUDES(mutex_);
+  // The layout changed in place: the band's slots, their covers' size, the releases' text asked for,
+  // the spines' scripts. A plan is made again if any of them differ; the covers handed already are
+  // handed again only at their new size, or with their new text.
+  void reshape(std::uint32_t slots, UINT side, bool texts, const SpineScripts& spine) FOC_EXCLUDES(mutex_);
   // A plan not taken yet, into `out` (the picture's thread); false if none.
   bool take(BandPlan& out) FOC_EXCLUDES(mutex_);
 
@@ -78,7 +88,21 @@ class BandWorker {
   struct Handed {
     Clock::time_point left_at;
     std::uint64_t key = 0;
+    UINT side = 0;  // the size handed
     bool in_band = false;
+  };
+  // The layout's part of the worker, as last asked for (reshape).
+  struct Shape {
+    SpineScripts spine;
+    std::uint32_t slots = 0;
+    UINT side = 0;
+    bool texts = false;
+  };
+  // A slot of the plan being made whose cover's size wanted is still to be decoded.
+  struct Waiting {
+    std::size_t place = 0;  // its track's, in the neighborhood
+    std::uint32_t at = 0;   // its slot, on its side
+    bool history = false;
   };
   // A track's cover, read lately: its key, and its bytes while a plan needs them.
   struct Read {
@@ -102,11 +126,29 @@ class BandWorker {
   [[nodiscard]] Read& read(const metadb_handle_ptr& track) FOC_LIFETIMEBOUND;
   // The track's cover's bytes, from its file (and its key from them).
   void fetch(Read& place);
-  [[nodiscard]] SlotCover slot(std::size_t place, std::uint64_t key, IWICImagingFactory* imaging);
+  // A slot's cover from what is kept (no file read, nothing decoded): `waits` when its size wanted is
+  // still to be decoded (decode).
+  [[nodiscard]] SlotCover slot(std::size_t place, std::uint64_t key, bool& waits);
+  // A slot's cover decoded at the size wanted: from its file's bytes kept, or read. False: none.
+  [[nodiscard]] bool decode(std::size_t place, SlotCover& made, IWICImagingFactory* imaging);
+  // One side's slots of the plan being made, from the releases at `places` (a release shown twice: its
+  // cover once); those still to be decoded noted (waiting_).
+  void fill(BandPlan& made, bool history, std::span<const std::uint32_t> places);
+  // The sizes still wanted, decoded (a release shown twice: the same pixels in both). True: any.
+  [[nodiscard]] bool decode_waiting(BandPlan& made, IWICImagingFactory* imaging);
+  // The layout's part as last asked for, taken (take_shape), and the spines' scripts compiled again.
+  void follow_shape() FOC_EXCLUDES(mutex_);
+  // The plan to the picture (and what it cost, as an event).
+  void publish(BandPlan made, Clock::time_point began, std::size_t waiting) FOC_EXCLUDES(mutex_);
+  // The layout's part as last asked for, taken on the worker's thread; true if it changed.
+  [[nodiscard]] bool take_shape() FOC_EXCLUDES(mutex_);
+  // The covers in the band still count as used where they are kept (cover_store.h touch).
+  void touch_shown() FOC_EXCLUDES(mutex_);
   // The text of the release whose run holds the track at `place` (its first tracks' titles), and
   // its discs (all the run's tracks').
   [[nodiscard]] std::shared_ptr<const video::layout::ReleaseText> release_text(std::size_t place);
-  [[nodiscard]] bool handed(std::uint64_t key) FOC_EXCLUDES(mutex_);
+  // The size `key` was handed at, while it is in the band or lately left it (0: not handed).
+  [[nodiscard]] UINT handed_side(std::uint64_t key) FOC_EXCLUDES(mutex_);
   void let_go_reads(Clock::time_point now) noexcept;
 
   Mutex mutex_;
@@ -115,6 +157,8 @@ class BandWorker {
   Clock::time_point asked_at_ FOC_GUARDED_BY(mutex_);  // the last ask (the plan's event says how long ago)
   BandPlan ready_ FOC_GUARDED_BY(mutex_);
   std::array<Handed, kHanded> handed_ FOC_GUARDED_BY(mutex_){};
+  Shape shape_ FOC_GUARDED_BY(mutex_);
+  bool reshaped_ FOC_GUARDED_BY(mutex_) = false;  // shape_ not taken yet
   bool pending_ FOC_GUARDED_BY(mutex_) = false;
   bool fresh_ FOC_GUARDED_BY(mutex_) = false;  // ready_ not taken yet
   bool quitting_ FOC_GUARDED_BY(mutex_) = false;
@@ -130,6 +174,8 @@ class BandWorker {
   SpineScripts spine_texts_;  // as given; compiled on the worker's thread:
   std::array<titleformat_object::ptr, video::layout::kSpineParts> spine_scripts_;
   BandPlan last_;  // as last published (keys only)
+  std::array<Waiting, std::size_t{2} * video::layout::kMostSlots> waiting_{};  // (the plan being made's)
+  std::size_t waiting_count_ = 0;
   // What the plan being made cost: told with it, as an event (plan()).
   struct Cost {
     std::chrono::microseconds read_time{};
@@ -137,6 +183,9 @@ class BandWorker {
     std::uint32_t reads = 0;    // covers read from their files
     std::uint32_t decodes = 0;  // covers decoded
     std::uint32_t kept = 0;     // covers decoded before, kept (cover_store.h)
+    std::uint32_t for_now = 0;  // covers kept at another size, handed for now
+    std::uint32_t serving = 0;  // covers on the card at another size that serves as it is
+    bool reshaped = false;      // the plan follows a layout changed in place (reshape)
     bool asked = false;         // made for an ask (else for the neighborhood's change)
   };
   Clock::time_point plan_asked_at_;  // the worker's copy of asked_at_, for the plan being made
