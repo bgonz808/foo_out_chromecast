@@ -448,7 +448,8 @@ cbuffer Place : register(b1) {
   float4 softness[2];  // how soft its edge is at each point (pixels): the further the light went, the softer
   float4 grid;        // x: the picture's pixels to one of the shadows' buffer's; yz: its corner on the picture
   float4 corners[8];  // xyz: the case's corners about its middle (millimetres; bit 0 x, bit 1 y, bit 2 z)
-  float4 wall;        // xy: the case's middle on the picture (pixels); z: the wall's depth past it (mm);
+  float4 wall;        // xy: the wall's point behind the case's middle, seen (pixels); z: its depth past
+                      // the middle (mm);
                       // w: the picture's pixels a millimetre on the wall
   float4 footprint;   // the corners seen straight back on the wall (pixels): left, top, right, bottom
   float4 occlusion;   // x: its strength (the sky's share of the wall's light); y: the floor (less shows

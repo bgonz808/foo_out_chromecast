@@ -1,8 +1,9 @@
-// How a jewel case is seen in its slot (layout C's 3D style): a camera straight in front of it, a
-// few case widths away; unturned, the case is as wide as the slot's square - where the flat style
-// puts the cover - and centred in it, so that its clear hinge strip never reaches into the text or
-// the next slot. Each case is drawn into a tile of its own (the slot's square widened to hold the
-// case in every pose it can take), then set into the picture. Pure, unit tested.
+// How a jewel case is seen in its slot (layout C's 3D style): from one camera for all of them, in
+// front of the picture's middle (a case's own camera straight in front of it, when asked); unturned, the
+// case's middle plane is as wide as the slot's square - where the flat style puts the cover - and
+// centred in it, so that its clear hinge strip never reaches into the text or the next slot. Each case
+// is drawn into a tile of its own (the slot's square widened to hold the case in every pose it can
+// take), then set into the picture. Pure, unit tested.
 #pragma once
 
 #include <array>
@@ -16,22 +17,39 @@
 
 namespace foc::video::layout {
 
-// The camera, this many case widths in front of the case's middle.
+// A case's own camera, this many case widths in front of the case's middle.
 inline constexpr float kViewDistance = 4.0F;
+// The one camera, this many picture heights in front of the cases' middles: with the band below the
+// picture's middle, its cases are seen 8-9 degrees from above (their top edges show) and the rows and
+// sides each their own way.
+inline constexpr float kEyeDistance = 2.0F;
+
+// The one camera all the cases are seen from: the point of the picture it is straight in front of, and
+// how far in front (target pixels).
+struct CaseEye {
+  float x = 0.0F;
+  float y = 0.0F;
+  float distance = 1.0F;
+};
 
 // A 4 x 4 matrix for row vectors (v' = v M), rows first: HLSL's row_major float4x4 with mul(v, M).
 using Matrix4 = std::array<float, 16>;
 
 // Where a case is seen: target pixels a millimetre at its middle's depth, where its middle is in
-// the target (pixels), the camera's distance from it (millimetres).
+// the target (pixels), the camera's distance from it (millimetres), and the point of the target the
+// camera is straight in front of (pixels).
 struct CaseFrame {
   float scale = 1.0F;
   float centre_x = 0.0F;
   float centre_y = 0.0F;
   float distance = 1.0F;
+  float eye_x = 0.0F;
+  float eye_y = 0.0F;
 };
 
-// For a case as wide as `slot` (target pixels), centred in it, when unturned.
+// For a case as wide as `slot` (target pixels), centred in it, when unturned: seen from `eye`; or from
+// its own camera, straight in front of it.
+[[nodiscard]] CaseFrame case_frame(const CaseShape& shape, const Box& slot, const CaseEye& eye) noexcept;
 [[nodiscard]] CaseFrame case_frame(const CaseShape& shape, const Box& slot) noexcept;
 
 // A point or a direction about the case's middle (millimetres) in `pose`: turned, tipped, then rolled -
@@ -101,6 +119,10 @@ struct CaseShadow {
   float wall = 0.0F;                 // the wall's depth past the case's middle (millimetres)
   float centre_x = 0.0F;             // the case's middle in the target (pixels)
   float centre_y = 0.0F;
+  float wall_x = 0.0F;  // the wall's point straight behind the middle, seen (pixels)
+  float wall_y = 0.0F;
+  float eye_x = 0.0F;  // the point of the target the camera is straight in front of (pixels)
+  float eye_y = 0.0F;
   float scale = 0.0F;     // target pixels a millimetre at the middle's depth
   Box footprint;          // the corners seen straight back on the wall (target pixels): their bounds
   float standing = 0.0F;  // how far its nearest corner stands off the wall (millimetres)

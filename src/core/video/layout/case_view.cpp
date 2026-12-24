@@ -133,12 +133,27 @@ Vec3 posed(const CasePose& pose, Vec3 point) noexcept {
   return turned(pose, point);
 }
 
-CaseFrame case_frame(const CaseShape& shape, const Box& slot) noexcept {
-  const float width = std::max(shape.width, 1.0F);
-  return CaseFrame{.scale = slot.width() / width,
+CaseFrame case_frame(const CaseShape& shape, const Box& slot, const CaseEye& eye) noexcept {
+  constexpr float kLeastScale = 1e-6F;  // (an empty slot: no case to see)
+  const float scale = slot.width() / std::max(shape.width, 1.0F);
+  return CaseFrame{.scale = scale,
                    .centre_x = (slot.left + slot.right) * kHalf,
                    .centre_y = (slot.top + slot.bottom) * kHalf,
-                   .distance = kViewDistance * width};
+                   .distance = eye.distance / std::max(scale, kLeastScale),
+                   .eye_x = eye.x,
+                   .eye_y = eye.y};
+}
+
+CaseFrame case_frame(const CaseShape& shape, const Box& slot) noexcept {
+  const float width = std::max(shape.width, 1.0F);
+  const float centre_x = (slot.left + slot.right) * kHalf;
+  const float centre_y = (slot.top + slot.bottom) * kHalf;
+  return CaseFrame{.scale = slot.width() / width,
+                   .centre_x = centre_x,
+                   .centre_y = centre_y,
+                   .distance = kViewDistance * width,
+                   .eye_x = centre_x,
+                   .eye_y = centre_y};
 }
 
 Seen project(const CaseShape& shape, const CaseFrame& frame, const CasePose& pose, Vec3 point) noexcept {
@@ -147,8 +162,9 @@ Seen project(const CaseShape& shape, const CaseFrame& frame, const CasePose& pos
       turned(pose, Vec3{.x = point.x - middle.x, .y = point.y - middle.y, .z = point.z - middle.z});
   const float depth = seen.z + frame.distance;
   const float perspective = frame.distance / std::max(depth, 1.0F);
-  return Seen{.x = frame.centre_x + (frame.scale * seen.x * perspective),
-              .y = frame.centre_y + (frame.scale * seen.y * perspective),
+  // (From the eye: the middle's place off it and the point's off the middle, both shrunk with depth.)
+  return Seen{.x = frame.eye_x + ((frame.centre_x - frame.eye_x + (frame.scale * seen.x)) * perspective),
+              .y = frame.eye_y + ((frame.centre_y - frame.eye_y + (frame.scale * seen.y)) * perspective),
               .depth = depth};
 }
 
@@ -249,12 +265,16 @@ CaseShadow case_shadow(const CaseShape& shape, const CaseFrame& frame, const Cas
   shadow.wall = wall;
   shadow.centre_x = frame.centre_x;
   shadow.centre_y = frame.centre_y;
+  shadow.wall_x = frame.eye_x + ((frame.centre_x - frame.eye_x) * perspective);
+  shadow.wall_y = frame.eye_y + ((frame.centre_y - frame.eye_y) * perspective);
+  shadow.eye_x = frame.eye_x;
+  shadow.eye_y = frame.eye_y;
   shadow.scale = frame.scale;
   shadow.standing = wall - nearest;
   shadow.footprint = kNothing;
   for (const Vec3& corner : shadow.box) {
-    widen(shadow.footprint, Seen{.x = frame.centre_x + (corner.x * shadow.pixels_a_millimetre),
-                                 .y = frame.centre_y + (corner.y * shadow.pixels_a_millimetre)});
+    widen(shadow.footprint, Seen{.x = shadow.wall_x + (corner.x * shadow.pixels_a_millimetre),
+                                 .y = shadow.wall_y + (corner.y * shadow.pixels_a_millimetre)});
   }
   // The light's way, from it past the case to the wall (z grows away from the camera). From beside or
   // behind, the case's shadow would fall far along the wall or not on it: none.
@@ -273,8 +293,8 @@ CaseShadow case_shadow(const CaseShape& shape, const CaseFrame& frame, const Cas
     const Vec3& corner = turned_corners.at(at);
     const float travel = (wall - corner.z) / way.z;
     fallen.at(at) =
-        CaseShadow::Point{.x = frame.centre_x + (frame.scale * (corner.x + (travel * way.x)) * perspective),
-                          .y = frame.centre_y + (frame.scale * (corner.y + (travel * way.y)) * perspective),
+        CaseShadow::Point{.x = shadow.wall_x + ((corner.x + (travel * way.x)) * shadow.pixels_a_millimetre),
+                          .y = shadow.wall_y + ((corner.y + (travel * way.y)) * shadow.pixels_a_millimetre),
                           .travel = travel};
   }
   shadow.count = hull_of(fallen);
@@ -355,8 +375,8 @@ float wall_occlusion(const CaseShadow& shadow, float across, float down) noexcep
     return 0.0F;
   }
   return box_occlusion(shadow.box,
-                       Vec3{.x = (across - shadow.centre_x) / shadow.pixels_a_millimetre,
-                            .y = (down - shadow.centre_y) / shadow.pixels_a_millimetre,
+                       Vec3{.x = (across - shadow.wall_x) / shadow.pixels_a_millimetre,
+                            .y = (down - shadow.wall_y) / shadow.pixels_a_millimetre,
                             .z = shadow.wall},
                        kFacingCamera);
 }
@@ -366,10 +386,11 @@ std::array<Vec3, 8> neighbor_box(const CaseShadow& self, const CaseShadow& other
   if (!(self.scale > 0.0F)) {
     return made;
   }
-  // (Each case's middle at its own camera's distance, all of them in one plane.)
+  // (Each case's middle at the camera's distance, all of them in one plane; the view's origin the camera,
+  // straight in front of the eye's point.)
   const float scale = other.scale / self.scale;
-  const float across = (other.centre_x - self.centre_x) / self.scale;
-  const float down = (other.centre_y - self.centre_y) / self.scale;
+  const float across = (other.centre_x - self.eye_x) / self.scale;
+  const float down = (other.centre_y - self.eye_y) / self.scale;
   for (std::size_t at = 0; at < made.size(); ++at) {
     const Vec3& corner = other.box.at(at);
     made.at(at) = Vec3{
@@ -558,7 +579,8 @@ CaseMatrices case_matrices(const CaseShape& shape, const CaseFrame& frame, const
   const Rotation rows = rotation(pose);
   const float distance = frame.distance;
   CaseMatrices made;
-  // The view: the middle to the origin, turned, then the camera's distance away along +z.
+  // The view: the middle to the origin, turned, then where it is from the camera: off its eye's point,
+  // the camera's distance away along +z.
   Matrix4& view = made.to_view;
   for (std::size_t row = 0; row < 3; ++row) {
     view.at((row * 4) + 0) = rows.at(row).x;
@@ -567,8 +589,10 @@ CaseMatrices case_matrices(const CaseShape& shape, const CaseFrame& frame, const
     view.at((row * 4) + 3) = 0.0F;
   }
   const Vec3 moved{
-      .x = -((middle.x * rows[0].x) + (middle.y * rows[1].x) + (middle.z * rows[2].x)),
-      .y = -((middle.x * rows[0].y) + (middle.y * rows[1].y) + (middle.z * rows[2].y)),
+      .x = ((frame.centre_x - frame.eye_x) / frame.scale) -
+           ((middle.x * rows[0].x) + (middle.y * rows[1].x) + (middle.z * rows[2].x)),
+      .y = ((frame.centre_y - frame.eye_y) / frame.scale) -
+           ((middle.x * rows[0].y) + (middle.y * rows[1].y) + (middle.z * rows[2].y)),
       .z = -((middle.x * rows[0].z) + (middle.y * rows[1].z) + (middle.z * rows[2].z)) + distance};
   constexpr std::size_t kLastRow = 12;
   view.at(kLastRow + 0) = moved.x;
@@ -593,8 +617,8 @@ CaseMatrices case_matrices(const CaseShape& shape, const CaseFrame& frame, const
   constexpr std::size_t kW = 3;  // (in: the constant 1; out: the perspective's divisor)
   at(kX, kX) = kClipSpan * frame.scale / width;
   at(kY, kY) = -kClipSpan * frame.scale / height;
-  at(kZ, kX) = ((kClipSpan * (frame.centre_x - tile.left) / width) - 1.0F) / distance;
-  at(kZ, kY) = (1.0F - (kClipSpan * (frame.centre_y - tile.top) / height)) / distance;
+  at(kZ, kX) = ((kClipSpan * (frame.eye_x - tile.left) / width) - 1.0F) / distance;
+  at(kZ, kY) = (1.0F - (kClipSpan * (frame.eye_y - tile.top) / height)) / distance;
   at(kZ, kZ) = depth_scale;
   at(kZ, kW) = 1.0F / distance;
   at(kW, kZ) = -near_plane * depth_scale;

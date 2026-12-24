@@ -255,8 +255,8 @@ Box shadow_reach(const video::layout::CaseFrame& frame, const Box& tile, const v
   const auto add = [&](const video::layout::Vec3& point) {
     const float depth = std::max(point.z, 1.0F);
     nearest = std::min(nearest, depth);
-    const float across = frame.centre_x - tile.left + (frame.scale * point.x * frame.distance / depth);
-    const float down = frame.centre_y - tile.top + (frame.scale * point.y * frame.distance / depth);
+    const float across = frame.eye_x - tile.left + (frame.scale * point.x * frame.distance / depth);
+    const float down = frame.eye_y - tile.top + (frame.scale * point.y * frame.distance / depth);
     reach = Box{.left = std::min(reach.left, across),
                 .top = std::min(reach.top, down),
                 .right = std::max(reach.right, across),
@@ -439,8 +439,13 @@ void CaseStyle::place(const video::layout::BandGeometry& geometry, float scale, 
   const float tilt = static_cast<float>(look_.tilt) * video::layout::kRadiansPerDegree;
   // (A case's frame asks only its width: the same for every thickness.)
   const video::layout::CaseShape& shape = forms_.front().shape;
-  const auto spot_for = [&shape](const Box& slot, const CasePose& rest) {
-    return Spot{.frame = video::layout::case_frame(shape, slot), .slot = slot, .rest = rest};
+  // (All of them seen from one camera, in front of the picture's middle: the band from above.)
+  const video::layout::CaseEye eye{
+      .x = video::layout::kCanvasWidth * 0.5F * scale,
+      .y = video::layout::kCanvasHeight * 0.5F * scale,
+      .distance = video::layout::kEyeDistance * video::layout::kCanvasHeight * scale};
+  const auto spot_for = [&shape, &eye](const Box& slot, const CasePose& rest) {
+    return Spot{.frame = video::layout::case_frame(shape, slot, eye), .slot = slot, .rest = rest};
   };
   // The stack: turned further as the cases overlap (their spines side by side at the most), each
   // askew its own way; scattered, a case moves as far as its tile allows.
@@ -1730,7 +1735,7 @@ void CaseStyle::draw_shadows(std::span<const Drawn> drawn, const Box& band) {
       place.corners.at((4 * at) + 1) = corner.y;
       place.corners.at((4 * at) + 2) = corner.z;
     }
-    place.wall = {fallen.centre_x, fallen.centre_y, fallen.wall, fallen.pixels_a_millimetre};
+    place.wall = {fallen.wall_x, fallen.wall_y, fallen.wall, fallen.pixels_a_millimetre};
     place.footprint = {fallen.footprint.left, fallen.footprint.top, fallen.footprint.right,
                        fallen.footprint.bottom};
     place.occlusion = {(1.0F - kWall.direct) * (1.0F - one.dim), kWall.floor, std::max(around, 1.0F), 0.0F};

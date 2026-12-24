@@ -39,13 +39,10 @@ inline constexpr float kRadiansPerDegree = std::numbers::pi_v<float> / 180.0F;
   return CasePose{};
 }
 
-// At rest: turned by `tilt` (radians) to show the hinge side's spine, or the opening side's; seen
-// a little from above, so that the top edge and its ribs show (the camera, level with the case's
-// middle, sees neither edge until the case leans back past its top's own angle, ~6 degrees).
-inline constexpr float kRestTip = -8.5F * kRadiansPerDegree;
-
+// At rest: turned by `tilt` (radians) to show the hinge side's spine, or the opening side's; standing
+// upright (seen from one camera above the band, the cases show their top edges by that alone).
 [[nodiscard]] constexpr CasePose rest_pose(float tilt, bool opening_side) noexcept {
-  return CasePose{.turn = opening_side ? -tilt : tilt, .tip = kRestTip, .roll = 0.0F};
+  return CasePose{.turn = opening_side ? -tilt : tilt, .tip = 0.0F, .roll = 0.0F};
 }
 
 // A reach, `share` (0 - 1) of it.

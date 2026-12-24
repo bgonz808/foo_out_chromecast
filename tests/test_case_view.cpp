@@ -35,6 +35,7 @@ using foc::video::layout::case_pose;
 using foc::video::layout::case_shadow;
 using foc::video::layout::case_shadow_tile;
 using foc::video::layout::case_tile;
+using foc::video::layout::CaseEye;
 using foc::video::layout::CaseFrame;
 using foc::video::layout::CaseMatrices;
 using foc::video::layout::CaseOutline;
@@ -125,6 +126,69 @@ FOC_TEST(case_matrix_agrees_with_the_projection) {
   const CasePose straight{};
   const CaseMatrices unturned = case_matrices(shape, frame, straight, tile);
   FOC_CHECK(through(unturned, tile, Vec3{.z = 0.0F}).depth < through(unturned, tile, Vec3{.z = 10.4F}).depth);
+}
+
+FOC_TEST(case_seen_from_one_eye) {
+  const CaseShape shape;
+  const Box slot{.left = 470.0F, .top = 746.0F, .right = 770.0F, .bottom = 1046.0F};
+  const CaseFrame own = case_frame(shape, slot);
+  const Vec3 middle{.x = shape.width / 2.0F, .y = shape.height / 2.0F, .z = shape.thickness / 2.0F};
+  const CasePose pose{.turn = 0.4F, .tip = -0.1F, .roll = 0.03F};
+  // An eye at the case's own camera: seen just as from it.
+  const CaseFrame same_place = case_frame(
+      shape, slot, CaseEye{.x = own.centre_x, .y = own.centre_y, .distance = own.distance * own.scale});
+  for (const Vec3 point : {Vec3{}, Vec3{.x = 142.0F, .y = 125.0F, .z = 10.4F}, middle}) {
+    const Seen one = project(shape, own, pose, point);
+    const Seen other = project(shape, same_place, pose, point);
+    FOC_CHECK(near(one.x, other.x, 1e-3F) && near(one.y, other.y, 1e-3F) &&
+              near(one.depth, other.depth, 1e-3F));
+  }
+  // An eye far to the left and above: the middle's plane where it was; the case's front, nearer,
+  // farther from the eye (right and down); its back, farther away, toward it.
+  const CaseEye eye{.x = slot.left - 600.0F, .y = slot.top - 200.0F, .distance = 1350.0F};
+  const CaseFrame frame = case_frame(shape, slot, eye);
+  const Seen centre = project(shape, frame, CasePose{}, middle);
+  FOC_CHECK(near(centre.x, frame.centre_x, 1e-3F) && near(centre.y, frame.centre_y, 1e-3F));
+  const Vec3 front{.x = middle.x, .y = middle.y, .z = 0.0F};
+  const Vec3 back{.x = middle.x, .y = middle.y, .z = shape.thickness};
+  const Seen nearer = project(shape, frame, CasePose{}, front);
+  const Seen farther = project(shape, frame, CasePose{}, back);
+  FOC_CHECK(nearer.x > centre.x && nearer.y > centre.y && farther.x < centre.x && farther.y < centre.y);
+  // Along the line from the eye's point through the middle.
+  const float slope = (frame.centre_y - eye.y) / (frame.centre_x - eye.x);
+  FOC_CHECK(near((nearer.y - centre.y) / (nearer.x - centre.x), slope, 1e-3F));
+  // The shader's matrix agrees with it.
+  const CasePose rest = rest_pose(18.0F * kRadiansPerDegree, false);
+  const Box tile = case_tile(shape, frame, rest, motion_reach(Liveliness::Lively));
+  const CaseMatrices matrices = case_matrices(shape, frame, pose, tile);
+  for (const Vec3 point : {Vec3{}, Vec3{.x = 142.0F, .y = 125.0F, .z = 10.4F}, middle}) {
+    const Seen expected = project(shape, frame, pose, point);
+    const Seen seen = through(matrices, tile, point);
+    FOC_CHECK(near(seen.x, expected.x, 0.01F) && near(seen.y, expected.y, 0.01F));
+    FOC_CHECK(seen.depth > 0.0F && seen.depth < 1.0F);
+  }
+  // The wall's pixels a millimetre and its point behind the middle: a point on the wall as seen.
+  const CaseShadow shadow = case_shadow(shape, frame, CasePose{}, kWallLight);
+  const Vec3 on_wall{.x = middle.x + 30.0F, .y = middle.y - 20.0F, .z = middle.z + shadow.wall};
+  const Seen wall_seen = project(shape, frame, CasePose{}, on_wall);
+  FOC_CHECK(near(shadow.wall_x + (30.0F * shadow.pixels_a_millimetre), wall_seen.x, 1e-2F) &&
+            near(shadow.wall_y - (20.0F * shadow.pixels_a_millimetre), wall_seen.y, 1e-2F));
+  // Its footprint: the corners seen straight back on the wall, about that point.
+  FOC_CHECK(near((shadow.footprint.left + shadow.footprint.right) / 2.0F, shadow.wall_x, 1e-2F) &&
+            near((shadow.footprint.top + shadow.footprint.bottom) / 2.0F, shadow.wall_y, 1e-2F));
+  // A neighbor in this case's view: its middle seen where its own frame puts it.
+  const Box beside{
+      .left = slot.right + 40.0F, .top = slot.top, .right = slot.right + 340.0F, .bottom = slot.bottom};
+  const CaseFrame next = case_frame(shape, beside, eye);
+  const CaseShadow other = case_shadow(shape, next, CasePose{}, kWallLight);
+  const std::array<Vec3, 8> box = neighbor_box(shadow, other, frame.distance);
+  Vec3 sum{};
+  for (const Vec3& corner : box) {
+    sum = Vec3{.x = sum.x + corner.x, .y = sum.y + corner.y, .z = sum.z + corner.z};
+  }
+  const Vec3 mid{.x = sum.x / 8.0F, .y = sum.y / 8.0F, .z = sum.z / 8.0F};
+  FOC_CHECK(near(eye.x + (frame.scale * mid.x * frame.distance / mid.z), next.centre_x, 1e-2F) &&
+            near(eye.y + (frame.scale * mid.y * frame.distance / mid.z), next.centre_y, 1e-2F));
 }
 
 FOC_TEST(case_tile_holds_every_pose_within_reach) {
