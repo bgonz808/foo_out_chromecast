@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <format>
 #include <memory>
 #include <optional>
@@ -12,12 +13,15 @@
 #include <utility>
 
 #include "../video/video_board.h"
+#include "core/pages/value_input.h"
 
 namespace foc {
 namespace {
 
 constexpr const wchar_t* kWindowClass = L"foo_out_chromecast.live_page";
 constexpr UINT_PTR kRefreshTimer = 1;
+constexpr UINT_PTR kHoldTimer = 2;    // a step button held down: its repeats
+constexpr UINT_PTR kSettleTimer = 3;  // the pointer resting on a value: when it takes the wheel
 constexpr UINT kRefreshMs = PageContent::kTickMs;
 // One notch of the mouse wheel, or one click on a scroll arrow, moves this share of
 // the visible height.
@@ -144,6 +148,15 @@ struct PageState {
   UINT tick_ms = kRefreshMs;                // its tick's interval now (refresh_ms)
   const char* name = "";                    // the page's (a literal)
   bool hovering = false;                    // told when the pointer leaves (TrackMouseEvent)
+  std::optional<POINT> at;                  // where the pointer was last told to be (WM_MOUSEMOVE)
+  pages::WheelSettle settle;                // whether the wheel is a value's (core/pages/value_input.h)
+  // A step button held down: where it was pressed, its place, since when.
+  struct Held {
+    POINT where{};
+    RECT place{};
+    std::uint64_t since = 0;
+  };
+  std::optional<Held> held;
 };
 
 // An edit: paint again, and tell the dialog (its Apply button follows).
@@ -158,6 +171,18 @@ PageState* state_of(HWND window) {
   // The window's own slot.
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
   return reinterpret_cast<PageState*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+}
+
+// The value shown taking the wheel: the one under `where` once the pointer has settled there; else
+// none.
+void show_ready(HWND window, const PageState& state, std::optional<POINT> where) {
+  if (where.has_value() &&
+      (!state.settle.settled(GetTickCount64()) || !state.page->wheel_place(*where).has_value())) {
+    where.reset();
+  }
+  for (const RECT& place : state.page->wheel_ready(where)) {
+    InvalidateRect(window, &place, FALSE);
+  }
 }
 
 int visible_height(HWND window) {
@@ -277,6 +302,8 @@ void paint(HWND window, PageState& state) {
 }
 
 void on_scroll_bar(HWND window, PageState& state, WPARAM request) {
+  state.settle.scrolled(GetTickCount64());  // (what is under the pointer moves)
+  show_ready(window, state, std::nullopt);
   const int step = std::max(visible_height(window) / kStepsPerPage, 1);
   switch (LOWORD(request)) {
     case SB_LINEUP:
@@ -346,11 +373,104 @@ void hovered(HWND window, PageState& state, UINT message, LPARAM lparam) {
           .cbSize = sizeof(TRACKMOUSEEVENT), .dwFlags = TME_LEAVE, .hwndTrack = window, .dwHoverTime = 0};
       state.hovering = TrackMouseEvent(&track) != FALSE;
     }
+    // (Resting from now: in a moment a value under it may take the wheel - settle_tick.)
+    state.at = where;
+    state.settle.moved(where->x, where->y, GetTickCount64());
+    SetTimer(window, kSettleTimer, static_cast<UINT>(pages::kSettleMs), nullptr);
   } else {
     state.hovering = false;
+    state.at.reset();
   }
   for (const RECT& place : state.page->hover(where)) {
     InvalidateRect(window, &place, FALSE);
+  }
+  show_ready(window, state, where);
+}
+
+// The pointer has rested a while: a value under it now takes the wheel, and shows so.
+void settle_tick(HWND window, const PageState& state) {
+  KillTimer(window, kSettleTimer);
+  if (state.hovering) {
+    show_ready(window, state, state.at);
+  }
+}
+
+// A press: a step button held down steps again (held_tick) until it is let go.
+void pressed(HWND window, PageState& state, LPARAM lparam) {
+  const POINT where{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)};
+  if (const std::optional<RECT> place = state.page->repeats(where); place.has_value()) {
+    state.held = PageState::Held{.where = where, .place = *place, .since = GetTickCount64()};
+    state.at = where;
+    SetCapture(window);
+    SetTimer(window, kHoldTimer, pages::kRepeatMs, nullptr);
+  }
+}
+
+// Let go, or the pointer's capture lost: no more steps.
+void let_go(HWND window, PageState& state) {
+  if (state.held.has_value()) {
+    state.held.reset();
+    KillTimer(window, kHoldTimer);
+    if (GetCapture() == window) {
+      ReleaseCapture();
+    }
+  }
+}
+
+// A step button held: its steps for how long it has been held - none while the pointer is off it (as
+// a scroll bar's arrow pauses).
+void held_tick(HWND window, PageState& state) {
+  if (!state.held.has_value()) {
+    KillTimer(window, kHoldTimer);
+    return;
+  }
+  if (!state.at.has_value() || PtInRect(&state.held->place, *state.at) == FALSE) {
+    return;  // (captured, the pointer is told where it is even off the page)
+  }
+  const std::uint32_t steps = pages::repeat_steps(GetTickCount64() - state.held->since);
+  bool changed = false;
+  for (std::uint32_t step = 0; step < steps; ++step) {
+    changed = state.page->click(state.held->where) || changed;
+  }
+  if (changed) {
+    edited(window, state);
+  }
+}
+
+// The wheel: the value's under the pointer once it has settled there; else the page scrolls - and then
+// nothing under the pointer takes the wheel until it settles again (core/pages/value_input.h).
+void wheeled(HWND window, PageState& state, WPARAM wparam, LPARAM lparam) {
+  const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
+  POINT where{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)};
+  ScreenToClient(window, &where);
+  const std::uint64_t now = GetTickCount64();
+  if (state.page->wheel_place(where).has_value()) {
+    const pages::WheelSettle::Turn turn = state.settle.turn(delta, now);
+    if (turn.taken) {
+      show_ready(window, state, where);  // (the value it steps, shown so)
+      if (turn.steps != 0 && state.page->wheel(where, turn.steps)) {
+        edited(window, state);
+      }
+      return;
+    }
+  }
+  state.settle.scrolled(now);
+  show_ready(window, state, std::nullopt);
+  const int step = std::max(visible_height(window) / kStepsPerPage, 1);
+  scroll_to(window, state, state.scroll - ((delta * step) / kWheelNotch));
+}
+
+// A timer: the page's tick, a held button's repeat, or the pointer settled.
+void on_timer(HWND window, PageState* state, WPARAM timer) {
+  if (timer != kHoldTimer && timer != kSettleTimer) {
+    on_tick(window, state);
+    follow_tick(window, state);
+  } else if (state == nullptr) {
+    KillTimer(window, timer);
+  } else if (timer == kHoldTimer) {
+    held_tick(window, *state);
+  } else {
+    settle_tick(window, *state);
   }
 }
 
@@ -359,10 +479,16 @@ void hovered(HWND window, PageState& state, UINT message, LPARAM lparam) {
 void on_pointer(HWND window, PageState& state, UINT message, LPARAM lparam) {
   if (message == WM_MOUSEMOVE || message == WM_MOUSELEAVE) {
     hovered(window, state, message, lparam);
+  } else if (message == WM_LBUTTONUP) {
+    let_go(window, state);
   } else if (message == WM_LBUTTONDBLCLK) {
     double_clicked(window, state, lparam);
+    pressed(window, state, lparam);  // (a stepper's quick second press, held)
   } else {
     clicked(window, state, lparam, message == WM_RBUTTONUP);
+    if (message == WM_LBUTTONDOWN) {
+      pressed(window, state, lparam);
+    }
   }
 }
 
@@ -390,13 +516,14 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
       return 0;
     case WM_DESTROY:
       KillTimer(window, kRefreshTimer);
+      KillTimer(window, kHoldTimer);
+      KillTimer(window, kSettleTimer);
       if (state != nullptr) {
         state->cost.tell(state->name);
       }
       return 0;
     case WM_TIMER:
-      on_tick(window, state);
-      follow_tick(window, state);
+      on_timer(window, state, wparam);
       return 0;
     case WM_ERASEBKGND:
       return 1;  // paint() covers everything
@@ -421,19 +548,17 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
       break;
     case WM_MOUSEWHEEL:
       if (state != nullptr) {
-        const int notches = GET_WHEEL_DELTA_WPARAM(wparam);
-        POINT where{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)};
-        ScreenToClient(window, &where);
-        if (state->page->wheel(where, notches / kWheelNotch)) {
-          edited(window, *state);
-          return 0;
-        }
-        const int step = std::max(visible_height(window) / kStepsPerPage, 1);
-        scroll_to(window, *state, state->scroll - ((notches * step) / kWheelNotch));
+        wheeled(window, *state, wparam, lparam);
         return 0;
       }
       break;
+    case WM_CAPTURECHANGED:
+      if (state != nullptr) {
+        let_go(window, *state);
+      }
+      return 0;
     case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
     case WM_RBUTTONUP:      // (a right click: the page's own menu there, if any - Visualizers' rows)
     case WM_LBUTTONDBLCLK:  // (a double click: applied at once, if the page says so)
     case WM_MOUSEMOVE:      // (the pointer over a control: its note)

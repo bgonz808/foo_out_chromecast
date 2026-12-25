@@ -164,6 +164,14 @@ inline std::array<RECT, 3> stepper(Canvas& canvas, std::string_view name, std::s
   return {down, shown, up};
 }
 
+// A thin line round `place`, just inside it (a value shown taking the mouse wheel).
+inline void ring(HDC dc, const RECT& place, COLORREF colour) {
+  fill(dc, RECT{place.left, place.top, place.right, place.top + 1}, colour);
+  fill(dc, RECT{place.left, place.bottom - 1, place.right, place.bottom}, colour);
+  fill(dc, RECT{place.left, place.top, place.left + 1, place.bottom}, colour);
+  fill(dc, RECT{place.right - 1, place.top, place.right, place.bottom}, colour);
+}
+
 // A quieter line under a row, indented to the controls.
 inline void note(Canvas& canvas, std::string_view text) {
   const WideLine words(text);

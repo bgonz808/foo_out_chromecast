@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <span>
@@ -153,6 +154,7 @@ class LayoutContent final : public PageContent {
     canvas.set_labels(canvas.line() * kLabelLines);
     hits_.clear();
     areas_.clear();
+    wheels_.clear();
     common(canvas);
     text_style(canvas);
     font(canvas);
@@ -176,6 +178,41 @@ class LayoutContent final : public PageContent {
       }
     }
     return false;
+  }
+
+  bool wheel(POINT where, int steps) override {
+    const Wheel* found = wheel_at(where);
+    if (found == nullptr || steps == 0) {
+      return false;
+    }
+    for (int step = 0; step < std::abs(steps); ++step) {
+      found->step(*this, steps > 0 ? 1 : -1);
+    }
+    changed_ = found->topic;
+    return true;
+  }
+
+  std::optional<RECT> wheel_place(POINT where) override {
+    const Wheel* found = wheel_at(where);
+    return found != nullptr ? std::optional<RECT>(found->place) : std::nullopt;
+  }
+
+  std::span<const RECT> wheel_ready(std::optional<POINT> where) FOC_LIFETIMEBOUND override {
+    const Wheel* found = where.has_value() ? wheel_at(*where) : nullptr;
+    const std::optional<RECT> now = found != nullptr ? std::optional<RECT>(found->place) : std::nullopt;
+    if (now.has_value() == ready_.has_value() && (!now.has_value() || EqualRect(&*now, &*ready_) != FALSE)) {
+      return {};
+    }
+    ready_places_ = {ready_.value_or(RECT{}), now.value_or(RECT{})};  // (an empty one paints nothing)
+    ready_ = now;
+    return ready_places_;
+  }
+
+  std::optional<RECT> repeats(POINT where) override {
+    const auto found = std::ranges::find_if(hits_, [&where](const Hit& hit) {
+      return hit.step != nullptr && PtInRect(&hit.place, where) != FALSE;
+    });
+    return found != hits_.end() ? std::optional<RECT>(found->place) : std::nullopt;
   }
 
   bool over_control(POINT where) override {
@@ -237,6 +274,12 @@ class LayoutContent final : public PageContent {
     int direction = 0;
     Topic topic = Topic::None;
   };
+  // A stepper, for the mouse wheel: its buttons and value, what a step does.
+  struct Wheel {
+    RECT place{};
+    Step step = nullptr;
+    Topic topic = Topic::None;
+  };
   // A row (or a pair's half, or a group of a row): where the pointer shows its note.
   struct Area {
     RECT place{};
@@ -294,6 +337,11 @@ class LayoutContent final : public PageContent {
     if (enabled) {
       hits_.push_back(Hit{.place = places[0], .step = step, .direction = -1, .topic = topic});
       hits_.push_back(Hit{.place = places[2], .step = step, .direction = 1, .topic = topic});
+      const RECT whole{places[0].left, places[0].top, places[2].right, places[2].bottom};
+      wheels_.push_back(Wheel{.place = whole, .step = step, .topic = topic});
+      if (ready_.has_value() && EqualRect(&*ready_, &whole) != FALSE) {
+        controls::ring(canvas.dc(), places[1], canvas.theme().accent);  // (the wheel steps it)
+      }
     }
     areas_.push_back(Area{.place = RECT{canvas.left(), top, canvas.right(), canvas.top()}, .topic = topic});
   }
@@ -782,6 +830,13 @@ class LayoutContent final : public PageContent {
     }...};
   }
 
+  // The stepper under `where`, if any.
+  [[nodiscard]] const Wheel* wheel_at(POINT where) const noexcept {
+    const auto found = std::ranges::find_if(
+        wheels_, [&where](const Wheel& wheel) { return PtInRect(&wheel.place, where) != FALSE; });
+    return found != wheels_.end() ? &*found : nullptr;
+  }
+
   // A value stepped by `step` within its range.
   static std::uint32_t stepped(std::uint32_t value, int direction, std::uint32_t step, std::uint32_t least,
                                std::uint32_t most) {
@@ -822,8 +877,8 @@ class LayoutContent final : public PageContent {
 
   // The side covers' size, the spaces between them, how they stack.
   void stack(Canvas& canvas, bool sides) {
-    constexpr std::uint32_t kSizeStep = 5;
-    constexpr std::uint32_t kSpacingStep = 2;
+    constexpr std::uint32_t kSizeStep = 1;
+    constexpr std::uint32_t kSpacingStep = 1;
     const int second = canvas.line() * kSecondLabelLines;
     {
       controls::Pair pair(canvas, second);
@@ -1014,6 +1069,9 @@ class LayoutContent final : public PageContent {
 
   std::vector<Hit> hits_;                      // (its room kept from one painting to the next)
   std::vector<Area> areas_;                    // (likewise)
+  std::vector<Wheel> wheels_;                  // (likewise)
+  std::optional<RECT> ready_;                  // the stepper shown taking the mouse wheel
+  std::array<RECT, 2> ready_places_{};         // wheel_ready's: the one it was, the one it is
   std::array<RECT, kSections> help_places_{};  // each section's help line, as last painted
   Topic hovered_ = Topic::None;                // the row the pointer is over
   Topic changed_ = Topic::None;                // the row last changed

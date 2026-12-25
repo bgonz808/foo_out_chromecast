@@ -67,12 +67,12 @@ inline constexpr std::size_t kCount = 5;
 // each turned in the picture's plane (askew, degrees, one way then the other) and away from the
 // viewer toward the current cover (perspective, degrees; the flat covers).
 inline constexpr std::uint16_t kMostOverlap = 90;
-inline constexpr std::uint16_t kOverlapStep = 5;
+inline constexpr std::uint16_t kOverlapStep = 1;
 inline constexpr std::uint16_t kMostScatter = 100;
-inline constexpr std::uint16_t kScatterStep = 10;
+inline constexpr std::uint16_t kScatterStep = 5;
 inline constexpr std::uint8_t kMostAskew = 15;
 inline constexpr std::uint8_t kMostPerspective = 60;
-inline constexpr std::uint8_t kPerspectiveStep = 5;
+inline constexpr std::uint8_t kPerspectiveStep = 1;
 
 // What lies under the times: their own strip, or tight beside the band (the bar at the bottom or in
 // the middle), the band's backdrop. (Never the visualizer: a visualizer drawn on the graphics card is

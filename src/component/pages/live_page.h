@@ -59,9 +59,18 @@ class PageContent {
   // A double click at `where`: true if the page's edits are to be applied at once (a
   // visualizer's name: cast it). Otherwise it is a click like any other.
   virtual bool double_click(POINT /*where*/) { return false; }
-  // The wheel turned over `where` (notches, positive away from the user). True if it
-  // changed a value; otherwise the page scrolls.
-  virtual bool wheel(POINT /*where*/, int /*notches*/) { return false; }
+  // The wheel turned over the value at `where` once the pointer settled there (`steps`, positive away
+  // from the user: core/pages/value_input.h). True if it changed the value.
+  virtual bool wheel(POINT /*where*/, int /*steps*/) { return false; }
+  // The value under `where` the wheel may step, once the pointer has settled on it: its place.
+  // Nothing: the wheel scrolls the page there.
+  [[nodiscard]] virtual std::optional<RECT> wheel_place(POINT /*where*/) { return std::nullopt; }
+  // The value now shown taking the wheel: the one at `where` (the pointer settled there), or none.
+  // The places to paint again (the page's own, kept until the next call).
+  [[nodiscard]] virtual std::span<const RECT> wheel_ready(std::optional<POINT> /*where*/) { return {}; }
+  // A press at `where` that steps again while held (a value's step button): its place. Nothing if
+  // a press there does not repeat.
+  [[nodiscard]] virtual std::optional<RECT> repeats(POINT /*where*/) { return std::nullopt; }
   // Something under `where` answers a click (the pointer becomes a hand).
   virtual bool over_control(POINT /*where*/) { return false; }
   // The pointer is over `where` now (nothing: it left the page). The places to paint again, in the

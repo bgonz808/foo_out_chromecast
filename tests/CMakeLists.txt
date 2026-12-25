@@ -85,6 +85,7 @@ add_executable(foc_tests
   test_rolling_series.cpp
   test_route_plan.cpp
   test_scroll_area.cpp
+  test_value_input.cpp
   test_video_stats.cpp
   testing.h
   # Our operator new, counting: tests can say a path allocates nothing once warm.

@@ -30,10 +30,10 @@ namespace foc::layout {
 struct CaseLook {
   static constexpr std::uint32_t kLeastThickness = 44;  // tenths of a millimetre
   static constexpr std::uint32_t kMostThickness = 304;
-  static constexpr std::uint32_t kThicknessStep = 10;
+  static constexpr std::uint32_t kThicknessStep = 5;
   static constexpr std::uint32_t kMostTilt = 40;  // degrees
-  static constexpr std::uint32_t kTiltStep = 2;
-  static constexpr std::uint32_t kGlossStep = 10;       // percent
+  static constexpr std::uint32_t kTiltStep = 1;
+  static constexpr std::uint32_t kGlossStep = 5;        // percent
   static constexpr std::uint32_t kRealThickness = 104;  // a real jewel case's 10.4 mm
   static constexpr std::uint32_t kSlightTilt = 20;
   static constexpr std::uint32_t kSomeGloss = 60;
