@@ -15,6 +15,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
+
+#include "core/video/codec.h"
 
 namespace foc::video {
 
@@ -22,6 +25,17 @@ namespace foc::video {
 [[nodiscard]] constexpr std::size_t nv12_bytes(std::uint32_t width, std::uint32_t height) noexcept {
   return (static_cast<std::size_t>(width) * height * 3) / 2;
 }
+
+// The same at `depth`: P010 (10 bits) takes two bytes a sample, twice NV12's.
+[[nodiscard]] constexpr std::size_t picture_bytes(Depth depth, std::uint32_t width,
+                                                  std::uint32_t height) noexcept {
+  return nv12_bytes(width, height) * (depth == Depth::Ten ? 2U : 1U);
+}
+
+// A black picture in the encoder's form at `depth`, into `out` (resized to it): NV12's
+// brightness 16 and no colour 128, or P010's 64 and 512 as it holds them (x 64, each a
+// 16-bit word, low byte first).
+void black_picture(Depth depth, std::uint32_t width, std::uint32_t height, std::vector<std::byte>& out);
 
 // Converts `width` x `height` pixels (rows top to bottom) into `out`, which must hold
 // nv12_bytes(width, height). Does nothing if the sizes do not fit or are odd.

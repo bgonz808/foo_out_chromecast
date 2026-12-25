@@ -265,6 +265,12 @@ class CodecContent final : public PageContent {
     } else {
       controls::note(canvas, "Every Chromecast");
     }
+    if (send_edited_ && edited_.hevc) {
+      toggle(canvas, "10-bit", "Fewer bands in smooth shades", edited_.ten_bit);
+      if (edited_.ten_bit) {
+        controls::note(canvas, "HEVC Main10; 8-bit where the encoder or the device refuses");
+      }
+    }
     controls::note(canvas, "A device without a screen gets sound alone");
     rows_on_ = send_edited_;
     choice(canvas, "Size", kSizes, index_of(settings::kPictureHeights, edited_.height),
@@ -382,8 +388,12 @@ class CodecContent final : public PageContent {
     const video::LevelLimit& told =
         video::level_for(hevc, edited_.width, edited_.height, edited_.frames_per_second, edited_.level);
     const video::LevelName name = video::level_name(hevc, told.idc);
-    controls::note(canvas, say("{} {} {}.{}{}", hevc ? "HEVC" : "H.264", hevc ? "Main" : "High", name.major,
-                               name.minor, told.idc == lowest.idc ? ", the lowest that fits" : ""));
+    std::string_view profile = "High";
+    if (hevc) {
+      profile = edited_.ten_bit ? "Main10" : "Main";
+    }
+    controls::note(canvas, say("{} {} {}.{}{}", hevc ? "HEVC" : "H.264", profile, name.major, name.minor,
+                               told.idc == lowest.idc ? ", the lowest that fits" : ""));
     constexpr std::uint32_t kKbpsPerMbps = 1000;
     const std::uint32_t ceiling =
         video::ceiling_kbps(hevc, edited_.width, edited_.height, edited_.frames_per_second, edited_.level);

@@ -59,6 +59,7 @@
 #include "core/video/encode/video_encoder.h"
 #include "core/video/gpu/card_work.h"
 #include "core/video/gpu/gpu_nv12.h"
+#include "core/video/gpu/reference_copy.h"
 #include "core/video/gpu/shared_pictures.h"
 #include "core/video/host/answer_watch.h"
 #include "core/video/host/draw_rate.h"
@@ -170,9 +171,10 @@ std::string stages_line(Way way) {
   return line;
 }
 
-// "No picture" in NV12: black.
-constexpr std::byte kBlackLuma{16};
-constexpr std::byte kNoColour{128};
+// The bits a codec is encoded at: 10 are HEVC's alone (Main10); H.264 stays at 8.
+constexpr video::Depth depth_for(video::Codec codec, video::Depth asked) noexcept {
+  return codec == video::Codec::Hevc ? asked : video::Depth::Eight;
+}
 
 // A piece of what the output handed over, in order: sound for one stream, or the
 // start or end of a stream.
@@ -399,6 +401,7 @@ class VideoPipeline::Worker {
     }
     ring_maker_.reset();
     readback_.reset();
+    reference_.reset();    // (its copy's texture is the card's)
     work_device_.Reset();  // (after all made on it)
     card_picture_ = nullptr;
     // Nothing of the last picture outlives the thread (a resting pipeline is not started
@@ -643,13 +646,23 @@ class VideoPipeline::Worker {
     row("sync", status_.sync, video::SyncScale::kZero);
   }
 
-  // A test aid: each second's figures to %TEMP%\\foo_out_chromecast-seconds.csv.
+  // Test aids: each second's figures to %TEMP%\\foo_out_chromecast-seconds.csv, and with them each
+  // picture's to foo_out_chromecast-frames.csv - "g" a picture given (frame, microseconds, key), "h"
+  // its hand-over on the card (waited, given, taken, microseconds), "f" a frame out (frame, key, bytes,
+  // quantiser); every Nth picture given, as given, to foo_out_chromecast-input.yuv (reference_every).
   void open_seconds_file() {
+    std::wstring folder(MAX_PATH + 1, L'\0');
+    folder.resize(GetTempPathW(static_cast<DWORD>(folder.size()), folder.data()));
+    if (setup_.reference_every > 0) {
+      reference_ = std::make_unique<video::ReferenceCopy>(
+          std::filesystem::path(folder) / L"foo_out_chromecast-input.yuv",
+          std::filesystem::path(folder) / L"foo_out_chromecast-input.csv", setup_.reference_every);
+    }
     if (!setup_.write_seconds) {
       return;
     }
-    std::wstring folder(MAX_PATH + 1, L'\0');
-    folder.resize(GetTempPathW(static_cast<DWORD>(folder.size()), folder.data()));
+    frames_file_ =
+        std::make_unique<std::ofstream>(std::filesystem::path(folder) / L"foo_out_chromecast-frames.csv");
     seconds_file_ =
         std::make_unique<std::ofstream>(std::filesystem::path(folder) / L"foo_out_chromecast-seconds.csv");
     *seconds_file_
@@ -828,12 +841,17 @@ class VideoPipeline::Worker {
     // are converted there.
     if (device != nullptr && card) {
       const life_stages::Timed timed(Part::Converter, Way::SetUp);
-      on_card_ = std::make_unique<video::GpuNv12>(*device, setup_.width, setup_.height);
+      on_card_ = std::make_unique<video::GpuNv12>(*device, setup_.width, setup_.height, depth_);
       card_place_ = video::route::card_index(inventory_, *card);
       // The visualizer's pictures come in textures made here, on that device
       // (core/video/gpu/shared_pictures.h: opened the other way round, they are never freed).
       ring_maker_.emplace(*device);
       host_.share_on_card(card);
+    }
+    // (10 bits come only from the card's conversion: the processor's makes 8.)
+    if (depth_ == video::Depth::Ten && on_card_ == nullptr) {
+      // (Told as the picture's failure on this device: its next stream there is 8-bit - format_for.)
+      fail("HEVC 10-bit: the pictures could not be converted on the graphics card");
     }
     layout_device_ = device;
     start_layout(device);
@@ -936,6 +954,17 @@ class VideoPipeline::Worker {
     gpu_priority_ = encoding.gpu_priority;
   }
 
+  // The bits to encode at: 10 for HEVC when asked (depth_for), and only from textures - pictures
+  // kept in memory are converted by the processor, which makes 8.
+  [[nodiscard]] video::Depth depth_to_encode(const video::VideoEncoder::Setup& encoding) const {
+    const video::Depth depth = depth_for(encoding.codec, setup_.depth);
+    if (depth == video::Depth::Ten && !encoding.on_gpu) {
+      VideoBoard::instance().add_event("Picture: HEVC 8-bit - 10 bits need Zero copy (Codec page)");
+      return video::Depth::Eight;
+    }
+    return depth;
+  }
+
   void work() {
     // (Before the encoder, so it ends after it: the time from the last line of this
     // function to here is the encoder's end.)
@@ -973,6 +1002,7 @@ class VideoPipeline::Worker {
     encoding.on_gpu = setup_.zero_copy;
     read_test_switches(encoding);
     encoding.codec = codec_.load();
+    encoding.depth = depth_to_encode(encoding);
     encoding.ring = frame_ring_;
     pfc::string8 visualiser;
     if (!ui_element::g_get_name(visualiser, setup_.visualiser)) {
@@ -2086,6 +2116,10 @@ class VideoPipeline::Worker {
     const std::uint32_t encode = micros_since(encoding);
     timings_.encode.record(encode);
     second_.longest_encode_us = std::max(second_.longest_encode_us, encode);
+    if (frames_file_) {
+      *frames_file_ << "g," << number << ',' << encode << ',' << (key ? 1 : 0) << '\n';
+    }
+    keep_reference(number);
     ++encoder_fed_;
     take_encoded(encode);
     return true;
@@ -2118,10 +2152,26 @@ class VideoPipeline::Worker {
     }
   }
 
+  // The test aid's copy of the picture just given as frame `number` (after the encode's time: its
+  // cost is not the encoder's).
+  void keep_reference(std::uint64_t number) {
+    if (reference_ == nullptr) {
+      return;
+    }
+    if (card_picture_ != nullptr && !readback_) {
+      reference_->offer(*card_picture_, number);
+    } else if (!nv12_.empty()) {
+      reference_->offer(nv12_, setup_.width, setup_.height, number);
+    }
+  }
+
   // The hand-over's steps, for a picture given on the graphics card.
   void record_hand_over(const video::HandOver& steps) {
     if (card_picture_ == nullptr) {
       return;
+    }
+    if (frames_file_) {
+      *frames_file_ << "h," << steps.wait_us << ',' << steps.give_us << ',' << steps.take_us << '\n';
     }
     timings_.encode_wrap.record(steps.wrap_us);
     timings_.encode_wait.record(steps.wait_us);
@@ -2255,11 +2305,55 @@ class VideoPipeline::Worker {
       ++second_.on_card;
       return true;
     }
+    if (depth_ == video::Depth::Ten) {
+      return convert_uploaded(converting);
+    }
     card_picture_ = nullptr;
     nv12_.resize(video::nv12_bytes(setup_.width, setup_.height));
     video::bgra_to_nv12(picture_.pixels, setup_.width, setup_.height, nv12_);
     moved::add(moved::Stage::Convert, nv12_.size());
     timings_.convert.record(micros_since(converting));
+    return true;
+  }
+
+  // 10 bits from a picture in memory (no layout, a visualizer drawing in memory): uploaded as
+  // it is to the encoder's card and converted there, as a picture made there is - the
+  // processor's conversion makes 8 bits only. One texture, made once.
+  [[nodiscard]] bool convert_uploaded(Clock::time_point converting) {
+    card_picture_ = nullptr;
+    if (on_card_ == nullptr || picture_.pixels.size() < std::size_t{setup_.width} * setup_.height) {
+      return false;
+    }
+    ID3D11Device& device = on_card_->device();
+    if (uploaded_ == nullptr) {
+      D3D11_TEXTURE2D_DESC description{};
+      description.Width = setup_.width;
+      description.Height = setup_.height;
+      description.MipLevels = 1;
+      description.ArraySize = 1;
+      description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+      description.SampleDesc.Count = 1;
+      description.Usage = D3D11_USAGE_DEFAULT;
+      // (Read by the converter's shaders or its video processor: as a layout's picture is made.)
+      description.BindFlags =
+          static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE) | static_cast<UINT>(D3D11_BIND_RENDER_TARGET);
+      if (device.CreateTexture2D(&description, nullptr, uploaded_.GetAddressOf()) < 0) {
+        uploaded_.Reset();
+        return false;
+      }
+    }
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+    device.GetImmediateContext(&context);
+    constexpr UINT kPixelBytes = 4;
+    context->UpdateSubresource(uploaded_.Get(), 0, nullptr, picture_.pixels.data(),
+                               setup_.width * kPixelBytes, 0);
+    moved::add(moved::Stage::Convert, picture_.pixels.size() * sizeof(std::uint32_t));
+    ID3D11Texture2D* converted = on_card_->convert(*uploaded_.Get());
+    if (converted == nullptr) {
+      return false;
+    }
+    timings_.convert.record(micros_since(converting));
+    card_picture_ = converted;
     return true;
   }
 
@@ -3000,11 +3094,23 @@ class VideoPipeline::Worker {
   }
 
   // Before any stream: one blank keyframe, only for its parameter sets.
-  // Starts the encoder; HEVC that will not start (no hardware HEVC encoder here, or
-  // one that refuses) gives way to H.264, and the streams not yet written to follow.
+  // Starts the encoder; HEVC at 10 bits that will not start gives way to 8 bits, HEVC that
+  // will not start (no hardware HEVC encoder here, or one that refuses) to H.264, and the
+  // streams not yet written to follow. depth_ is what started.
   bool start_encoder(video::VideoEncoder& encoder, video::VideoEncoder::Setup& encoding) {
+    depth_ = encoding.depth;
     if (encoder.start(encoding)) {
+      tell_depth(encoder);
       return true;
+    }
+    if (encoding.codec == video::Codec::Hevc && encoding.depth == video::Depth::Ten) {
+      VideoBoard::instance().add_event("Picture: HEVC 10-bit would not start (" + encoder.problem() +
+                                       "); 8-bit instead");
+      encoding.depth = video::Depth::Eight;
+      depth_ = video::Depth::Eight;
+      if (encoder.start(encoding)) {
+        return true;
+      }
     }
     if (encoding.codec != video::Codec::Hevc) {
       return false;
@@ -3022,6 +3128,21 @@ class VideoPipeline::Worker {
       }
     }
     return encoder.start(encoding);
+  }
+
+  // HEVC at 10 bits started: said once, with the profile the encoder put in its output type.
+  void tell_depth(const video::VideoEncoder& encoder) const {
+    if (depth_ != video::Depth::Ten) {
+      return;
+    }
+    std::string profile = "not read back";
+    for (const video::SettingNote& note : encoder.settings_taken()) {
+      if (note.name.starts_with("profile") && note.now) {
+        profile = *note.now == 2 ? "Main10" : std::format("{}, not Main10", *note.now);
+      }
+    }
+    VideoBoard::instance().add_event(std::format(
+        "Picture: HEVC 10-bit ({}), the pictures converted to 10 bits on the graphics card", profile));
   }
 
   void learn_parameters_first(video::VideoEncoder& encoder) {
@@ -3131,6 +3252,10 @@ class VideoPipeline::Worker {
     }
     record.encode_micros = encode_micros;
     record.draw_micros = picture_.read_micros;
+    if (frames_file_) {
+      *frames_file_ << "f," << frame.number << ',' << (frame.key ? 1 : 0) << ',' << record.bytes << ','
+                    << record.quantiser << '\n';
+    }
     status_.stats.add(record);
     second_.video_bytes += record.bytes;
   }
@@ -3377,6 +3502,7 @@ class VideoPipeline::Worker {
       write_card_second();
       *seconds_file_ << '\n';
       seconds_file_->flush();
+      frames_file_->flush();  // (made with it)
       compose_longest_ = CastComposer::Timing{};
       vp_longest_us_ = 0;
     }
@@ -3424,16 +3550,12 @@ class VideoPipeline::Worker {
     second_given_up_ = {};
   }
 
-  void blank() {
-    nv12_.resize(video::nv12_bytes(setup_.width, setup_.height));
-    const std::size_t area = static_cast<std::size_t>(setup_.width) * setup_.height;
-    std::fill(nv12_.begin(), nv12_.begin() + static_cast<std::ptrdiff_t>(std::min(area, nv12_.size())),
-              kBlackLuma);
-    std::fill(nv12_.begin() + static_cast<std::ptrdiff_t>(std::min(area, nv12_.size())), nv12_.end(),
-              kNoColour);
-  }
+  void blank() { video::black_picture(depth_, setup_.width, setup_.height, nv12_); }
 
   Setup setup_;
+  // This second's figures (trace.h). Beside setup_: each ends 4 bytes past an 8-byte boundary,
+  // the two together on one (the Padding check, x64 and x86).
+  trace::PictureSecond second_;
   // When a frame is a keyframe, and why (keyframe_policy.h).
   video::KeyframePolicy keys_{
       {.every = timing().frames_in(std::max<std::uint32_t>(setup_.keyframe_seconds, 1)),
@@ -3463,7 +3585,10 @@ class VideoPipeline::Worker {
   // The codec in use: as set up, or H.264 when HEVC would not start. Changed under
   // mutex_ with the queued streams.
   std::atomic<video::Codec> codec_{setup_.codec};
-  std::atomic<std::uint32_t> lead_ms_{0};  // see set_lead (here: in the hole after the three above)
+  // The bits the encoder started with (start_encoder): Ten, its pictures P010. Set before the
+  // encoder's thread runs, read only by it.
+  video::Depth depth_ = video::Depth::Eight;
+  std::atomic<std::uint32_t> lead_ms_{0};  // see set_lead (here: in the hole after the four above)
   Clock::time_point streamless_since_ = Clock::now();  // this thread only
   // Its output closed then, and the keeper has it (picture_keeper.h); none: an output has.
   std::optional<Clock::time_point> orphaned_ FOC_GUARDED_BY(mutex_);
@@ -3482,7 +3607,8 @@ class VideoPipeline::Worker {
   // Zero copy: pictures left on the encoder's card are converted there; the newest such
   // picture, when it is the one to encode (else nv12_ is).
   std::unique_ptr<video::GpuNv12> on_card_;
-  std::optional<video::LateReadback> tap_readback_;  // (tap_picture)
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> uploaded_;  // convert_uploaded's picture
+  std::optional<video::LateReadback> tap_readback_;   // (tap_picture)
   std::vector<std::uint32_t> tap_pixels_;
   std::optional<video::SharedPictureRing> tap_ring_;  // (tap_whole: its textures the preview's)
   Microsoft::WRL::ComPtr<ID3D11Device> tap_reader_;   // the preview's device it was made for
@@ -3546,12 +3672,14 @@ class VideoPipeline::Worker {
   // in its track, or 0 where a track begins inside it.
   std::uint64_t origin_frame_ = 0;
   double origin_seconds_ = 0.0;
-  std::int64_t told_second_ = -1;                // the track position last told to the hosted visualizer
-  std::uint64_t encoder_fed_ = 0;                // pictures given to the encoder, ever
-  std::uint64_t traced_key_ = 0;                 // the last keyframe told to the trace
-  std::uint64_t last_encoded_ = 0;               // the last frame of that stream that was encoded
-  std::unique_ptr<std::ofstream> seconds_file_;  // the test aid's figures, when asked for
-  video::FramesInFlight in_flight_;              // pictures inside the encoder (see frames_in_flight.h)
+  std::int64_t told_second_ = -1;                    // the track position last told to the hosted visualizer
+  std::uint64_t encoder_fed_ = 0;                    // pictures given to the encoder, ever
+  std::uint64_t traced_key_ = 0;                     // the last keyframe told to the trace
+  std::uint64_t last_encoded_ = 0;                   // the last frame of that stream that was encoded
+  std::unique_ptr<std::ofstream> seconds_file_;      // the test aid's figures, when asked for
+  std::unique_ptr<std::ofstream> frames_file_;       // (with it, each picture's)
+  std::unique_ptr<video::ReferenceCopy> reference_;  // the test aid's pictures as given, when asked for
+  video::FramesInFlight in_flight_;                  // pictures inside the encoder (see frames_in_flight.h)
   video::PictureClock clock_{setup_.frames_per_second};   // see picture_clock.h
   bool seen_picture_ = false;                             // the visualizer's first picture has come
   std::uint8_t encode_place_ = video::route::kProcessor;  // where the encoder runs, in inventory_
@@ -3651,7 +3779,6 @@ class VideoPipeline::Worker {
     video::SyncTiming sync;
   };
   Timings timings_;
-  trace::PictureSecond second_;
   // Frames given up (frames_given_up), over the stream and this second.
   struct GivenUpCounts {
     std::uint64_t late = 0;
@@ -3764,8 +3891,12 @@ VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings:
           kHourSeconds)),
       .nudge_resized = fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.draw_nudge", 1) != 0,
       .codec = format.hevc ? video::Codec::Hevc : video::Codec::H264,
+      .depth = format.hevc && format.ten_bit ? video::Depth::Ten : video::Depth::Eight,
       .rate_control = rate,
       .draw_fps = static_cast<std::uint8_t>(std::min<std::uint32_t>(format.draw_fps, UINT8_MAX)),
+      .reference_every = static_cast<std::uint8_t>(std::clamp<std::int64_t>(
+          fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.reference_every", 0), 0,
+          UINT8_MAX)),
       .quality = format.quality,
       .effort = settings::effort_of(format.speed),
       .keyframe_seconds = format.keyframe_seconds,

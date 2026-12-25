@@ -106,6 +106,8 @@ add_library(foc_core STATIC
   video/gpu/canvas_card.cpp
   video/gpu/card_work.cpp
   video/gpu/card_work.h
+  video/gpu/reference_copy.cpp
+  video/gpu/reference_copy.h
   video/gpu/canvas_card.h
   video/gpu/gpu_nv12.cpp
   video/gpu/gpu_nv12.h
@@ -169,7 +171,7 @@ set_source_files_properties(${FOC_SPEED_SOURCES} PROPERTIES COMPILE_OPTIONS "$<$
 
 target_include_directories(foc_core PUBLIC "${CMAKE_SOURCE_DIR}/src")
 
-# The NV12 conversion's shaders (video/gpu/nv12_shaders.hlsl), compiled with the pinned
+# The NV12 (and P010) conversion's shaders (video/gpu/nv12_shaders.hlsl), compiled with the pinned
 # Windows SDK's fxc into headers of bytecode: nothing is compiled when the component
 # runs. Shader model 4 (feature level 10 and up). The headers go outside src/ (not
 # lint's: fxc writes them).
@@ -181,6 +183,7 @@ set(FOC_SHADER_DIR "${CMAKE_BINARY_DIR}/shaders")
 set(FOC_NV12_HLSL "${CMAKE_CURRENT_SOURCE_DIR}/video/gpu/nv12_shaders.hlsl")
 set(FOC_NV12_SHADERS)
 foreach(_shader "cover;vs_4_0;kCoverShader" "brightness;ps_4_0;kBrightnessShader" "colour;ps_4_0;kColourShader"
+                "brightness10;ps_4_0;kBrightness10Shader" "colour10;ps_4_0;kColour10Shader"
                 "shrunk;ps_4_0;kShrunkShader")
   list(GET _shader 0 _entry)
   list(GET _shader 1 _profile)

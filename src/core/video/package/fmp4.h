@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -92,6 +93,17 @@ std::size_t frame_for_mp4(Codec codec, std::span<const std::byte> frame, std::ve
 // what frame_for_mp4 stores, without making the frame's MP4 copy (a keyframe at 2160p
 // is most of a megabyte). Sets the codec; a set the frame lacks is left as it was.
 void find_parameters(Codec codec, std::span<const std::byte> frame, VideoParameters& parameters);
+
+// What an HEVC sequence parameter set (as the encoder made it, header included) says of
+// its pictures' samples: the chroma format (1: 4:2:0) and the bits of brightness and of
+// colour - what the stream's description repeats (hvcC). Empty if it could not be read.
+struct SequenceFormat {
+  std::uint32_t chroma = 1;
+  std::uint32_t luma_bits = 8;
+  std::uint32_t chroma_bits = 8;
+  [[nodiscard]] bool operator==(const SequenceFormat&) const = default;
+};
+[[nodiscard]] std::optional<SequenceFormat> hevc_sequence_format(std::span<const std::byte> sequence);
 
 // The stream description out of a FLAC stream header ("fLaC" + description), as
 // FlacEncoder::stream_header() returns it. Empty if that is not what it was given.

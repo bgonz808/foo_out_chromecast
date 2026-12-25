@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstddef>
+#include <format>
 #include <span>
 #include <string>
 #include <utility>
@@ -18,7 +19,9 @@
 
 // Bytecode fxc made from nv12_shaders.hlsl when the component was built.
 #include "nv12_brightness.h"
+#include "nv12_brightness10.h"
 #include "nv12_colour.h"
+#include "nv12_colour10.h"
 #include "nv12_cover.h"
 #include "nv12_shrunk.h"
 
@@ -34,10 +37,30 @@ constexpr UINT kFilled = 1;
 constexpr DWORD kWriterWaitMs = 4;
 constexpr UINT kRate = 60;  // a hint for the processor; it converts single pictures
 
+// The outputs' format, and their planes' as render targets.
+struct Planes {
+  DXGI_FORMAT whole;
+  DXGI_FORMAT brightness;
+  DXGI_FORMAT colour;
+  const char* name;
+};
+constexpr Planes planes_of(Depth depth) noexcept {
+  if (depth == Depth::Ten) {
+    return {.whole = DXGI_FORMAT_P010,
+            .brightness = DXGI_FORMAT_R16_UNORM,
+            .colour = DXGI_FORMAT_R16G16_UNORM,
+            .name = "P010"};
+  }
+  return {.whole = DXGI_FORMAT_NV12,
+          .brightness = DXGI_FORMAT_R8_UNORM,
+          .colour = DXGI_FORMAT_R8G8_UNORM,
+          .name = "NV12"};
+}
+
 }  // namespace
 
-GpuNv12::GpuNv12(ID3D11Device& device, std::uint32_t width, std::uint32_t height)
-    : device_(&device), width_(width), height_(height) {
+GpuNv12::GpuNv12(ID3D11Device& device, std::uint32_t width, std::uint32_t height, Depth depth)
+    : device_(&device), width_(width), height_(height), depth_(depth) {
   device.GetImmediateContext(context_.GetAddressOf());
   if (device_.As(&video_) < 0 || context_.As(&video_context_) < 0) {
     video_.Reset();
@@ -51,7 +74,7 @@ bool GpuNv12::fail(std::string why) {
   return false;
 }
 
-// A processor from `input` pictures to NV12, and its output textures.
+// A processor from `input` pictures to NV12 (P010), and its output textures.
 bool GpuNv12::ready(DXGI_FORMAT input) {
   if ((shaded_ || processor_ != nullptr) && input == input_format_) {
     return true;
@@ -70,14 +93,15 @@ bool GpuNv12::ready(DXGI_FORMAT input) {
   description.Height = height_;
   description.MipLevels = 1;
   description.ArraySize = 1;
-  description.Format = DXGI_FORMAT_NV12;
+  const Planes planes = planes_of(depth_);
+  description.Format = planes.whole;
   description.SampleDesc.Count = 1;
   description.Usage = D3D11_USAGE_DEFAULT;
   description.BindFlags = D3D11_BIND_RENDER_TARGET;
   for (Output& output : outputs_) {
     if (device_->CreateTexture2D(&description, nullptr, output.texture.GetAddressOf()) < 0) {
       outputs_ = {};
-      return fail("The NV12 pictures could not be made.");
+      return fail(std::format("The {} pictures could not be made.", planes.name));
     }
   }
   if (ready_shaders(input)) {
@@ -99,9 +123,12 @@ bool GpuNv12::ready_shaders(DXGI_FORMAT input) {
     return false;  // no plane views before Direct3D 11.3
   }
   if (cover_ == nullptr) {
+    const bool ten = depth_ == Depth::Ten;
     const std::span<const BYTE> cover(kCoverShader);
-    const std::span<const BYTE> brightness(kBrightnessShader);
-    const std::span<const BYTE> colour(kColourShader);
+    const std::span<const BYTE> brightness =
+        ten ? std::span<const BYTE>(kBrightness10Shader) : std::span<const BYTE>(kBrightnessShader);
+    const std::span<const BYTE> colour =
+        ten ? std::span<const BYTE>(kColour10Shader) : std::span<const BYTE>(kColourShader);
     const D3D11_RASTERIZER_DESC raster{.FillMode = D3D11_FILL_SOLID,
                                        .CullMode = D3D11_CULL_NONE,
                                        .FrontCounterClockwise = FALSE,
@@ -145,16 +172,17 @@ bool GpuNv12::ready_shaders(DXGI_FORMAT input) {
     }
     placed_ = none;
   }
+  const Planes planes = planes_of(depth_);
   for (Output& output : outputs_) {
     D3D11_RENDER_TARGET_VIEW_DESC1 plane{};
     plane.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-    plane.Format = DXGI_FORMAT_R8_UNORM;
+    plane.Format = planes.brightness;
     ComPtr<ID3D11RenderTargetView1> brightness;
     ComPtr<ID3D11RenderTargetView1> colour;
     if (device->CreateRenderTargetView1(output.texture.Get(), &plane, &brightness) < 0) {
       return false;
     }
-    plane.Format = DXGI_FORMAT_R8G8_UNORM;
+    plane.Format = planes.colour;
     plane.Texture2D.PlaneSlice = 1;  // NOLINT(cppcoreguidelines-pro-type-union-access): Direct3D's own union
     if (device->CreateRenderTargetView1(output.texture.Get(), &plane, &colour) < 0 ||
         brightness.As(&output.brightness) < 0 || colour.As(&output.colour) < 0) {
@@ -181,12 +209,13 @@ bool GpuNv12::ready_processor(DXGI_FORMAT input) {
   if (video_->CreateVideoProcessorEnumerator(&content, enumerator_.GetAddressOf()) < 0) {
     return fail("The video processor does not take this size.");
   }
+  const Planes planes = planes_of(depth_);
   UINT support = 0;
   if (enumerator_->CheckVideoProcessorFormat(input, &support) < 0 ||
       (support & static_cast<UINT>(D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT)) == 0 ||
-      enumerator_->CheckVideoProcessorFormat(DXGI_FORMAT_NV12, &support) < 0 ||
+      enumerator_->CheckVideoProcessorFormat(planes.whole, &support) < 0 ||
       (support & static_cast<UINT>(D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT)) == 0) {
-    return fail("The video processor does not convert this picture format to NV12.");
+    return fail(std::format("The video processor does not convert this picture format to {}.", planes.name));
   }
   if (video_->CreateVideoProcessor(enumerator_.Get(), 0, processor_.GetAddressOf()) < 0) {
     return fail("The video processor could not be made.");
@@ -197,7 +226,7 @@ bool GpuNv12::ready_processor(DXGI_FORMAT input) {
     if (video_->CreateVideoProcessorOutputView(output.texture.Get(), enumerator_.Get(), &as_output,
                                                output.view.GetAddressOf()) < 0) {
       processor_.Reset();
-      return fail("The NV12 pictures could not be made.");
+      return fail(std::format("The {} pictures could not be made.", planes.name));
     }
   }
   input_format_ = input;

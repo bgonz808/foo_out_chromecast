@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -146,6 +147,158 @@ FOC_TEST(fmp4_initialisation_describes_the_track) {
   // (The file-type box lists "avc1" as a brand too: look after the description table.)
   const std::size_t entry = find_box(init, "avc1", find_box(init, "stsd"));
   FOC_CHECK(u32_at(init, entry + 32) == ((1920U << 16U) | 1080U));
+}
+
+// An HEVC sequence set written field by field (H.265 7.3.2.2), escapes inserted as an
+// encoder inserts them: what hevc_sequence_format reads back.
+struct SequenceFields {
+  std::uint32_t sub_layers = 0;  // sps_max_sub_layers_minus1
+  bool sub_layer_profile = false;
+  std::uint32_t profile = 1;  // Main 1, Main10 2
+  std::uint32_t chroma = 1;
+  std::uint32_t width = 1920;
+  std::uint32_t height = 1080;
+  bool window = false;  // a conformance window (1080 coded as 1088 is cut so)
+  std::uint32_t luma_bits = 8;
+  std::uint32_t chroma_bits = 8;
+};
+
+class BitWriter {
+ public:
+  void put(std::uint32_t value, std::uint32_t count) {
+    for (std::uint32_t bit = count; bit > 0; --bit) {
+      current_ = static_cast<std::uint8_t>((static_cast<std::uint32_t>(current_) << 1U) |
+                                           ((value >> (bit - 1)) & 1U));
+      if (++filled_ == 8) {
+        bytes_.push_back(current_);
+        current_ = 0;
+        filled_ = 0;
+      }
+    }
+  }
+  void number(std::uint32_t value) {
+    const std::uint32_t plus = value + 1;
+    std::uint32_t length = 0;
+    while ((plus >> length) > 1) {
+      ++length;
+    }
+    put(0, length);
+    put(plus, length + 1);
+  }
+  // Ends the unit (a stop bit, zeros to the byte), escaped: a 0 0 then 0-3 gets a 3 between.
+  std::vector<std::byte> unit(std::initializer_list<unsigned> header) {
+    put(1, 1);
+    while (filled_ != 0) {
+      put(0, 1);
+    }
+    std::vector<std::byte> out = bytes(header);
+    std::size_t zeros = 0;
+    for (const std::uint8_t value : bytes_) {
+      if (zeros >= 2 && value <= 3) {
+        out.push_back(std::byte{3});
+        zeros = 0;
+      }
+      zeros = value == 0 ? zeros + 1 : 0;
+      out.push_back(static_cast<std::byte>(value));
+    }
+    return out;
+  }
+
+ private:
+  std::vector<std::uint8_t> bytes_;
+  std::uint8_t current_ = 0;
+  std::uint32_t filled_ = 0;
+};
+
+std::vector<std::byte> sequence_set(const SequenceFields& fields) {
+  BitWriter bits;
+  bits.put(0, 4);  // the video set's id
+  bits.put(fields.sub_layers, 3);
+  bits.put(1, 1);
+  bits.put(fields.profile, 8);                                    // space 0, tier 0, profile
+  bits.put(fields.profile == 2 ? 0x20000000U : 0x60000000U, 32);  // flags 1-2 (Main) or 2 (Main10)
+  bits.put(0x9000, 16);  // progressive, frame only (48 constraint bits: zeros after)
+  bits.put(0, 32);
+  bits.put(153, 8);  // level 5.1
+  for (std::uint32_t layer = 0; layer < fields.sub_layers; ++layer) {
+    bits.put(fields.sub_layer_profile ? 1U : 0U, 1);
+    bits.put(1, 1);  // its level present
+  }
+  if (fields.sub_layers > 0) {
+    bits.put(0, (8 - fields.sub_layers) * 2);
+  }
+  for (std::uint32_t layer = 0; layer < fields.sub_layers; ++layer) {
+    if (fields.sub_layer_profile) {
+      bits.put(fields.profile, 8);
+      bits.put(0, 32);
+      bits.put(0, 32);
+      bits.put(0, 16);
+    }
+    bits.put(150, 8);
+  }
+  bits.number(0);  // the sequence set's id
+  bits.number(fields.chroma);
+  if (fields.chroma == 3) {
+    bits.put(0, 1);
+  }
+  bits.number(fields.width);
+  bits.number(fields.height);
+  bits.put(fields.window ? 1U : 0U, 1);
+  if (fields.window) {
+    for (const std::uint32_t side : {0U, 0U, 0U, 4U}) {
+      bits.number(side);
+    }
+  }
+  bits.number(fields.luma_bits - 8);
+  bits.number(fields.chroma_bits - 8);
+  bits.number(4);  // log2_max_pic_order_cnt_lsb_minus4: more follows, unread
+  return bits.unit({0x42, 0x01});
+}
+
+// The bits of a sequence set's samples, read past its escapes and optional parts; the
+// description (hvcC) says what it says - Main10's 10 bits from the set, not from a setting.
+FOC_TEST(fmp4_reads_an_hevc_sequence_sets_bit_depth) {
+  using foc::video::hevc_sequence_format;
+  using foc::video::SequenceFormat;
+  const std::vector<std::byte> main = sequence_set(SequenceFields{});
+  FOC_CHECK(hevc_sequence_format(main) == (SequenceFormat{.chroma = 1, .luma_bits = 8, .chroma_bits = 8}));
+  const SequenceFields ten{.profile = 2, .height = 1088, .window = true, .luma_bits = 10, .chroma_bits = 10};
+  const std::vector<std::byte> main10 = sequence_set(ten);
+  FOC_CHECK(hevc_sequence_format(main10) ==
+            (SequenceFormat{.chroma = 1, .luma_bits = 10, .chroma_bits = 10}));
+  // (The constraint bytes' zeros come in threes and more: escapes were inserted, and read past.)
+  FOC_CHECK(main10.size() > 2 && std::ranges::count(std::span(main10).subspan(2), std::byte{3}) > 0);
+  SequenceFields layered = ten;
+  layered.sub_layers = 2;
+  layered.sub_layer_profile = true;
+  FOC_CHECK(hevc_sequence_format(sequence_set(layered)) ==
+            (SequenceFormat{.chroma = 1, .luma_bits = 10, .chroma_bits = 10}));
+  // Cut short, or not a set: nothing.
+  FOC_CHECK(!hevc_sequence_format(std::span(main10).first(12)).has_value());
+  FOC_CHECK(!hevc_sequence_format(bytes({0x42})).has_value());
+
+  // The description: 4:2:0, 10 bits each, after the profile (version, 12 bytes of profile,
+  // segmentation 2, parallelism 1).
+  VideoTrack track;
+  track.width = 1920;
+  track.height = 1080;
+  track.timescale = 60000;
+  track.parameters.codec = foc::video::Codec::Hevc;
+  track.parameters.video = bytes({0x40, 0x01, 0x0C});
+  track.parameters.sequence = main10;
+  track.parameters.picture = bytes({0x44, 0x01, 0xC1});
+  const std::vector<std::byte> init = fmp4_initialisation(track);
+  const std::size_t configuration = find_box(init, "hvcC");
+  FOC_CHECK(configuration != std::string::npos);
+  constexpr std::size_t kPayload = 8;
+  FOC_CHECK(std::to_integer<unsigned>(init.at(configuration + kPayload + 1)) == 2U);  // Main10
+  FOC_CHECK(std::to_integer<unsigned>(init.at(configuration + kPayload + 16)) == 0xFDU);
+  FOC_CHECK(std::to_integer<unsigned>(init.at(configuration + kPayload + 17)) == 0xFAU);
+  FOC_CHECK(std::to_integer<unsigned>(init.at(configuration + kPayload + 18)) == 0xFAU);
+  track.parameters.sequence = main;
+  const std::vector<std::byte> eight = fmp4_initialisation(track);
+  const std::size_t eight_at = find_box(eight, "hvcC");
+  FOC_CHECK(std::to_integer<unsigned>(eight.at(eight_at + kPayload + 17)) == 0xF8U);
 }
 
 // A fragment is an index box and a data box. The index gives the sequence number,

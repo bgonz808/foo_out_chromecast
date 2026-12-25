@@ -318,6 +318,7 @@ constexpr const char* kKbps = "foo_out_chromecast.picture_kbps";
 constexpr const char* kZeroCopy = "foo_out_chromecast.picture_zero_copy";
 constexpr const char* kLayout = "foo_out_chromecast.picture_layout";
 constexpr const char* kHevc = "foo_out_chromecast.picture_hevc";
+constexpr const char* kTenBit = "foo_out_chromecast.picture_ten_bit";
 constexpr const char* kRateControl = "foo_out_chromecast.picture_rate_control";
 constexpr const char* kSpeed = "foo_out_chromecast.picture_speed";
 constexpr const char* kQuality = "foo_out_chromecast.picture_quality";
@@ -364,6 +365,7 @@ PictureFormat default_picture_format() {
                        .zero_copy = true,
                        .layout = true,
                        .hevc = false,
+                       .ten_bit = true,
                        .key_at_cover = true,
                        .draw_eighths = 8,
                        .draw_smaller = false,
@@ -396,6 +398,7 @@ PictureFormat picture_format() {
   format.layout = store.getConfigBool(picture_keys::kLayout, shipped.layout);
   format.layout_choice = layout::layout_choice();
   format.hevc = store.getConfigBool(picture_keys::kHevc, shipped.hevc);
+  format.ten_bit = store.getConfigBool(picture_keys::kTenBit, shipped.ten_bit);
   format.key_at_cover = store.getConfigBool(picture_keys::kKeyAtCover, shipped.key_at_cover);
   constexpr std::int64_t kHalfEighths = 4;
   constexpr std::int64_t kWholeEighths = 8;
@@ -426,6 +429,7 @@ void save_picture_format(const PictureFormat& format) {
   store.setConfigBool(picture_keys::kZeroCopy, format.zero_copy);
   store.setConfigBool(picture_keys::kLayout, format.layout);
   store.setConfigBool(picture_keys::kHevc, format.hevc);
+  store.setConfigBool(picture_keys::kTenBit, format.ten_bit);
   store.setConfigBool(picture_keys::kKeyAtCover, format.key_at_cover);
   store.setConfigInt(picture_keys::kDrawEighths, format.draw_eighths);
   store.setConfigInt(picture_keys::kRateControl, static_cast<std::int64_t>(format.rate));

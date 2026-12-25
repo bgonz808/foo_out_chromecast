@@ -93,12 +93,19 @@ class VideoPipeline {
     // HEVC needs a device that decodes it (Chromecast Ultra, with Google TV, TVs with
     // Cast built in) and a hardware encoder; H.264 plays everywhere.
     video::Codec codec = video::Codec::H264;
+    // HEVC only: Ten, Main10 - converted to 10 bits on the graphics card (8 bits where the
+    // encoder will not).
+    video::Depth depth = video::Depth::Eight;
     // How the encoder spends its bits (the Codec page).
     video::RateControl rate_control = video::RateControl::ConstantBitrate;
     // New pictures a second the visualizer is asked for (its FPS target on the Visualizers page;
     // 0: the frame rate): on demand one frame in so many gets a new one, live it draws at it.
     // (A byte, in the hole before the next four-byte member.)
     std::uint8_t draw_fps = 0;
+    // A test aid (unlisted): every this many pictures given to the encoder kept as they were given,
+    // for scoring the sent stream against (core/video/gpu/reference_copy.h); 0: none. (Also in the
+    // hole.)
+    std::uint8_t reference_every = 0;
     std::uint32_t quality = 0;           // 0-100, for RateControl::Quality
     std::uint32_t effort = 0;            // quality against speed, 0-100
     std::uint32_t keyframe_seconds = 2;  // a keyframe at least this often

@@ -1,5 +1,5 @@
-// A picture into NV12 on the graphics card's 3D engine (gpu_nv12.cpp): drawn into the
-// NV12 texture's two planes, with nv12.h's arithmetic - BT.709, limited range;
+// A picture into NV12 (or P010, 10 bits) on the graphics card's 3D engine (gpu_nv12.cpp):
+// drawn into the texture's two planes, with nv12.h's arithmetic - BT.709, limited range;
 // brightness per pixel, colour per 2x2 block from the block's average.
 //
 // The picture may be a layout with the visualizer's picture set into it: `visual` read
@@ -101,6 +101,23 @@ float2 colour(float4 position : SV_Position) : SV_Target {
   float luma = dot(average, kLuma);
   return float2((128.0 + 224.0 * (average.b - luma) / 1.8556) / 255.0,
                 (128.0 + 224.0 * (average.r - luma) / 1.5748) / 255.0);
+}
+
+// The same for P010 (10 bits, in the high bits of each 16-bit word: the planes' targets
+// are 16-bit): the 10-bit codes - black 64, white 940, no colour 512 - rounded, then
+// placed as P010 holds them (code x 64, the low 6 bits 0). From 8-bit pictures the codes
+// fall between the 8-bit steps: no shade of the picture merges with its neighbour.
+static const float kTenBits = 64.0 / 65535.0;
+
+float brightness10(float4 position : SV_Position) : SV_Target {
+  return round(64.0 + 876.0 * dot(texel(int2(position.xy)), kLuma)) * kTenBits;
+}
+
+float2 colour10(float4 position : SV_Position) : SV_Target {
+  float3 average = block(int2(position.xy) * 2);
+  float luma = dot(average, kLuma);
+  return float2(round(512.0 + 896.0 * (average.b - luma) / 1.8556),
+                round(512.0 + 896.0 * (average.r - luma) / 1.5748)) * kTenBits;
 }
 
 // A shrunk copy of an area of the picture (all of it, or the visualizer's place), for the

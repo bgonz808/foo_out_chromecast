@@ -1,5 +1,5 @@
-// Shared pictures (shared_pictures.h) turned into NV12 on another device - the
-// encoder's - without leaving the graphics card. The card's 3D engine draws the
+// Shared pictures (shared_pictures.h) turned into NV12 (or P010, 10 bits) on another
+// device - the encoder's - without leaving the graphics card. The card's 3D engine draws the
 // conversion (nv12_shaders.hlsl), with exactly the in-memory arithmetic (nv12.h: BT.709,
 // limited range): a few microseconds of the processor's time, a fifth of the card's
 // time the video processor takes (measured: tests/test_convert_shader.cpp). Where the
@@ -9,6 +9,7 @@
 #pragma once
 
 #include "core/attributes.h"
+#include "core/video/codec.h"
 #include "shared_pictures.h"
 
 #include <Windows.h>
@@ -25,15 +26,16 @@ namespace foc::video {
 
 class GpuNv12 {
  public:
-  // On `device` (made with video support); pictures of `width` x `height`.
-  GpuNv12(ID3D11Device& device, std::uint32_t width, std::uint32_t height);
+  // On `device` (made with video support); pictures of `width` x `height`, made NV12 or
+  // (`depth` Ten) P010.
+  GpuNv12(ID3D11Device& device, std::uint32_t width, std::uint32_t height, Depth depth = Depth::Eight);
   ~GpuNv12() = default;
   GpuNv12(const GpuNv12&) = delete;
   GpuNv12& operator=(const GpuNv12&) = delete;
   GpuNv12(GpuNv12&&) = delete;
   GpuNv12& operator=(GpuNv12&&) = delete;
 
-  // The picture as NV12, in one of a small ring of textures (each kept until it comes
+  // The picture as NV12 (P010), in one of a small ring of textures (each kept until it comes
   // round again: long after the encoder is done with it); null if it could not be had
   // (another size, the writer replacing it just then, no video processor).
   [[nodiscard]] ID3D11Texture2D* convert(const SharedPicture& picture);
@@ -124,7 +126,7 @@ class GpuNv12 {
   Microsoft::WRL::ComPtr<ID3D11VideoProcessorEnumerator> enumerator_;
   Microsoft::WRL::ComPtr<ID3D11VideoProcessor> processor_;
   Microsoft::WRL::ComPtr<ID3D11VertexShader> cover_;
-  Microsoft::WRL::ComPtr<ID3D11PixelShader> brightness_;
+  Microsoft::WRL::ComPtr<ID3D11PixelShader> brightness_;  // (10 bits: their 10-bit forms)
   Microsoft::WRL::ComPtr<ID3D11PixelShader> colour_;
   Microsoft::WRL::ComPtr<ID3D11RasterizerState> rasterizer_;
   Microsoft::WRL::ComPtr<ID3D11Buffer> place_buffer_;  // the shaders' Place
@@ -151,6 +153,7 @@ class GpuNv12 {
   std::size_t next_output_ = 0;
   std::uint32_t width_;
   std::uint32_t height_;
+  Depth depth_;
   DXGI_FORMAT input_format_ = DXGI_FORMAT_UNKNOWN;  // the pictures' (what the outputs were made for)
   bool shaded_ = false;                             // the 3D engine converts (else the video processor)
 };

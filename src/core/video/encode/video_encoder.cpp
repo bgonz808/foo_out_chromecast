@@ -4,6 +4,7 @@
 #include "core/net.h"
 #include "core/sync.h"
 #include "core/timing/let_go_timer.h"
+#include "core/video/encode/nv12.h"
 #include "core/video/gpu/shared_pictures.h"
 #include "level_limits.h"
 #include "media_foundation.h"
@@ -44,6 +45,15 @@ using Microsoft::WRL::ComPtr;
 
 constexpr LONGLONG kTicksPerSecond = 10'000'000;  // Media Foundation counts time in 100 ns
 constexpr std::uint32_t kBitsPerKilobit = 1000;
+
+// The profile asked of the encoder: HEVC Main or Main10, H.264 High.
+constexpr std::uint32_t profile_of(bool hevc, bool ten) noexcept {
+  constexpr std::uint32_t kHighProfile = 100;  // eAVEncH264VProfile_High
+  if (!hevc) {
+    return kHighProfile;
+  }
+  return static_cast<std::uint32_t>(ten ? eAVEncH265VProfile_Main_420_10 : eAVEncH265VProfile_Main_420_8);
+}
 
 // The encoder settings used, by their identifiers (CODECAPI_* in Windows' headers,
 // which offer them only through a compiler extension).
@@ -734,8 +744,6 @@ class VideoEncoder::Impl {
   // Settings first, then the output format, then the input format: the order the
   // encoders need.
   [[nodiscard]] bool configure() {
-    constexpr std::uint32_t kHighProfile = 100;  // eAVEncH264VProfile_High
-    constexpr std::uint32_t kMainProfile = 1;    // eAVEncH265VProfile_Main_420_8
     ComPtr<IMFAttributes> attributes;
     UINT32 asynchronous = 0;
     if (encoder_->GetAttributes(&attributes) >= 0 && attributes != nullptr &&
@@ -774,13 +782,15 @@ class VideoEncoder::Impl {
     apply("B-frames", kAVEncMPVDefaultBPictureCount, 0);
 
     const bool hevc = setup_.codec == Codec::Hevc;
+    const bool ten = ten_bit();
     const ComPtr<IMFMediaType> output = picture_type(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264, setup_);
-    const ComPtr<IMFMediaType> input = picture_type(MFVideoFormat_NV12, setup_);
+    const ComPtr<IMFMediaType> input = picture_type(ten ? MFVideoFormat_P010 : MFVideoFormat_NV12, setup_);
     if (output == nullptr || input == nullptr) {
       return false;
     }
     output->SetUINT32(MF_MT_AVG_BITRATE, std::min(bits, ceiling_bits()));
-    output->SetUINT32(MF_MT_MPEG2_PROFILE, hevc ? kMainProfile : kHighProfile);
+    profile_ = profile_of(hevc, ten);
+    output->SetUINT32(MF_MT_MPEG2_PROFILE, profile_);
     // The level as well (level_limits.h): the lowest the picture's size and rate fit, so
     // that the stream says what a decoder must handle - and an encoder that keeps to the
     // level it is given keeps to its bitrate too. What it wrote is read back below.
@@ -793,8 +803,12 @@ class VideoEncoder::Impl {
       return false;
     }
     if (const HRESULT taken = encoder_->SetInputType(0, input.Get(), 0); taken < 0) {
-      refusal_ = std::format("did not take NV12 pictures as its input (0x{:08X})",
+      refusal_ = std::format("did not take {} pictures as its input (0x{:08X})", ten ? "P010" : "NV12",
                              static_cast<std::uint32_t>(taken));
+      return false;
+    }
+    if (ten && !gpu_) {
+      refusal_ = "did not take the graphics device: 10-bit pictures come only as textures";
       return false;
     }
     if (!gpu_) {
@@ -802,6 +816,7 @@ class VideoEncoder::Impl {
     }
     read_back();
     note_level();
+    note_profile();
     if (asynchronous != 0 && encoder_.As(&events_) < 0) {
       return false;
     }
@@ -895,6 +910,28 @@ class VideoEncoder::Impl {
     note_ids_.push_back(GUID{});
   }
 
+  // HEVC at 10 bits asked for (H.264 is never).
+  [[nodiscard]] bool ten_bit() const noexcept {
+    return setup_.codec == Codec::Hevc && setup_.depth == Depth::Ten;
+  }
+
+  // The profile asked for and the one the output type has now, as note_level.
+  void note_profile() {
+    SettingNote note{.name = "profile (H.264 High 100; HEVC Main 1, Main10 2)",
+                     .wanted = profile_,
+                     .accepted = false,
+                     .now = std::nullopt};
+    ComPtr<IMFMediaType> current;
+    UINT32 profile = 0;
+    if (encoder_->GetOutputCurrentType(0, &current) >= 0 && current != nullptr &&
+        current->GetUINT32(MF_MT_MPEG2_PROFILE, &profile) >= 0) {
+      note.now = profile;
+      note.accepted = profile == profile_;
+    }
+    notes_.push_back(note);
+    note_ids_.push_back(GUID{});
+  }
+
   // What each setting is now, the formats being set (some encoders reset settings then).
   void read_back() {
     if (api_ == nullptr) {
@@ -979,9 +1016,13 @@ class VideoEncoder::Impl {
 
   // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
 
-  // A picture from memory, uploaded into the next texture of the ring and stamped with
-  // its time.
+  // A picture from memory (NV12, or P010 at 10 bits), uploaded into the next texture of the
+  // ring and stamped with its time.
   [[nodiscard]] ComPtr<IMFSample> texture_sample_of(std::span<const std::byte> nv12) {
+    const Depth depth = ten_bit() ? Depth::Ten : Depth::Eight;
+    if (nv12.size() < picture_bytes(depth, setup_.width, setup_.height)) {
+      return nullptr;
+    }
     ComPtr<ID3D11Texture2D>& texture = textures_.at(next_texture_);
     next_texture_ = (next_texture_ + 1) % kTextureRing;
     if (texture == nullptr) {
@@ -990,15 +1031,17 @@ class VideoEncoder::Impl {
       description.Height = setup_.height;
       description.MipLevels = 1;
       description.ArraySize = 1;
-      description.Format = DXGI_FORMAT_NV12;
+      description.Format = depth == Depth::Ten ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
       description.SampleDesc.Count = 1;
       description.Usage = D3D11_USAGE_DEFAULT;
       if (device_->CreateTexture2D(&description, nullptr, texture.GetAddressOf()) < 0) {
         return nullptr;
       }
     }
-    // Both planes, one after the other, rows `width` bytes apart (as NV12 is laid out).
-    context_->UpdateSubresource(texture.Get(), 0, nullptr, nv12.data(), setup_.width, 0);
+    // Both planes, one after the other, rows `width` samples apart (as NV12 and P010 are laid
+    // out: P010's samples two bytes each).
+    const UINT row_bytes = setup_.width * (depth == Depth::Ten ? 2U : 1U);
+    context_->UpdateSubresource(texture.Get(), 0, nullptr, nv12.data(), row_bytes, 0);
     return sample_of_texture(*texture.Get());
   }
 
@@ -1204,8 +1247,13 @@ class VideoEncoder::Impl {
       // It has settled the details of its output format: accept them (as Chromium does,
       // whatever it answers). An encoder that says when output is ready says so again;
       // one that is simply asked, is asked again.
+      // The profile asked for kept, though: one that offers its first type at 8 bits must
+      // not quietly leave Main10 (the stream's own parameters say what it became).
       ComPtr<IMFMediaType> settled;
       if (encoder_->GetOutputAvailableType(0, 0, &settled) >= 0) {
+        if (profile_ != 0) {
+          settled->SetUINT32(MF_MT_MPEG2_PROFILE, profile_);
+        }
         (void)encoder_->SetOutputType(0, settled.Get(), 0);
       }
       return events_ != nullptr ? Taken::NoMore : Taken::Again;
@@ -1265,6 +1313,7 @@ class VideoEncoder::Impl {
   std::size_t next_texture_ = 0;
   std::optional<std::uint64_t> card_;  // the card device_ is on
   std::uint32_t level_ = 0;            // the level asked for (level_idc), see configure()
+  std::uint32_t profile_ = 0;          // the profile asked for (MF_MT_MPEG2_PROFILE), see configure()
   std::uint32_t frame_qp_ = 0;         // the pictures' quantiser (set_frame_quantiser); 0: the encoder's
   std::string problem_;
   std::string name_;

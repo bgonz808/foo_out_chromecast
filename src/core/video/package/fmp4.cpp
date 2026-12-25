@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -138,6 +139,48 @@ std::vector<std::byte> unescaped(std::span<const std::byte> unit, std::size_t wa
   return out;
 }
 
+// Bits read off the front of a unit's bytes (escapes removed), and Exp-Golomb numbers
+// (ue(v)); past the end, nothing more is read and failed() says so.
+class Bits {
+ public:
+  explicit Bits(std::span<const std::byte> bytes FOC_LIFETIMEBOUND) noexcept : bytes_(bytes) {}
+  std::uint32_t take(std::uint32_t count) noexcept {
+    std::uint32_t value = 0;
+    for (std::uint32_t bit = 0; bit < count; ++bit) {
+      if (at_ >= bytes_.size() * kByteBits) {
+        failed_ = true;
+        return 0;
+      }
+      const auto byte = std::to_integer<std::uint32_t>(bytes_[at_ / kByteBits]);
+      value = (value << 1U) | ((byte >> (kByteBits - 1 - (at_ % kByteBits))) & 1U);
+      ++at_;
+    }
+    return value;
+  }
+  void skip(std::size_t count) noexcept {
+    at_ += count;
+    failed_ = failed_ || at_ > bytes_.size() * kByteBits;
+  }
+  std::uint32_t number() noexcept {
+    constexpr std::uint32_t kMostZeros = 31;
+    std::uint32_t zeros = 0;
+    while (!failed_ && take(1) == 0) {
+      if (++zeros > kMostZeros) {
+        failed_ = true;
+        return 0;
+      }
+    }
+    return failed_ ? 0 : ((1U << zeros) - 1U) + take(zeros);
+  }
+  [[nodiscard]] bool failed() const noexcept { return failed_; }
+
+ private:
+  static constexpr std::size_t kByteBits = 8;
+  std::span<const std::byte> bytes_;
+  std::size_t at_ = 0;
+  bool failed_ = false;
+};
+
 // What the HEVC decoder needs before the first frame (HEVCDecoderConfigurationRecord):
 // the profile, tier and level as the SPS states them, then the three parameter sets.
 void hevc_configuration(Boxes& box, const VideoParameters& parameters) {
@@ -146,8 +189,9 @@ void hevc_configuration(Boxes& box, const VideoParameters& parameters) {
   constexpr std::size_t kProfileBytes = 12;  // profile space..level: 1 + 4 + 6 + 1
   constexpr std::uint32_t kNoSegmentation = 0xF000;
   constexpr std::uint32_t kNoParallelism = 0xFC;
-  constexpr std::uint32_t kChroma420 = 0xFD;         // reserved bits, 4:2:0
-  constexpr std::uint32_t kEightBits = 0xF8;         // reserved bits, bit depth 8
+  constexpr std::uint32_t kChromaReserved = 0xFC;  // reserved bits, then the chroma format
+  constexpr std::uint32_t kDepthReserved = 0xF8;   // reserved bits, then the bit depth less 8
+  constexpr std::uint32_t kLeastBits = 8;
   constexpr std::uint32_t kLayersAndLengths = 0x0F;  // one temporal layer, nested, 4-byte lengths
   constexpr std::uint32_t kComplete = 0x80;
   constexpr std::uint32_t kVideoSet = 32;
@@ -164,9 +208,11 @@ void hevc_configuration(Boxes& box, const VideoParameters& parameters) {
   }
   box.u16(kNoSegmentation);
   box.u8(kNoParallelism);
-  box.u8(kChroma420);
-  box.u8(kEightBits);
-  box.u8(kEightBits);
+  // (As the SPS says: Main10's 10 bits from its own fields, not from what was asked.)
+  const SequenceFormat format = hevc_sequence_format(parameters.sequence).value_or(SequenceFormat{});
+  box.u8(kChromaReserved | format.chroma);
+  box.u8(kDepthReserved | (format.luma_bits - kLeastBits));
+  box.u8(kDepthReserved | (format.chroma_bits - kLeastBits));
   box.u16(0);  // frame rate: not stated
   box.u8(kLayersAndLengths);
   box.u8(3);  // three arrays: VPS, SPS, PPS
@@ -452,6 +498,61 @@ void find_parameters(Codec codec, std::span<const std::byte> frame, VideoParamet
       set->assign(unit.begin(), unit.end());
     }
   });
+}
+
+std::optional<SequenceFormat> hevc_sequence_format(std::span<const std::byte> sequence) {
+  // H.265 7.3.2.2: the header, ids and sub-layers, profile_tier_level, then the fields
+  // up to the bit depths.
+  constexpr std::size_t kHeader = 2;
+  constexpr std::size_t kGeneralProfileBits = 96;  // space, tier, idc, 32 flags, 48 flags, level
+  constexpr std::size_t kSubLayerProfileBits = 88;
+  constexpr std::size_t kSubLayerLevelBits = 8;
+  constexpr std::uint32_t kMostSubLayers = 8;
+  constexpr std::uint32_t kSeparatePlanes = 3;  // 4:4:4, which may code its planes apart
+  constexpr std::uint32_t kLeastBits = 8;
+  constexpr std::uint32_t kMostBits = 16;
+  if (sequence.size() <= kHeader) {
+    return std::nullopt;
+  }
+  const std::vector<std::byte> raw = unescaped(sequence, sequence.size());
+  Bits bits(std::span<const std::byte>(raw).subspan(kHeader));
+  (void)bits.take(4);  // the video set's id
+  const std::uint32_t sub_layers = bits.take(3);
+  (void)bits.take(1);  // temporal id nesting
+  bits.skip(kGeneralProfileBits);
+  std::array<bool, kMostSubLayers> profile_present{};
+  std::array<bool, kMostSubLayers> level_present{};
+  for (std::uint32_t layer = 0; layer < sub_layers; ++layer) {
+    profile_present.at(layer) = bits.take(1) != 0;
+    level_present.at(layer) = bits.take(1) != 0;
+  }
+  if (sub_layers > 0) {
+    bits.skip(static_cast<std::size_t>(kMostSubLayers - sub_layers) * 2);  // reserved
+  }
+  for (std::uint32_t layer = 0; layer < sub_layers; ++layer) {
+    bits.skip(profile_present.at(layer) ? kSubLayerProfileBits : 0);
+    bits.skip(level_present.at(layer) ? kSubLayerLevelBits : 0);
+  }
+  (void)bits.number();  // the sequence set's id
+  SequenceFormat format;
+  format.chroma = bits.number();
+  if (format.chroma == kSeparatePlanes) {
+    (void)bits.take(1);
+  }
+  (void)bits.number();      // width
+  (void)bits.number();      // height
+  if (bits.take(1) != 0) {  // a conformance window: its four sides
+    for (int side = 0; side < 4; ++side) {
+      (void)bits.number();
+    }
+  }
+  format.luma_bits = bits.number() + kLeastBits;
+  format.chroma_bits = bits.number() + kLeastBits;
+  if (bits.failed() || format.chroma > kSeparatePlanes || format.luma_bits > kMostBits ||
+      format.chroma_bits > kMostBits) {
+    return std::nullopt;
+  }
+  return format;
 }
 
 std::vector<std::byte> flac_stream_info(std::span<const std::byte> stream_header) {

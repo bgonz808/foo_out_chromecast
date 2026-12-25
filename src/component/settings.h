@@ -102,9 +102,14 @@ struct PictureFormat {
   std::uint32_t height = 0;
   std::uint32_t frames_per_second = 0;
   std::uint32_t kbps = 0;
-  bool zero_copy = true;     // kept on the graphics card where it can be
-  bool layout = true;        // cover, text and progress around the visualizer
-  bool hevc = false;         // HEVC instead of H.264 (a device that plays it)
+  bool zero_copy = true;  // kept on the graphics card where it can be
+  bool layout = true;     // cover, text and progress around the visualizer
+  bool hevc = false;      // HEVC instead of H.264 (a device that plays it)
+  // HEVC at 10 bits (Main10): the 8-bit pictures converted to 10-bit video as the last step
+  // on the graphics card - fewer bands in smooth shades (core/video/codec.h's Depth). On: the
+  // same watts, ~4% more processor time, a fifth of the banding (measured 2026-12-24); 8-bit
+  // where the encoder refuses it, without Zero copy, or on a device where it failed.
+  bool ten_bit = true;
   bool key_at_cover = true;  // a keyframe where a new cover shows (the interval counted from it)
   // The visualizer drawn at this many eighths of its place each way, scaled up into it
   // (8: whole; 6, 4: the Codec page's 3/4 and Half) - for one that falls behind.

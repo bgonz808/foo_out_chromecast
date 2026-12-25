@@ -2,9 +2,11 @@
 
 #include <Windows.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 // The AVX2 version is built where the compiler can target it on its own (x86 and x64;
 // not ARM64EC, whose x64 compatibility stops short of AVX).
@@ -302,6 +304,30 @@ void convert(std::span<const std::uint32_t> pixels, std::uint32_t width, std::ui
 }
 
 }  // namespace
+
+void black_picture(Depth depth, std::uint32_t width, std::uint32_t height, std::vector<std::byte>& out) {
+  out.resize(picture_bytes(depth, width, height));
+  const std::size_t area = static_cast<std::size_t>(width) * height;
+  if (depth == Depth::Eight) {
+    constexpr std::byte kBlackLuma{16};
+    constexpr std::byte kNoColour{128};
+    const auto split = out.begin() + static_cast<std::ptrdiff_t>(std::min(area, out.size()));
+    std::fill(out.begin(), split, kBlackLuma);
+    std::fill(split, out.end(), kNoColour);
+    return;
+  }
+  // P010: each sample a 16-bit word, its 10 bits at the top (the code x 64), low byte first.
+  constexpr std::uint16_t kTopShift = 6;
+  constexpr std::uint16_t kBlackLuma = 64U << kTopShift;  // 0x1000
+  constexpr std::uint16_t kNoColour = 512U << kTopShift;  // 0x8000
+  constexpr unsigned kByte = 8;
+  constexpr unsigned kLow = 0xFF;
+  for (std::size_t at = 0; at + 1 < out.size(); at += 2) {
+    const std::uint16_t value = at < area * 2 ? kBlackLuma : kNoColour;
+    out[at] = static_cast<std::byte>(value & kLow);
+    out[at + 1] = static_cast<std::byte>(value >> kByte);
+  }
+}
 
 void bgra_to_nv12(std::span<const std::uint32_t> pixels, std::uint32_t width, std::uint32_t height,
                   std::span<std::byte> out) noexcept {

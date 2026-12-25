@@ -1348,11 +1348,14 @@ class OutputChromecast : public output_impl {
       picture_failure_told_ = false;
       picture_->set_track(track_);
     }
-    std::string_view decision = "sent: picture continues";
+    std::string decision = "sent: picture continues";
     if (fresh) {
       decision = "sent: picture started";
     } else if (kept) {
       decision = "sent: picture kept from before the stop";
+    }
+    if (format.hevc && !format.ten_bit && settings::picture_format().ten_bit) {
+      decision += ", 8-bit: 10-bit failed on this device";  // (format_for)
     }
     note_picture_decision(decision);
     // After a seek the stream starts where the seek went (for the picture's elapsed time).
@@ -1391,9 +1394,10 @@ class OutputChromecast : public output_impl {
   // noted with (video_settings.h), so that another of either is another try.
   [[nodiscard]] static std::string picture_named(const GUID& visualiser,
                                                  const settings::PictureFormat& format) {
-    return std::format("{} {}x{} {} {} {} kbit/s rate {} quality {}", pfc::print_guid(visualiser).c_str(),
+    return std::format("{} {}x{} {} {}{} {} kbit/s rate {} quality {}", pfc::print_guid(visualiser).c_str(),
                        format.width, format.height, format.frames_per_second, format.hevc ? "HEVC" : "H.264",
-                       format.kbps, static_cast<int>(format.rate), format.quality);
+                       format.hevc && format.ten_bit ? " 10-bit" : "", format.kbps,
+                       static_cast<int>(format.rate), format.quality);
   }
 
   void watch_picture() {
@@ -1635,6 +1639,13 @@ class OutputChromecast : public output_impl {
     if (format.ceiling_kbps == 0) {  // (none set: the level's, bounded by the device's own)
       format.ceiling_kbps = cast::device_ceiling_kbps(format.hevc, device_model_, format.width, format.height,
                                                       format.frames_per_second, format.level);
+    }
+    // HEVC at 10 bits failed on this device: the same picture at 8 bits there (a format of its own,
+    // so a try of its own; the failure noted is the last one, so 10 bits are tried again after an
+    // 8-bit picture fails too).
+    if (format.hevc && format.ten_bit &&
+        video_settings::picture_failed_on(device_key_, picture_named(visualiser, format))) {
+      format.ten_bit = false;
     }
     return format;
   }

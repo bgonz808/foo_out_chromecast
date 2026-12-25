@@ -331,7 +331,7 @@ void draw_timing(Canvas& canvas, const VideoStatus& status) {
     draw_stage(canvas, "Layout: drawing calls", status.compose_draw);
     draw_stage(canvas, "Layout: EndDraw", status.compose_end);
   }
-  draw_stage(canvas, "Conversion to NV12", status.convert);
+  draw_stage(canvas, "Color conversion", status.convert);
   draw_stage(canvas, "Encoder hand-over", status.encode);
   if (status.encode_give.kept() != 0) {
     constexpr double kMedian = 0.5;

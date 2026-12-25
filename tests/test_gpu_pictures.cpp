@@ -8,18 +8,21 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "core/video/encode/nv12.h"
 #include "core/video/encode/video_encoder.h"
 #include "core/video/gpu/gpu_nv12.h"
 #include "core/video/gpu/shared_pictures.h"
+#include "core/video/package/fmp4.h"
 #include "testing.h"
 
 namespace {
@@ -221,6 +224,161 @@ FOC_TEST(gpu_pictures_match_the_memory_conversion_and_encode) {
   if (drawing != nullptr) {
     compare_and_encode(encoder, *drawing.Get());
   }
+}
+
+// 10 bits (an 8b->10b step as the last on the card, for HEVC Main10): the same picture converted to
+// P010 - each sample a 16-bit word, the code in its top 10 bits - against BT.709's limited range done at
+// 10 bits here (brightness 64 + 876 x luma, colour 512 + 896 x the difference, from each 2 x 2 block's
+// average); then encoded, and the stream says 10 bits itself.
+std::vector<std::uint16_t> read_back_p010(ID3D11Device& device, ID3D11Texture2D& p010) {
+  D3D11_TEXTURE2D_DESC description{};
+  p010.GetDesc(&description);
+  description.Usage = D3D11_USAGE_STAGING;
+  description.BindFlags = 0;
+  description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  description.MiscFlags = 0;
+  ComPtr<ID3D11Texture2D> staging;
+  ComPtr<ID3D11DeviceContext> context;
+  device.GetImmediateContext(context.GetAddressOf());
+  if (device.CreateTexture2D(&description, nullptr, staging.GetAddressOf()) < 0) {
+    return {};
+  }
+  context->CopyResource(staging.Get(), &p010);
+  D3D11_MAPPED_SUBRESOURCE mapped{};
+  if (context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped) < 0) {
+    return {};
+  }
+  std::vector<std::uint16_t> words(foc::video::nv12_bytes(kWidth, kHeight));
+  const auto* source = static_cast<const std::byte*>(mapped.pData);
+  for (std::uint32_t row = 0; row < kHeight + (kHeight / 2); ++row) {
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): rows of a mapped texture
+    const std::byte* line = source + (static_cast<std::size_t>(row) * mapped.RowPitch);
+    // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+    std::memcpy(&words.at(static_cast<std::size_t>(row) * kWidth), line, kWidth * sizeof(std::uint16_t));
+  }
+  context->Unmap(staging.Get(), 0);
+  return words;
+}
+
+// The 10-bit codes of `picture` (blue first), as P010 holds them less the shift: brightness, then
+// colour pairs (blue difference, red difference).
+std::vector<int> ten_bit_reference(const std::vector<std::uint32_t>& picture) {
+  constexpr double kRed = 0.2126;
+  constexpr double kGreen = 0.7152;
+  constexpr double kBlue = 0.0722;
+  const auto channels = [&](std::uint32_t column, std::uint32_t row) {
+    const std::uint32_t pixel = picture.at((static_cast<std::size_t>(row) * kWidth) + column);
+    return std::array<double, 3>{((pixel >> 16U) & 0xFFU) / 255.0, ((pixel >> 8U) & 0xFFU) / 255.0,
+                                 (pixel & 0xFFU) / 255.0};
+  };
+  std::vector<int> codes;
+  codes.reserve(foc::video::nv12_bytes(kWidth, kHeight));
+  for (std::uint32_t row = 0; row < kHeight; ++row) {
+    for (std::uint32_t column = 0; column < kWidth; ++column) {
+      const auto [red, green, blue] = channels(column, row);
+      codes.push_back(
+          static_cast<int>(std::lround(64.0 + (876.0 * ((kRed * red) + (kGreen * green) + (kBlue * blue))))));
+    }
+  }
+  for (std::uint32_t row = 0; row < kHeight; row += 2) {
+    for (std::uint32_t column = 0; column < kWidth; column += 2) {
+      std::array<double, 3> sum{};
+      for (const auto [dx, dy] :
+           {std::pair{0U, 0U}, std::pair{1U, 0U}, std::pair{0U, 1U}, std::pair{1U, 1U}}) {
+        const std::array<double, 3> one = channels(column + dx, row + dy);
+        for (std::size_t at = 0; at < 3; ++at) {
+          sum.at(at) += one.at(at) / 4.0;
+        }
+      }
+      const double luma = (kRed * sum[0]) + (kGreen * sum[1]) + (kBlue * sum[2]);
+      codes.push_back(static_cast<int>(std::lround(512.0 + (896.0 * (sum[2] - luma) / 1.8556))));
+      codes.push_back(static_cast<int>(std::lround(512.0 + (896.0 * (sum[0] - luma) / 1.5748))));
+    }
+  }
+  return codes;
+}
+
+FOC_TEST(gpu_pictures_at_ten_bits_are_p010_and_encode_as_main10) {
+  VideoEncoder::Setup setup = encoder_setup();
+  setup.codec = foc::video::Codec::Hevc;
+  setup.depth = foc::video::Depth::Ten;
+  VideoEncoder encoder;
+  const bool started = encoder.start(setup);
+  if (!started || encoder.device() == nullptr || !encoder.card()) {
+    std::cout << "  (no hardware HEVC Main10 encoder on a graphics card here: skipped - " << encoder.problem()
+              << ")\n";
+    return;
+  }
+  const std::vector<std::uint32_t> picture = test_picture();
+  D3D11_TEXTURE2D_DESC description = picture_description(DXGI_FORMAT_B8G8R8A8_UNORM);
+  description.BindFlags =
+      static_cast<UINT>(D3D11_BIND_RENDER_TARGET) | static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE);
+  const D3D11_SUBRESOURCE_DATA initial{
+      .pSysMem = picture.data(), .SysMemPitch = kWidth * sizeof(std::uint32_t), .SysMemSlicePitch = 0};
+  ComPtr<ID3D11Texture2D> source;
+  FOC_CHECK(encoder.device()->CreateTexture2D(&description, &initial, source.GetAddressOf()) >= 0);
+  if (source == nullptr) {
+    return;
+  }
+  GpuNv12 converter(*encoder.device(), kWidth, kHeight, foc::video::Depth::Ten);
+  ID3D11Texture2D* p010 = converter.convert(*source.Get());
+  if (p010 == nullptr) {
+    std::cout << "  conversion failed: " << converter.problem() << '\n';
+    FOC_CHECK(p010 != nullptr);
+    return;
+  }
+  D3D11_TEXTURE2D_DESC made{};
+  p010->GetDesc(&made);
+  FOC_CHECK(made.Format == DXGI_FORMAT_P010);
+  const std::vector<std::uint16_t> words = read_back_p010(*encoder.device(), *p010);
+  const std::vector<int> reference = ten_bit_reference(picture);
+  FOC_CHECK(words.size() == reference.size());
+  if (words.size() != reference.size()) {
+    return;
+  }
+  constexpr unsigned kShift = 6;
+  constexpr std::uint16_t kBelow = (1U << kShift) - 1U;
+  const std::size_t plane = static_cast<std::size_t>(kWidth) * kHeight;
+  bool layout = true;
+  int brightness = 0;
+  double colour_sum = 0.0;
+  for (std::size_t at = 0; at < words.size(); ++at) {
+    layout = layout && (words.at(at) & kBelow) == 0;
+    const int gap = std::abs((words.at(at) >> kShift) - reference.at(at));
+    if (at < plane) {
+      brightness = std::max(brightness, gap);
+    } else {
+      colour_sum += gap;
+    }
+  }
+  const double colour_mean = colour_sum / static_cast<double>(words.size() - plane);
+  std::cout << "  10-bit on the card (" << (converter.shaded() ? "shaders" : "video processor")
+            << ") against BT.709 at 10 bits: brightness largest " << brightness << ", colour mean "
+            << colour_mean << '\n';
+  FOC_CHECK(layout);  // the code in the top 10 bits
+  // (The shaders do this arithmetic: rounding apart. A video processor: as the 8-bit test allows, x4.)
+  FOC_CHECK(brightness <= (converter.shaded() ? 1 : 8));
+  FOC_CHECK(colour_mean <= (converter.shaded() ? 1.0 : 8.0));
+
+  std::vector<EncodedFrame> out;
+  constexpr int kPictures = 10;
+  for (int number = 0; number < kPictures; ++number) {
+    ID3D11Texture2D* converted = converter.convert(*source.Get());
+    FOC_CHECK(converted != nullptr);
+    if (converted == nullptr) {
+      return;
+    }
+    FOC_CHECK(encoder.encode(*converted, number == 0, out));
+  }
+  encoder.finish(out);
+  FOC_CHECK(out.size() == static_cast<std::size_t>(kPictures) && out.front().key);
+  foc::video::VideoParameters parameters;
+  for (const EncodedFrame& frame : out) {
+    foc::video::find_parameters(foc::video::Codec::Hevc, frame.bytes.view(), parameters);
+  }
+  const std::optional<foc::video::SequenceFormat> format =
+      foc::video::hevc_sequence_format(parameters.sequence);
+  FOC_CHECK(format.has_value() && format->luma_bits == 10 && format->chroma_bits == 10);
 }
 
 // The writer never waits: with nobody reading, each new picture replaces an unread one.

@@ -177,7 +177,7 @@ void draw_steps(Canvas& canvas, const VideoStatus& status) {
       Step{.name = "Band: cases", .thread = "card", .timing = &status.card_cases},
       Step{.name = "Band: cover fill", .thread = "card", .timing = &status.card_fill},
       Step{.name = "Band: text", .thread = "card", .timing = &status.card_text},
-      Step{.name = "Conversion to NV12", .thread = "picture", .timing = &status.convert},
+      Step{.name = "Color conversion", .thread = "picture", .timing = &status.convert},
       Step{.name = "Handing to the encoder's thread", .thread = "picture", .timing = &status.encode},
       Step{.name = "Encoder: waiting to be asked", .thread = "encoder", .timing = &status.encode_wait},
       Step{.name = "Encoder: giving the picture", .thread = "encoder", .timing = &status.encode_give}};

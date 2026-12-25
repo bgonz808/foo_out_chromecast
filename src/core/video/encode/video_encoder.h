@@ -77,6 +77,9 @@ class VideoEncoder {
     EncoderSettings settings;    // ConstantBitrate with kbps; effort; keyframe_seconds; low_latency
     bool allow_hardware = true;  // false: the software encoder only
     Codec codec = Codec::H264;   // HEVC: hardware only (none in software is offered)
+    // HEVC only: Ten, Main10 from P010 pictures (as textures only: on_gpu, the graphics card's
+    // conversion). An encoder that will not is passed over, as for a codec it lacks.
+    Depth depth = Depth::Eight;
     // A hardware encoder takes its pictures as textures on its own graphics device
     // (see gpu()), so that pictures on the graphics card need not come back to memory.
     bool on_gpu = false;
