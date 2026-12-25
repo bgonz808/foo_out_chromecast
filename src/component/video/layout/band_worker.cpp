@@ -26,6 +26,7 @@
 #include "core/sync.h"
 #include "core/thread_name.h"
 #include "core/video/layout/case_thickness.h"
+#include "core/video/layout/face_out.h"
 #include "core/video/layout/inlay.h"
 #include "core/video/layout/kept_side.h"
 #include "core/video/layout/litany.h"
@@ -87,10 +88,12 @@ bool BandPlan::same_slots(const BandPlan& other) const noexcept {
          same_keys(std::span(next).first(next_count), std::span(other.next).first(other.next_count));
 }
 
-BandWorker::BandWorker(std::uint32_t slots, UINT side, bool texts, SpineScripts spine)
-    : shape_{
-          .spine = spine, .slots = std::min(slots, video::layout::kMostSlots), .side = side, .texts = texts},
-      spine_texts_(std::move(spine)),
+BandWorker::BandWorker(std::uint32_t slots, UINT side, bool texts, CaseScripts scripts)
+    : shape_{.spine = scripts,
+             .slots = std::min(slots, video::layout::kMostSlots),
+             .side = side,
+             .texts = texts},
+      spine_texts_(std::move(scripts)),
       slots_(std::min(slots, video::layout::kMostSlots)),
       side_(side),
       texts_(texts),
@@ -118,11 +121,11 @@ void BandWorker::ask(const metadb_handle_ptr& track) {
   asked_.notify_one();
 }
 
-void BandWorker::reshape(std::uint32_t slots, UINT side, bool texts, const SpineScripts& spine) {
+void BandWorker::reshape(std::uint32_t slots, UINT side, bool texts, const CaseScripts& scripts) {
   {
     const MutexLock lock(mutex_);
     const Shape wanted{
-        .spine = spine, .slots = std::min(slots, video::layout::kMostSlots), .side = side, .texts = texts};
+        .spine = scripts, .slots = std::min(slots, video::layout::kMostSlots), .side = side, .texts = texts};
     if (wanted.slots == shape_.slots && wanted.side == shape_.side && wanted.texts == shape_.texts &&
         wanted.spine == shape_.spine) {
       return;
@@ -441,9 +444,13 @@ std::shared_ptr<const video::layout::ReleaseText> BandWorker::release_text(std::
   format(first, kLabelScript, one);
   format(first, kCatalogScript, other);
   joined(one, video::layout::kSeparator, other, made->label);
-  for (std::size_t part = 0; part < spine_scripts_.size(); ++part) {
+  for (std::size_t part = 0; part < made->spine_parts.size(); ++part) {
     format_with(first, spine_scripts_.at(part), one);
     made->spine_parts.at(part) = video::layout::spine_trimmed(one);
+  }
+  if (spine_scripts_.at(kFaceScript).is_valid()) {  // (none set: true)
+    format_with(first, spine_scripts_.at(kFaceScript), one);
+    made->face_out = video::layout::condition_true(one);
   }
   // Its tracks: the first ones' lines; its discs, the most any of the run's tracks tells (a track
   // on disc 3 means three, where the files carry no total).

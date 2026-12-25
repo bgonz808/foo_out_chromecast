@@ -30,6 +30,8 @@ struct ReleaseText {
   // Its discs as its tracks' tags tell (case_thickness.h's discs_told, the most of them); 0: not
   // known. Its case's thickness follows.
   std::uint32_t discs = 0;
+  // What the Shelf's Face out condition says of it (face_out.h's condition_true; none set: true).
+  bool face_out = true;
   friend bool operator==(const ReleaseText&, const ReleaseText&) = default;
 };
 

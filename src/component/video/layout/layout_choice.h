@@ -19,6 +19,7 @@
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/case_light.h"
 #include "core/video/layout/case_motion.h"
+#include "core/video/layout/face_out.h"
 #include "core/video/layout/jewel_case.h"
 #include "core/video/layout/litany.h"
 #include "core/video/layout/spine.h"
@@ -48,6 +49,9 @@ struct CaseLook {
   video::layout::SpineReads spine_reads = video::layout::SpineReads::Down;
   video::layout::SpineGround spine_ground = video::layout::SpineGround::Art;
   video::layout::CaseTray tray = video::layout::CaseTray::Black;
+  // At Shelf, which releases' cases face out (face_out.h): how often; LayoutChoice::face_condition
+  // narrows them.
+  video::layout::FaceOut face_out = video::layout::FaceOut::Never;
   // The shadows' buffer: a pixel to this many of the picture's each way (1, 2, 4); 0: as the card keeps
   // up. Unlisted (foo_out_chromecast.layout.shadow_scale): a test aid.
   std::uint32_t shadow_scale = 0;
@@ -103,7 +107,17 @@ struct LayoutChoice {
   static constexpr std::size_t kScriptRoom = 256;
   using Script = std::array<char, kScriptRoom>;
   std::array<Script, video::layout::kSpineParts> spine_scripts = default_scripts();
+  // The Shelf's Face out condition: title formatting (UTF-8, ended; empty: none, every release may).
+  Script face_if{};
   friend bool operator==(const LayoutChoice&, const LayoutChoice&) = default;
+
+  [[nodiscard]] std::string_view face_condition() const noexcept FOC_LIFETIMEBOUND { return face_if.data(); }
+  void set_face_condition(std::string_view script) noexcept { face_if = held(script); }
+  // Whether some cases may face out: Cases at Shelf, Face out set.
+  [[nodiscard]] bool facing_shown() const noexcept {
+    return cases && overlap >= video::layout::kShelfOverlap &&
+           cases_look.face_out != video::layout::FaceOut::Never;
+  }
 
   [[nodiscard]] std::string_view spine_script(std::size_t part) const noexcept FOC_LIFETIMEBOUND {
     return spine_scripts.at(part).data();
@@ -156,8 +170,8 @@ struct LayoutChoice {
   // The geometry's shape: the Cases' slots as tall as their cases are seen (band_grid.h's BandShape).
   [[nodiscard]] video::layout::BandShape shape() const noexcept;
 };
-// Its fields' and 3 bytes after CaseLook's five one-byte choices (x86's too).
-inline constexpr std::size_t kLayoutChoiceBytes = 904;
+// Its fields' and 2 bytes after CaseLook's six one-byte choices (x86's too).
+inline constexpr std::size_t kLayoutChoiceBytes = 1160;
 static_assert(sizeof(LayoutChoice) == kLayoutChoiceBytes);
 
 [[nodiscard]] LayoutChoice layout_choice();  // as kept

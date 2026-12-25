@@ -126,9 +126,12 @@ add_library(foc_core STATIC
   video/layout/case_motion.h
   video/layout/case_room.cpp
   video/layout/case_room.h
+  video/layout/case_spacing.cpp
+  video/layout/case_spacing.h
   video/layout/case_thickness.h
   video/layout/case_view.cpp
   video/layout/case_view.h
+  video/layout/face_out.h
   video/layout/contrast.cpp
   video/layout/contrast.h
   video/layout/inlay.cpp

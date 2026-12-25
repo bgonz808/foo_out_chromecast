@@ -62,12 +62,14 @@ class BandWorker {
  public:
   using Clock = std::chrono::steady_clock;
 
-  // The spines' parts' title formatting (start, middle, end).
-  using SpineScripts = std::array<std::string, video::layout::kSpineParts>;
+  // The cases' title formatting: the spines' parts (start, middle, end), then the Shelf's Face out
+  // condition (empty: none).
+  static constexpr std::size_t kFaceScript = video::layout::kSpineParts;
+  using CaseScripts = std::array<std::string, video::layout::kSpineParts + 1>;
 
   // `slots` a side; covers decoded at most `side` pixels a side; with `texts`, each release's text
-  // for a jewel case's inlay too, its spines' as `spine` formats it.
-  BandWorker(std::uint32_t slots, UINT side, bool texts, SpineScripts spine = {});
+  // for a jewel case's inlay too, its spines' and its Face out condition's as `scripts` format them.
+  BandWorker(std::uint32_t slots, UINT side, bool texts, CaseScripts scripts = {});
   ~BandWorker();
   BandWorker(const BandWorker&) = delete;
   BandWorker& operator=(const BandWorker&) = delete;
@@ -79,7 +81,7 @@ class BandWorker {
   // The layout changed in place: the band's slots, their covers' size, the releases' text asked for,
   // the spines' scripts. A plan is made again if any of them differ; the covers handed already are
   // handed again only at their new size, or with their new text.
-  void reshape(std::uint32_t slots, UINT side, bool texts, const SpineScripts& spine) FOC_EXCLUDES(mutex_);
+  void reshape(std::uint32_t slots, UINT side, bool texts, const CaseScripts& scripts) FOC_EXCLUDES(mutex_);
   // A plan not taken yet, into `out` (the picture's thread); false if none.
   bool take(BandPlan& out) FOC_EXCLUDES(mutex_);
 
@@ -93,7 +95,7 @@ class BandWorker {
   };
   // The layout's part of the worker, as last asked for (reshape).
   struct Shape {
-    SpineScripts spine;
+    CaseScripts spine;
     std::uint32_t slots = 0;
     UINT side = 0;
     bool texts = false;
@@ -171,8 +173,8 @@ class BandWorker {
   // The inlay's: album artist, album, label, catalog number, a track's line; the case's
   // thickness: a track's disc number and the total.
   std::array<titleformat_object::ptr, 7> text_scripts_;
-  SpineScripts spine_texts_;  // as given; compiled on the worker's thread:
-  std::array<titleformat_object::ptr, video::layout::kSpineParts> spine_scripts_;
+  CaseScripts spine_texts_;  // as given; compiled on the worker's thread:
+  std::array<titleformat_object::ptr, video::layout::kSpineParts + 1> spine_scripts_;
   BandPlan last_;  // as last published (keys only)
   std::array<Waiting, std::size_t{2} * video::layout::kMostSlots> waiting_{};  // (the plan being made's)
   std::size_t waiting_count_ = 0;

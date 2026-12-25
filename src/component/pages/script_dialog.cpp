@@ -1,13 +1,15 @@
-#include "spine_dialog.h"
+#include "script_dialog.h"
 
 #include <SDK/foobar2000.h>
 
 #include <Uxtheme.h>
 #include <dwmapi.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,9 +22,9 @@
 namespace foc::pages {
 namespace {
 
-// The controls' identifiers: each part's line, the note, Default.
+// The controls' identifiers: each line, the note, Default.
 constexpr std::array<WORD, video::layout::kSpineParts> kLines{101, 102, 103};
-constexpr WORD kNote = 104;
+constexpr WORD kNote = 109;
 constexpr WORD kDefault = 110;
 constexpr WORD kButton = 0x0080;
 constexpr WORD kEdit = 0x0081;
@@ -93,8 +95,18 @@ class Template {
   std::vector<WORD> words_;
 };
 
+// A dialog's lines: their labels and Default's text for each (as many lines as labels, at most
+// kLines' count), the title, the note under them.
+struct Form {
+  std::wstring_view title;
+  std::span<const std::wstring_view> labels;
+  std::span<const std::string_view> defaults;
+  std::wstring_view note;
+};
+
 struct State {
-  std::array<std::string, video::layout::kSpineParts>* scripts = nullptr;
+  std::span<std::string> scripts;  // (as many as the form's lines)
+  std::span<const std::string_view> defaults;
   Theme theme;
   HBRUSH ground = nullptr;
 };
@@ -124,10 +136,10 @@ void start(HWND dialog, const State& state) {
     const BOOL on = TRUE;
     (void)DwmSetWindowAttribute(dialog, DWMWA_USE_IMMERSIVE_DARK_MODE, &on, sizeof(on));
   }
-  for (std::size_t part = 0; part < kLines.size(); ++part) {
+  for (std::size_t part = 0; part < state.scripts.size(); ++part) {
     auto* const line = GetDlgItem(dialog, kLines.at(part));
     SendMessageW(line, EM_LIMITTEXT, kMostCharacters, 0);
-    SetWindowTextW(line, to_wide(state.scripts->at(part)).c_str());
+    SetWindowTextW(line, to_wide(state.scripts[part]).c_str());
     if (dark) {
       SetWindowTheme(line, L"DarkMode_CFD", nullptr);
     }
@@ -167,8 +179,8 @@ INT_PTR CALLBACK proc(HWND dialog, UINT message, WPARAM wide, LPARAM long_value)
     case WM_COMMAND:
       switch (LOWORD(wide)) {
         case IDOK:
-          for (std::size_t part = 0; part < kLines.size(); ++part) {
-            state->scripts->at(part) = to_utf8(line_text(dialog, kLines.at(part)));
+          for (std::size_t part = 0; part < state->scripts.size(); ++part) {
+            state->scripts[part] = to_utf8(line_text(dialog, kLines.at(part)));
           }
           EndDialog(dialog, IDOK);
           return TRUE;
@@ -176,8 +188,8 @@ INT_PTR CALLBACK proc(HWND dialog, UINT message, WPARAM wide, LPARAM long_value)
           EndDialog(dialog, IDCANCEL);
           return TRUE;
         case kDefault:
-          for (std::size_t part = 0; part < kLines.size(); ++part) {
-            SetDlgItemTextW(dialog, kLines.at(part), to_wide(video::layout::kSpineScripts.at(part)).c_str());
+          for (std::size_t part = 0; part < state->defaults.size(); ++part) {
+            SetDlgItemTextW(dialog, kLines.at(part), to_wide(state->defaults[part]).c_str());
           }
           return TRUE;
         default:
@@ -190,39 +202,42 @@ INT_PTR CALLBACK proc(HWND dialog, UINT message, WPARAM wide, LPARAM long_value)
   return FALSE;
 }
 
-}  // namespace
-
-bool edit_spine_scripts(HWND owner, std::array<std::string, video::layout::kSpineParts>& scripts) {
+// The form's dialog over `owner`: `scripts` edited in place (as many as its lines); false if cancelled.
+bool edit_scripts(HWND owner, const Form& form, std::span<std::string> scripts) {
   // In dialog units: a label and its line per part, the note, the buttons.
   constexpr short kWidth = 320;
-  constexpr short kHeight = 101;
   constexpr short kMargin = 7;
   constexpr short kLabel = 36;
   constexpr short kRow = 20;
   constexpr short kLineHeight = 14;
   constexpr short kButtonWidth = 50;
   constexpr short kTextHeight = 8;
-  constexpr std::array<std::wstring_view, video::layout::kSpineParts> kLabels{L"Start", L"Middle", L"End"};
-  Template made(WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER, kWidth, kHeight,
-                L"Spine text");
-  for (std::size_t part = 0; part < kLabels.size(); ++part) {
-    const auto top = static_cast<short>(kMargin + (kRow * static_cast<short>(part)));
+  constexpr short kNoteGap = 13;  // (under the note, over the buttons)
+  const auto lines = static_cast<short>(std::min({form.labels.size(), scripts.size(), kLines.size()}));
+  const auto note_top = static_cast<short>(kMargin + (kRow * lines) - 1);
+  const auto height = static_cast<short>(note_top + kTextHeight + kNoteGap + kLineHeight + kMargin);
+  Template made(WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER, kWidth, height, form.title);
+  for (short part = 0; part < lines; ++part) {
+    const auto top = static_cast<short>(kMargin + (kRow * part));
     made.item(SS_LEFT, kMargin, static_cast<short>(top + 3), kLabel, kTextHeight, kNoId, kStatic,
-              kLabels.at(part));
+              form.labels[static_cast<std::size_t>(part)]);
     made.item(ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, kMargin + kLabel, top,
-              kWidth - kMargin - kMargin - kLabel, kLineHeight, kLines.at(part), kEdit, L"");
+              kWidth - kMargin - kMargin - kLabel, kLineHeight, kLines.at(static_cast<std::size_t>(part)),
+              kEdit, L"");
   }
-  const auto note_top = static_cast<short>(kMargin + (kRow * 3) - 1);
-  made.item(SS_LEFT, kMargin, note_top, kWidth - kMargin - kMargin, kTextHeight, kNote, kStatic,
-            L"Title formatting, as in foobar2000's columns; empty: none. The start is where reading starts.");
-  const auto buttons = static_cast<short>(kHeight - kMargin - kLineHeight);
+  made.item(SS_LEFT, kMargin, note_top, kWidth - kMargin - kMargin, kTextHeight, kNote, kStatic, form.note);
+  const auto buttons = static_cast<short>(height - kMargin - kLineHeight);
   made.item(BS_PUSHBUTTON | WS_TABSTOP, kMargin, buttons, kButtonWidth, kLineHeight, kDefault, kButton,
             L"Default");
   made.item(BS_DEFPUSHBUTTON | WS_TABSTOP, kWidth - kMargin - kButtonWidth - kMargin - kButtonWidth, buttons,
             kButtonWidth, kLineHeight, IDOK, kButton, L"OK");
   made.item(BS_PUSHBUTTON | WS_TABSTOP, kWidth - kMargin - kButtonWidth, buttons, kButtonWidth, kLineHeight,
             IDCANCEL, kButton, L"Cancel");
-  State state{.scripts = &scripts, .theme = current_theme(), .ground = nullptr};
+  State state{
+      .scripts = scripts.first(static_cast<std::size_t>(lines)),
+      .defaults = form.defaults.first(std::min(form.defaults.size(), static_cast<std::size_t>(lines))),
+      .theme = current_theme(),
+      .ground = nullptr};
   state.ground = CreateSolidBrush(state.theme.background);
   const INT_PTR done = DialogBoxIndirectParamW(
       core_api::get_my_instance(), made.get(), owner, proc,
@@ -231,6 +246,31 @@ bool edit_spine_scripts(HWND owner, std::array<std::string, video::layout::kSpin
     DeleteObject(state.ground);
   }
   return done == IDOK;
+}
+
+}  // namespace
+
+bool edit_spine_scripts(HWND owner, std::array<std::string, video::layout::kSpineParts>& scripts) {
+  constexpr std::array<std::wstring_view, video::layout::kSpineParts> kLabels{L"Start", L"Middle", L"End"};
+  return edit_scripts(owner,
+                      Form{.title = L"Spine text",
+                           .labels = kLabels,
+                           .defaults = video::layout::kSpineScripts,
+                           .note = L"Title formatting, as in foobar2000's columns; empty: none. The start is "
+                                   L"where reading starts."},
+                      scripts);
+}
+
+bool edit_face_condition(HWND owner, std::string& script) {
+  constexpr std::array<std::wstring_view, 1> kLabels{L"If"};
+  constexpr std::array<std::string_view, 1> kDefaults{""};
+  return edit_scripts(
+      owner,
+      Form{.title = L"Face out if",
+           .labels = kLabels,
+           .defaults = kDefaults,
+           .note = L"Title formatting: a release faces out where it gives anything but 0; empty: any."},
+      std::span(&script, 1));
 }
 
 }  // namespace foc::pages

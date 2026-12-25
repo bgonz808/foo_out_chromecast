@@ -66,7 +66,7 @@ using part::kText;
 using part::kWhole;
 
 // One line a field, in CaseLook's order.
-inline constexpr std::array<Entry<CaseLook>, 9> kCase{{
+inline constexpr std::array<Entry<CaseLook>, 10> kCase{{
     {.parts = kCases | kInlays | kPlaces | kDrawn, .changed = &case_differs<&CaseLook::thickness>},
     {.parts = kPlaces | kDrawn, .changed = &case_differs<&CaseLook::tilt>},
     {.parts = kDrawn, .changed = &case_differs<&CaseLook::gloss>},
@@ -75,11 +75,13 @@ inline constexpr std::array<Entry<CaseLook>, 9> kCase{{
     {.parts = kInlays | kDrawn, .changed = &case_differs<&CaseLook::spine_reads>},
     {.parts = kInlays | kDrawn, .changed = &case_differs<&CaseLook::spine_ground>},
     {.parts = kDrawn, .changed = &case_differs<&CaseLook::tray>},
+    {.parts = kBandText | kPlaces | kDrawn,
+     .changed = &case_differs<&CaseLook::face_out>},  // (its condition read, or no more)
     {.parts = kDrawn, .changed = &case_differs<&CaseLook::shadow_scale>},
 }};
 
 // One line a field, in LayoutChoice's order.
-inline constexpr std::array<Entry<LayoutChoice>, 31> kLayout{{
+inline constexpr std::array<Entry<LayoutChoice>, 32> kLayout{{
     {.parts = kNone, .changed = &layout_differs<&LayoutChoice::cases_look>},  // (its own, kCase)
     {.parts = kWhole, .changed = &layout_differs<&LayoutChoice::timeline>},
     {.parts = kShape | kPlaces | kDrawn, .changed = &layout_differs<&LayoutChoice::text_over>},
@@ -113,6 +115,7 @@ inline constexpr std::array<Entry<LayoutChoice>, 31> kLayout{{
     {.parts = kShape | kPlaces | kDrawn, .changed = &layout_differs<&LayoutChoice::rows>},
     {.parts = kText | kDrawn, .changed = &layout_differs<&LayoutChoice::family>},
     {.parts = kBandText | kInlays | kDrawn, .changed = &layout_differs<&LayoutChoice::spine_scripts>},
+    {.parts = kBandText | kPlaces | kDrawn, .changed = &layout_differs<&LayoutChoice::face_if>},
 }};
 
 }  // namespace layout_table

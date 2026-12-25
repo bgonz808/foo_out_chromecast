@@ -22,6 +22,8 @@ add_executable(foc_tests
   test_layout_scope.cpp
   test_case_thickness.cpp
   test_case_room.cpp
+  test_case_spacing.cpp
+  test_face_out.cpp
   test_case_view.cpp
   test_contrast.cpp
   test_art_accent.cpp

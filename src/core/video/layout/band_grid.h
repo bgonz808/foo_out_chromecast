@@ -63,10 +63,12 @@ inline constexpr std::size_t kCount = 5;
 }  // namespace fill_edge
 
 // The covers beside the current one as a stack: how much of each the next hides (percent of a cover;
-// the most: in 3D, the cases' spines side by side, as on a shelf), how loosely they lie (percent);
+// the most: in 3D, the cases' spines nearly side by side; past it, cases only, Shelf: touching), how
+// loosely they lie (percent);
 // each turned in the picture's plane (askew, degrees, one way then the other) and away from the
 // viewer toward the current cover (perspective, degrees; the flat covers).
 inline constexpr std::uint16_t kMostOverlap = 90;
+inline constexpr std::uint16_t kShelfOverlap = 100;  // (the step after kMostOverlap)
 inline constexpr std::uint16_t kOverlapStep = 1;
 inline constexpr std::uint16_t kMostScatter = 100;
 inline constexpr std::uint16_t kScatterStep = 5;
@@ -108,7 +110,7 @@ struct BandShape {
   std::uint32_t size = kMostSize;       // kLeastSize - kMostSize
   std::uint32_t across = kUsualAcross;  // 0 - kMostSpacing: between the columns
   std::uint32_t down = kUsualDown;      // 0 - kMostSpacing: between the rows
-  std::uint32_t overlap = 0;            // 0 - kMostOverlap: of a column's pitch, taken away
+  std::uint32_t overlap = 0;            // 0 - kMostOverlap: of a column's pitch, taken away (or Shelf)
   float times = 1.0F;                   // the times' size, of their usual (text_look.h's TextSizes)
   float wave = 1.0F;                    // a waveform's strip, of its usual height
   // The side covers as jewel cases: their slots as tall as a case is seen (`seen`, of the slot's width:
@@ -116,6 +118,9 @@ struct BandShape {
   // above and below; the cases stand on its floor. Flat covers: squares, centred in the room.
   bool cases = false;
   float seen = 1.0F;
+  // Cases at Shelf: a column's pitch, of a cell - two of the setting's cases touching (case_spacing.h's
+  // shelf_share), whatever `overlap` says. 0: not a shelf.
+  float shelf = 0.0F;
 };
 
 struct BandGeometry {
@@ -305,7 +310,9 @@ struct Rows {
     const float down = static_cast<float>(std::min(shape.down, kMostSpacing)) / kPercent;
     const float size = static_cast<float>(std::clamp(shape.size, kLeastSize, kMostSize)) / kPercent;
     const float kept =
-        1.0F - (static_cast<float>(std::min<std::uint32_t>(shape.overlap, kMostOverlap)) / kPercent);
+        shape.shelf > 0.0F
+            ? shape.shelf
+            : 1.0F - (static_cast<float>(std::min<std::uint32_t>(shape.overlap, kMostOverlap)) / kPercent);
     const float seen = seen_height(shape);
     const Box room = grid_room(geometry.room);
     const float tallest = room.height();

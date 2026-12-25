@@ -40,6 +40,16 @@ constexpr std::array<const char*, video::layout::kFields> kFieldScripts{"[%title
                                                                         "[%bitrate%]",
                                                                         "[%__channels%]"};
 
+// The cases' title formatting: the spines', and the Face out condition where it is asked (read at
+// every overlap: Shelf in or out changes no text).
+BandWorker::CaseScripts case_scripts(const LayoutChoice& choice) {
+  return BandWorker::CaseScripts{std::string(choice.spine_script(0)), std::string(choice.spine_script(1)),
+                                 std::string(choice.spine_script(2)),
+                                 choice.cases && choice.cases_look.face_out != video::layout::FaceOut::Never
+                                     ? std::string(choice.face_condition())
+                                     : std::string()};
+}
+
 // A slot's covers are decoded at its size in pixels, in steps of 16, at least 64.
 UINT cover_side(float cell, float scale) {
   constexpr float kStep = 16.0F;
@@ -56,17 +66,13 @@ void LayoutFeed::retune(const LayoutChoice& choice, float scale, CastComposer& c
     composer.set_litany(litany_);
   }
   const video::layout::BandGeometry geometry = video::layout::band_geometry(choice.shape());
-  band_.reshape(
-      geometry.slots, cover_side(geometry.cell, scale), choice.cases,
-      BandWorker::SpineScripts{std::string(choice.spine_script(0)), std::string(choice.spine_script(1)),
-                               std::string(choice.spine_script(2))});
+  band_.reshape(geometry.slots, cover_side(geometry.cell, scale), choice.cases, case_scripts(choice));
 }
 
 LayoutFeed::LayoutFeed(const LayoutChoice& choice, float scale)
     : band_(video::layout::band_geometry(choice.shape()).slots,
             cover_side(video::layout::band_geometry(choice.shape()).cell, scale), choice.cases,
-            BandWorker::SpineScripts{std::string(choice.spine_script(0)), std::string(choice.spine_script(1)),
-                                     std::string(choice.spine_script(2))}),
+            case_scripts(choice)),
       lines_(choice.lines) {
   for (std::size_t index = 0; index < kFieldScripts.size(); ++index) {
     titleformat_compiler::get()->compile_safe(scripts_.at(index), kFieldScripts.at(index));

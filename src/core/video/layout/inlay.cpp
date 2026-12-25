@@ -40,6 +40,7 @@ std::uint64_t release_text_key(const ReleaseText& text) noexcept {
   }
   key = (key * kPrime) ^ text.track_count;
   key = (key * kPrime) ^ text.discs;  // (a thicker case: drawn again)
+  key = (key * kPrime) ^ (text.face_out ? 1U : 0U);
   return key == 0 ? 1 : key;
 }
 

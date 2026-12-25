@@ -33,7 +33,7 @@
 #include "core/video/layout/text_look.h"
 #include "live_page.h"
 #include "page_ids.h"
-#include "spine_dialog.h"
+#include "script_dialog.h"
 
 namespace foc {
 namespace {
@@ -104,6 +104,8 @@ enum class Topic : std::uint8_t {
   SpineGround,
   SpineReads,
   SpineText,
+  FaceOut,
+  FaceIf,
 };
 constexpr std::size_t kSections = 4;  // Common, Text style, Font, Covers
 constexpr std::array<Topic, kSections> kFirsts{Topic::Layout, Topic::Colour, Topic::Font, Topic::Style};
@@ -435,6 +437,8 @@ class LayoutContent final : public PageContent {
       case Topic::SpineGround:
       case Topic::SpineReads:
       case Topic::SpineText:
+      case Topic::FaceOut:
+      case Topic::FaceIf:
         return covers_note(topic);
     }
     return timeline ? "Releases before and after along the bottom, the current one between"sv
@@ -503,6 +507,42 @@ class LayoutContent final : public PageContent {
     return "Title formatting at the spines' start, middle and end";
   }
 
+  // Overlap's note: side by side, overlapped (cases: on to Shelf), Shelf.
+  [[nodiscard]] std::string_view overlap_note() const noexcept {
+    const bool cases = edited_.cases;
+    if (cases && edited_.overlap >= video::layout::kShelfOverlap) {
+      return "Spines side by side, touching; thicker cases make room";
+    }
+    if (edited_.overlap == 0) {
+      return "Covers side by side; overlapped, a stack toward the current";
+    }
+    return cases ? "Each cover hides part of the next; past 90%, a shelf"
+                 : "Each cover hides part of the next";
+  }
+
+  // Face out's notes: Shelf only; how often; the condition.
+  [[nodiscard]] std::string_view face_out_note(Topic topic) const noexcept {
+    if (edited_.overlap < video::layout::kShelfOverlap) {
+      return "With Overlap at Shelf";
+    }
+    if (topic == Topic::FaceIf) {
+      return edited_.cases_look.face_out == video::layout::FaceOut::Never
+                 ? "With Face out"
+                 : "Only releases it gives anything but 0 for; e.g. $ifgreater(%rating%,3,1,)";
+    }
+    switch (edited_.cases_look.face_out) {
+      case video::layout::FaceOut::Never:
+        return "Every case spine out";
+      case video::layout::FaceOut::NowAndThen:
+        return "About one release in 8 shows its cover; its neighbors make room";
+      case video::layout::FaceOut::Often:
+        return "About one release in 3 shows its cover; its neighbors make room";
+      case video::layout::FaceOut::Always:
+        return "Every release shows its cover (those the condition picks, if set)";
+    }
+    return {};
+  }
+
   // A Covers row's note.
   [[nodiscard]] Line covers_note(Topic topic) {
     using namespace std::string_view_literals;
@@ -526,8 +566,7 @@ class LayoutContent final : public PageContent {
                    band.clipped ? "; outer columns cut at the edge" : "");
       }
       case Topic::Overlap:
-        return edited_.overlap == 0 ? "Covers side by side; overlapped, a stack toward the current"sv
-                                    : "Each cover hides part of the next; most, like a shelf"sv;
+        return overlap_note();
       case Topic::Spacing:
         return edited_.rows > 1 ? "Between the covers, of a cover's width"sv
                                 : "Between the covers, of a cover's width; down: with 2 rows or more"sv;
@@ -551,6 +590,9 @@ class LayoutContent final : public PageContent {
       case Topic::SpineReads:
       case Topic::SpineText:
         return case_look_note(topic);
+      case Topic::FaceOut:
+      case Topic::FaceIf:
+        return face_out_note(topic);
       case Topic::None:
       case Topic::Layout:
       case Topic::Grid:
@@ -845,6 +887,20 @@ class LayoutContent final : public PageContent {
     return static_cast<std::uint32_t>(std::clamp<std::int64_t>(moved, least, most));
   }
 
+  // Overlap a step: past the most, cases come to Shelf (and back from it to the most); flat covers
+  // stop at the most.
+  static std::uint16_t overlap_stepped(const LayoutContent& page, int direction) {
+    using video::layout::kMostOverlap;
+    const std::uint32_t was = std::min<std::uint32_t>(page.edited_.overlap, kMostOverlap);
+    if (page.edited_.overlap >= video::layout::kShelfOverlap) {
+      return direction < 0 ? kMostOverlap : video::layout::kShelfOverlap;
+    }
+    if (page.edited_.cases && was == kMostOverlap && direction > 0) {
+      return video::layout::kShelfOverlap;
+    }
+    return static_cast<std::uint16_t>(stepped(was, direction, video::layout::kOverlapStep, 0, kMostOverlap));
+  }
+
   // The Timeline's covers: Flat, or Cases - CD jewel cases, drawn on the encoder's graphics card -
   // their size and spacing, how they stack, and the cases' look.
   void covers(Canvas& canvas) {
@@ -889,11 +945,12 @@ class LayoutContent final : public PageContent {
                                                        video::layout::kLeastSize, video::layout::kMostSize));
               });
       pair.second();
-      stepper(canvas, Topic::Overlap, "Overlap", say("{}%", edited_.overlap), sides,
-              [](LayoutContent& page, int direction) {
-                page.edited_.overlap = static_cast<std::uint16_t>(stepped(page.edited_.overlap, direction,
-                                                                          video::layout::kOverlapStep, 0,
-                                                                          video::layout::kMostOverlap));
+      const bool shelf = edited_.cases && edited_.overlap >= video::layout::kShelfOverlap;
+      stepper(canvas, Topic::Overlap, "Overlap",
+              shelf ? say("Shelf")
+                    : say("{}%", std::min<std::uint32_t>(edited_.overlap, video::layout::kMostOverlap)),
+              sides, [](LayoutContent& page, int direction) {
+                page.edited_.overlap = overlap_stepped(page, direction);
               });
     }
     {
@@ -986,6 +1043,50 @@ class LayoutContent final : public PageContent {
                      },
                  .enabled = cases});
     spines(canvas, cases);
+    face_out(canvas, cases && edited_.overlap >= video::layout::kShelfOverlap);
+  }
+
+  // At Shelf, the cases facing out: how often, and the condition narrowing them (a dialog).
+  void face_out(Canvas& canvas, bool shelf) {
+    constexpr std::array<std::string_view, 4> kHowOften{"Never", "Now and then", "Often", "Always"};
+    constexpr std::array<std::string_view, 1> kEdit{"Edit"};
+    choice(canvas, "Face out",
+           Group{.topic = Topic::FaceOut,
+                 .options = kHowOften,
+                 .chosen = static_cast<std::uint32_t>(edited_.cases_look.face_out),
+                 .pick =
+                     [](LayoutContent& page, std::size_t index) {
+                       page.edited_.cases_look.face_out = static_cast<video::layout::FaceOut>(index);
+                     },
+                 .enabled = shelf});
+    const bool asked = shelf && edited_.cases_look.face_out != video::layout::FaceOut::Never;
+    const int top = canvas.top();
+    controls::label(canvas, "Face out if", asked);
+    const int end =
+        pills(canvas, canvas.left() + canvas.labels(),
+              Group{.topic = Topic::FaceIf,
+                    .options = kEdit,
+                    .chosen = 0,
+                    .pick = [](LayoutContent& page, std::size_t /*index*/) { page.edit_face_if(); },
+                    .enabled = asked,
+                    .switches = true});
+    const std::string_view condition = edited_.face_condition();
+    const WideLine shown(condition.empty() ? std::string_view("(any release)") : condition);
+    SetTextColor(canvas.dc(), canvas.theme().dim);
+    const RECT place{end + canvas.line(), top, canvas.right(), top + controls::row_height(canvas)};
+    draw_line(canvas.dc(), shown.data(), shown.size(), place,
+              DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    controls::end_row(canvas);
+    areas_.push_back(
+        Area{.place = RECT{canvas.left(), top, canvas.right(), canvas.top()}, .topic = Topic::FaceIf});
+  }
+
+  // Face out if's dialog (cancelled: as it was).
+  void edit_face_if() {
+    std::string script(edited_.face_condition());
+    if (pages::edit_face_condition(GetActiveWindow(), script)) {
+      edited_.set_face_condition(script);
+    }
   }
 
   // The cases' spines: their ground and which way they read; their text's title formatting (a dialog).

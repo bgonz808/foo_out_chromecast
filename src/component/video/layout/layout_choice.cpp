@@ -15,6 +15,7 @@
 #include "core/video/layout/art_accent.h"
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/case_motion.h"
+#include "core/video/layout/case_spacing.h"
 #include "core/video/layout/case_thickness.h"
 #include "core/video/layout/case_view.h"
 #include "core/video/layout/cover_stack.h"
@@ -81,11 +82,13 @@ constexpr const char* kSpineGroundKey = "foo_out_chromecast.layout.spine_ground"
 constexpr const char* kTrayKey = "foo_out_chromecast.layout.case_tray";
 constexpr const char* kVisualLightKey = "foo_out_chromecast.layout.visual_light";
 constexpr const char* kShadowScaleKey = "foo_out_chromecast.layout.shadow_scale";  // (unlisted)
+constexpr const char* kFaceOutKey = "foo_out_chromecast.layout.face_out";
+constexpr const char* kFaceIfKey = "foo_out_chromecast.layout.face_out_if";
 constexpr std::array<const char*, video::layout::kSpineParts> kSpineScriptKeys{
     "foo_out_chromecast.layout.spine_start", "foo_out_chromecast.layout.spine_middle",
     "foo_out_chromecast.layout.spine_end"};
 // Every key save_layout_choice writes (layout_keys).
-constexpr std::array<const char*, 49> kKeys{kFontKey,
+constexpr std::array<const char*, 51> kKeys{kFontKey,
                                             kUiFontKey,
                                             kPickedFamilyKey,
                                             kUiFamilyKey,
@@ -133,7 +136,9 @@ constexpr std::array<const char*, 49> kKeys{kFontKey,
                                             kSpineScriptKeys[2],
                                             kTrayKey,
                                             kVisualLightKey,
-                                            kShadowScaleKey};
+                                            kShadowScaleKey,
+                                            kFaceOutKey,
+                                            kFaceIfKey};
 
 std::int64_t kept(const char* key, std::int64_t fallback, std::int64_t least, std::int64_t most) {
   return std::clamp<std::int64_t>(fb2k::configStore::get()->getConfigInt(key, fallback), least, most);
@@ -180,6 +185,10 @@ video::layout::BandShape LayoutChoice::shape() const noexcept {
         video::layout::rest_pose(video::layout::stack_turn(tilt, stack.overlap), false);
     rest.roll = stack.askew;
     made.cases = true;
+    if (overlap >= video::layout::kShelfOverlap) {  // (Shelf: two of them touching, a column apart)
+      made.shelf = video::layout::shelf_share(
+          video::layout::RowCase{.thickness = case_shape.thickness, .turn = rest.turn}, case_shape.width);
+    }
     made.seen = video::layout::seen_share(case_shape, rest, made);
   }
   return made;
@@ -228,7 +237,7 @@ LayoutChoice layout_choice() {
   choice.fill_edge =
       static_cast<std::uint8_t>(kept(kFillEdgeKey, fallback.fill_edge, 0, video::layout::fill_edge::kAll));
   choice.overlap =
-      static_cast<std::uint16_t>(kept(kOverlapKey, fallback.overlap, 0, video::layout::kMostOverlap));
+      static_cast<std::uint16_t>(kept(kOverlapKey, fallback.overlap, 0, video::layout::kShelfOverlap));
   choice.scatter =
       static_cast<std::uint16_t>(kept(kScatterKey, fallback.scatter, 0, video::layout::kMostScatter));
   choice.askew = static_cast<std::uint8_t>(kept(kAskewKey, fallback.askew, 0, video::layout::kMostAskew));
@@ -269,6 +278,7 @@ LayoutChoice layout_choice() {
   look.tray = kept_enum(kTrayKey, fallback.cases_look.tray, video::layout::CaseTray::Clear);
   look.visual_light =
       kept_enum(kVisualLightKey, fallback.cases_look.visual_light, video::layout::VisualLight::Always);
+  look.face_out = kept_enum(kFaceOutKey, fallback.cases_look.face_out, video::layout::FaceOut::Always);
   constexpr std::int64_t kMostShadowScale = 4;
   look.shadow_scale = static_cast<std::uint32_t>(kept(kShadowScaleKey, 0, 0, kMostShadowScale));
   for (std::size_t part = 0; part < kSpineScriptKeys.size(); ++part) {
@@ -277,6 +287,9 @@ LayoutChoice layout_choice() {
                                                         std::string(fallback.spine_script(part)).c_str())
                                       ->c_str());
   }
+  choice.set_face_condition(fb2k::configStore::get()
+                                ->getConfigString(kFaceIfKey, std::string(fallback.face_condition()).c_str())
+                                ->c_str());
   return choice;
 }
 
@@ -329,6 +342,8 @@ void save_layout_choice(const LayoutChoice& choice) {
   store->setConfigInt(kSpineGroundKey, static_cast<std::int64_t>(choice.cases_look.spine_ground));
   store->setConfigInt(kTrayKey, static_cast<std::int64_t>(choice.cases_look.tray));
   store->setConfigInt(kVisualLightKey, static_cast<std::int64_t>(choice.cases_look.visual_light));
+  store->setConfigInt(kFaceOutKey, static_cast<std::int64_t>(choice.cases_look.face_out));
+  store->setConfigString(kFaceIfKey, std::string(choice.face_condition()).c_str());
   for (std::size_t part = 0; part < kSpineScriptKeys.size(); ++part) {
     store->setConfigString(kSpineScriptKeys.at(part), std::string(choice.spine_script(part)).c_str());
   }

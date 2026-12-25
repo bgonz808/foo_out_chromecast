@@ -30,9 +30,11 @@
 #include "core/video/layout/case_light.h"
 #include "core/video/layout/case_motion.h"
 #include "core/video/layout/case_room.h"
+#include "core/video/layout/case_spacing.h"
 #include "core/video/layout/case_thickness.h"
 #include "core/video/layout/case_view.h"
 #include "core/video/layout/contrast.h"
+#include "core/video/layout/face_out.h"
 #include "core/video/layout/inlay.h"
 #include "core/video/layout/jewel_case.h"
 #include "core/video/layout/shadow_scale.h"
@@ -461,6 +463,12 @@ void CaseStyle::place(const video::layout::BandGeometry& geometry, float scale, 
     next_spots_.at(at) = spot_for(scaled(geometry.next.at(at), scale), after);
   }
   grid_side_ = geometry.cell * scale;
+  grid_pitch_ = geometry.cell > 0.0F ? geometry.pitch / geometry.cell * shape.width : 0.0F;
+  eye_ = eye;
+  tilt_ = tilt;
+  rows_ = std::max<std::uint32_t>(geometry.rows, 1);
+  shelf_ = lay.overlap >= video::layout::kShelfOverlap;
+  moved_found_ = false;
   scale_ = scale;
   const Box current = scaled(geometry.cover, scale);
   current_spot_ = Spot{.frame = video::layout::case_frame(shape, current, eye),
@@ -476,20 +484,8 @@ void CaseStyle::make_room(std::span<const std::uint64_t> history, std::span<cons
     return;  // (every share none: nothing moves)
   }
   // This picture's cases: their releases and thicknesses; the same as last time, the same room.
-  RoomFor wanted;
-  wanted.history = history.size();
-  wanted.next = next.size();
-  wanted.current = current;
-  std::size_t count = 0;
-  for (const std::span<const std::uint64_t> side : {history, next}) {
-    for (const std::uint64_t key : side) {
-      wanted.keys.at(count) = key;
-      wanted.forms.at(count++) = form_of(key);
-    }
-  }
-  if (current) {
-    wanted.forms.at(count++) = current_form_;
-  }
+  const RoomFor wanted = cases_for(history, next, current);
+  const std::size_t count = history.size() + next.size() + (current ? 1 : 0);
   if (room_found_ && wanted == room_for_) {
     return;
   }
@@ -507,10 +503,11 @@ void CaseStyle::make_room(std::span<const std::uint64_t> history, std::span<cons
                                 .reach = video::layout::share_of(reach_, share)};
   };
   for (std::size_t at = 0; at < history.size(); ++at) {
-    place(at, scattered(history_spots_.at(at), at, history[at]), stacked);
+    place(at, scattered(side_spot(history_moved_.at(at), history_spots_.at(at)), at, history[at]), stacked);
   }
   for (std::size_t at = 0; at < next.size(); ++at) {
-    place(history.size() + at, scattered(next_spots_.at(at), at, next[at]), stacked);
+    place(history.size() + at, scattered(side_spot(next_moved_.at(at), next_spots_.at(at)), at, next[at]),
+          stacked);
   }
   if (current) {
     place(count - 1, current_spot_, 1.0F);
@@ -529,6 +526,112 @@ void CaseStyle::make_room(std::span<const std::uint64_t> history, std::span<cons
   }
   current_share_ = current ? room.at(count - 1) : 0.0F;
   moves_ = moves_ || current_share_ > 0.0F;
+}
+
+CaseStyle::RoomFor CaseStyle::cases_for(std::span<const std::uint64_t> history,
+                                        std::span<const std::uint64_t> next, bool current) noexcept {
+  RoomFor wanted;
+  wanted.history = history.size();
+  wanted.next = next.size();
+  wanted.current = current;
+  std::size_t count = 0;
+  for (const std::span<const std::uint64_t> side : {history, next}) {
+    for (const std::uint64_t key : side) {
+      wanted.keys.at(count) = key;
+      wanted.facing.at(count) = facing_of(key);
+      wanted.forms.at(count++) = form_of(key);
+    }
+  }
+  if (current) {
+    wanted.forms.at(count) = current_form_;
+  }
+  return wanted;
+}
+
+void CaseStyle::move_along(std::span<const std::uint64_t> history, std::span<const std::uint64_t> next) {
+  const RoomFor wanted = cases_for(history, next, false);
+  if (moved_found_ && wanted == moved_for_) {
+    return;
+  }
+  moved_for_ = wanted;
+  moved_found_ = true;
+  move_side(history, history_spots_, -1.0F, history_moved_);
+  move_side(next, next_spots_, 1.0F, next_moved_);
+}
+
+void CaseStyle::move_side(std::span<const std::uint64_t> side, std::span<const Spot> spots, float outward,
+                          std::span<Moved> moved) {
+  std::ranges::fill(moved, Moved{});
+  const std::size_t count = std::min({side.size(), spots.size(), moved.size()});
+  if (count == 0) {
+    return;
+  }
+  // Each row on its own, from the middle outward (a slot's row: its place's remainder by the rows).
+  const video::layout::CaseShape& usual = forms_.front().shape;
+  const video::layout::RowGrid grid{
+      .width = usual.width,
+      .pitch = grid_pitch_,
+      .usual = video::layout::RowCase{.thickness = usual.thickness, .turn = spots.front().rest.turn},
+      .shelf = shelf_};
+  constexpr float kLeastMove = 0.01F;  // pixels
+  // (Facing out: turned as Tilt turns the facing grid's cases, leaning as its slot's.)
+  const float facing_turn = video::layout::rest_pose(tilt_, outward > 0.0F).turn;
+  for (std::size_t row = 0; row < rows_; ++row) {
+    std::array<video::layout::RowCase, video::layout::kMostColumns> cases{};
+    std::array<std::uint32_t, video::layout::kMostColumns> forms{};
+    std::array<bool, video::layout::kMostColumns> facing{};
+    std::array<float, video::layout::kMostColumns> offsets{};
+    std::size_t in_row = 0;
+    for (std::size_t at = row; at < count && in_row < cases.size(); at += rows_, ++in_row) {
+      const std::uint32_t form = form_of(side[at]);
+      forms.at(in_row) = form;
+      facing.at(in_row) = facing_of(side[at]);
+      cases.at(in_row) =
+          video::layout::RowCase{.thickness = forms_.at(form).shape.thickness,
+                                 .turn = facing.at(in_row) ? facing_turn : spots[at].rest.turn};
+    }
+    video::layout::row_offsets(std::span(cases).first(in_row), grid, offsets);
+    for (std::size_t at = row, column = 0; column < in_row; at += rows_, ++column) {
+      const float by = offsets.at(column) * spots[at].frame.scale;
+      if (by < kLeastMove && !facing.at(column)) {
+        continue;
+      }
+      Moved& one = moved[at];
+      const video::layout::CaseShape& shape = forms_.at(forms.at(column)).shape;
+      one.moved = true;
+      one.by = by;
+      one.spot = spots[at];
+      one.spot.frame.centre_x += outward * by;
+      one.spot.slot.left += outward * by;
+      one.spot.slot.right += outward * by;
+      if (facing.at(column)) {  // (seen otherwise: standing on its slot's bottom edge again)
+        one.spot.rest.turn = facing_turn;
+        one.spot.frame = video::layout::standing_frame(shape, one.spot.slot, eye_, one.spot.rest);
+      }
+      one.tile = grid_tile(shape, one.spot);
+      one.shade = shade_reach(shape, one.spot, grid_reach());
+    }
+  }
+}
+
+bool CaseStyle::facing_of(std::uint64_t key) noexcept {
+  if (!shelf_ || look_.face_out == video::layout::FaceOut::Never) {
+    return false;
+  }
+  const Kept* kept = find(key);
+  return kept != nullptr && kept->text != nullptr &&
+         video::layout::faces_out(look_.face_out, key, kept->text->face_out);
+}
+
+video::layout::CasePose CaseStyle::grid_reach() const noexcept {
+  const CasePose stacked = video::layout::share_of(reach_, video::layout::stack_motion(stack_.overlap));
+  return CasePose{.turn = stacked.turn + scatter_reach_.turn,
+                  .tip = stacked.tip + scatter_reach_.tip,
+                  .roll = stacked.roll + scatter_reach_.roll};
+}
+
+Box CaseStyle::grid_tile(const video::layout::CaseShape& shape, const Spot& spot) const noexcept {
+  return widened(video::layout::case_tile(shape, spot.frame, spot.rest, grid_reach()), spot.slot.width());
 }
 
 CaseStyle::Spot CaseStyle::scattered(const Spot& spot, std::size_t at, std::uint64_t key) const noexcept {
@@ -589,6 +692,13 @@ bool CaseStyle::moving_over(const Box& pixels) const noexcept {
            pixels.top < box.bottom;
   };
   const std::uint32_t slots = std::min(slots_, video::layout::kMostSlots);
+  const auto moved_over = [&over](const Moved& moved) {
+    return moved.moved && (over(moved.tile) || over(moved.shade));
+  };
+  if (std::ranges::any_of(std::span(history_moved_).first(slots), moved_over) ||
+      std::ranges::any_of(std::span(next_moved_).first(slots), moved_over)) {
+    return true;
+  }
   return std::ranges::any_of(forms_, [&](const Form& form) {
     return form.placed && (std::ranges::any_of(std::span(form.history_tiles).first(slots), over) ||
                            std::ranges::any_of(std::span(form.history_shades).first(slots), over) ||
@@ -811,14 +921,9 @@ bool CaseStyle::ready_form(Form& form) {
       const Spot& before = history_spots_.at(at);
       const Spot& after = next_spots_.at(at);
       // (A slot's tile holds its case as far as the stack lets it move, and its scatter.)
-      const CasePose stacked = video::layout::share_of(reach_, video::layout::stack_motion(stack_.overlap));
-      const CasePose reach{.turn = stacked.turn + scatter_reach_.turn,
-                           .tip = stacked.tip + scatter_reach_.tip,
-                           .roll = stacked.roll + scatter_reach_.roll};
-      form.history_tiles.at(at) = widened(
-          video::layout::case_tile(form.shape, before.frame, before.rest, reach), before.slot.width());
-      form.next_tiles.at(at) =
-          widened(video::layout::case_tile(form.shape, after.frame, after.rest, reach), after.slot.width());
+      const CasePose reach = grid_reach();
+      form.history_tiles.at(at) = grid_tile(form.shape, before);
+      form.next_tiles.at(at) = grid_tile(form.shape, after);
       form.history_shades.at(at) = shade_reach(form.shape, before, reach);
       form.next_shades.at(at) = shade_reach(form.shape, after, reach);
     }
@@ -852,6 +957,14 @@ bool CaseStyle::ready_tile(std::span<const bool> shown) {
     std::ranges::for_each(std::span(form.next_tiles).first(slots), hold);
     if (!fill_) {
       hold(form.current_tile);
+    }
+  }
+  for (const std::span<const Moved> side :
+       {std::span<const Moved>(history_moved_), std::span<const Moved>(next_moved_)}) {
+    for (const Moved& moved : side.first(slots)) {
+      if (moved.moved) {
+        hold(moved.tile);
+      }
     }
   }
   const UINT width = std::max<UINT>(static_cast<UINT>(widest), 1);
@@ -1813,6 +1926,7 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
   const auto next_slots = std::min<std::size_t>({next.size(), std::size_t{slots_}, next_spots_.size()});
   const bool current_case = !fill && !fill_;
   const Shown shown = mark_shown(history.first(history_slots), next.first(next_slots), current_case);
+  move_along(history.first(history_slots), next.first(next_slots));
   make_room(history.first(history_slots), next.first(next_slots), current_case);
   if (!ready_target(target)) {
     return;
@@ -1849,8 +1963,10 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
   for (std::size_t at = history_slots; at-- > 0;) {
     const Kept* kept = find(history[at]);
     const Form& form = forms_.at(kept != nullptr ? kept->form : 0);
-    const Spot spot = scattered(history_spots_.at(at), at, history[at]);
-    add(spot, form, form.history_tiles.at(at), form.grid_mesh, kept != nullptr ? kept->textures : empty,
+    const Moved& moved = history_moved_.at(at);
+    const Spot spot = scattered(side_spot(moved, history_spots_.at(at)), at, history[at]);
+    add(spot, form, side_tile(moved, form.history_tiles.at(at)), form.grid_mesh,
+        kept != nullptr ? kept->textures : empty,
         video::layout::case_pose(spot.rest, liveliness, history_share_.at(at), static_cast<std::uint32_t>(at),
                                  seconds),
         kHistoryDim);
@@ -1858,8 +1974,10 @@ void CaseStyle::draw(ID2D1DeviceContext& target, const video::layout::BandGeomet
   for (std::size_t at = next_slots; at-- > 0;) {
     const Kept* kept = find(next[at]);
     const Form& form = forms_.at(kept != nullptr ? kept->form : 0);
-    const Spot spot = scattered(next_spots_.at(at), at, next[at]);
-    add(spot, form, form.next_tiles.at(at), form.grid_mesh, kept != nullptr ? kept->textures : empty,
+    const Moved& moved = next_moved_.at(at);
+    const Spot spot = scattered(side_spot(moved, next_spots_.at(at)), at, next[at]);
+    add(spot, form, side_tile(moved, form.next_tiles.at(at)), form.grid_mesh,
+        kept != nullptr ? kept->textures : empty,
         video::layout::case_pose(spot.rest, liveliness, next_share_.at(at),
                                  video::layout::kMostSlots + static_cast<std::uint32_t>(at), seconds),
         kNextDim);

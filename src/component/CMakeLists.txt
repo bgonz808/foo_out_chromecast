@@ -86,8 +86,8 @@ add_library(foo_out_chromecast SHARED
   pages/page_ids.h
   pages/render_page.cpp
   pages/resources_page.cpp
-  pages/spine_dialog.cpp
-  pages/spine_dialog.h
+  pages/script_dialog.cpp
+  pages/script_dialog.h
   pages/video_page.cpp
   resume.cpp
   session/session_keeper.cpp

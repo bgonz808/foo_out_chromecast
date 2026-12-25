@@ -31,6 +31,7 @@
 #include "component/video/layout/cover_style.h"
 #include "component/video/layout/flat_style.h"
 #include "component/video/layout/layout_choice.h"
+#include "core/attributes.h"
 #include "core/video/layout/band_grid.h"
 #include "core/video/layout/case_motion.h"
 #include "core/video/layout/case_thickness.h"
@@ -197,6 +198,27 @@ class CaseStyle final : public CoverStyle {
     std::uint8_t over_count = 0;
   };
   static constexpr std::size_t kMostDrawn = (2 * video::layout::kMostSlots) + 1;
+  // This picture's cases: their releases and thicknesses (what the room and the moves are found for).
+  struct RoomFor {
+    std::array<std::uint64_t, kMostDrawn> keys{};
+    std::array<std::uint32_t, kMostDrawn> forms{};
+    std::array<bool, kMostDrawn> facing{};  // (the sides' cases facing out: face_out.h)
+    std::size_t history = 0;
+    std::size_t next = 0;
+    bool current = false;
+    bool operator==(const RoomFor&) const = default;
+  };
+  // Each side's cases along their rows (case_spacing.h): moved from its slot, or turned to face out
+  // (face_out.h) - how far outward (pixels), where it is seen there, its tile and where its shadow may
+  // fall. Worked out again when the cases change (moved_for_); one neither, its slot's spot and its
+  // form's tile serve.
+  struct Moved {
+    bool moved = false;
+    float by = 0.0F;
+    Spot spot;
+    video::layout::Box tile;
+    video::layout::Box shade;
+  };
 
   // Every case's shadow, onto the backdrop alone (under all the cases: a case beside another in the
   // same row casts next to nothing on it), gathered at 1/shadow_scale_ of the band's pixels each way,
@@ -226,6 +248,33 @@ class CaseStyle final : public CoverStyle {
   // picture's cases: the stack's, then the room its neighbors leave it in every pose - found again only
   // when a release or its thickness in a place changes.
   void make_room(std::span<const std::uint64_t> history, std::span<const std::uint64_t> next, bool current);
+  // This picture's cases (their releases and thicknesses), as the room and the moves are kept for.
+  [[nodiscard]] RoomFor cases_for(std::span<const std::uint64_t> history, std::span<const std::uint64_t> next,
+                                  bool current) noexcept;
+  // Each side's cases moved along their rows as their thicknesses need (history_moved_, next_moved_) -
+  // found again only when a release or its thickness in a place changes. One side's: `outward`, +1
+  // rightward, -1 leftward.
+  void move_along(std::span<const std::uint64_t> history, std::span<const std::uint64_t> next);
+  void move_side(std::span<const std::uint64_t> side, std::span<const Spot> spots, float outward,
+                 std::span<Moved> moved);
+  // A side case's tile this picture: its own where it moved, or its slot's for its form (`slot`).
+  [[nodiscard]] static const video::layout::Box& side_tile(
+      const Moved& moved FOC_LIFETIMEBOUND, const video::layout::Box& slot FOC_LIFETIMEBOUND) noexcept {
+    return moved.moved ? moved.tile : slot;
+  }
+  // A side case's spot this picture: moved along its row, or its slot's own.
+  [[nodiscard]] static const Spot& side_spot(const Moved& moved FOC_LIFETIMEBOUND,
+                                             const Spot& slot FOC_LIFETIMEBOUND) noexcept {
+    return moved.moved ? moved.spot : slot;
+  }
+  // Whether the release `key`'s case faces out: at Shelf, as Face out says, its condition's word kept
+  // with its text.
+  [[nodiscard]] bool facing_of(std::uint64_t key) noexcept;
+  // How far a side case may move each way (the stack's share of its motion, and its scatter), and the
+  // tile that holds it there.
+  [[nodiscard]] video::layout::CasePose grid_reach() const noexcept;
+  [[nodiscard]] video::layout::Box grid_tile(const video::layout::CaseShape& shape,
+                                             const Spot& spot) const noexcept;
   // Where the shadow of `spot`'s case may fall as it moves at most `reach` each way, softened.
   [[nodiscard]] static video::layout::Box shade_reach(const video::layout::CaseShape& shape, const Spot& spot,
                                                       const video::layout::CasePose& reach) noexcept;
@@ -243,16 +292,17 @@ class CaseStyle final : public CoverStyle {
   std::array<float, video::layout::kMostSlots> next_share_{};
   float current_share_ = 0.0F;
   bool moves_ = false;
-  struct RoomFor {
-    std::array<std::uint64_t, kMostDrawn> keys{};
-    std::array<std::uint32_t, kMostDrawn> forms{};
-    std::size_t history = 0;
-    std::size_t next = 0;
-    bool current = false;
-    bool operator==(const RoomFor&) const = default;
-  };
   RoomFor room_for_;
   bool room_found_ = false;
+  std::array<Moved, video::layout::kMostSlots> history_moved_{};
+  std::array<Moved, video::layout::kMostSlots> next_moved_{};
+  RoomFor moved_for_;
+  bool moved_found_ = false;
+  float grid_pitch_ = 0.0F;       // from one column to the next, millimetres
+  video::layout::CaseEye eye_{};  // the camera all the cases are seen from
+  float tilt_ = 0.0F;             // a facing case's turn (radians: the Tilt setting's)
+  std::uint32_t rows_ = 1;
+  bool shelf_ = false;  // Overlap at Shelf
   // The stack (cover_stack.h): scattered, a release's case turns and moves this far more each way
   // (its tile holds it).
   video::layout::StackLook stack_;
