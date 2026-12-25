@@ -20,6 +20,7 @@
 
 #include "cast_message.h"
 #include "net.h"
+#include "timing/stall_rules.h"
 
 namespace foc {
 
@@ -70,6 +71,8 @@ struct MediaSnapshot {
   // Length of the stream as the device knows it; 0 while unknown (a live stream has
   // no length until it has ended on our side).
   double duration_seconds = 0.0;
+  // Its stops to buffer while playing, counted as its word arrives (stall_rules::noted).
+  stall_rules::Stalls stalls;
 
   // Position now: extrapolates from the last report while the device is playing.
   [[nodiscard]] double position_at(std::chrono::steady_clock::time_point now) const noexcept;

@@ -2,6 +2,7 @@
 // them from being unlearned.
 #include <chrono>
 #include <cmath>
+#include <optional>
 
 #include "core/timing/stall_rules.h"
 #include "testing.h"
@@ -86,6 +87,51 @@ FOC_TEST(a_stall_is_of_one_stream) {
   FOC_CHECK(!watch.look(began + seconds(2) + rules::kStuckAfter, true, 2, 2'000));
   FOC_CHECK(!watch.look(began + seconds(3) + rules::kStuckAfter, true, 2, 1'000 + rules::kSentEnoughMs));
   FOC_CHECK(watch.look(began + seconds(3) + (rules::kStuckAfter * 2), true, 2, 1'000 + rules::kSentEnoughMs));
+}
+
+// A short stall comes and goes between two of the output's looks (a mock TV at 11 Mbit/s of a
+// 2160p stream: 15 of at most 0.7 s, none told, 2026-12-25): counted as the device's word comes,
+// told once over, with how long it lasted.
+FOC_TEST(a_short_stall_between_two_looks_is_still_told) {
+  const Clock::time_point began{seconds(100)};
+  rules::Stalls stalls;
+  // Playing at 20 s, then buffering: one begins.
+  stalls = rules::noted(stalls, true, true, false, 20.0, began);
+  FOC_CHECK(stalls.count == 1);
+  FOC_CHECK(!rules::untold(stalls, 0));  // it lasts: not told yet (the output's own look may see it)
+  // Playing again 600 ms later: over, and told as 600 ms at 20 s.
+  stalls = rules::noted(stalls, false, false, true, 20.0, began + milliseconds(600));
+  const std::optional<rules::Untold> told = rules::untold(stalls, 0);
+  FOC_CHECK(told.has_value() && told->lasted == milliseconds(600) && at(told->position, 20.0) &&
+            told->missed == 1);
+  FOC_CHECK(!rules::untold(stalls, 1));  // once
+  // Its later reports, playing on: nothing new.
+  stalls = rules::noted(stalls, true, false, true, 21.0, began + seconds(2));
+  FOC_CHECK(stalls.count == 1 && stalls.ended == began + milliseconds(600));
+  // Two more before the output looks again: both counted, the last one's length told.
+  stalls = rules::noted(stalls, true, true, false, 30.0, began + seconds(10));
+  stalls = rules::noted(stalls, false, false, true, 30.0, began + seconds(10) + milliseconds(300));
+  stalls = rules::noted(stalls, true, true, false, 31.0, began + seconds(11));
+  stalls = rules::noted(stalls, false, true, false, 31.0,
+                        began + seconds(11) + milliseconds(100));  // buffering still
+  FOC_CHECK(!rules::untold(stalls, 1));
+  stalls = rules::noted(stalls, false, false, true, 31.0, began + seconds(11) + milliseconds(400));
+  const std::optional<rules::Untold> two = rules::untold(stalls, 1);
+  FOC_CHECK(two.has_value() && two->missed == 2 && two->lasted == milliseconds(400) &&
+            at(two->position, 31.0));
+}
+
+// A start's stop to buffer is the start's (watch_start), as the output's own look has it: not
+// counted in the first second. Nor is buffering that did not follow playing (the start itself).
+FOC_TEST(a_starts_buffering_is_not_a_stall) {
+  const Clock::time_point began{seconds(100)};
+  rules::Stalls stalls;
+  stalls = rules::noted(stalls, false, true, false, 0.0, began);  // loading
+  stalls = rules::noted(stalls, true, true, false, 0.4, began + seconds(1));
+  stalls = rules::noted(stalls, true, true, false, rules::kStallsPastSeconds, began + seconds(2));
+  FOC_CHECK(stalls.count == 0);
+  stalls = rules::noted(stalls, false, false, true, 1.2, began + seconds(3));  // playing: nothing ended
+  FOC_CHECK(stalls.count == 0 && stalls.ended == Clock::time_point{});
 }
 
 FOC_TEST(stall_rules_a_lost_stream_is_given_anew_twice_a_minute) {

@@ -123,6 +123,32 @@ class VideoFrames {
     played_.store(sound_frames, std::memory_order_relaxed);
   }
   [[nodiscard]] std::uint64_t played() const noexcept { return played_.load(std::memory_order_relaxed); }
+  // ---- the link (link_steps.h weighs what it carries against what the stream needs)
+  // A send of the stream through to Windows (stream_server.cpp: send_view): its bytes, and the sound
+  // frames the stream reaches with it.
+  void note_sent(std::uint64_t sound_frames, std::uint64_t bytes) noexcept {
+    sent_sound_.store(sound_frames, std::memory_order_relaxed);
+    sent_bytes_.fetch_add(bytes, std::memory_order_relaxed);
+  }
+  // The connection's counts so far, as Windows has them (AckedSends): the bytes the device has
+  // acknowledged, and the time TCP had nothing of ours to send.
+  void note_connection(std::uint64_t delivered_bytes, std::uint64_t ours_ms) noexcept {
+    delivered_bytes_.store(delivered_bytes, std::memory_order_relaxed);
+    ours_ms_.store(ours_ms, std::memory_order_relaxed);
+  }
+  // The device stopped to buffer (the output, as it learns it).
+  void note_stall() noexcept { stalls_.fetch_add(1, std::memory_order_relaxed); }
+  [[nodiscard]] std::uint64_t sent_sound() const noexcept {
+    return sent_sound_.load(std::memory_order_relaxed);
+  }
+  [[nodiscard]] std::uint64_t sent_bytes() const noexcept {
+    return sent_bytes_.load(std::memory_order_relaxed);
+  }
+  [[nodiscard]] std::uint64_t delivered_bytes() const noexcept {
+    return delivered_bytes_.load(std::memory_order_relaxed);
+  }
+  [[nodiscard]] std::uint64_t ours_ms() const noexcept { return ours_ms_.load(std::memory_order_relaxed); }
+  [[nodiscard]] std::uint32_t stalls() const noexcept { return stalls_.load(std::memory_order_relaxed); }
 
  private:
   const std::uint32_t width_;
@@ -139,6 +165,11 @@ class VideoFrames {
   VideoParameters found_ FOC_GUARDED_BY(mutex_);  // a keyframe's, read in (its memory kept)
   std::atomic<bool> key_wanted_{false};
   std::atomic<std::uint64_t> played_{0};
+  std::atomic<std::uint64_t> sent_sound_{0};
+  std::atomic<std::uint64_t> sent_bytes_{0};
+  std::atomic<std::uint64_t> delivered_bytes_{0};
+  std::atomic<std::uint64_t> ours_ms_{0};
+  std::atomic<std::uint32_t> stalls_{0};
   std::uint64_t next_number_ FOC_GUARDED_BY(mutex_) = 0;  // one past the newest frame pushed
   std::uint64_t decided_ FOC_GUARDED_BY(mutex_) = 0;      // everything below it pushed or held
   std::uint64_t pushed_ FOC_GUARDED_BY(mutex_) = 0;

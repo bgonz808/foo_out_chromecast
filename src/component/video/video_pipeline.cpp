@@ -69,6 +69,7 @@
 #include "core/video/route/route_plan.h"
 #include "core/video/stream/frame_timing.h"
 #include "core/video/stream/frames_in_flight.h"
+#include "core/video/stream/link_steps.h"
 #include "core/video/stream/picture_clock.h"
 #include "core/video/stream/picture_pace.h"
 #include "core/video/stream/stride_steps.h"
@@ -672,7 +673,8 @@ class VideoPipeline::Worker {
            "before_start,reach_ms,reach_back_ms,given_up_late,given_up_gone,made_late,sound_pages,sound_lost,"
            "played,kept_time,without_video,held_unchanged,held_late,held_heavy,held_passed,new_pictures,"
            "still_ms,held_paced,stride,ahead_ms,encoder_pace,draw_us,encoder_us,text_reused,shadow_scale,"
-           "card_bands,card_backdrop_us,card_shadows_us,card_cases_us,card_fill_us,card_text_us\n";
+           "card_bands,card_backdrop_us,card_shadows_us,card_cases_us,card_fill_us,card_text_us,link_stride,"
+           "link_kbps,stream_kbps,link_share\n";
   }
 
   // What there is to route the picture over (core/video/route): the cards and their
@@ -947,6 +949,8 @@ class VideoPipeline::Worker {
     hardware_allowed_ = encoding.allow_hardware;
     // 0: keep_time off - every frame waits for the encoder (A/B tests).
     keep_time_on_ = store->getConfigInt("foo_out_chromecast.video.keep_time", 1) != 0;
+    // 0: the link's stride off - the picture as before for a slow link (A/B tests).
+    link_stride_on_ = store->getConfigInt("foo_out_chromecast.video.link_stride", 1) != 0;
     // The encoder's device's priority on its card (-7 to 7; 0: as Windows gives it).
     constexpr std::int64_t kMostPriority = 7;
     encoding.gpu_priority = static_cast<int>(std::clamp<std::int64_t>(
@@ -1284,6 +1288,7 @@ class VideoPipeline::Worker {
                       .start_seconds = piece.start_seconds};
       sound_frames_ = 0;
       frames_made_ = 0;
+      link_steps_.new_stream();
       start_most_ = 0;  // (start_stride: a new start)
       start_paced_ = 0;
       ahead_frame_ = kNoFrame;  // (a picture asked for ahead was for the stream before)
@@ -1587,6 +1592,71 @@ class VideoPipeline::Worker {
     }
   }
 
+  // Once a second, frames on demand, while the device plays: the link's stride (link_steps.h). The
+  // link delivering less than real time - and the sound would stop with the picture - fewer new
+  // pictures, so that the stream is lighter; back up a third at a time once the link has room. Told
+  // with what the link carried against what the stream needs.
+  void pace_link() {
+    constexpr double kKilobitsPerMegabit = 1000.0;
+    if (!keep_time_on_ || !setup_.stepped || active_.frames == nullptr) {
+      return;
+    }
+    const video::VideoFrames& frames = *active_.frames;
+    if (frames.played() == 0) {
+      return;  // the device does not play this stream yet: the start's own rules
+    }
+    const std::uint32_t before = link_steps_.stride();
+    const video::LinkSteps::Why why = link_steps_.second(
+        {.at_ms = static_cast<std::uint64_t>(
+             std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count()),
+         .sent_bytes = frames.sent_bytes(),
+         .sent_sound = frames.sent_sound(),
+         .delivered_bytes = frames.delivered_bytes(),
+         .played_sound = frames.played(),
+         .ours_ms = frames.ours_ms(),
+         .stalls = frames.stalls(),
+         .sample_rate = active_.sample_rate});
+    if (!link_stride_on_) {
+      return;  // (the test switch: measured, for the seconds file, never used)
+    }
+    const std::uint32_t stride = link_steps_.stride();
+    second_.stride = std::max(stride_steps_.stride(), stride);  // (the two the second is told with)
+    status_.stride = second_.stride;
+    if (why == video::LinkSteps::Why::None) {
+      return;
+    }
+    const double carried = static_cast<double>(link_steps_.carried_kbps()) / kKilobitsPerMegabit;
+    const double needed = static_cast<double>(link_steps_.stream_kbps()) / kKilobitsPerMegabit;
+    trace::adapt("link_stride", before, stride,
+                 why == video::LinkSteps::Why::Short ? "the link carries less than the stream"
+                                                     : "the link has room again",
+                 stage_second_.draw_mean_us(), stage_second_.encode_mean_us(), second_.new_pictures);
+    if (why == video::LinkSteps::Why::Short) {
+      // What would fit, from every frame new: the picture's bitrate as set, less what the link is
+      // short of - the sound's share as it was, and a sixth to spare.
+      constexpr double kSpare = 0.85;
+      std::string fits;
+      if (const double set = static_cast<double>(kbps_set()) / kKilobitsPerMegabit;
+          before == 1 && set > 0.0) {
+        const double sound = std::max(0.0, needed - set);
+        if (const double picture = (carried * kSpare) - sound; picture > 0.0 && picture < set) {
+          fits = std::format(". A bitrate of {:.1f} Mbit/s or less fits it", picture);
+        }
+      }
+      VideoBoard::instance().add_event(
+          std::format("Picture: 1 frame in {} new ({}/s): the link carries {:.1f} Mbit/s of a {:.1f} Mbit/s "
+                      "stream{}",
+                      stride, setup_.frames_per_second / stride, carried, needed, fits));
+    } else if (stride == 1) {
+      VideoBoard::instance().add_event(
+          std::format("Picture: every frame new again: the link has room ({:.1f} Mbit/s carried)", carried));
+    } else {
+      VideoBoard::instance().add_event(
+          std::format("Picture: 1 frame in {} new ({}/s): the link has room again", stride,
+                      setup_.frames_per_second / stride));
+    }
+  }
+
   // Once a second: how far ahead of the device's need the picture is, and the encoder's pace
   // (the seconds file, the trace, the Video page).
   void note_ahead() {
@@ -1744,7 +1814,8 @@ class VideoPipeline::Worker {
   }
 
   void choose_stride() {
-    stride_now_ = std::max({stride_steps_.stride(), start_stride(), forced_stride(), draw_rate_.step()});
+    stride_now_ = std::max({stride_steps_.stride(), link_stride_on_ ? link_steps_.stride() : 1U,
+                            start_stride(), forced_stride(), draw_rate_.step()});
     if (start_most_ > 1 && !start_on()) {
       constexpr double kMicrosPerSecond = 1e6;
       VideoBoard::instance().add_event(std::format(
@@ -3430,6 +3501,7 @@ class VideoPipeline::Worker {
     note_ahead();
     note_kept_time(false);
     pace_stride();
+    pace_link();
     if (last_new_ != kNoFrame && frames_made_ > last_new_) {
       second_.still_ms = std::max(
           second_.still_ms, static_cast<std::uint32_t>(timing().milliseconds_of(frames_made_ - last_new_)));
@@ -3500,7 +3572,9 @@ class VideoPipeline::Worker {
                      << stage_second_.encode_mean_us() << ',' << status_.text_reused << ','
                      << status_.shadow_scale << ',';
       write_card_second();
-      *seconds_file_ << '\n';
+      *seconds_file_ << ',' << link_steps_.stride() << ',' << link_steps_.carried_kbps() << ','
+                     << link_steps_.stream_kbps() << ',' << link_steps_.share_percent()
+                     << '\n';  // (pace_link's)
       seconds_file_->flush();
       frames_file_->flush();  // (made with it)
       compose_longest_ = CastComposer::Timing{};
@@ -3686,6 +3760,7 @@ class VideoPipeline::Worker {
   std::uint8_t card_place_ = video::route::kProcessor;    // the card the picture is made on, if any
   bool hardware_allowed_ = true;                          // (the test switch encoder_software: not)
   bool keep_time_on_ = true;                              // (the test switch keep_time: off)
+  bool link_stride_on_ = true;                            // (the test switch link_stride: off)
   PictureRoute told_way_ = PictureRoute::None;            // how pictures came when the route was last told
   std::uint8_t told_refused_ = 0;                         // the read-back reason last told (tell_read_back)
   // The visualizer's kept settings as this pipeline's host has them (see publish_second).
@@ -3716,6 +3791,7 @@ class VideoPipeline::Worker {
     bool active = false;         // an episode is under way
   };
   KeptTime kept_time_;
+  video::LinkSteps link_steps_;          // (pace_link: the link's stride; kept across streams)
   std::uint64_t last_new_ = UINT64_MAX;  // the last frame that changed what the device shows (none yet)
   Clock::time_point tapped_at_;          // (tap_picture)
   // (Fourteen 4-byte members together - the stride's nine - for the x86 layout.)

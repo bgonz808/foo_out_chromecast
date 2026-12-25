@@ -367,6 +367,7 @@ class OutputChromecast : public output_impl {
       current->stream->restart_clock();  // a queued stream's turn has come
     }
     adapt_pacing(*current->stream, media);
+    tell_untold_stalls(*current->stream, media);
     watch_start(*current, media);
     watch_stuck(*current, snapshot);
     check_stream_was_fetched(*current->stream, media);
@@ -794,6 +795,9 @@ class OutputChromecast : public output_impl {
       return false;  // starting up, not a stall
     }
     stall_started_ = now;
+    if (const std::shared_ptr<video::VideoFrames>& video = stream.video(); video != nullptr) {
+      video->note_stall();  // (the picture weighs the link with it: link_steps.h)
+    }
     // How long the device's word took to reach this: from the status's arrival (the session's thread)
     // to here - foobar2000's next update, at once when woken (update_wake_).
     const auto seen_after =
@@ -814,6 +818,38 @@ class OutputChromecast : public output_impl {
         std::format("Device stopped to buffer at {:.1f} s: seen {} ms after it said so",
                     media.position_seconds, seen_after));
     return true;
+  }
+
+  // The stalls report_stall did not see: a short one comes and goes between two of these looks
+  // (the session counts them as the device's word arrives: stall_rules::noted). Each is told once
+  // it is over, with how long it lasted, and counts as a delivery delay as report_stall's do.
+  void tell_untold_stalls(const PcmStream& stream, const MediaSnapshot& media) {
+    if (media.load_id != stalls_load_) {
+      stalls_load_ = media.load_id;
+      stalls_told_ = 0;
+    }
+    if (stall_started_) {
+      stalls_told_ = media.stalls.count;  // report_stall tells this one
+      return;
+    }
+    const std::optional<stall_rules::Untold> untold = stall_rules::untold(media.stalls, stalls_told_);
+    if (!untold) {
+      return;  // none, or one that lasts still (told once it is over)
+    }
+    stalls_told_ = media.stalls.count;
+    const std::string more = untold->missed > 1
+                                 ? std::format(" ({} more before it, as short)", untold->missed - 1)
+                                 : std::string{};
+    log(LogLevel::Info, "\"{}\" stopped to buffer at {:.1f} s for {} ms{}", device_name_, untold->position,
+        untold->lasted.count(), more);
+    StatusBoard::instance().add_event(std::format("device stopped to buffer at {:.1f} s for {} ms",
+                                                  untold->position, untold->lasted.count()));
+    VideoBoard::instance().add_event(std::format("Device stopped to buffer at {:.1f} s for {} ms{}",
+                                                 untold->position, untold->lasted.count(), more));
+    (void)link_->record(static_cast<std::uint32_t>(untold->lasted.count()));
+    if (const std::shared_ptr<video::VideoFrames>& video = stream.video(); video != nullptr) {
+      video->note_stall();
+    }
   }
 
   // A start told to play on what its rules ask (release_start_hold), with a picture: if the device
@@ -1528,6 +1564,8 @@ class OutputChromecast : public output_impl {
   const double buffer_seconds_;
   std::chrono::steady_clock::time_point last_level_trace_;
   std::optional<std::chrono::steady_clock::time_point> stall_started_;
+  std::uint64_t stalls_load_ = 0;  // the load whose stalls are counted (tell_untold_stalls)
+  std::uint16_t stalls_told_ = 0;  // of them, told
   // A start just told to play, watched for a stop to buffer right after (watch_start).
   struct StartWatch {
     std::uint64_t load_id = 0;

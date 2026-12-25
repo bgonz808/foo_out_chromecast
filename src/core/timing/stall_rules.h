@@ -56,6 +56,54 @@ inline constexpr std::size_t kMostNewStreams = 2;
   return given < kMostNewStreams || since_first >= kNextTryAfter;
 }
 
+// A device's stops to buffer while it plays, counted where its word arrives (CastSession, each
+// status it sends) rather than where the output looks (foobar2000's updates): one that comes and
+// goes between two looks is still told. Measured 2026-12-25, a mock TV reading 11 Mbit/s of a
+// 2160p stream: 15 stalls of at most 0.7 s, none told. Past a stream's first second only, as the
+// output's own look (a start's stop is the start's: watch_start). Per load: a new one starts at
+// none. The count stays at its most once there.
+struct Stalls {
+  using Clock = std::chrono::steady_clock;
+  Clock::time_point began;  // the last one's
+  Clock::time_point ended;  // the last one's end: the epoch while it lasts
+  double position = 0.0;    // where it stopped, in seconds
+  std::uint16_t count = 0;
+};
+inline constexpr double kStallsPastSeconds = 1.0;
+
+// The device's word: it played before (`was_playing`) and buffers now - a stall begins; it plays
+// or is paused now (`going_on`) - the one before has ended.
+[[nodiscard]] constexpr Stalls noted(Stalls stalls, bool was_playing, bool buffering, bool going_on,
+                                     double position, Stalls::Clock::time_point now) noexcept {
+  constexpr std::uint16_t kMost = 0xFFFF;
+  if (was_playing && buffering && position > kStallsPastSeconds) {
+    stalls.count = stalls.count == kMost ? kMost : static_cast<std::uint16_t>(stalls.count + 1);
+    stalls.began = now;
+    stalls.ended = {};
+    stalls.position = position;
+  } else if (going_on && stalls.count != 0 && stalls.ended == Stalls::Clock::time_point{}) {
+    stalls.ended = now;
+  }
+  return stalls;
+}
+
+// What the output has not told of a load's stalls, `told` of them so far: the last one, once it is
+// over, and how many there were since (`missed`, it included; the ones before it are known only by
+// number). None while one lasts: the output's own look may yet see it.
+struct Untold {
+  std::chrono::milliseconds lasted{0};
+  double position = 0.0;
+  std::uint16_t missed = 0;
+};
+[[nodiscard]] constexpr std::optional<Untold> untold(const Stalls& stalls, std::uint16_t told) noexcept {
+  if (stalls.count <= told || stalls.ended == Stalls::Clock::time_point{}) {
+    return std::nullopt;
+  }
+  return Untold{.lasted = std::chrono::duration_cast<std::chrono::milliseconds>(stalls.ended - stalls.began),
+                .position = stalls.position,
+                .missed = static_cast<std::uint16_t>(stalls.count - told)};
+}
+
 // Watches one device's stalls. look() is asked whenever its status is looked at.
 class StuckWatch {
  public:

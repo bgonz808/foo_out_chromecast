@@ -50,6 +50,7 @@ add_executable(foc_tests
   test_picture_clock.cpp
   test_picture_pace.cpp
   test_stride_steps.cpp
+  test_link_steps.cpp
   test_track_starts.cpp
   test_track_gap.cpp
   test_frame_timing.cpp

@@ -885,7 +885,7 @@ bool deliver(SOCKET client, PcmStream& stream, std::uint64_t token, const PcmStr
 class AckedSends {
  public:
   // `handed`: the bytes the connection was given before (the response's head, the stream's header).
-  explicit AckedSends(std::uint64_t handed) noexcept : handed_(handed) {}
+  explicit AckedSends(std::uint64_t handed) noexcept : handed_(handed), given_(handed) {}
 
   // A send through to Windows: what it completes, its bytes in `completes.bytes`.
   void sent(PcmStream::Delivered completes) noexcept { push(completes, false); }
@@ -907,6 +907,11 @@ class AckedSends {
       }
       first_ = (first_ + 1) % ring_.size();
       --count_;
+    }
+    if (stream.video() != nullptr) {
+      // (The picture's side: link_steps.h. Bytes as acknowledged, not as whole sends.)
+      stream.video()->note_connection(acknowledged_ - std::min(acknowledged_, given_),
+                                      info.sender_limited_ms);
     }
   }
 
@@ -941,6 +946,7 @@ class AckedSends {
   std::size_t first_ = 0;
   std::size_t count_ = 0;
   std::uint64_t handed_;
+  std::uint64_t given_;  // the bytes before the stream's (its head and header)
   std::uint64_t acknowledged_ = 0;
   PcmStream::Delivered last_;
 };
@@ -1061,10 +1067,25 @@ bool send_view(SOCKET client, PcmStream& stream, std::uint64_t token, const PcmS
   const std::optional<std::span<const std::byte>> encoded = encode_view(stream, token, view, encoder);
   // What this send completes, once it is through (see PcmStream::note_delivered).
   const PcmStream::Delivered completes = completed_by(stream, view, encoded.has_value());
+  // The sound the fragments written so far carry: the bytes' own time (the sound read runs ahead of
+  // it while the muxer waits for pictures - by up to a second, half of a 3 s measure).
+  const std::optional<video::AvMuxer::SentEnds> ends =
+      encoder.has_value() ? encoder->sent_ends() : std::optional<video::AvMuxer::SentEnds>{};
   const std::optional<TcpSendInfo> before = query_tcp_send_info(client);
   const auto send_started = std::chrono::steady_clock::now();
   const std::size_t sent_bytes = encoded ? encoded->size() : view.bytes();
-  if (!deliver(client, stream, token, view, encoded, keep_going)) {
+  // While a send waits on a slow link, what the device acknowledges is still read (each wait wakes
+  // within kPollTickMs): what the link carries is counted as it goes, not a whole send at a time.
+  constexpr auto kLookEvery = std::chrono::milliseconds(250);
+  auto looked = send_started;
+  const auto keep_going_and_look = [&] {
+    if (const auto now = std::chrono::steady_clock::now(); now - looked >= kLookEvery) {
+      looked = now;
+      look(stats, acked, stream);
+    }
+    return keep_going();
+  };
+  if (!deliver(client, stream, token, view, encoded, keep_going_and_look)) {
     return false;
   }
   const auto send_time =
@@ -1082,6 +1103,9 @@ bool send_view(SOCKET client, PcmStream& stream, std::uint64_t token, const PcmS
   acked.sent({.sound_frames = completes.sound_frames,
               .picture_frames = completes.picture_frames,
               .bytes = sent_bytes});
+  if (stream.video() != nullptr && ends.has_value()) {
+    stream.video()->note_sent(ends->sound, sent_bytes);  // (link_steps.h)
+  }
   note_send(sent_bytes, send_time, device_full_ms);
   stats.note_window(before, after, send_started);
   stats.add(sent_bytes);

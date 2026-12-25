@@ -22,6 +22,7 @@
 #include "net.h"
 #include "sync.h"
 #include "thread_name.h"
+#include "timing/stall_rules.h"
 #include "timing/start_timeline.h"
 #include "tls_client.h"
 #include "trace.h"
@@ -1506,6 +1507,10 @@ class CastSession::Worker {
     } else if (media.player_state == PlayerState::Buffering && previous_state == PlayerState::Playing) {
       start_timeline::stalled();
     }
+    media.stalls = stall_rules::noted(
+        media.stalls, previous_state == PlayerState::Playing, media.player_state == PlayerState::Buffering,
+        media.player_state == PlayerState::Playing || media.player_state == PlayerState::Paused,
+        media.position_seconds, now);
     media.duration_seconds = entry["media"]["duration"].number().value_or(media.duration_seconds);
     if (media.player_state == PlayerState::Idle && media.idle_reason != IdleReason::None) {
       // Terminal: the device has discarded this media session.
