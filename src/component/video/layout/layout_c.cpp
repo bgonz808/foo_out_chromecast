@@ -1100,7 +1100,7 @@ void LayoutC::tell_finding(Clock::duration band) {
 }
 
 bool LayoutC::band_reaches_times() const noexcept {
-  return meets(style_->reach(), geometry_.times);
+  return meets(geometry_.room, geometry_.times) || meets(style_->reach(), geometry_.times);
 }
 
 int LayoutC::bar_pixels(const NowPlaying& now, float scale) const noexcept {
@@ -1146,7 +1146,7 @@ void LayoutC::paint_part(ID2D1DeviceContext& canvas, float scale, Painter::Part 
   } else if (part == Painter::Part::Bar) {
     place = geometry_.bar;
   } else if (part == Painter::Part::Band) {
-    place = geometry_.band;
+    place = geometry_.room;  // (tight, the times' row too: the times drawn again over it after)
   }
   // Widened to whole pixels: inside, everything is drawn again from the ground up (edges
   // blended as a whole paint blends them); outside, nothing is touched.
@@ -1201,9 +1201,10 @@ void LayoutC::paint_part(ID2D1DeviceContext& canvas, float scale, Painter::Part 
   }
 }
 
-// The cases may overhang the band into the times' strip, drawn before it - the outermost of columns cut at
-// the picture's side reach its corners: the times again there, over them, as a whole picture has them. Lit
-// again, where the parts lit are; drawn whole, where the cases lie.
+// The band's room may share the times' row (tight), and the cases may overhang it into the times' strip,
+// drawn before it - the outermost of columns cut at the picture's side reach its corners: the times again
+// there, over them, as a whole picture has them. Lit again, where the parts lit are; drawn whole, where
+// the room and the cases lie.
 void LayoutC::times_over_cases(ID2D1DeviceContext& canvas, const NowPlaying& now) {
   const auto times_over = [&](const Box& area) {
     canvas.PushAxisAlignedClip(D2D1::RectF(area.left, area.top, area.right, area.bottom),
@@ -1218,7 +1219,9 @@ void LayoutC::times_over_cases(ID2D1DeviceContext& canvas, const NowPlaying& now
         times_over(parts.parts.at(at));
       }
     }
-  } else if (band_reaches_times()) {
+  } else if (meets(geometry_.room, geometry_.times)) {
+    times_over(geometry_.room);  // (the times wholly in it: once, their edges never drawn twice)
+  } else if (meets(style_->reach(), geometry_.times)) {
     times_over(style_->reach());
   }
 }

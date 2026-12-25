@@ -472,7 +472,9 @@ class LayoutContent final : public PageContent {
                                                  : "For a cover set to Fill"sv;
       case Topic::CoverSize: {
         const video::layout::BandGeometry band = video::layout::band_geometry(edited_.shape());
-        return say("{} px at 1080p; 100%: as large as the rows allow{}", std::lround(band.cell),
+        const bool seen = edited_.cases && band.slots > 0;  // (a case: as tall as it is seen)
+        return say("{} px{} at 1080p; 100%: as large as the rows allow{}",
+                   std::lround(seen ? band.history.at(0).height() : band.cell), seen ? " tall" : "",
                    band.clipped ? "; outer columns cut at the edge" : "");
       }
       case Topic::Overlap:

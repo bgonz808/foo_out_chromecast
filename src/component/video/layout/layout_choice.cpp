@@ -14,6 +14,11 @@
 #include "core/net.h"
 #include "core/video/layout/art_accent.h"
 #include "core/video/layout/band_grid.h"
+#include "core/video/layout/case_motion.h"
+#include "core/video/layout/case_thickness.h"
+#include "core/video/layout/case_view.h"
+#include "core/video/layout/cover_stack.h"
+#include "core/video/layout/jewel_case.h"
 #include "core/video/layout/litany.h"
 #include "core/video/layout/text_look.h"
 
@@ -145,6 +150,39 @@ Enum kept_enum(const char* key, Enum fallback, Enum last) {
 
 std::span<const char* const> layout_keys() noexcept {
   return kKeys;
+}
+
+video::layout::BandShape LayoutChoice::shape() const noexcept {
+  video::layout::BandShape made{
+      .arrangement = arrangement(),
+      .place = place,
+      .bar_place = bar_place,
+      .bar_fit = bar_fit,
+      .bar_look = bar_look,
+      .columns = columns,
+      .rows = rows,
+      .size = size,
+      .across = across,
+      .down = down,
+      .overlap = overlap,
+      .times = text_sizes.share(video::layout::TextElement::Times),
+      .wave = static_cast<float>(wave_height) / static_cast<float>(video::layout::kUsualWave)};
+  if (timeline && cases) {
+    // The cases at rest as the Cases style sets them (case_style.cpp's place): the thinnest, turned as
+    // the tilt and the stack's overlap turn them, askew as far as they lean.
+    constexpr float kTenths = 10.0F;
+    video::layout::CaseShape case_shape;
+    case_shape.thickness =
+        static_cast<float>(video::layout::case_thickness(cases_look.thickness, 0)) / kTenths;
+    const video::layout::StackLook stack = video::layout::stack_look(overlap, 0, askew, 0);
+    const float tilt = static_cast<float>(cases_look.tilt) * video::layout::kRadiansPerDegree;
+    video::layout::CasePose rest =
+        video::layout::rest_pose(video::layout::stack_turn(tilt, stack.overlap), false);
+    rest.roll = stack.askew;
+    made.cases = true;
+    made.seen = video::layout::seen_share(case_shape, rest, made);
+  }
+  return made;
 }
 
 LayoutChoice default_layout_choice() noexcept {

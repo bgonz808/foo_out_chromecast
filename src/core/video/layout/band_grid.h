@@ -87,10 +87,10 @@ inline constexpr float kCanvasWidth = 1920.0F;
 inline constexpr float kCanvasHeight = 1080.0F;
 
 // The side covers' size and the spaces between them, percent: the size of the largest that fits, the
-// spaces of a cover's side. A jewel case needs little more than its slot: turned, it gets narrower
-// about as fast as its spine comes into view. The usual spaces keep cases of the usual thickness and
-// tilt apart, whatever their discs and motion (tests/test_case_view.cpp); the thickest, lively, need
-// 14% across and 10% down.
+// spaces of a cover's side. A jewel case needs little more than its slot's width: turned, it gets
+// narrower about as fast as its spine comes into view; its slot is as tall as the case is seen. The
+// usual spaces keep cases of the usual thickness and tilt apart, whatever their discs and motion
+// (tests/test_case_view.cpp); the thickest, lively, need 14% across and 10% down.
 inline constexpr std::uint32_t kLeastSize = 50;
 inline constexpr std::uint32_t kMostSize = 100;
 inline constexpr std::uint32_t kMostSpacing = 60;
@@ -111,6 +111,11 @@ struct BandShape {
   std::uint32_t overlap = 0;            // 0 - kMostOverlap: of a column's pitch, taken away
   float times = 1.0F;                   // the times' size, of their usual (text_look.h's TextSizes)
   float wave = 1.0F;                    // a waveform's strip, of its usual height
+  // The side covers as jewel cases: their slots as tall as a case is seen (`seen`, of the slot's width:
+  // turned and from the camera - case_view.h's seen_share), the band's room less the grid's inset
+  // above and below; the cases stand on its floor. Flat covers: squares, centred in the room.
+  bool cases = false;
+  float seen = 1.0F;
 };
 
 struct BandGeometry {
@@ -119,8 +124,9 @@ struct BandGeometry {
   Box times;       // elapsed (left) and total (right), on the bar's inner side
   Box band;        // the band, under the visualizer
   Box ground;      // the band's backdrop: the band, and tight, the times beside it
+  Box room;        // where the band's covers and middle lie: the band, and tight, the times' row too
   TimesOn times_on = TimesOn::Strip;
-  Box middle;      // between the grids
+  Box middle;      // between the grids, in the room
   Box cover;       // the current cover: a square, or the whole middle (Fill)
   Box text;        // the text; C2 with the cover centered: its first lines, right-aligned
   Box text_after;  // C2 with the cover centered: the later lines; empty otherwise
@@ -128,7 +134,7 @@ struct BandGeometry {
   std::array<Box, kMostSlots> next{};     // the releases to come: slot 0 the nearest
   std::uint32_t slots = 0;  // a side's slots in use: the columns that reach into the picture x rows
   std::uint32_t rows = 0;   // a column's slots
-  float cell = 0.0F;        // a slot's side
+  float cell = 0.0F;        // a slot's width (flat covers: its side)
   float pitch = 0.0F;       // from one column to the next (less than a cell: overlapped)
   bool clipped = false;     // the outer columns run past the picture's sides
   // The text is split either side of the cover (C2, the cover centered).
@@ -149,7 +155,7 @@ inline constexpr float kBarTimesGap = 8.0F;
 inline constexpr float kTimesBandGap = 10.0F;
 inline constexpr float kGridInset = 12.0F;           // above and below the grids, at least
 inline constexpr float kMiddleGap = 24.0F;           // between a grid and the middle: as the margin
-inline constexpr float kMiddleInset = 16.0F;         // the middle, from the band's top and bottom
+inline constexpr float kMiddleInset = 16.0F;         // the middle, from the room's top and bottom
 inline constexpr float kLeastMiddle = 640.0F;        // the grids shrink to leave the middle this wide
 inline constexpr float kLeastSplitMiddle = 1120.0F;  // C2 centered: the cover and two columns of text
 inline constexpr float kCoverInset = 18.0F;          // the current cover's square, inside the middle
@@ -184,13 +190,16 @@ inline constexpr Box kClassicVisualiser{.left = 60.0F, .top = 60.0F, .right = 18
 // Layout C's rows: the visualizer, the band under it, and the seek bar with its times at the
 // picture's top, between the two, or at its bottom.
 // `ground`: where the band's backdrop goes - the band, and tight, the times beside it too: then they
-// have no strip of their own, but lie over the band's backdrop.
+// have no strip of their own, but lie over the band's backdrop. `room`: where the band's covers and
+// middle lie - the ground short of the bar: tight, the times share their row with them, drawn over
+// them (the user, 2026-12-24: "being less precious with" the times' row).
 struct Rows {
   Box visualiser;
   Box bar;
   Box times;
   Box band;
   Box ground;
+  Box room;
   TimesOn times_on = TimesOn::Strip;
 };
 [[nodiscard]] constexpr Rows rows_of(const BandShape& shape) noexcept {
@@ -212,6 +221,7 @@ struct Rows {
       rows.times = across(rows.bar.bottom, rows.bar.bottom + times, side);
       rows.band = across(kCanvasHeight - kBandHeight, kCanvasHeight, 0.0F);
       rows.ground = rows.band;
+      rows.room = rows.band;
       rows.visualiser = across(rows.times.bottom, rows.band.top, 0.0F);
       return rows;
     case BarPlace::Middle:
@@ -220,11 +230,13 @@ struct Rows {
         rows.times = across(rows.band.top - times, rows.band.top, side);
         rows.bar = across(rows.times.top - bar_height, rows.times.top, 0.0F);
         rows.ground = across(rows.times.top, rows.band.bottom, 0.0F);
+        rows.room = rows.ground;
         rows.visualiser = across(0.0F, rows.bar.top, 0.0F);
       } else {
         rows.times = across(rows.band.top - kTimesBandGap - times, rows.band.top - kTimesBandGap, side);
         rows.bar = across(rows.times.top - kBarTimesGap - bar_height, rows.times.top - kBarTimesGap, inset);
         rows.ground = rows.band;
+        rows.room = rows.band;
         rows.visualiser = across(0.0F, rows.bar.top - kMiddleBarGap, 0.0F);
       }
       return rows;
@@ -235,8 +247,22 @@ struct Rows {
   rows.times = across(rows.bar.top - times, rows.bar.top, side);
   rows.band = across(rows.times.top - kBandHeight, rows.times.top, 0.0F);
   rows.ground = tight ? across(rows.band.top, kCanvasHeight, 0.0F) : rows.band;
+  rows.room = tight ? across(rows.band.top, rows.bar.top, 0.0F) : rows.band;
   rows.visualiser = across(0.0F, rows.band.top, 0.0F);
   return rows;
+}
+
+// The grids' room: the band's, less the grid's inset above and below.
+[[nodiscard]] constexpr Box grid_room(const Box& room) noexcept {
+  return Box{.left = room.left,
+             .top = room.top + band::kGridInset,
+             .right = room.right,
+             .bottom = room.bottom - band::kGridInset};
+}
+
+// A side cover's height as seen, of its slot's width (flat: 1).
+[[nodiscard]] constexpr float seen_height(const BandShape& shape) noexcept {
+  return shape.cases && shape.seen > 0.0F ? shape.seen : 1.0F;
 }
 
 // The visualizer's place in a layout.
@@ -259,6 +285,7 @@ struct Rows {
   geometry.times = placed.times;
   geometry.band = placed.band;
   geometry.ground = placed.ground;
+  geometry.room = placed.room;
   geometry.times_on = placed.times_on;
 
   // The grids: cells as large as the rows allow, then the size's share of that, whatever the columns
@@ -266,7 +293,9 @@ struct Rows {
   // shine"). A column is a cell and its space wide, the space half on each side - overlapped, the
   // columns after the outermost come nearer by the overlap's share of that; what the covers leave is
   // the middle's. Columns that would leave the middle too narrow run on past the picture's sides, cut
-  // there; those wholly past them are not laid out (nor their covers read).
+  // there; those wholly past them are not laid out (nor their covers read). Jewel cases: the cells as
+  // tall as the rows allow, as the cases are seen, and as wide as such a case; the lowest row standing
+  // on the room's floor.
   float grid_width = 0.0F;
   if (columns != 0) {
     const auto row_count = static_cast<float>(rows);
@@ -277,20 +306,24 @@ struct Rows {
     const float size = static_cast<float>(std::clamp(shape.size, kLeastSize, kMostSize)) / kPercent;
     const float kept =
         1.0F - (static_cast<float>(std::min<std::uint32_t>(shape.overlap, kMostOverlap)) / kPercent);
-    const float tallest = geometry.band.height() - (2.0F * kGridInset);
+    const float seen = seen_height(shape);
+    const Box room = grid_room(geometry.room);
+    const float tallest = room.height();
     const float by_rows = tallest / (row_count + ((row_count - 1.0F) * down));
     const bool split = shape.arrangement != Arrangement::Over && shape.place == CoverPlace::Middle;
     const float least = split ? kLeastSplitMiddle : kLeastMiddle;
     const float side_room = (kCanvasWidth - (2.0F * kMargin) - (2.0F * kMiddleGap) - least) / 2.0F;
     const float columns_wide = (1.0F + across) * (1.0F + ((column_count - 1.0F) * kept));  // in cells
-    geometry.cell = by_rows * size;
+    const float high = by_rows * size;                                                     // a slot's height
+    geometry.cell = high / seen;
     geometry.pitch = geometry.cell * (1.0F + across) * kept;
     const float whole_width = geometry.cell * columns_wide;
     geometry.clipped = whole_width > side_room;
     grid_width = std::min(whole_width, side_room);  // on this side of the middle (the rest: past the side)
-    const float row_pitch = geometry.cell * (1.0F + down);
-    const float grid_height = geometry.cell + ((row_count - 1.0F) * row_pitch);
-    const float grid_top = geometry.band.top + ((geometry.band.height() - grid_height) / 2.0F);
+    const float row_pitch = high * (1.0F + down);
+    const float grid_height = high + ((row_count - 1.0F) * row_pitch);
+    const float grid_top = shape.cases ? room.bottom - grid_height  // (standing on the room's floor)
+                                       : room.top + ((room.height() - grid_height) / 2.0F);
     const float beside = (geometry.cell * across) / 2.0F;  // the square, centered in its column
     const float pitch = geometry.pitch;
     // The history's grid ends at the middle's gap, the next's begins there; each runs outward.
@@ -312,20 +345,16 @@ struct Rows {
       const float top = grid_top + (static_cast<float>(slot % rows) * row_pitch);
       const float history_left = history_start + ((column_count - 1.0F - outward) * pitch) + beside;
       const float next_square = next_left + (outward * pitch) + beside;
-      geometry.history.at(slot) = Box{.left = history_left,
-                                      .top = top,
-                                      .right = history_left + geometry.cell,
-                                      .bottom = top + geometry.cell};
-      geometry.next.at(slot) = Box{.left = next_square,
-                                   .top = top,
-                                   .right = next_square + geometry.cell,
-                                   .bottom = top + geometry.cell};
+      geometry.history.at(slot) =
+          Box{.left = history_left, .top = top, .right = history_left + geometry.cell, .bottom = top + high};
+      geometry.next.at(slot) =
+          Box{.left = next_square, .top = top, .right = next_square + geometry.cell, .bottom = top + high};
     }
   }
   geometry.middle = Box{.left = kMargin + grid_width + kMiddleGap,
-                        .top = geometry.band.top + kMiddleInset,
+                        .top = geometry.room.top + kMiddleInset,
                         .right = kCanvasWidth - kMargin - grid_width - kMiddleGap,
-                        .bottom = geometry.band.bottom - kMiddleInset};
+                        .bottom = geometry.room.bottom - kMiddleInset};
 
   // The current cover, and the text beside or over it.
   const Box& middle = geometry.middle;

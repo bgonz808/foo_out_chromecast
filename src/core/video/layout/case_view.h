@@ -1,9 +1,10 @@
 // How a jewel case is seen in its slot (layout C's 3D style): from one camera for all of them, in
 // front of the picture's middle (a case's own camera straight in front of it, when asked); unturned, the
-// case's middle plane is as wide as the slot's square - where the flat style puts the cover - and
-// centred in it, so that its clear hinge strip never reaches into the text or the next slot. Each case
-// is drawn into a tile of its own (the slot's square widened to hold the case in every pose it can
-// take), then set into the picture. Pure, unit tested.
+// case's middle plane is as wide as the slot - where the flat style puts the cover - and centred across
+// it (as seen, it stands on the slot's bottom edge), so that its clear hinge strip never reaches into the
+// text or the next slot. Each case
+// is drawn into a tile of its own (the slot widened to hold the case in every pose it can take), then
+// set into the picture. Pure, unit tested.
 #pragma once
 
 #include <array>
@@ -31,6 +32,13 @@ struct CaseEye {
   float y = 0.0F;
   float distance = 1.0F;
 };
+// The one camera, for a picture `scale` target pixels to a canvas unit.
+[[nodiscard]] constexpr CaseEye picture_eye(float scale) noexcept {
+  constexpr float kMiddle = 0.5F;
+  return CaseEye{.x = kCanvasWidth * kMiddle * scale,
+                 .y = kCanvasHeight * kMiddle * scale,
+                 .distance = kEyeDistance * kCanvasHeight * scale};
+}
 
 // A 4 x 4 matrix for row vectors (v' = v M), rows first: HLSL's row_major float4x4 with mul(v, M).
 using Matrix4 = std::array<float, 16>;
@@ -51,6 +59,14 @@ struct CaseFrame {
 // its own camera, straight in front of it.
 [[nodiscard]] CaseFrame case_frame(const CaseShape& shape, const Box& slot, const CaseEye& eye) noexcept;
 [[nodiscard]] CaseFrame case_frame(const CaseShape& shape, const Box& slot) noexcept;
+// The same, moved up or down so that the case at `rest` is seen standing on the slot's bottom edge:
+// below the camera, a case is seen lower the nearer its parts are (a turned case's near side, larger,
+// lower).
+[[nodiscard]] CaseFrame standing_frame(const CaseShape& shape, const Box& slot, const CaseEye& eye,
+                                       const CasePose& rest) noexcept;
+// How tall cases at `rest` are seen in `band`'s grid (standing in their slots, from the one camera),
+// of their slots' width - in the row that sees them tallest: band_grid's BandShape::seen.
+[[nodiscard]] float seen_share(const CaseShape& shape, const CasePose& rest, const BandShape& band) noexcept;
 
 // A point or a direction about the case's middle (millimetres) in `pose`: turned, tipped, then rolled -
 // as project() and the shader turn the case.

@@ -153,22 +153,8 @@ struct LayoutChoice {
   [[nodiscard]] bool text_on_cover() const noexcept {
     return text_over || place == video::layout::CoverPlace::Fill;
   }
-  [[nodiscard]] video::layout::BandShape shape() const noexcept {
-    return video::layout::BandShape{
-        .arrangement = arrangement(),
-        .place = place,
-        .bar_place = bar_place,
-        .bar_fit = bar_fit,
-        .bar_look = bar_look,
-        .columns = columns,
-        .rows = rows,
-        .size = size,
-        .across = across,
-        .down = down,
-        .overlap = overlap,
-        .times = text_sizes.share(video::layout::TextElement::Times),
-        .wave = static_cast<float>(wave_height) / static_cast<float>(video::layout::kUsualWave)};
-  }
+  // The geometry's shape: the Cases' slots as tall as their cases are seen (band_grid.h's BandShape).
+  [[nodiscard]] video::layout::BandShape shape() const noexcept;
 };
 // Its fields' and 3 bytes after CaseLook's five one-byte choices (x86's too).
 inline constexpr std::size_t kLayoutChoiceBytes = 904;

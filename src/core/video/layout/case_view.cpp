@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <tuple>
 
@@ -154,6 +155,47 @@ CaseFrame case_frame(const CaseShape& shape, const Box& slot) noexcept {
                    .distance = kViewDistance * width,
                    .eye_x = centre_x,
                    .eye_y = centre_y};
+}
+
+CaseFrame standing_frame(const CaseShape& shape, const Box& slot, const CaseEye& eye,
+                         const CasePose& rest) noexcept {
+  CaseFrame frame = case_frame(shape, slot, eye);
+  // Moved, its seen foot moves a little more or less (as far as its lowest corner's depth says): moved
+  // once, then by what the first move showed.
+  const float first = case_bounds(shape, frame, rest).bottom;
+  const float moved = slot.bottom - first;
+  frame.centre_y += moved;
+  const float second = case_bounds(shape, frame, rest).bottom;
+  constexpr float kLeastResponse = 1e-3F;
+  const float response = (second - first) / moved;
+  if (std::fabs(moved) > kLeastResponse && response > kLeastResponse) {
+    frame.centre_y += (slot.bottom - second) / response;
+  }
+  return frame;
+}
+
+float seen_share(const CaseShape& shape, const CasePose& rest, const BandShape& band) noexcept {
+  // First as tall as its middle plane, then as each pass's cases are seen: larger slots, the camera a
+  // little nearer to them (the share settles within a pass or two).
+  constexpr int kPasses = 3;
+  const CaseEye eye = picture_eye(1.0F);
+  BandShape fitted = band;
+  fitted.cases = true;
+  float share = shape.height / std::max(shape.width, 1.0F);
+  for (int pass = 0; pass < kPasses; ++pass) {
+    fitted.seen = share;
+    const BandGeometry geometry = band_geometry(fitted);
+    if (geometry.slots == 0 || !(geometry.cell > 0.0F)) {
+      return share;
+    }
+    float tallest = 0.0F;
+    for (std::uint32_t row = 0; row < geometry.rows; ++row) {  // (the nearest column's)
+      const Box& slot = geometry.history.at(row);
+      tallest = std::max(tallest, case_bounds(shape, standing_frame(shape, slot, eye, rest), rest).height());
+    }
+    share = tallest / geometry.cell;
+  }
+  return share;
 }
 
 Seen project(const CaseShape& shape, const CaseFrame& frame, const CasePose& pose, Vec3 point) noexcept {

@@ -86,8 +86,9 @@ class LayoutC {
   [[nodiscard]] bool moving() const noexcept {
     return style_->moving() || std::ranges::any_of(layers_, &TextLayer::finding_pending);
   }
-  // The band's covers reach into the times' box (a case seen tilted overhangs the band): the times drawn
-  // again there, from the ground up, would cut them - the band is drawn again after them.
+  // The band's covers or middle reach into the times' box (tight, they share its row; a case seen tilted
+  // overhangs the band): the times drawn again there, from the ground up, would cut them - the band is
+  // drawn again after them.
   [[nodiscard]] bool band_reaches_times() const noexcept;
 
   // As Painter's (layout_painter.h): the whole picture, or one part of one painted whole before.

@@ -439,13 +439,11 @@ void CaseStyle::place(const video::layout::BandGeometry& geometry, float scale, 
   const float tilt = static_cast<float>(look_.tilt) * video::layout::kRadiansPerDegree;
   // (A case's frame asks only its width: the same for every thickness.)
   const video::layout::CaseShape& shape = forms_.front().shape;
-  // (All of them seen from one camera, in front of the picture's middle: the band from above.)
-  const video::layout::CaseEye eye{
-      .x = video::layout::kCanvasWidth * 0.5F * scale,
-      .y = video::layout::kCanvasHeight * 0.5F * scale,
-      .distance = video::layout::kEyeDistance * video::layout::kCanvasHeight * scale};
+  // (All of them seen from one camera, in front of the picture's middle: the band from above; the
+  // sides' cases seen standing on their slots' bottom edges, the current one where it was.)
+  const video::layout::CaseEye eye = video::layout::picture_eye(scale);
   const auto spot_for = [&shape, &eye](const Box& slot, const CasePose& rest) {
-    return Spot{.frame = video::layout::case_frame(shape, slot, eye), .slot = slot, .rest = rest};
+    return Spot{.frame = video::layout::standing_frame(shape, slot, eye, rest), .slot = slot, .rest = rest};
   };
   // The stack: turned further as the cases overlap (their spines side by side at the most), each
   // askew its own way; scattered, a case moves as far as its tile allows.
@@ -464,7 +462,10 @@ void CaseStyle::place(const video::layout::BandGeometry& geometry, float scale, 
   }
   grid_side_ = geometry.cell * scale;
   scale_ = scale;
-  current_spot_ = spot_for(scaled(geometry.cover, scale), video::layout::rest_pose(tilt, false));
+  const Box current = scaled(geometry.cover, scale);
+  current_spot_ = Spot{.frame = video::layout::case_frame(shape, current, eye),
+                       .slot = current,
+                       .rest = video::layout::rest_pose(tilt, false)};
   // (Moving until the first picture's cases find how much room they have.)
   moves_ = look_.liveliness != video::layout::Liveliness::Off;
 }
@@ -1911,7 +1912,7 @@ Box CaseStyle::reach_of(std::span<const Drawn> cases) const noexcept {
 }
 
 Box CaseStyle::whole_of(const video::layout::BandGeometry& geometry) const noexcept {
-  return whole_of_box(geometry.band);
+  return whole_of_box(geometry.room);
 }
 
 Box CaseStyle::whole_of_box(const Box& canvas) const noexcept {

@@ -22,6 +22,9 @@
 
 namespace {
 
+using foc::video::layout::band_geometry;
+using foc::video::layout::BandGeometry;
+using foc::video::layout::BandShape;
 using foc::video::layout::Box;
 using foc::video::layout::box_occlusion;
 using foc::video::layout::box_silhouette;
@@ -52,10 +55,13 @@ using foc::video::layout::Liveliness;
 using foc::video::layout::motion_reach;
 using foc::video::layout::neighbor_box;
 using foc::video::layout::occlusion_reach;
+using foc::video::layout::picture_eye;
 using foc::video::layout::print_corner;
 using foc::video::layout::project;
 using foc::video::layout::rest_pose;
 using foc::video::layout::Seen;
+using foc::video::layout::seen_share;
+using foc::video::layout::standing_frame;
 using foc::video::layout::Vec3;
 using foc::video::layout::visual_lights;
 using foc::video::layout::VisualLight;
@@ -189,6 +195,35 @@ FOC_TEST(case_seen_from_one_eye) {
   const Vec3 mid{.x = sum.x / 8.0F, .y = sum.y / 8.0F, .z = sum.z / 8.0F};
   FOC_CHECK(near(eye.x + (frame.scale * mid.x * frame.distance / mid.z), next.centre_x, 1e-2F) &&
             near(eye.y + (frame.scale * mid.y * frame.distance / mid.z), next.centre_y, 1e-2F));
+}
+
+FOC_TEST(case_stands_in_its_slot_as_seen) {
+  // A shelf's cases (turned 78 degrees, as at 85% overlap) and a grid's (facing), in one row and two:
+  // seen_share's slots hold each case as seen, its foot on the slot's bottom edge, the tallest row's
+  // filling its slot.
+  const CaseShape shape;
+  const CaseEye eye = picture_eye(1.0F);
+  constexpr float kShelfTurn = 1.365F;
+  for (const float turn : {0.0F, kShelfTurn}) {
+    for (const std::uint32_t rows : {1U, 2U}) {
+      BandShape band{.columns = 6, .rows = rows, .across = 0, .down = 6, .overlap = turn > 0.0F ? 85U : 0U};
+      band.cases = true;
+      const CasePose rest = rest_pose(turn, false);
+      band.seen = seen_share(shape, rest, band);
+      // Turned, a case is seen taller than its slot is wide (its near side nearer); facing, shorter (125
+      // of 142 mm, its top edge seen from above).
+      FOC_CHECK(turn > 0.0F ? band.seen > 1.0F : band.seen > 0.88F && band.seen < 0.95F);
+      const BandGeometry geometry = band_geometry(band);
+      float tallest = 0.0F;
+      for (std::uint32_t row = 0; row < rows; ++row) {
+        const Box& slot = geometry.history.at(row);
+        const Box seen = case_bounds(shape, standing_frame(shape, slot, eye, rest), rest);
+        FOC_CHECK(near(seen.bottom, slot.bottom) && seen.top >= slot.top - 0.5F);
+        tallest = std::max(tallest, seen.height() / slot.height());
+      }
+      FOC_CHECK(near(tallest, 1.0F, 0.005F));
+    }
+  }
 }
 
 FOC_TEST(case_tile_holds_every_pose_within_reach) {
