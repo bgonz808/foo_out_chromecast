@@ -47,8 +47,12 @@ class StreamServer {
     }
   };
 
+  // Who can connect: anything on the network (a Cast device), or programs on this PC only - the tests,
+  // which listen on 127.0.0.1 alone and so never meet Windows Firewall's question.
+  enum class Reach : std::uint8_t { Network, ThisPc };
+
   // Binds and starts listening. `port` 0 picks an ephemeral port. Check ok().
-  explicit StreamServer(std::uint16_t port);
+  explicit StreamServer(std::uint16_t port, Reach reach = Reach::Network);
 
   // The buffer a connection's fragments are built in (the largest by far: a keyframe's
   // second at 2160p is ~5 MB) is the server's, lent to each connection in turn: a skip's

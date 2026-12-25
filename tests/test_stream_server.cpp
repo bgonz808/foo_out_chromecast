@@ -30,6 +30,8 @@ using foc::PcmFormat;
 using foc::PcmStream;
 using foc::StreamServer;
 
+// The servers here listen on 127.0.0.1 only: a test program never asks Windows Firewall for anything.
+constexpr StreamServer::Reach kThisPc = StreamServer::Reach::ThisPc;
 constexpr PcmFormat kFormat{.sample_rate = 8000, .channels = 1, .bits_per_sample = 16};
 constexpr DWORD kReceiveTimeoutMs = 5000;
 
@@ -64,7 +66,7 @@ std::string fetch(std::uint16_t port, std::string_view request) {
 // one kept, the second grew its own from nothing every skip. Given back with both kept,
 // the smallest goes.
 FOC_TEST(stream_server_keeps_a_fragment_buffer_for_each_of_a_skips_connections) {
-  StreamServer server(0);
+  StreamServer server(0, kThisPc);
   const auto with_room = [](std::size_t room) {
     std::vector<std::byte> buffer;
     buffer.reserve(room);
@@ -84,7 +86,7 @@ FOC_TEST(stream_server_keeps_a_fragment_buffer_for_each_of_a_skips_connections) 
 }
 
 FOC_TEST(stream_server_serves_a_published_stream) {
-  StreamServer server(0);
+  StreamServer server(0, kThisPc);
   FOC_CHECK(server.ok());
   FOC_CHECK(server.port() != 0);
 
@@ -124,7 +126,7 @@ FOC_TEST(stream_server_serves_flac) {
   constexpr std::uint32_t kMultiplier = 1103515245;
   constexpr std::uint32_t kIncrement = 12345;
   constexpr float kFullScale = 32768.0F;
-  StreamServer server(0);
+  StreamServer server(0, kThisPc);
   FOC_CHECK(server.ok());
   const auto stream = std::make_shared<PcmStream>(kStereo, PcmStream::Options{.capacity_frames = kFrames,
                                                                               .lead_frames = 0,
@@ -168,7 +170,7 @@ FOC_TEST(stream_server_serves_flac) {
 }
 
 FOC_TEST(stream_server_rejects_what_it_does_not_serve) {
-  StreamServer server(0);
+  StreamServer server(0, kThisPc);
   FOC_CHECK(server.ok());
   const auto stream =
       std::make_shared<PcmStream>(kFormat, PcmStream::Options{.capacity_frames = 16, .lead_frames = 0});
@@ -202,7 +204,7 @@ std::shared_ptr<StreamServer::Resource> make_resource(std::string_view content_t
 }
 
 FOC_TEST(stream_server_serves_fixed_resources) {
-  StreamServer server(0);
+  StreamServer server(0, kThisPc);
   FOC_CHECK(server.ok());
   const std::string path = server.publish_resource(make_resource("image/png", ".png", "not really a png"));
   FOC_CHECK(path.starts_with("/art/") && path.ends_with(".png"));
@@ -222,7 +224,7 @@ FOC_TEST(stream_server_serves_fixed_resources) {
 }
 
 FOC_TEST(stream_server_addresses_resources_by_content) {
-  StreamServer server(0);
+  StreamServer server(0, kThisPc);
   FOC_CHECK(server.ok());
   // Same bytes: same URL, however often they are published. Different bytes: never.
   const std::string first = server.publish_resource(make_resource("image/jpeg", ".jpg", "cover A"));
@@ -240,7 +242,7 @@ FOC_TEST(stream_server_addresses_resources_by_content) {
 }
 
 FOC_TEST(stream_server_holds_a_request_for_a_reserved_resource) {
-  StreamServer server(0);
+  StreamServer server(0, kThisPc);
   FOC_CHECK(server.ok());
   const std::string reserved = server.reserve_resource();
   FOC_CHECK(reserved.starts_with("/art/"));
@@ -309,7 +311,7 @@ FOC_TEST(stream_server_sends_a_starts_filler_as_one_box_between_others) {
   constexpr PcmFormat kCd{.sample_rate = 44100, .channels = 2, .bits_per_sample = 16};
   constexpr std::uint64_t kPlanned = 400'000;
   constexpr std::size_t kTwoSeconds = 88'200;
-  StreamServer server(0);
+  StreamServer server(0, kThisPc);
   const auto video = std::make_shared<foc::video::VideoFrames>(1920, 1080, 60, 600);
   for (std::uint64_t number = 0; number < 120; ++number) {
     video->push(encoded_frame(number, number % 60 == 0));
@@ -379,7 +381,7 @@ FOC_TEST(stream_server_stops_with_a_connection_open) {
   const foc::Socket client(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
   const auto started = std::chrono::steady_clock::now();
   {
-    StreamServer server(0);
+    StreamServer server(0, kThisPc);
     const std::string path = server.publish(stream);
     const std::vector<foc::SocketAddress> addresses = foc::resolve_host("127.0.0.1", server.port());
     FOC_CHECK(!addresses.empty() &&

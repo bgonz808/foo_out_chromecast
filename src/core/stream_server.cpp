@@ -141,26 +141,40 @@ std::string redirect_head(std::string_view location) {
   return head;
 }
 
-Socket open_listener(std::uint16_t port, std::string& error) {
-  // One dual-stack socket serves both IPv4 and IPv6 clients.
-  Socket listener(socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP));
+// The network's: one dual-stack socket on every interface serves both IPv4 and IPv6 clients. This PC's
+// only: IPv4's loopback address alone (the tests connect to 127.0.0.1).
+Socket open_listener(std::uint16_t port, StreamServer::Reach reach, std::string& error) {
+  const bool network = reach == StreamServer::Reach::Network;
+  Socket listener(socket(network ? AF_INET6 : AF_INET, SOCK_STREAM, IPPROTO_TCP));
   if (!listener.valid()) {
     error = "socket(): " + last_socket_error_text();
     return {};
   }
   const DWORD v6_only = 0;
   const BOOL exclusive = TRUE;
-  // setsockopt takes its option value as const char* regardless of the real type.
+  // setsockopt and bind take their option value and address untyped, whatever the real type.
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
-  setsockopt(listener.get(), IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6_only),
-             sizeof(v6_only));
+  if (network) {
+    setsockopt(listener.get(), IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6_only),
+               sizeof(v6_only));
+  }
   setsockopt(listener.get(), SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive),
              sizeof(exclusive));
-  sockaddr_in6 address{};
-  address.sin6_family = AF_INET6;
-  address.sin6_port = htons(port);
-  if (bind(listener.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
-    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+  int bound = 0;
+  if (network) {
+    sockaddr_in6 address{};
+    address.sin6_family = AF_INET6;
+    address.sin6_port = htons(port);
+    bound = bind(listener.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+  } else {
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    bound = bind(listener.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+  }
+  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+  if (bound != 0) {
     error = "bind(): " + last_socket_error_text();
     return {};
   }
@@ -173,12 +187,12 @@ Socket open_listener(std::uint16_t port, std::string& error) {
 
 }  // namespace
 
-StreamServer::StreamServer(std::uint16_t port) {
+StreamServer::StreamServer(std::uint16_t port, Reach reach) {
   if (!winsock_.ok() || !stop_event_.valid()) {
     error_ = "cannot initialise networking";
     return;
   }
-  listener_ = open_listener(port, error_);
+  listener_ = open_listener(port, reach, error_);
   if (!listener_.valid()) {
     return;
   }
