@@ -19,6 +19,12 @@
 //    stride at 1 in 11 to 1 in 2 for 35-50 s - 5 to 30 new pictures a second where the
 //    encoder could take 60. When a halving falls behind again within kSoon, halvings wait
 //    a minute (and the steps' calm doubles, as above): a hold that ends.
+//    Quick is judged on the calm's latest kFirstCalm seconds, each of them quick - not on
+//    its slowest: the first calm second can still hold the slow stretch's last call.
+//    Measured 2026-12-25 (projectM and MilkDrop 2 at 2160p60, a laptop slowing itself to
+//    a tenth): that call (~99 ms against ~150) hid the quick encoder for the whole calm,
+//    and the stride stayed at 1 in 8-9 - 7 new pictures a second - with the encoder back
+//    at 5-13 ms.
 #pragma once
 
 #include <algorithm>
@@ -59,12 +65,14 @@ class StrideSteps {
     if (second.falling_behind) {
       why = behind(second);
     } else if (second.calm) {
-      calm_longest_us_ = std::max(calm_longest_us_, second.longest_call_us);
       ++calm_;
+      const bool quick = slow_call_us_ != 0 &&
+                         static_cast<std::uint64_t>(second.longest_call_us) * kQuicker <= slow_call_us_;
+      quick_ = quick ? quick_ + 1 : 0;
       why = maybe_lower();
     } else {
       calm_ = 0;
-      calm_longest_us_ = 0;
+      quick_ = 0;
     }
     if (stride_ == 1 && before == 1 && second.calm && calm_ >= kMostCalm) {
       calm_needed_ = kFirstCalm;  // a calm minute at every frame: forgiven
@@ -90,7 +98,7 @@ class StrideSteps {
     halved_at_ = 0;
     slow_call_us_ = std::max(slow_call_us_, second.longest_call_us);
     calm_ = 0;
-    calm_longest_us_ = 0;
+    quick_ = 0;
     // (At most twice the stride at a time: a slow second - the encoder's first pictures -
     // overstates what is needed.)
     const std::uint32_t raised = std::min({std::max(stride_ + 1, needed), stride_ * 2, kMostStride});
@@ -103,14 +111,13 @@ class StrideSteps {
     if (stride_ <= 1) {
       return Why::None;
     }
-    const bool cause_gone =
-        slow_call_us_ != 0 && calm_longest_us_ * kQuicker <= slow_call_us_ && seconds_ >= no_halving_until_;
-    if (calm_ < (cause_gone ? kFirstCalm : calm_needed_)) {
+    const bool cause_gone = quick_ >= kFirstCalm && seconds_ >= no_halving_until_;
+    if (!cause_gone && calm_ < calm_needed_) {
       return Why::None;
     }
     stride_ = cause_gone ? (stride_ + 1) / 2 : stride_ - 1;
     calm_ = 0;
-    calm_longest_us_ = 0;
+    quick_ = 0;
     lowered_at_ = seconds_;
     halved_at_ = cause_gone ? seconds_ : 0;
     return cause_gone ? Why::CauseGone : Why::Calm;
@@ -119,7 +126,7 @@ class StrideSteps {
   std::uint32_t stride_ = 1;
   std::uint32_t calm_ = 0;                  // calm seconds in a row
   std::uint32_t calm_needed_ = kFirstCalm;  // for a step lower
-  std::uint32_t calm_longest_us_ = 0;       // the encoder's longest call in this calm
+  std::uint32_t quick_ = 0;                 // calm seconds in a row with the encoder's calls quick
   std::uint32_t slow_call_us_ = 0;          // its longest call while the picture fell behind
   std::uint32_t seconds_ = 0;               // seconds told (136 years of them)
   std::uint32_t lowered_at_ = 0;            // the second of the last lowering (0: none since)

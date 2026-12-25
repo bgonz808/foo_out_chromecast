@@ -105,6 +105,40 @@ FOC_TEST(stride_halves_once_the_encoder_is_quick_again) {
   FOC_CHECK(seconds_to_every_frame(slow, kSlowUs / 2, 120) == 27);
 }
 
+FOC_TEST(the_slow_stretchs_last_call_does_not_hide_a_quick_encoder) {
+  // Measured 2026-12-25 (a laptop slowing itself to a tenth for 20-30 s): the stride wobbled
+  // through the stretch - calm steps that fell behind again soon - and the first calm second
+  // after it still held the stretch's last call. Judged on the calm's slowest call, the
+  // encoder never looked quick again: 1 in 10 for the steps' 12 s, then halvings - 24 s to
+  // every frame. On its latest seconds: halved after 3 quick ones, every frame in 13 s.
+  StrideSteps steps;
+  fall_behind(steps);
+  for (int round = 0; round < 2; ++round) {
+    for (int second = 0; second < 12 && steps.second(calm(kSlowUs / 2)) != Why::Calm; ++second) {
+    }
+    (void)steps.second(behind());
+  }
+  FOC_CHECK(steps.stride() == 10);
+  constexpr std::uint32_t kStretchsLastUs = 99'000;
+  FOC_CHECK(steps.second(calm(kStretchsLastUs)) == Why::None);
+  FOC_CHECK(steps.second(calm(kQuickUs)) == Why::None);
+  FOC_CHECK(steps.second(calm(kQuickUs)) == Why::None);
+  FOC_CHECK(steps.second(calm(kQuickUs)) == Why::CauseGone);
+  FOC_CHECK(steps.stride() == 5);
+  FOC_CHECK(seconds_to_every_frame(steps, kQuickUs, 60) == 9);
+  // A slow call within the calm starts the count again.
+  StrideSteps again;
+  fall_behind(again);
+  (void)again.second(calm(kQuickUs));
+  (void)again.second(calm(kQuickUs));
+  FOC_CHECK(again.second(calm(kSlowUs / 2)) == Why::Calm);  // (the steps' 3 calm seconds)
+  FOC_CHECK(again.stride() == 9);
+  (void)again.second(calm(kQuickUs));
+  (void)again.second(calm(kQuickUs));
+  FOC_CHECK(again.second(calm(kQuickUs)) == Why::CauseGone);
+  FOC_CHECK(again.stride() == 5);
+}
+
 FOC_TEST(a_halving_that_falls_behind_holds_halvings_for_a_minute_then_lets_them_go) {
   StrideSteps steps;
   fall_behind(steps);
