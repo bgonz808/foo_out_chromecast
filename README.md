@@ -19,6 +19,7 @@ Nothing plays? Let foobar2000 through Windows Firewall on private networks, and 
 home network is set to Private.
 
 A visualizer on the TV: add the *Chromecast preview* panel to your layout, right-click it, and
-tick *Send the visualizer's picture to the Chromecast*.
+tick *Send the visualizer's picture to the Chromecast*. It is foobar2000's Spectrum until you choose
+another there.
 
 [Listener's guide](docs/guide/README.md) · [Developer notes](docs/dev/README.md)

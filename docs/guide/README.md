@@ -19,7 +19,7 @@ All settings are in *Preferences > Playback > Output > Chromecast* unless it say
 1. Open the *Chromecast preview*: add it to your layout as a panel, or open it from
    *View > Visualizations*.
 2. Right-click it and choose a visualizer: the built-in ones, projectM, MilkDrop 2, or any other you
-   have installed.
+   have installed. Until you choose one, it is foobar2000's Spectrum.
 3. In the same menu, tick *Send the visualizer's picture to the Chromecast*.
 
 The preview shows the picture the TV gets. Your own visualizer panels are left alone: the cast draws

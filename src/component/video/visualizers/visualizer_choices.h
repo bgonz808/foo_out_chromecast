@@ -50,6 +50,13 @@ void set_prefer_fps(bool fps);
 // Whether `element` is disabled for the cast.
 [[nodiscard]] bool disabled(const GUID& element);
 
+// foobar2000's own Spectrum (its Default UI's): cast when no visualizer was chosen.
+inline constexpr GUID kSpectrum = {
+    0xa66e6ba8, 0xca39, 0x441a, {0x85, 0x96, 0x33, 0x11, 0x17, 0xfc, 0x79, 0xa7}};
+// The visualizer cast and previewed: the one chosen (Render > Visualizers, the preview's menu), or
+// with none chosen foobar2000's Spectrum; null if none was chosen and the Spectrum is not installed.
+[[nodiscard]] GUID in_use();
+
 // Its last cast (saved by the pipeline: on foobar2000's main thread, from any thread), and read back.
 void save_summary(const GUID& element, const video::VisualizerSummary& summary);
 [[nodiscard]] std::optional<video::VisualizerSummary> last_summary(const GUID& element);

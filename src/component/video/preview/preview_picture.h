@@ -8,9 +8,9 @@
 // foobar2000's UI thread only hands over what it reads of the playback, and the window's size;
 // it never draws or waits for a picture. This thread runs below normal priority, as the cast's
 // picture threads do. In the visualizer's place: the private copy's pictures (or, while a cast of
-// that visualizer runs, the cast's own - one instance), fed and read here; or the built-in
-// spectrum standing in; or nothing, a hosted instance's child window covering it (the visual is
-// not topmost: the window's children stay in front of it).
+// that visualizer runs, the cast's own - one instance), fed and read here; or nothing, a hosted
+// instance's child window covering it (the visual is not topmost: the window's children stay in
+// front of it); or, with no visualizer started, only why.
 //
 // Before (until 2026-12-08) the preview drew the classic layout itself, on the UI thread
 // (Direct2D, 30 pictures a second while playing) - and only the classic layout.
@@ -40,9 +40,9 @@ namespace foc::preview {
 
 // How the visualizer's place is filled.
 enum class Place : std::uint8_t {
-  StandIn,  // the built-in spectrum (with a problem said, if there is one)
-  Window,   // a hosted instance's child window covers it: the layout's ground is left there
-  Copy      // the private copy's pictures (or the cast's own, while a cast of it runs)
+  Empty,   // no visualizer (none could be started): the problem said there
+  Window,  // a hosted instance's child window covers it: the layout's ground is left there
+  Copy     // the private copy's pictures (or the cast's own, while a cast of it runs)
 };
 
 // The picture's place in a window of `client` pixels: 16:9, centered, the rest black.
@@ -61,8 +61,8 @@ struct Playing {
 
 struct PictureSetup {
   layout::LayoutChoice choice;
-  visualisation_stream::ptr stream;  // the sound: the stand-in's spectrum, the copy's feed
-  std::wstring problem;              // said in the place (StandIn); empty: none
+  visualisation_stream::ptr stream;  // the sound: the copy's feed
+  std::wstring problem;              // said in the place (Empty); empty: none
   VisualiserHost* copy = nullptr;    // Copy: fed, told and read on the picture's thread
   VisualiserHost* wave = nullptr;    // the seek bar's waveform (Bar style: Waveform), told and read there too
   GUID wave_element{};               // the waveform's element, and its size (started again there: wave)
@@ -74,7 +74,7 @@ struct PictureSetup {
   int height = 0;     // see picture_size
   static constexpr int kPicturesPerSecond = 30;  // a preview, not the stream
   int pictures_per_second = kPicturesPerSecond;
-  Place place = Place::StandIn;
+  Place place = Place::Empty;
 };
 
 class PreviewPicture {

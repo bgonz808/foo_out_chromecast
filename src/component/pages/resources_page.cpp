@@ -33,6 +33,7 @@
 #include "component/settings.h"
 #include "component/video/picture_keeper.h"
 #include "component/video/video_settings.h"
+#include "component/video/visualizers/visualizer_choices.h"
 #include "controls.h"
 #include "core/diagnostics/holdings.h"
 #include "core/diagnostics/moved_bytes.h"
@@ -406,8 +407,8 @@ class ResourcesContent : public PageContent {
     std::string_view picture = "wanted";
     if (!video_settings::send_picture()) {
       picture = "switched off";
-    } else if (fb2k::configStore::get()->getConfigGUID(video_settings::kVisualiserKey) == pfc::guid_null) {
-      picture = "no visualizer chosen";
+    } else if (visualizers::in_use() == pfc::guid_null) {
+      picture = "no visualizer";
     }
     return Line("Output: {}   Playback: {}   Picture: {}", ours ? "Chromecast" : "another", playing, picture);
   }

@@ -1353,14 +1353,14 @@ class OutputChromecast : public output_impl {
   // channels (the sound in a video stream is FLAC, which here carries two).
   [[nodiscard]] std::shared_ptr<video::VideoFrames> begin_picture() {
     constexpr std::uint16_t kMostChannels = 2;
-    const GUID visualiser = fb2k::configStore::get()->getConfigGUID(video_settings::kVisualiserKey);
+    const GUID visualiser = visualizers::in_use();
     std::string_view why_not;
     if (!video_settings::send_picture()) {
       why_not = "not sent: switched off";
     } else if (no_screen_) {
       why_not = "not sent: this device has no screen (it says so: sound alone)";
     } else if (visualiser == pfc::guid_null) {
-      why_not = "not sent: no visualizer chosen (the built-in spectrum is the preview's own)";
+      why_not = "not sent: no visualizer chosen, and foobar2000's Spectrum is not installed";
     } else if (visualizers::disabled(visualiser)) {
       why_not = "not sent: this visualizer is disabled (Render > Visualizers)";
     } else if (format_.channels > kMostChannels) {
@@ -1727,7 +1727,7 @@ class OutputChromecast : public output_impl {
     if (picture_ == nullptr || !picture_sent_) {
       return;  // no picture running: the next stream takes what is kept
     }
-    const GUID visualiser = fb2k::configStore::get()->getConfigGUID(video_settings::kVisualiserKey);
+    const GUID visualiser = visualizers::in_use();
     const settings::PictureFormat format = format_for(visualiser);
     const settings::Scope scope = settings::picture_scope(picture_format_, format);
     const bool other = visualiser != picture_visualiser_;

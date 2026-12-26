@@ -161,7 +161,7 @@ HICON stock_icon(SHSTOCKICONID which) {
 class VisualizersContent final : public PageContent {
  public:
   VisualizersContent()
-      : use_kept_(fb2k::configStore::get()->getConfigGUID(video_settings::kVisualiserKey)),
+      : use_kept_(visualizers::in_use()),
         use_edited_(use_kept_),
         prefer_kept_(visualizers::prefer_fps()),
         prefer_edited_(prefer_kept_),

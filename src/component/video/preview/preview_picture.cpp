@@ -132,8 +132,7 @@ class PreviewPicture::Work {
     for (std::size_t index = 0; index < layout::kScripts.size(); ++index) {
       titleformat_compiler::get()->compile_safe(scripts_.at(index), layout::kScripts.at(index));
     }
-    stand_in_ = setup_.place == Place::StandIn;
-    overlay_.set_spectrum(stand_in_);
+    empty_ = setup_.place == Place::Empty;
     overlay_.set_problem(setup_.problem);
     if (tick_ != nullptr) {
       pacer_ = std::make_unique<DisplayPacer>(tick_, kStillPicturesPerSecond);
@@ -241,7 +240,7 @@ class PreviewPicture::Work {
   bool learned_once_ = false;      // the layout was told a track since it was made
   bool present_ = false;           // the picture is shown even if nothing was drawn (a new chain)
   bool rebuild_ = false;           // the composer is made again at the next picture
-  bool stand_in_ = false;          // the built-in spectrum stands in
+  bool empty_ = false;             // no visualizer in the place (its problem said there)
   bool tapping_ = false;           // the cast's own pictures are shown in the visualizer's place
   Clock::time_point cast_new_at_;  // the cast's last new picture (or since its were shown)
   double cast_ahead_ = -1.0;       // and how far ahead of the TV it was
@@ -481,7 +480,7 @@ void PreviewPicture::Work::relayout() {
     }
   }
   // The copy draws for its place's new size (its own while the cast's pictures are not shown whole).
-  if (setup_.place == Place::Copy && setup_.copy != nullptr && !stand_in_ && !whole_) {
+  if (setup_.place == Place::Copy && setup_.copy != nullptr && !empty_ && !whole_) {
     const auto width = static_cast<std::uint32_t>(composed_.cx);
     const auto height = static_cast<std::uint32_t>(composed_.cy);
     const SIZE before = CastComposer::visualiser_size(width, height, was.shape());
@@ -628,14 +627,13 @@ void PreviewPicture::Work::take_layout(Clock::time_point now) {
   }
 }
 
-// The visualizer's place: the copy's latest picture (or the cast's own), or the stand-in.
+// The visualizer's place: the copy's latest picture (or the cast's own), or nothing.
 void PreviewPicture::Work::fill_place(bool moving) {
-  if (setup_.place == Place::Copy && !stand_in_ && setup_.copy != nullptr) {
+  if (setup_.place == Place::Copy && !empty_ && setup_.copy != nullptr) {
     if (setup_.copy->state() == VisualiserHost::State::Failed) {
-      // The copy could not be started (or stopped working): the spectrum stands in, said why.
-      stand_in_ = true;
-      overlay_.set_spectrum(true);
-      overlay_.set_problem(layout::wide(setup_.copy->problem()) + L" Showing the built-in spectrum.");
+      // The copy could not be started (or stopped working): the place empty, said why.
+      empty_ = true;
+      overlay_.set_problem(layout::wide(setup_.copy->problem()));
       overlay_.set_ahead(std::nullopt);
       frame_ = HostedFrame{};
       rebuild_ = true;  // (made again at once: the copy's last picture goes)
@@ -648,9 +646,6 @@ void PreviewPicture::Work::fill_place(bool moving) {
       missed_ += moving ? 1 : 0;
     }
   }
-  if (stand_in_) {
-    overlay_.update(setup_.stream);
-  }
 }
 
 // The preview drawing as the cast will, while a cast of its visualizer runs on this card: the cast's
@@ -658,7 +653,7 @@ void PreviewPicture::Work::fill_place(bool moving) {
 // composer is let go, and made again when they stop - and the copy and the waveform idle. False:
 // composed here (the cast's pictures, if any, only in the visualizer's place: choose_source).
 bool PreviewPicture::Work::show_cast(bool moving) {
-  if (setup_.place != Place::Copy || setup_.copy == nullptr || stand_in_) {
+  if (setup_.place != Place::Copy || setup_.copy == nullptr || empty_) {
     return false;
   }
   want_cast();
@@ -1015,7 +1010,7 @@ void PreviewPicture::Work::pace(bool moving) {
   if (moving) {
     last_moved_ = now;
   }
-  if (setup_.place == Place::Copy && setup_.copy != nullptr && !stand_in_) {
+  if (setup_.place == Place::Copy && setup_.copy != nullptr && !empty_) {
     setup_.copy->set_idle(tapping_ || whole_ || (!moving && now - last_moved_ >= kCopyIdleAfter));
   }
   if (whole_) {
@@ -1024,7 +1019,7 @@ void PreviewPicture::Work::pace(bool moving) {
   }
   // Moving pictures in the visualizer's place: the full rate. Only the layout moving: a few
   // (the bar, the times) - unless the Timeline's cases move. A new size waiting: soon.
-  const bool place_moves = setup_.place != Place::Window || stand_in_;
+  const bool place_moves = setup_.place == Place::Copy && !empty_;
   const bool layout_moves = composer_ != nullptr && composer_->moving();
   int rate = kStillPicturesPerSecond;
   if (moving) {

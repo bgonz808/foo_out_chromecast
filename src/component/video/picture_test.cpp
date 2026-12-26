@@ -659,10 +659,11 @@ class PictureTestCommand : public mainmenu_commands {
   }
   GUID get_parent() override { return mainmenu_groups::playback; }
   void execute(t_uint32, service_ptr_t<service_base>) override {
-    const GUID visualiser = fb2k::configStore::get()->getConfigGUID(video_settings::kVisualiserKey);
+    const GUID visualiser = visualizers::in_use();
     if (visualiser == pfc::guid_null) {
       VideoBoard::instance().add_event(
-          "Picture test: choose a visualizer first (Chromecast preview, right-click)");
+          "Picture test: choose a visualizer first (Chromecast preview, right-click; foobar2000's "
+          "Spectrum is not installed)");
       return;
     }
     if (g_running.exchange(true)) {

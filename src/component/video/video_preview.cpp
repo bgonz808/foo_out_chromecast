@@ -18,7 +18,7 @@
 // will (a private copy, its pictures composed in - or, while a cast of it runs, the cast's own),
 // or as an ordinary second instance in a child window over the place, as if it had been added to
 // a layout; its own right-click menu sets it up, and those settings are kept for the cast to use.
-// Without one (or if it fails to start) the built-in spectrum stands in.
+// With none chosen, foobar2000's Spectrum; if it fails to start, the place says so.
 #include <SDK/foobar2000.h>
 
 #include <SDK/configStore.h>
@@ -46,6 +46,7 @@
 #include "component/video/layout/release_watch.h"
 #include "component/video/preview/preview_picture.h"
 #include "component/video/preview/ui_cost.h"
+#include "component/video/visualizers/visualizer_choices.h"
 #include "component/video/visualizers/waveform_bar.h"
 #include "core/attributes.h"
 #include "core/timing/track_gap.h"
@@ -234,12 +235,12 @@ class Preview {
         pacer_(std::make_unique<DisplayPacer>(window, kPictureMessage, kStillLooksPerSecond)),
         choice_(layout::layout_choice()) {
     const auto store = fb2k::configStore::get();
-    chosen_ = store->getConfigGUID(kVisualiserKey);
+    chosen_ = visualizers::in_use();
     as_cast_ = store->getConfigBool(kAsCastKey, false);
     try {
-      visualisation_manager::get()->create_stream(spectrum_, visualisation_manager::KStreamFlagNewFFT);
+      visualisation_manager::get()->create_stream(sound_, 0);
     } catch (const std::exception&) {
-      spectrum_.release();
+      sound_.release();
     }
     // Told when the settings it shares with the cast change, wherever they were changed (Render >
     // Visualizers, Render > Layout, this menu): followed at the next tick (the user, 2026-12-08:
@@ -266,7 +267,7 @@ class Preview {
   }
 
   [[nodiscard]] GUID chosen() const noexcept { return chosen_; }
-  // Chooses the visualiser shown; null is the built-in spectrum.
+  // Chooses the visualiser shown (and cast).
   void choose(const GUID& visualiser) {
     chosen_ = visualiser;
     fb2k::configStore::get()->setConfigGUID(kVisualiserKey, visualiser);
@@ -380,7 +381,7 @@ class Preview {
   // layout. (Its own choices come back this way too, and change nothing.)
   void follow_settings() {
     if (visualiser_told_.exchange(false)) {
-      const GUID kept = fb2k::configStore::get()->getConfigGUID(kVisualiserKey);
+      const GUID kept = visualizers::in_use();
       if (kept != chosen_) {
         chosen_ = kept;
         restart_hosted();
@@ -392,7 +393,7 @@ class Preview {
   }
 
   // Starts the picture, and the visualizer that stands in it: once each time the window comes
-  // into view. A visualizer that cannot be started leaves its place to the built-in spectrum.
+  // into view. A visualizer that cannot be started leaves its place empty, said why.
   void host_elements(HWND window) {
     if (hosted_tried_) {
       return;
@@ -402,7 +403,7 @@ class Preview {
     GetClientRect(window, &area);
     const SIZE client{.cx = area.right, .cy = area.bottom};
     preview::PictureSetup setup{.choice = choice_,
-                                .stream = spectrum_,
+                                .stream = sound_,
                                 .problem = {},
                                 .copy = nullptr,
                                 .window = window,
@@ -410,7 +411,7 @@ class Preview {
                                 .visualizer = chosen_,
                                 .height = height_,
                                 .pictures_per_second = kPicturesPerSecond,
-                                .place = preview::Place::StandIn};
+                                .place = preview::Place::Empty};
     if (chosen_ != pfc::guid_null && as_cast_) {
       // Drawn as the cast will: at the size of its place in the picture.
       const SIZE size = preview::picture_size(height_, client);
@@ -423,8 +424,10 @@ class Preview {
       if (visualiser_.start(window, chosen_)) {
         setup.place = preview::Place::Window;
       } else {
-        setup.problem = L"The chosen visualizer could not be started: showing the built-in spectrum.";
+        setup.problem = L"The chosen visualizer could not be started.";
       }
+    } else {
+      setup.problem = L"No visualizer chosen (right-click), and foobar2000's Spectrum is not installed.";
     }
     host_wave(client, setup);
     setup.playing = read_playing();  // (its first picture shows the track, not "Nothing is playing")
@@ -600,9 +603,9 @@ class Preview {
   HWND window_;
   std::unique_ptr<DisplayPacer> pacer_;  // the looks' moments
   layout::LayoutChoice choice_;          // the layout the picture is made for
-  visualisation_stream::ptr spectrum_;
+  visualisation_stream::ptr sound_;      // fed to the private copy
   int height_ = kFitWindow;
-  GUID chosen_{};  // the visualiser to host; null for the built-in spectrum
+  GUID chosen_{};  // the visualiser to host (visualizers::in_use); null: none
   Hosted visualiser_;
   static constexpr std::chrono::seconds kLookAtSettingsEvery{1};
   std::chrono::steady_clock::time_point settings_looked_at_;
@@ -754,10 +757,9 @@ void show_menu(HWND window, Preview& preview, POINT at) {
   AppendMenuW(menu, MF_STRING, kLayoutSettings, L"Layout settings…");
 
   const std::vector<ElementChoice> visualisers = list_visualisers();
-  HMENU section = add_section(menu, L"Visualizer", visualisers.size() + 1);
-  add_choice(section, kFirstVisualiser, L"Built-in spectrum", preview.chosen() == pfc::guid_null, true);
+  HMENU section = add_section(menu, L"Visualizer", visualisers.size());
   for (std::size_t index = 0; index < visualisers.size(); ++index) {
-    add_choice(section, kFirstVisualiser + 1 + index, visualisers.at(index).name.c_str(),
+    add_choice(section, kFirstVisualiser + index, visualisers.at(index).name.c_str(),
                preview.chosen() == visualisers.at(index).id, true);
   }
   add_switch(menu, kAsCast, L"Draw the visualizer as the cast will (private copy)", preview.as_cast());
@@ -784,11 +786,8 @@ void show_menu(HWND window, Preview& preview, POINT at) {
     preview.look_at_layout();  // (at once; a change made elsewhere is told: follow_settings)
   } else if (chosen == kLayoutSettings) {
     ui_control::get()->show_preferences(pages::kLayoutPage);
-  } else if (chosen > kFirstVisualiser && chosen - kFirstVisualiser - 1 < visualisers.size()) {
-    preview.choose(visualisers.at(chosen - kFirstVisualiser - 1).id);
-    switch_cast_visualiser(was_sent);
-  } else if (chosen == kFirstVisualiser) {
-    preview.choose(pfc::guid_null);
+  } else if (chosen >= kFirstVisualiser && chosen - kFirstVisualiser < visualisers.size()) {
+    preview.choose(visualisers.at(chosen - kFirstVisualiser).id);
     switch_cast_visualiser(was_sent);
   } else if (chosen == kSendPicture) {
     video_settings::set_send_picture(!was_sent);
@@ -811,17 +810,20 @@ UINT next_visualizer_message() {
 
 void choose_next_visualizer(Preview& preview, bool previous) {
   const std::vector<ElementChoice> visualisers = list_visualisers();
-  // The built-in spectrum first (null), then each in the menu's order.
-  std::size_t now = 0;
+  if (visualisers.empty()) {
+    return;
+  }
+  // Each in the menu's order (none chosen: from the first).
+  std::size_t now = visualisers.size() - 1;
   for (std::size_t index = 0; index < visualisers.size(); ++index) {
     if (visualisers.at(index).id == preview.chosen()) {
-      now = index + 1;
+      now = index;
     }
   }
-  const std::size_t count = visualisers.size() + 1;
+  const std::size_t count = visualisers.size();
   const std::size_t next = previous ? (now + count - 1) % count : (now + 1) % count;
   const bool was_sent = video_settings::send_picture();
-  preview.choose(next == 0 ? pfc::guid_null : visualisers.at(next - 1).id);
+  preview.choose(visualisers.at(next).id);
   switch_cast_visualiser(was_sent);
 }
 

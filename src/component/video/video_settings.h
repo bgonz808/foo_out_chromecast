@@ -13,7 +13,7 @@
 
 namespace foc::video_settings {
 
-// The visualiser chosen (an element's identifier); none: the built-in spectrum.
+// The visualiser chosen (an element's identifier); none: foobar2000's Spectrum (visualizers::in_use).
 inline constexpr const char* kVisualiserKey = "foo_out_chromecast.video.visualiser";
 // Each hosted element's own settings, under its identifier.
 inline constexpr const char* kElementSettingsPrefix = "foo_out_chromecast.video.element.";

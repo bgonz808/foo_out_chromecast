@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "component/video/video_settings.h"
 #include "core/sync.h"
 
 namespace foc::visualizers {
@@ -160,6 +161,15 @@ void set_prefer_fps(bool fps) {
 bool disabled(const GUID& element) {
   return element != pfc::guid_null &&
          fb2k::configStore::get()->getConfigInt(key_of(element, "disabled").c_str(), 0) != 0;
+}
+
+GUID in_use() {
+  const GUID chosen = fb2k::configStore::get()->getConfigGUID(video_settings::kVisualiserKey);
+  if (chosen != pfc::guid_null) {
+    return chosen;
+  }
+  service_ptr_t<ui_element> spectrum;
+  return ui_element::g_find(spectrum, kSpectrum) ? kSpectrum : pfc::guid_null;
 }
 
 void save_summary(const GUID& element, const video::VisualizerSummary& summary) {
