@@ -30,8 +30,9 @@ class AvMuxer {
  public:
   // `first_frame` is the position in the audio (in frames since its start) of the
   // first PCM this muxer will be given: frame n of the video belongs at n / rate
-  // seconds of that same audio.
-  AvMuxer(const PcmFormat& format, VideoFrames& video FOC_LIFETIMEBOUND, std::uint64_t first_frame);
+  // seconds of that same audio. The sound is lossless FLAC, or shed to `keep_bits` (flac_format).
+  AvMuxer(const PcmFormat& format, VideoFrames& video FOC_LIFETIMEBOUND, std::uint64_t first_frame,
+          std::uint8_t keep_bits = 0);
 
   // What goes out before anything else. Waits up to `timeout` for the video's first
   // keyframe, which the description needs. Empty if there is still none: the stream
@@ -79,7 +80,8 @@ class AvMuxer {
   PcmFormat format_;
   VideoFrames* video_;
   FlacEncoder flac_;
-  std::size_t blocks_per_fragment_;
+  std::size_t blocks_per_span_;  // a span: FlacEncoder::kBlockSize frames, whatever the block size
+  std::size_t spans_per_fragment_;
   bool start_small_ = false;
 
   // The sound of the fragment being built: encoded blocks, one after another.

@@ -117,6 +117,14 @@ void convert_float_to_pcm_into(std::span<const Sample> samples, unsigned bits_pe
 
 }  // namespace
 
+FlacEncoder::Format flac_format(const PcmFormat& format, std::uint8_t keep_bits) noexcept {
+  return {.sample_rate = format.sample_rate,
+          .channels = format.channels,
+          .bits_per_sample = format.bits_per_sample,
+          .short_blocks = keep_bits != 0,
+          .keep_bits = keep_bits};
+}
+
 std::vector<std::byte> make_wav_header(const PcmFormat& format, bool extensible) {
   // A live stream has no known length. The maximal sizes tell the receiver to keep
   // reading until the connection closes.
@@ -183,15 +191,13 @@ PcmStream::PcmStream(const PcmFormat& format, const Options& options,
       extensible_header_(options.extensible_header),
       flac_(options.flac),
       picture_bounds_buffering_(options.picture_bounds_buffering),
+      keep_bits_(options.keep_bits),
       video_(std::move(video)),
       ring_(capacity_bytes_) {}
 
 std::vector<std::byte> PcmStream::header() const {
   if (flac_) {
-    return FlacEncoder(FlacEncoder::Format{.sample_rate = format_.sample_rate,
-                                           .channels = format_.channels,
-                                           .bits_per_sample = format_.bits_per_sample})
-        .stream_header();
+    return FlacEncoder(flac_format(format_, keep_bits_)).stream_header();
   }
   return make_wav_header(format_, extensible_header_);
 }

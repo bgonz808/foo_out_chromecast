@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "attributes.h"
+#include "core/flac/encoder.h"
 #include "net.h"
 #include "sync.h"
 
@@ -47,6 +48,10 @@ struct PcmFormat {
   }
   bool operator==(const PcmFormat&) const = default;
 };
+
+// The FLAC encoder's format for this sound: lossless in long blocks, or - `keep_bits` not 0 - shed
+// to at most that many bits a sample, in short blocks (sound shedding: core/sound/bit_shed.h).
+[[nodiscard]] FlacEncoder::Format flac_format(const PcmFormat& format, std::uint8_t keep_bits) noexcept;
 
 // RIFF/WAVE header announcing a stream of unknown (maximal) length.
 // `extensible` writes the WAVE_FORMAT_EXTENSIBLE form, which the format's own rules
@@ -86,6 +91,9 @@ class PcmStream {
     // while held (keep_with_picture): its picture made and a fragment, or real time. Let go, it sent
     // whatever its buffer held - with foobar2000's buffer at 4 s, sound 8-12 s past its picture.
     bool picture_bounds_buffering = true;
+    // Sound shedding (a test switch for now): FLAC - and a picture's sound - kept to at most this
+    // many bits a sample, in short blocks (flac_format). 0: lossless.
+    std::uint8_t keep_bits = 0;
   };
 
   enum class ReadStatus : std::uint8_t {
@@ -111,6 +119,7 @@ class PcmStream {
   // FLAC when the stream was created so, else WAV. The audio is the same either
   // way; FLAC is encoded as the stream is sent.
   [[nodiscard]] bool flac() const noexcept { return flac_; }
+  [[nodiscard]] std::uint8_t keep_bits() const noexcept { return keep_bits_; }  // (Options)
   [[nodiscard]] std::string_view content_type() const noexcept {
     if (video_ != nullptr) {
       return "video/mp4";
@@ -368,6 +377,7 @@ class PcmStream {
   const bool extensible_header_;
   const bool flac_;
   const bool picture_bounds_buffering_;
+  const std::uint8_t keep_bits_;
   const std::shared_ptr<video::VideoFrames> video_;
   std::atomic<std::uint32_t> max_late_wake_ms_{0};
   std::atomic<std::uint32_t> waits_for_audio_{0};

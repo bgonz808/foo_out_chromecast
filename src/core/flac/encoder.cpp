@@ -1009,7 +1009,8 @@ const char* FlacEncoder::instruction_set_name() noexcept {
   return kernels().name;
 }
 
-FlacEncoder::FlacEncoder(const Format& format) : format_(format), workspace_(take_workspace()) {
+FlacEncoder::FlacEncoder(const Format& format)
+    : format_(format), workspace_(take_workspace()), shed_(format.bits_per_sample, format.keep_bits) {
   pending_ = std::move(workspace_->pending);
   pending_.resize(format.channels);
   for (std::vector<std::int32_t>& samples : pending_) {
@@ -1021,23 +1022,34 @@ FlacEncoder::FlacEncoder(const Format& format) : format_(format), workspace_(tak
 namespace {
 
 // A Tukey window with half its length tapered (the reference encoder's default), for a
-// full block: the same for every encoder, made once.
-std::span<const double> tukey_window() {
-  static const std::array<double, FlacEncoder::kBlockSize> window = [] {
+// full block of either size: the same for every encoder, made once.
+template <std::size_t Size>
+std::span<const double> tukey_window_of() {
+  static const std::array<double, Size> window = [] {
     constexpr double kTaperedShare = 0.5;
-    constexpr std::size_t kSize = FlacEncoder::kBlockSize;
-    std::array<double, kSize> made{};
+    std::array<double, Size> made{};
     std::ranges::fill(made, 1.0);
-    const auto taper = static_cast<std::ptrdiff_t>((kTaperedShare / 2.0) * static_cast<double>(kSize)) - 1;
+    const auto taper = static_cast<std::ptrdiff_t>((kTaperedShare / 2.0) * static_cast<double>(Size)) - 1;
     for (std::ptrdiff_t index = 0; index <= taper; ++index) {
       const double value =
           0.5 - (0.5 * std::cos(std::numbers::pi * static_cast<double>(index) / static_cast<double>(taper)));
       made.at(static_cast<std::size_t>(index)) = value;
-      made.at(kSize - 1 - static_cast<std::size_t>(index)) = value;
+      made.at(Size - 1 - static_cast<std::size_t>(index)) = value;
     }
     return made;
   }();
   return window;
+}
+std::span<const double> tukey_window(std::size_t size) {
+  return size == FlacEncoder::kShortBlockSize ? tukey_window_of<FlacEncoder::kShortBlockSize>()
+                                              : tukey_window_of<FlacEncoder::kBlockSize>();
+}
+
+// The frame header's code for a full block: 256 times a power of two, 8 and up.
+unsigned block_size_code(std::size_t size) {
+  constexpr unsigned kFor256 = 8;
+  constexpr std::size_t k256 = 256;
+  return kFor256 + static_cast<unsigned>(std::countr_zero(size / k256));
 }
 
 }  // namespace
@@ -1061,10 +1073,10 @@ std::vector<std::byte> FlacEncoder::stream_header() const {
   BitWriter bits(out);
   bits.put(kLastBlockOfTypeStreamInfo, kBitsPerByte);
   bits.put(kStreamInfoLength, kLengthBits);
-  bits.put(kBlockSize, kBlockSizeBits);  // minimum block size
-  bits.put(kBlockSize, kBlockSizeBits);  // maximum block size
-  bits.put(0, kFrameSizeBits);           // minimum frame size: unknown
-  bits.put(0, kFrameSizeBits);           // maximum frame size: unknown
+  bits.put(block_size(), kBlockSizeBits);  // minimum block size
+  bits.put(block_size(), kBlockSizeBits);  // maximum block size
+  bits.put(0, kFrameSizeBits);             // minimum frame size: unknown
+  bits.put(0, kFrameSizeBits);             // maximum frame size: unknown
   bits.put(format_.sample_rate, kSampleRateBits);
   bits.put(format_.channels - 1U, kChannelBits);
   bits.put(format_.bits_per_sample - 1U, kSampleSizeBits);
@@ -1079,14 +1091,15 @@ std::vector<std::byte> FlacEncoder::stream_header() const {
 
 void FlacEncoder::write(std::span<const std::int32_t> interleaved, std::vector<std::byte>& out) {
   const std::size_t channels = format_.channels;
+  const std::size_t block = block_size();
   std::size_t position = 0;
   while (position + channels <= interleaved.size()) {
     for (std::size_t channel = 0; channel < channels; ++channel) {
       pending_.at(channel).push_back(interleaved[position + channel]);
     }
     position += channels;
-    if (pending_.front().size() == kBlockSize) {
-      encode_block(kBlockSize, out);
+    if (pending_.front().size() == block) {
+      encode_block(block, out);
     }
   }
 }
@@ -1098,12 +1111,13 @@ void FlacEncoder::write_pcm(std::span<const std::byte> pcm, std::vector<std::byt
   const std::size_t width = format_.bits_per_sample / kBitsPerByte;
   const std::size_t channels = format_.channels;
   const std::size_t frame_bytes = width * channels;
+  const std::size_t block = block_size();
   const std::byte* source = pcm.data();
   std::size_t frames = pcm.size() / frame_bytes;
   // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): `frames` whole frames lie at `source`
   while (frames > 0) {
     const std::size_t held = pending_.front().size();
-    const std::size_t take = std::min(frames, kBlockSize - held);
+    const std::size_t take = std::min(frames, block - held);
     for (std::size_t channel = 0; channel < channels; ++channel) {
       std::vector<std::int32_t>& samples = pending_.at(channel);
       samples.resize(held + take);
@@ -1128,8 +1142,8 @@ void FlacEncoder::write_pcm(std::span<const std::byte> pcm, std::vector<std::byt
     }
     source += take * frame_bytes;
     frames -= take;
-    if (held + take == kBlockSize) {
-      encode_block(kBlockSize, out);
+    if (held + take == block) {
+      encode_block(block, out);
     }
   }
   // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
@@ -1144,7 +1158,6 @@ void FlacEncoder::finish(std::vector<std::byte>& out) {
 void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) {
   constexpr unsigned kSync = 0x3FFE;
   constexpr unsigned kSyncBits = 14;
-  constexpr unsigned kBlockSize4096 = 12;
   constexpr unsigned kBlockSize8Bit = 6;
   constexpr unsigned kBlockSize16Bit = 7;
   constexpr std::size_t kEightBitLimit = 256;
@@ -1157,7 +1170,9 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   constexpr std::size_t kFrameSlack = 64;
 
   const unsigned bits_per_sample = format_.bits_per_sample;
-  const std::span<const double> window = frames == kBlockSize ? tukey_window() : std::span<const double>{};
+  const std::size_t block = block_size();
+  const std::span<const double> window = frames == block ? tukey_window(block) : std::span<const double>{};
+  shed_.apply(pending_, frames);  // the sound shed, if told to (Format::keep_bits)
 
   // Candidate channels. For stereo: left, right, mid and side; the frame uses the
   // cheapest pair that still lets the decoder rebuild left and right.
@@ -1236,8 +1251,8 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   bits.put(kSync, kSyncBits);
   bits.put(0, 1);  // reserved
   bits.put(0, 1);  // fixed block size: frames are numbered
-  unsigned block_code = kBlockSize4096;
-  if (frames != kBlockSize) {
+  unsigned block_code = block_size_code(block);
+  if (frames != block) {
     block_code = frames <= kEightBitLimit ? kBlockSize8Bit : kBlockSize16Bit;
   }
   bits.put(block_code, 4);

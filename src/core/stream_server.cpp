@@ -707,15 +707,13 @@ constexpr std::chrono::milliseconds kVideoEndPatience{0};  // the end holds the 
 
 // Turns the PCM taken from a stream into what is sent, on its way to the device:
 // FLAC, or - when the stream has a picture - a video stream carrying the picture and
-// the sound as FLAC. A FLAC block is 4096 frames (93 ms of CD audio); what does not
-// yet fill one waits for the next call, so up to that much lags behind - nothing
-// next to the seconds the device holds.
+// the sound as FLAC. A FLAC block is 4096 frames (93 ms of CD audio; 512 with the sound
+// shed); what does not yet fill one waits for the next call, so up to that much lags
+// behind - nothing next to the seconds the device holds.
 class StreamEncoder {
  public:
-  explicit StreamEncoder(const PcmFormat& format)
-      : flac_(std::in_place, FlacEncoder::Format{.sample_rate = format.sample_rate,
-                                                 .channels = format.channels,
-                                                 .bits_per_sample = format.bits_per_sample}) {}
+  StreamEncoder(const PcmFormat& format, std::uint8_t keep_bits)
+      : flac_(std::in_place, flac_format(format, keep_bits)) {}
   ~StreamEncoder() {
     try {
       if (muxer_) {
@@ -732,9 +730,9 @@ class StreamEncoder {
   StreamEncoder(StreamEncoder&&) = delete;
   StreamEncoder& operator=(StreamEncoder&&) = delete;
   // With a picture. `first_frame` is where in the audio this connection starts.
-  StreamEncoder(const PcmFormat& format, video::VideoFrames& video FOC_LIFETIMEBOUND,
+  StreamEncoder(const PcmFormat& format, std::uint8_t keep_bits, video::VideoFrames& video FOC_LIFETIMEBOUND,
                 std::uint64_t first_frame)
-      : video_(&video), muxer_(std::in_place, format, video, first_frame) {
+      : video_(&video), muxer_(std::in_place, format, video, first_frame, keep_bits) {
     muxer_->start_small();
   }
 
@@ -830,11 +828,11 @@ class LentBuffer {
 // has not begun in time.
 std::vector<std::byte> begin_stream(const PcmStream& stream, std::optional<StreamEncoder>& encoder) {
   if (stream.video() != nullptr) {
-    encoder.emplace(stream.format(), *stream.video(), stream.frames_read());
+    encoder.emplace(stream.format(), stream.keep_bits(), *stream.video(), stream.frames_read());
     return encoder->video_header();
   }
   if (stream.flac()) {
-    encoder.emplace(stream.format());
+    encoder.emplace(stream.format(), stream.keep_bits());
   }
   return stream.header();
 }

@@ -1,13 +1,17 @@
 // foc_flac - encodes a PCM WAV file with the project's FLAC encoder.
 //
-//   foc_flac <input.wav> <output.flac>
-//   foc_flac bench <input.wav>              times the encoder alone
+//   foc_flac [--short] [--keep N] <input.wav> <output.flac>
+//   foc_flac [--short] [--keep N] bench <input.wav>    times the encoder alone
+//
+//   --short    512-frame blocks, not 4096
+//   --keep N   the sound shed to at most N bits a sample (core/sound/bit_shed.h)
 //
 // For verification, not for use: the output is decoded with the reference decoder
-// and compared with the input, sample for sample. Reads 16- and 24-bit PCM, mono
-// or stereo.
+// and compared with the input, sample for sample (shed: within the dither's reach).
+// Reads 16- and 24-bit PCM, mono or stereo.
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -17,10 +21,12 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -84,9 +90,38 @@ Wave parse_wave(std::span<const char> file) {
   return wave;
 }
 
+constexpr unsigned kTwentyFour = 24;
+
+struct Options {
+  bool short_blocks = false;
+  unsigned keep_bits = 0;
+};
+
+// The leading options (--short, --keep N), taken off the front of the arguments.
+Options read_options(std::span<const std::string_view>& arguments) {
+  Options options;
+  while (!arguments.empty() && arguments.front().starts_with("--")) {
+    if (arguments.front() == "--short") {
+      options.short_blocks = true;
+      arguments = arguments.subspan(1);
+    } else if (arguments.front() == "--keep" && arguments.size() > 1) {
+      const std::string_view number = arguments[1];
+      const char* const last = std::to_address(number.end());
+      const auto [end, failed] = std::from_chars(std::to_address(number.begin()), last, options.keep_bits);
+      if (failed != std::errc() || end != last || options.keep_bits > kTwentyFour) {
+        throw std::runtime_error("--keep takes a number of bits, 0 to 24");
+      }
+      arguments = arguments.subspan(2);
+    } else {
+      break;
+    }
+  }
+  return options;
+}
+
 int run(std::span<const std::string_view> arguments) {
   constexpr unsigned kSixteen = 16;
-  constexpr unsigned kTwentyFour = 24;
+  const auto [short_blocks, keep_bits] = read_options(arguments);
   // An optional last argument pins the instruction set, to test each build of the
   // arithmetic loops.
   if (!arguments.empty()) {
@@ -101,13 +136,17 @@ int run(std::span<const std::string_view> arguments) {
   }
   const bool benchmark = arguments.size() == 2 && arguments[0] == "bench";
   if (arguments.size() != 2) {
-    (void)std::fputs("usage: foc_flac <input.wav> <output.flac>\n       foc_flac bench <input.wav>\n",
-                     stderr);
+    (void)std::fputs(
+        "usage: foc_flac [--short] [--keep N] <input.wav> <output.flac>\n"
+        "       foc_flac [--short] [--keep N] bench <input.wav>\n",
+        stderr);
     return 2;
   }
   std::ifstream in(std::filesystem::path(arguments[benchmark ? 1 : 0]), std::ios::binary);
   const std::vector<char> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  const Wave wave = parse_wave(file);
+  Wave wave = parse_wave(file);
+  wave.format.short_blocks = short_blocks;
+  wave.format.keep_bits = static_cast<std::uint8_t>(keep_bits);
   const unsigned bits = wave.format.bits_per_sample;
   if ((bits != kSixteen && bits != kTwentyFour) || wave.format.channels < 1 || wave.format.channels > 2) {
     throw std::runtime_error("only 16- or 24-bit, mono or stereo");

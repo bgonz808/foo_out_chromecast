@@ -1058,6 +1058,19 @@ class OutputChromecast : public output_impl {
         .device_volume = device_volume_,
         .per_track = per_track_};
     flac_in_use_ = settings::stream_flac();
+    // Sound shedding, a test switch for now (unlisted: sound_keep_bits N keeps at most N bits a sample,
+    // in 512-frame FLAC blocks; 0, the default, is lossless).
+    const auto keep_bits = static_cast<std::uint8_t>(std::clamp<std::int64_t>(
+        fb2k::configStore::get()->getConfigInt("foo_out_chromecast.sound_keep_bits", 0), 0,
+        format_.bits_per_sample));
+    if (keep_bits >= format_.bits_per_sample) {
+      log(LogLevel::Info, "output: the sound lossless in {}-frame blocks (sound_keep_bits)",
+          FlacEncoder::kShortBlockSize);
+    } else if (keep_bits != 0) {
+      log(LogLevel::Info,
+          "output: the sound shed to at most {} bits a sample, in {}-frame blocks (sound_keep_bits)",
+          std::max<unsigned>(keep_bits, sound::BitShed::kLeastKept), FlacEncoder::kShortBlockSize);
+    }
     Segment segment;
     segment.stream = std::make_shared<PcmStream>(
         format_,
@@ -1066,7 +1079,8 @@ class OutputChromecast : public output_impl {
                            .send_interval = std::chrono::milliseconds(send_interval_ms()),
                            .extensible_header = false,
                            .flac = settings::stream_flac(),
-                           .picture_bounds_buffering = buffering_with_picture_},
+                           .picture_bounds_buffering = buffering_with_picture_,
+                           .keep_bits = keep_bits},
         begin_picture());
     if (wake_on_demand_) {
       segment.stream->wake_on_delivery(update_wake_);

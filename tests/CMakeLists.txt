@@ -11,6 +11,8 @@ add_executable(foc_tests
   test_fixed_text.cpp
   test_flac_wasted_bits.cpp
   test_flac_steady.cpp
+  test_flac_short_blocks.cpp
+  test_bit_shed.cpp
   test_let_go_timer.cpp
   test_life_stages.cpp
   test_chart_geometry.cpp

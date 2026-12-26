@@ -112,6 +112,47 @@ FOC_TEST(av_muxer_pairs_sound_with_its_frames) {
   FOC_CHECK(muxer.video_frames_written() == 65);
 }
 
+// The sound shed: its blocks are short, and a fragment is still the whole blocks nearest a second.
+FOC_TEST(av_muxer_a_shed_sound_goes_in_short_blocks) {
+  constexpr std::size_t kShort = foc::FlacEncoder::kShortBlockSize;
+  VideoFrames video(1920, 1080, 60, 600);
+  push_frames(video, 0, 120, 120);
+  AvMuxer muxer(kCd, video, 0, 12);
+  FOC_CHECK(!muxer.header(milliseconds(0)).empty());
+  std::vector<std::byte> out;
+  // A fragment of 88 short blocks, the 11 long ones' span (not the 86 nearest a second).
+  muxer.add(silence((kBlock * kBlocksPerFragment) - kShort), milliseconds(0), out);
+  FOC_CHECK(out.empty() && muxer.fragments() == 0);
+  muxer.add(silence(kShort), milliseconds(0), out);
+  FOC_CHECK(muxer.fragments() == 1 && muxer.sent_ends().sound == kBlock * kBlocksPerFragment);
+}
+
+// Short blocks or long, a stream is cut in the same fragments, a start's small ones too: cut by
+// the short blocks' own count, they were 30% longer, and the TV stopped more often 6-7 s in.
+FOC_TEST(av_muxer_short_blocks_are_cut_like_long_ones) {
+  constexpr std::size_t kShort = foc::FlacEncoder::kShortBlockSize;
+  VideoFrames long_video(1920, 1080, 60, 2000);
+  VideoFrames short_video(1920, 1080, 60, 2000);
+  for (VideoFrames* video : {&long_video, &short_video}) {
+    push_frames(*video, 0, 900, 120);
+    video->decided(900);
+  }
+  AvMuxer long_blocks(kCd, long_video, 0);
+  AvMuxer short_blocks(kCd, short_video, 0, 12);
+  long_blocks.start_small();
+  short_blocks.start_small();
+  std::vector<std::byte> out;
+  bool same = true;
+  for (std::size_t step = 0; step < (kBlock / kShort) * 75;
+       ++step) {  // (75 long blocks: to the first one after the start)
+    long_blocks.add(silence(kShort), milliseconds(0), out);
+    short_blocks.add(silence(kShort), milliseconds(0), out);
+    same = same && long_blocks.fragments() == short_blocks.fragments() &&
+           long_blocks.sent_ends().sound == short_blocks.sent_ends().sound;
+  }
+  FOC_CHECK(same && long_blocks.fragments() == 25);
+}
+
 // When the picture is late, the sound goes out without it; when frames have been
 // lost, the picture resumes at the next keyframe and not before.
 FOC_TEST(av_muxer_never_lets_the_picture_hold_up_the_sound) {

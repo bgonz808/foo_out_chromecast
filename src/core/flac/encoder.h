@@ -1,9 +1,10 @@
 // A small FLAC encoder for one job: turning the live PCM stream into FLAC as it is
 // produced. Lossless, about level 4 to 5 of the reference encoder in effort and
 // result: per-block linear prediction up to order 8, all four stereo
-// decorrelations tried, partitioned Rice coding.
+// decorrelations tried, partitioned Rice coding. Lossless unless told to shed bits
+// (core/sound/bit_shed.h): then in short blocks, each shed on its own.
 //
-// Deliberately narrow: 1 or 2 channels, 16 or 24 bits, one block size, no seeking,
+// Deliberately narrow: 1 or 2 channels, 16 or 24 bits, two block sizes, no seeking,
 // no metadata beyond the mandatory stream header, unknown total length. Whatever it
 // writes is ordinary FLAC and is checked against the reference decoder.
 #pragma once
@@ -14,17 +15,22 @@
 #include <span>
 #include <vector>
 
+#include "core/sound/bit_shed.h"
+
 namespace foc {
 
 class FlacEncoder {
  public:
+  static constexpr std::size_t kBlockSize = 4096;      // frames
+  static constexpr std::size_t kShortBlockSize = 512;  // the blocks a sound shed is fitted to
+
   struct Format {
     std::uint32_t sample_rate = 0;
     std::uint16_t channels = 0;         // 1 or 2
     std::uint16_t bits_per_sample = 0;  // 16 or 24
+    bool short_blocks = false;          // kShortBlockSize, not kBlockSize
+    std::uint8_t keep_bits = 0;         // 0: lossless; else bits a sample at most (sound::BitShed)
   };
-
-  static constexpr std::size_t kBlockSize = 4096;
 
   explicit FlacEncoder(const Format& format);
   ~FlacEncoder();
@@ -56,6 +62,10 @@ class FlacEncoder {
   // Encodes whatever is left as a final, shorter block.
   void finish(std::vector<std::byte>& out);
 
+  [[nodiscard]] std::size_t block_size() const noexcept {
+    return format_.short_blocks ? kShortBlockSize : kBlockSize;
+  }
+
  private:
   void encode_block(std::size_t frames, std::vector<std::byte>& out);
 
@@ -71,9 +81,10 @@ class FlacEncoder {
   static void keep_workspace(std::unique_ptr<Workspace> workspace) noexcept;
 
   Format format_;
+  std::uint32_t frame_number_ = 0;
   std::vector<std::vector<std::int32_t>> pending_;  // one vector of samples per channel (the workspace's)
   std::unique_ptr<Workspace> workspace_;
-  std::uint32_t frame_number_ = 0;
+  sound::BitShed shed_;
 };
 
 }  // namespace foc

@@ -21,14 +21,18 @@ constexpr std::uint32_t kUnitsPerFrame = 1000;
 
 }  // namespace
 
-AvMuxer::AvMuxer(const PcmFormat& format, VideoFrames& video, std::uint64_t first_frame)
+AvMuxer::AvMuxer(const PcmFormat& format, VideoFrames& video, std::uint64_t first_frame,
+                 std::uint8_t keep_bits)
     : format_(format),
       video_(&video),
-      flac_(FlacEncoder::Format{.sample_rate = format.sample_rate,
-                                .channels = format.channels,
-                                .bits_per_sample = format.bits_per_sample}),
-      // About a second: the number of whole blocks nearest to one.
-      blocks_per_fragment_(std::max<std::size_t>(
+      flac_(flac_format(format, keep_bits)),
+      // Fragments are cut in spans of the long block, so that short blocks are cut in the same
+      // fragments as long ones. Cut by their own count, a start's were 30% longer (0.24 s, not
+      // 0.19, at 44.1 kHz), and the TV stopped 6-7 s in 4 times in 9 casts, against 0 in 9
+      // (2026-12-25).
+      blocks_per_span_(FlacEncoder::kBlockSize / flac_.block_size()),
+      // About a second: the number of whole spans nearest to one.
+      spans_per_fragment_(std::max<std::size_t>(
           (format.sample_rate + (FlacEncoder::kBlockSize / 2)) / FlacEncoder::kBlockSize, 1)),
       first_frame_(first_frame) {}
 
@@ -57,17 +61,18 @@ void AvMuxer::add(std::span<const std::byte> pcm, std::chrono::milliseconds pati
   while (pcm.size() >= frame_bytes) {
     // The encoder is given the sound up to the end of one block at a time, so that
     // each block's size is known: a block is one sample of the audio track.
-    const std::size_t wanted = FlacEncoder::kBlockSize - frames_in_block_;
+    const std::size_t block = flac_.block_size();
+    const std::size_t wanted = block - frames_in_block_;
     const std::size_t frames = std::min(wanted, pcm.size() / frame_bytes);
     const std::size_t before = sound_.size();
     flac_.write_pcm(pcm.first(frames * frame_bytes), sound_);
     pcm = pcm.subspan(frames * frame_bytes);
     frames_in_block_ += frames;
-    if (frames_in_block_ == FlacEncoder::kBlockSize) {
+    if (frames_in_block_ == block) {
       blocks_.push_back(FragmentSample{.bytes = static_cast<std::uint32_t>(sound_.size() - before),
-                                       .duration = static_cast<std::uint32_t>(FlacEncoder::kBlockSize),
+                                       .duration = static_cast<std::uint32_t>(block),
                                        .key = true});
-      audio_frames_ += FlacEncoder::kBlockSize;
+      audio_frames_ += block;
       frames_in_block_ = 0;
       if (blocks_.size() >= blocks_wanted()) {
         write_fragment(patience, out);
@@ -99,10 +104,10 @@ void AvMuxer::finish(std::chrono::milliseconds patience, std::vector<std::byte>&
 std::size_t AvMuxer::blocks_wanted() const noexcept {
   constexpr std::size_t kQuarter = 4;
   if (!start_small_ || audio_frames_ >= 2 * start_frames()) {
-    return blocks_per_fragment_;
+    return spans_per_fragment_ * blocks_per_span_;
   }
-  const std::size_t quarter = std::max<std::size_t>(blocks_per_fragment_ / kQuarter, 1);
-  return starting() ? quarter : std::min(blocks_per_fragment_, quarter * 2);
+  const std::size_t quarter = std::max<std::size_t>(spans_per_fragment_ / kQuarter, 1);
+  return (starting() ? quarter : std::min(spans_per_fragment_, quarter * 2)) * blocks_per_span_;
 }
 
 // The stream's first seconds: what the device holds before it plays, and a little more.

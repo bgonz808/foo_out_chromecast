@@ -53,6 +53,8 @@ add_library(foc_core STATIC
   diagnostics/stream_log.h
   diagnostics/waste.cpp
   diagnostics/waste.h
+  sound/bit_shed.cpp
+  sound/bit_shed.h
   sync.cpp
   sync.h
   thread_name.cpp
