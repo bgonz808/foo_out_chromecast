@@ -8,7 +8,10 @@
 #include <numbers>
 #include <utility>
 
+#include "core/attributes.h"
 #include "core/dsp/fourier.h"
+#include "core/dsp/fourier_lanes.h"
+#include "core/simd/simd.h"
 
 namespace foc::sound {
 namespace {
@@ -68,6 +71,15 @@ double power_of(double level) noexcept {
   return std::pow(kTen, level / kPowerDecibels);
 }
 
+// The analyses' lengths, at 44.1 and 48 kHz; at higher rates twice or four times as long.
+constexpr std::size_t kShortest = 32;
+constexpr std::size_t kShort = 64;
+constexpr std::size_t kLong = 1024;
+constexpr std::size_t kMostScale = 4;
+static_assert(kLong >= 2 * AdaptiveShed::kBlock, "the history holds a whole block, at least");
+static_assert((2 * AdaptiveShed::kBlock / (kShort * kMostScale)) % simd::Doubles::kLanes == 0,
+              "the short analyses' windows go in whole sets of lanes");
+
 std::size_t scale_for(std::uint32_t sample_rate) noexcept {
   constexpr std::uint32_t kDouble = 64000;
   constexpr std::uint32_t kFourfold = 128000;
@@ -101,8 +113,18 @@ void levinson(std::span<const double> correlation, std::span<double> filter) noe
   }
 }
 
+// The bits a window hides, from its readings: the quietest pair of neighboring bins (their average)
+// and the average of all. 0 on digital silence (nothing to hide noise under).
+int bits_of(double quietest, double average, double rounding_decibels, const Level& rules) noexcept {
+  if (quietest <= 0.0 || average <= 0.0) {
+    return 0;
+  }
+  const double most = std::min(decibels(quietest) + rules.quietest, decibels(average) - rules.average);
+  return static_cast<int>(std::max(std::floor((most - rounding_decibels) / kBitDecibels), -1.0));
+}
+
 // The bits one window's transform hides: `bins` from the analysis's first to its last, `skew` the
-// readings' lowering on each; 0 on digital silence (nothing to hide noise under).
+// readings' lowering on each.
 int bits_hidden(std::span<const std::complex<double>> bins, std::span<const double> skew,
                 double rounding_decibels, const Level& rules) noexcept {
   double sum = 0.0;
@@ -116,12 +138,90 @@ int bits_hidden(std::span<const std::complex<double>> bins, std::span<const doub
     }
     previous = reading;
   }
-  const double average = sum / static_cast<double>(bins.size());
-  if (quietest <= 0.0 || average <= 0.0) {
-    return 0;
+  return bits_of(quietest, sum / static_cast<double>(bins.size()), rounding_decibels, rules);
+}
+
+// The short analyses' windows, simd::Doubles::kLanes at a time, side by side: `hop` frames apart,
+// and what reading them takes. The same arithmetic as one at a time (the long analysis's: window,
+// transform, bits_hidden), in each lane, step for step - so the same bits, to the bit.
+constexpr std::size_t kLanes = simd::Doubles::kLanes;
+using Bits = std::array<int, kLanes>;
+struct Windows {
+  const double* signal = nullptr;  // the first window's first frame
+  std::size_t hop = 0;
+  const dsp::RealFourier* fourier = nullptr;
+  const double* window = nullptr;  // the Hann window
+  const double* skew = nullptr;    // per bin read, from `first_bin`
+  std::size_t first_bin = 0;
+  std::size_t bins = 0;  // read
+  double rounding_decibels = 0.0;
+  const Level* rules = nullptr;
+  simd::Doubles* frames = nullptr;  // scratch: the windows' frames, side by side (the length)
+  simd::Doubles* real = nullptr;    // scratch: their packed values (half the length each)
+  simd::Doubles* imag = nullptr;
+};
+
+// NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): within the windows, the scratch the
+// caller sized for the longest short analysis, and the analysis's window and skew.
+FOC_SIMD_KERNEL Bits windows_kernel(const Windows& job) noexcept {
+  using simd::Doubles;
+  const std::size_t length = job.fourier->length();
+  // Each window's frames, side by side, and its mean (its DC, taken out).
+  Doubles sum{};
+  for (std::size_t index = 0; index < length; ++index) {
+    const double* const at = job.signal + index;
+    const Doubles frame{{at[0], at[job.hop], at[2 * job.hop], at[3 * job.hop]}};
+    job.frames[index] = frame;
+    sum = sum + frame;
   }
-  const double most = std::min(decibels(quietest) + rules.quietest, decibels(average) - rules.average);
-  return static_cast<int>(std::max(std::floor((most - rounding_decibels) / kBitDecibels), -1.0));
+  const Doubles mean = sum / simd::splat(static_cast<double>(length));
+  // Windowed, and packed as RealFourier packs: value 2k as value k's real part, 2k+1 its imaginary.
+  for (std::size_t index = 0; index < length / 2; ++index) {
+    job.real[index] = (job.frames[2 * index] - mean) * simd::splat(job.window[2 * index]);
+    job.imag[index] = (job.frames[(2 * index) + 1] - mean) * simd::splat(job.window[(2 * index) + 1]);
+  }
+  dsp::half_transform_lanes(*job.fourier, job.real, job.imag);
+  // bits_hidden's readings.
+  Doubles total{};
+  Doubles quietest = simd::splat(std::numeric_limits<double>::max());
+  Doubles previous{};
+  for (std::size_t bin = 0; bin < job.bins; ++bin) {
+    Doubles real;
+    Doubles imag;
+    dsp::bin_lanes(*job.fourier, job.real, job.imag, job.first_bin + bin, real, imag);
+    const Doubles reading = ((real * real) + (imag * imag)) * simd::splat(job.skew[bin]);
+    total = total + reading;
+    if (bin != 0) {
+      quietest = simd::lesser(quietest, simd::splat(kHalf) * (previous + reading));
+    }
+    previous = reading;
+  }
+  Bits bits{};
+  for (std::size_t lane = 0; lane < kLanes; ++lane) {
+    bits.at(lane) = bits_of(quietest.lane.at(lane), total.lane.at(lane) / static_cast<double>(job.bins),
+                            job.rounding_decibels, *job.rules);
+  }
+  return bits;
+}
+// NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+
+Bits windows_baseline(const Windows& job) noexcept {
+  return windows_kernel(job);
+}
+#if FOC_SIMD_HAVE_VARIANTS
+FOC_SIMD_FOR("avx2") Bits windows_avx2(const Windows& job) noexcept {
+  return windows_kernel(job);
+}
+#endif
+
+using WindowsVariant = Bits (*)(const Windows&) noexcept;
+WindowsVariant windows_variant() noexcept {
+#if FOC_SIMD_HAVE_VARIANTS
+  if (simd::in_use() == simd::InstructionSet::Avx2) {
+    return windows_avx2;
+  }
+#endif
+  return windows_baseline;
 }
 
 // floor(value), exact (to 2^63), without the library's call: the x64 baseline (SSE2) has no rounding
@@ -151,9 +251,6 @@ AdaptiveShed::AdaptiveShed(std::uint32_t sample_rate, std::size_t channels, unsi
   if (level_ == 0) {
     return;
   }
-  constexpr std::size_t kShortest = 32;
-  constexpr std::size_t kShort = 64;
-  constexpr std::size_t kLong = 1024;
   const std::size_t scale = scale_for(sample_rate_);
   const double rate = sample_rate_;
   const double highest = std::min(kHighest, kHighestShare * rate);
@@ -209,6 +306,7 @@ AdaptiveShed::AdaptiveShed(std::uint32_t sample_rate, std::size_t channels, unsi
   power_.resize((longest / 2) + 1);
   target_.resize(bands_.size());
   noise_.resize(1 + kOrder + kBlock);
+  lanes_.resize(2 * analyses_.at(1).length);  // the longest short analysis: its frames, then its values
   rounded_.resize(kBlock);
 }
 
@@ -250,37 +348,53 @@ void AdaptiveShed::apply(std::span<std::vector<std::int32_t>> channels, std::siz
 
 int AdaptiveShed::allowed_bits() noexcept {
   const Level& rules = kLevelRules.at(level_ - 1);
+  const WindowsVariant short_windows = windows_variant();
   int allowed = std::numeric_limits<int>::max();
   for (Analysis& analysis : analyses_) {
     const std::size_t length = analysis.length;
-    // The short analyses every half length, the last ending with the block; the long one ending with it.
-    const std::size_t count = length <= kBlock ? 2 * kBlock / length : 1;
-    const std::size_t first = length <= kBlock ? history_ - (length / 2) : history_ + kBlock - length;
+    if (length <= kBlock) {
+      // The short analyses every half length, the last ending with the block: kLanes at a time.
+      const std::size_t first = history_ - (length / 2);
+      Windows job{.hop = length / 2,
+                  .fourier = &analysis.fourier,
+                  .window = analysis.window.data(),
+                  .skew = analysis.skew.data(),
+                  .first_bin = analysis.first_bin,
+                  .bins = analysis.skew.size(),
+                  .rounding_decibels = analysis.rounding_decibels,
+                  .rules = &rules,
+                  .frames = lanes_.data(),
+                  .real = std::span(lanes_).subspan(length).data(),
+                  .imag = std::span(lanes_).subspan(length + (length / 2)).data()};
+      for (std::size_t window = 0; window < 2 * kBlock / length; window += kLanes) {
+        job.signal = std::span<const double>(signal_).subspan(first + (window * length / 2)).data();
+        for (const int bits : short_windows(job)) {
+          allowed = std::min(allowed, bits);
+        }
+        if (allowed <= 0) {
+          return 0;  // (no more to learn: none or less is none)
+        }
+      }
+      continue;
+    }
+    // The long one, ending with the block.
+    const auto segment = std::span<const double>(signal_).subspan(history_ + kBlock - length, length);
     const std::span<double> windowed = std::span(windowed_).first(length);
     const std::span<std::complex<double>> values = std::span(bins_).first((length / 2) + 1);
-    for (std::size_t window = 0; window < count; ++window) {
-      const auto segment = std::span<const double>(signal_).subspan(first + (window * length / 2), length);
-      double mean = 0.0;
-      for (const double sample : segment) {
-        mean += sample;
-      }
-      mean /= static_cast<double>(length);
-      for (std::size_t index = 0; index < length; ++index) {
-        windowed[index] = (segment[index] - mean) * analysis.window[index];
-      }
-      analysis.fourier.transform(windowed, values);
-      if (length > kBlock) {
-        std::ranges::transform(values, power_.begin(),
-                               [](std::complex<double> bin) { return std::norm(bin); });
-      }
-      allowed = std::min(allowed, bits_hidden(values.subspan(analysis.first_bin, analysis.skew.size()),
-                                              analysis.skew, analysis.rounding_decibels, rules));
-      if (allowed <= 0) {
-        return 0;  // (no more to learn: none or less is none)
-      }
+    double mean = 0.0;
+    for (const double sample : segment) {
+      mean += sample;
     }
+    mean /= static_cast<double>(length);
+    for (std::size_t index = 0; index < length; ++index) {
+      windowed[index] = (segment[index] - mean) * analysis.window[index];
+    }
+    analysis.fourier.transform(windowed, values);
+    std::ranges::transform(values, power_.begin(), [](std::complex<double> bin) { return std::norm(bin); });
+    allowed = std::min(allowed, bits_hidden(values.subspan(analysis.first_bin, analysis.skew.size()),
+                                            analysis.skew, analysis.rounding_decibels, rules));
   }
-  return allowed;
+  return std::max(allowed, 0);
 }
 
 void AdaptiveShed::make_target() noexcept {

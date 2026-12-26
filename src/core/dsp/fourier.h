@@ -10,6 +10,8 @@
 #include <span>
 #include <vector>
 
+#include "core/attributes.h"
+
 namespace foc::dsp {
 
 // The transform of `values`, in place; their number is a power of two.
@@ -27,6 +29,15 @@ class RealFourier {
 
   // Bins 0 to length/2 of the transform of `values` (length() of them) into `bins` (length/2 + 1).
   void transform(std::span<const double> values, std::span<std::complex<double>> bins) noexcept;
+
+  // Its tables, for the same transform done in lanes (core/dsp/fourier_lanes.h).
+  [[nodiscard]] std::span<const std::uint32_t> swaps() const noexcept FOC_LIFETIMEBOUND { return swaps_; }
+  [[nodiscard]] std::span<const std::complex<double>> half_turns() const noexcept FOC_LIFETIMEBOUND {
+    return half_turns_;
+  }
+  [[nodiscard]] std::span<const std::complex<double>> turns() const noexcept FOC_LIFETIMEBOUND {
+    return turns_;
+  }
 
  private:
   void half_transform() noexcept;  // of work_, in place

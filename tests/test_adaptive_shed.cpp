@@ -14,6 +14,7 @@
 
 #include "core/dsp/fourier.h"
 #include "core/flac/encoder.h"
+#include "core/simd/simd.h"
 #include "core/sound/adaptive_shed.h"
 #include "testing.h"
 
@@ -250,6 +251,22 @@ Channels rumble() {
     }
   }
   return channels;
+}
+
+FOC_TEST(every_build_of_the_short_analyses_sheds_the_same) {
+  // (Built for any x86 processor and for AVX2; the processor's best is used: core/simd/simd.h.)
+  for (const double tone : {2'000'000.0, 30'000.0}) {
+    Channels plain = sound(tone, static_cast<std::int32_t>(tone / 5.0));
+    Channels widest = plain;
+    foc::simd::request(foc::simd::InstructionSet::Baseline);
+    AdaptiveShed one(kRate, 2, kTwentyFour, kStandard);
+    const std::vector<std::vector<unsigned>> plain_removed = shed(one, plain);
+    foc::simd::request(foc::simd::InstructionSet::Best);
+    AdaptiveShed two(kRate, 2, kTwentyFour, kStandard);
+    const std::vector<std::vector<unsigned>> widest_removed = shed(two, widest);
+    FOC_CHECK(plain == widest);
+    FOC_CHECK(plain_removed == widest_removed);
+  }
 }
 
 FOC_TEST(the_noise_follows_the_sound) {

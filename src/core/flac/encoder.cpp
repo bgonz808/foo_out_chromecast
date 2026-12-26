@@ -5,11 +5,11 @@
 #include <Windows.h>
 
 #include "../attributes.h"
+#include "../simd/simd.h"
 #include "../sync.h"
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <bit>
 #include <cmath>
 #include <limits>
@@ -172,16 +172,7 @@ std::uint16_t crc16(std::span<const std::byte> data) {
 // products may differ in their last bits, which can change which predictor is
 // tried - never what the stream decodes to.
 
-// NOLINTBEGIN(cppcoreguidelines-macro-usage): attributes cannot be spelled any other way
-#if defined(__clang__) && (defined(__x86_64__) || defined(__i386__)) && !defined(__arm64ec__)
-#define FOC_FLAC_HAVE_VARIANTS 1
-#define FOC_FLAC_KERNEL __attribute__((always_inline)) inline
-#define FOC_FLAC_FOR(features) __attribute__((target(features)))
-#else
-#define FOC_FLAC_HAVE_VARIANTS 0
-#define FOC_FLAC_KERNEL inline
-#endif
-// NOLINTEND(cppcoreguidelines-macro-usage)
+// (The variants: core/simd/simd.h.)
 
 constexpr unsigned kLags = kMaxLpcOrder + 1;
 
@@ -190,7 +181,7 @@ constexpr unsigned kLags = kMaxLpcOrder + 1;
 
 // out[lag] = sum over the block of data[i] * data[i - lag]. The compiler may add the
 // terms in any order, which is what lets it use vector instructions.
-FOC_FLAC_KERNEL void autocorrelate_kernel(const double* FOC_RESTRICT data, std::size_t count,
+FOC_SIMD_KERNEL void autocorrelate_kernel(const double* FOC_RESTRICT data, std::size_t count,
                                           double* FOC_RESTRICT out) {
 #ifdef __clang__
 #pragma clang fp reassociate(on)
@@ -207,7 +198,7 @@ FOC_FLAC_KERNEL void autocorrelate_kernel(const double* FOC_RESTRICT data, std::
 // The prediction error for a predictor of exactly `Order` taps, in 32-bit arithmetic.
 // A fixed tap count lets the compiler unroll the sum and vectorise across samples.
 template <unsigned Order>
-FOC_FLAC_KERNEL void residual_taps(const std::int32_t* FOC_RESTRICT data, std::size_t count,
+FOC_SIMD_KERNEL void residual_taps(const std::int32_t* FOC_RESTRICT data, std::size_t count,
                                    const std::int32_t* FOC_RESTRICT coefficients, unsigned shift,
                                    std::int32_t* FOC_RESTRICT out) {
   std::array<std::int32_t, Order> taps{};
@@ -222,7 +213,7 @@ FOC_FLAC_KERNEL void residual_taps(const std::int32_t* FOC_RESTRICT data, std::s
   }
 }
 
-FOC_FLAC_KERNEL void residual_kernel(const std::int32_t* data, std::size_t count,
+FOC_SIMD_KERNEL void residual_kernel(const std::int32_t* data, std::size_t count,
                                      const std::int32_t* coefficients, unsigned order, unsigned shift,
                                      std::int32_t* out) {
   switch (order) {  // NOLINT(readability-magic-numbers): one case per tap count
@@ -254,7 +245,7 @@ FOC_FLAC_KERNEL void residual_kernel(const std::int32_t* data, std::size_t count
 }
 
 // totals[k] = sum of |k-th difference| over the block, skipping the first four samples.
-FOC_FLAC_KERNEL void fixed_totals_kernel(const std::int32_t* FOC_RESTRICT data, std::size_t count,
+FOC_SIMD_KERNEL void fixed_totals_kernel(const std::int32_t* FOC_RESTRICT data, std::size_t count,
                                          std::uint64_t* FOC_RESTRICT totals) {
   std::uint64_t total0 = 0;
   std::uint64_t total1 = 0;
@@ -305,16 +296,16 @@ constexpr Kernels kBaseline{.autocorrelate = autocorrelate_baseline,
                             .fixed_totals = fixed_totals_baseline,
                             .name = "baseline"};
 
-#if FOC_FLAC_HAVE_VARIANTS
-FOC_FLAC_FOR("sse4.1") void autocorrelate_sse41(const double* data, std::size_t count, double* out) {
+#if FOC_SIMD_HAVE_VARIANTS
+FOC_SIMD_FOR("sse4.1") void autocorrelate_sse41(const double* data, std::size_t count, double* out) {
   autocorrelate_kernel(data, count, out);
 }
-FOC_FLAC_FOR("sse4.1")
+FOC_SIMD_FOR("sse4.1")
 void residual_sse41(const std::int32_t* data, std::size_t count, const std::int32_t* coefficients,
                     unsigned order, unsigned shift, std::int32_t* out) {
   residual_kernel(data, count, coefficients, order, shift, out);
 }
-FOC_FLAC_FOR("sse4.1")
+FOC_SIMD_FOR("sse4.1")
 void fixed_totals_sse41(const std::int32_t* data, std::size_t count, std::uint64_t* totals) {
   fixed_totals_kernel(data, count, totals);
 }
@@ -323,15 +314,15 @@ constexpr Kernels kSse41{.autocorrelate = autocorrelate_sse41,
                          .fixed_totals = fixed_totals_sse41,
                          .name = "sse4.1"};
 
-FOC_FLAC_FOR("avx2") void autocorrelate_avx2(const double* data, std::size_t count, double* out) {
+FOC_SIMD_FOR("avx2") void autocorrelate_avx2(const double* data, std::size_t count, double* out) {
   autocorrelate_kernel(data, count, out);
 }
-FOC_FLAC_FOR("avx2")
+FOC_SIMD_FOR("avx2")
 void residual_avx2(const std::int32_t* data, std::size_t count, const std::int32_t* coefficients,
                    unsigned order, unsigned shift, std::int32_t* out) {
   residual_kernel(data, count, coefficients, order, shift, out);
 }
-FOC_FLAC_FOR("avx2")
+FOC_SIMD_FOR("avx2")
 void fixed_totals_avx2(const std::int32_t* data, std::size_t count, std::uint64_t* totals) {
   fixed_totals_kernel(data, count, totals);
 }
@@ -341,22 +332,17 @@ constexpr Kernels kAvx2{.autocorrelate = autocorrelate_avx2,
                         .name = "avx2"};
 #endif
 
-// What was asked for through FlacEncoder::set_instruction_set (for tests), or else the
-// best set this processor has.
-// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): a process-wide test switch
-std::atomic<FlacEncoder::InstructionSet> g_requested{FlacEncoder::InstructionSet::Best};
-
+// The variants core/simd says to use (FlacEncoder::set_instruction_set pins them, for tests).
 const Kernels& kernels() {
-#if FOC_FLAC_HAVE_VARIANTS
-  const FlacEncoder::InstructionSet requested = g_requested.load(std::memory_order_relaxed);
-  const bool has_avx2 = IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) != FALSE;
-  const bool has_sse41 = IsProcessorFeaturePresent(PF_SSE4_1_INSTRUCTIONS_AVAILABLE) != FALSE;
-  if (has_avx2 &&
-      (requested == FlacEncoder::InstructionSet::Best || requested == FlacEncoder::InstructionSet::Avx2)) {
-    return kAvx2;
-  }
-  if (has_sse41 && requested != FlacEncoder::InstructionSet::Baseline) {
-    return kSse41;
+#if FOC_SIMD_HAVE_VARIANTS
+  switch (simd::in_use()) {
+    case simd::InstructionSet::Avx2:
+      return kAvx2;
+    case simd::InstructionSet::Sse41:
+      return kSse41;
+    case simd::InstructionSet::Best:
+    case simd::InstructionSet::Baseline:
+      break;
   }
 #endif
   return kBaseline;
@@ -1002,7 +988,7 @@ FlacEncoder::~FlacEncoder() {
 }
 
 void FlacEncoder::set_instruction_set(InstructionSet set) noexcept {
-  g_requested.store(set, std::memory_order_relaxed);
+  simd::request(set);
 }
 
 const char* FlacEncoder::instruction_set_name() noexcept {

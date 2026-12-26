@@ -13,6 +13,7 @@ add_library(foc_core STATIC
   discovery.h
   dsp/fourier.cpp
   dsp/fourier.h
+  dsp/fourier_lanes.h
   flac/encoder.cpp
   flac/encoder.h
   image_type.cpp
@@ -55,6 +56,8 @@ add_library(foc_core STATIC
   diagnostics/stream_log.h
   diagnostics/waste.cpp
   diagnostics/waste.h
+  simd/simd.cpp
+  simd/simd.h
   sound/adaptive_shed.cpp
   sound/adaptive_shed.h
   sound/bit_shed.cpp

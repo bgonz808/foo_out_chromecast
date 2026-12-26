@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "core/dsp/fourier.h"
+#include "core/simd/simd.h"
 
 namespace foc::sound {
 
@@ -107,6 +108,7 @@ class AdaptiveShed {
   std::vector<double> target_;              // per band, dB
   std::vector<double> noise_;               // a 0, kOrder past noise values, then the block's (in steps)
   std::vector<double> rounded_;             // the block rounded (in steps), before it is kept
+  std::vector<simd::Doubles> lanes_;        // the short analyses' windows, side by side
 };
 
 }  // namespace foc::sound

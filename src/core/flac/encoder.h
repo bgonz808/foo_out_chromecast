@@ -15,6 +15,7 @@
 #include <span>
 #include <vector>
 
+#include "core/simd/simd.h"
 #include "core/sound/adaptive_shed.h"
 #include "core/sound/bit_shed.h"
 
@@ -43,8 +44,9 @@ class FlacEncoder {
 
   // The arithmetic loops exist in several builds - for any x86 processor, for
   // SSE4.1 and for AVX2 - and the best one this processor supports is used. Tests
-  // pin one to check that they all produce valid streams. Process-wide.
-  enum class InstructionSet : std::uint8_t { Best, Baseline, Sse41, Avx2 };
+  // pin one to check that they all produce valid streams. Process-wide, and the
+  // adaptive shed's too (core/simd/simd.h).
+  using InstructionSet = simd::InstructionSet;
   static void set_instruction_set(InstructionSet set) noexcept;
   // The set in use: "baseline", "sse4.1" or "avx2".
   [[nodiscard]] static const char* instruction_set_name() noexcept;
