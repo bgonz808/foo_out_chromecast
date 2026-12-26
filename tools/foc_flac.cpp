@@ -10,6 +10,8 @@
 //
 // For verification, not for use: the output is decoded with the reference decoder
 // and compared with the input, sample for sample (shed: within the dither's reach).
+// The file's stream header gives its length (a stream's says "unknown"), so players show
+// its duration and bitrate; its MD5 stays unset.
 // Reads 16- and 24-bit PCM, mono or stereo.
 #include <algorithm>
 #include <array>
@@ -133,6 +135,31 @@ Options read_options(std::span<const std::string_view>& arguments) {
   return options;
 }
 
+// The stream's length in its header: a stream to a device is written before its end is known and
+// says 0 ("unknown"); a file's can be told. STREAMINFO is the first block, after "fLaC" and the
+// block's own 4-byte header; its 36-bit sample count ends at its 18th byte.
+void set_total_frames(std::vector<std::byte>& stream, std::uint64_t frames) {
+  constexpr std::size_t kInfo = 8;
+  constexpr std::size_t kCountHigh = kInfo + 13;  // the count's top 4 bits, in this byte's low half
+  constexpr std::size_t kCountLow = kInfo + 14;   // its low 32 bits, most significant first
+  constexpr std::uint64_t kLargest = (std::uint64_t{1} << 36U) - 1;
+  constexpr unsigned kLowHalf = 0x0F;
+  constexpr std::byte kHighHalf{0xF0};
+  constexpr unsigned kBlockType = 0x7F;  // (the top bit: the last block)
+  constexpr unsigned kLowBits = 32;
+  constexpr std::array<std::byte, 4> kMarker{std::byte{'f'}, std::byte{'L'}, std::byte{'a'}, std::byte{'C'}};
+  if (stream.size() < kCountLow + 4 || !std::equal(kMarker.begin(), kMarker.end(), stream.begin()) ||
+      (std::to_integer<unsigned>(stream[4]) & kBlockType) != 0 || frames > kLargest) {
+    throw std::runtime_error("no STREAMINFO to give the length in");
+  }
+  stream[kCountHigh] = (stream[kCountHigh] & kHighHalf) |
+                       std::byte{static_cast<unsigned char>((frames >> kLowBits) & kLowHalf)};
+  for (std::size_t index = 0; index < 4; ++index) {
+    const unsigned shift = (3U - static_cast<unsigned>(index)) * kBitsPerByte;
+    stream[kCountLow + index] = std::byte{static_cast<unsigned char>((frames >> shift) & 0xFFU)};
+  }
+}
+
 int run(std::span<const std::string_view> arguments) {
   constexpr unsigned kSixteen = 16;
   const auto [short_blocks, keep_bits, level] = read_options(arguments);
@@ -202,7 +229,8 @@ int run(std::span<const std::string_view> arguments) {
     (void)std::fputs(line.c_str(), stdout);
     return 0;
   }
-  const std::vector<std::byte> encoded = encode();
+  std::vector<std::byte> encoded = encode();
+  set_total_frames(encoded, samples.size() / frame_bytes);
 
   std::ofstream out(std::filesystem::path(arguments[1]), std::ios::binary);
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): bytes to the stream's char type
