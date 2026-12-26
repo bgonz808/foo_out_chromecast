@@ -1010,7 +1010,10 @@ const char* FlacEncoder::instruction_set_name() noexcept {
 }
 
 FlacEncoder::FlacEncoder(const Format& format)
-    : format_(format), workspace_(take_workspace()), shed_(format.bits_per_sample, format.keep_bits) {
+    : format_(format),
+      workspace_(take_workspace()),
+      shed_(format.bits_per_sample, format.shed_level != 0 ? 0 : format.keep_bits),
+      adaptive_(format.sample_rate, format.channels, format.bits_per_sample, format.shed_level) {
   pending_ = std::move(workspace_->pending);
   pending_.resize(format.channels);
   for (std::vector<std::int32_t>& samples : pending_) {
@@ -1172,7 +1175,9 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   const unsigned bits_per_sample = format_.bits_per_sample;
   const std::size_t block = block_size();
   const std::span<const double> window = frames == block ? tukey_window(block) : std::span<const double>{};
-  shed_.apply(pending_, frames);  // the sound shed, if told to (Format::keep_bits)
+  // The sound shed, if told to (Format::keep_bits, Format::shed_level).
+  shed_.apply(pending_, frames);
+  adaptive_.apply(pending_, frames);
 
   // Candidate channels. For stereo: left, right, mid and side; the frame uses the
   // cheapest pair that still lets the decoder rebuild left and right.

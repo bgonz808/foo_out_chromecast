@@ -11,6 +11,8 @@ add_library(foc_core STATIC
   cast_session.h
   discovery.cpp
   discovery.h
+  dsp/fourier.cpp
+  dsp/fourier.h
   flac/encoder.cpp
   flac/encoder.h
   image_type.cpp
@@ -53,8 +55,11 @@ add_library(foc_core STATIC
   diagnostics/stream_log.h
   diagnostics/waste.cpp
   diagnostics/waste.h
+  sound/adaptive_shed.cpp
+  sound/adaptive_shed.h
   sound/bit_shed.cpp
   sound/bit_shed.h
+  sound/shed.h
   sync.cpp
   sync.h
   thread_name.cpp

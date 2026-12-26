@@ -712,8 +712,8 @@ constexpr std::chrono::milliseconds kVideoEndPatience{0};  // the end holds the 
 // behind - nothing next to the seconds the device holds.
 class StreamEncoder {
  public:
-  StreamEncoder(const PcmFormat& format, std::uint8_t keep_bits)
-      : flac_(std::in_place, flac_format(format, keep_bits)) {}
+  StreamEncoder(const PcmFormat& format, sound::Shed shed)
+      : flac_(std::in_place, flac_format(format, shed)) {}
   ~StreamEncoder() {
     try {
       if (muxer_) {
@@ -730,9 +730,9 @@ class StreamEncoder {
   StreamEncoder(StreamEncoder&&) = delete;
   StreamEncoder& operator=(StreamEncoder&&) = delete;
   // With a picture. `first_frame` is where in the audio this connection starts.
-  StreamEncoder(const PcmFormat& format, std::uint8_t keep_bits, video::VideoFrames& video FOC_LIFETIMEBOUND,
+  StreamEncoder(const PcmFormat& format, sound::Shed shed, video::VideoFrames& video FOC_LIFETIMEBOUND,
                 std::uint64_t first_frame)
-      : video_(&video), muxer_(std::in_place, format, video, first_frame, keep_bits) {
+      : video_(&video), muxer_(std::in_place, format, video, first_frame, shed) {
     muxer_->start_small();
   }
 
@@ -828,11 +828,11 @@ class LentBuffer {
 // has not begun in time.
 std::vector<std::byte> begin_stream(const PcmStream& stream, std::optional<StreamEncoder>& encoder) {
   if (stream.video() != nullptr) {
-    encoder.emplace(stream.format(), stream.keep_bits(), *stream.video(), stream.frames_read());
+    encoder.emplace(stream.format(), stream.shed(), *stream.video(), stream.frames_read());
     return encoder->video_header();
   }
   if (stream.flac()) {
-    encoder.emplace(stream.format(), stream.keep_bits());
+    encoder.emplace(stream.format(), stream.shed());
   }
   return stream.header();
 }

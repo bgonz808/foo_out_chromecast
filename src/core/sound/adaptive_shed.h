@@ -1,0 +1,107 @@
+// Sound shedding that adapts: each 512-frame block of each channel loses as many low bits as its
+// own sound hides. Our own implementation of the method David Robinson published as lossyFLAC
+// (Hydrogenaudio, 2007), as Nick Currie developed it in lossyWAV, with noise shaping after Sebastian
+// Gesemann's. No lossyWAV code was used; its levels were fitted from outside, to lossyWAV 1.4.2's
+// choices on four 30 s test clips (2026-12-25): the same bits as its in 69-87% of blocks.
+//
+// For each block and channel:
+//  - the sound's spectrum at 32, 64 and 1024 frames (at 44.1 and 48 kHz; at higher rates as long in
+//    time): Hann windows, each with its DC taken out; the short ones every half length through the
+//    block, the long one ending with it. No look-ahead, so a block is shed as it comes;
+//  - low frequencies read lower, by 36 dB at 20 Hz easing to none at 3.45 kHz, so that they keep
+//    more, and neighboring bins averaged in pairs;
+//  - from 20 Hz to 16 kHz, the quietest pair plus a margin or the average less another, the lower,
+//    is the most rounding noise allowed: the bits removed are the most whose rounding noise stays
+//    under it in every analysis;
+//  - and at most: the block's RMS in bits less a few, all but 6, one more than the block before -
+//    and one fewer for each try at which the rounding clips more samples than the level allows.
+// Rounded, not dithered: the noise stays well under the sound. And shaped: the rounding error is fed
+// back through a filter made from the long spectrum, so that the noise follows the sound (with
+// 10 dB more room under 500 Hz than over 4 kHz, and more of it over 16 kHz) instead of lying flat
+// under its quietest point. The bits are the same either way: shaping moves the noise under the
+// music. At the level like lossyWAV's default (4), on four 30 s clips: 437-503 kbit/s, 1.2-2.5%
+// over lossyWAV's, down from 1108-2021 lossless; the noise in a block's most exposed third of an
+// octave (the median block) 2.0-3.3 dB further under the music than lossyWAV's. About 0.5% of a
+// core at 44.1 kHz stereo, beside the encoder's 0.2 (2026-12-25).
+#pragma once
+
+#include <array>
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+#include "core/dsp/fourier.h"
+
+namespace foc::sound {
+
+class AdaptiveShed {
+ public:
+  static constexpr std::size_t kBlock = 512;  // the encoder's short block (FlacEncoder::kShortBlockSize)
+  static constexpr unsigned kLevels = 7;      // 1, the finest, to 7
+  static constexpr std::size_t kOrder = 32;   // of the noise-shaping filter
+
+  // For `channels` channels of `bits_per_sample` (16 or 24) at `sample_rate`. `level` 1 to kLevels;
+  // 0 (or more) sheds nothing.
+  AdaptiveShed(std::uint32_t sample_rate, std::size_t channels, unsigned bits_per_sample, unsigned level);
+
+  [[nodiscard]] bool on() const noexcept { return level_ != 0; }
+
+  // One block, in place: the first `frames` samples of each channel (sign-extended to 32 bits). Only
+  // whole blocks (kBlock) are shed, and remembered for the next one's analyses; a shorter one - a
+  // stream's last - goes as it is.
+  void apply(std::span<std::vector<std::int32_t>> channels, std::size_t frames) noexcept;
+
+  // The low bits the last whole block lost, per channel.
+  [[nodiscard]] unsigned removed(std::size_t channel) const noexcept;
+
+ private:
+  struct Analysis {
+    explicit Analysis(std::size_t frames) : length(frames), fourier(frames) {}
+    std::size_t length;
+    dsp::RealFourier fourier;
+    std::size_t first_bin = 0;  // 20 Hz ...
+    std::size_t last_bin = 0;   // ... to 16 kHz (inclusive)
+    std::vector<double> window;
+    std::vector<double> skew;      // per bin from first_bin: the low frequencies' reading lowered
+    double rounding_decibels = 0;  // how this analysis reads the rounding noise of a step of 1
+  };
+  struct Band {  // of the shaping target, in the long analysis's bins
+    std::size_t first = 0;
+    std::size_t last = 0;  // (inclusive)
+    double centre = 0;
+    double width = 0;
+    double room = 0;  // dB less noise than sound wanted here, over what the treble gets
+  };
+  struct Channel {
+    std::vector<double> history;          // the last frames before the block, as they came
+    std::array<double, kOrder> noise{};   // the last noise added, oldest first
+    std::array<double, kOrder> filter{};  // the shaping filter: noise n follows n - sum(filter[k] n[-1-k])
+    unsigned removed = 0;
+    double step = 1.0;
+  };
+
+  [[nodiscard]] int allowed_bits() noexcept;    // the analyses' limit for the block in signal_
+  void make_target() noexcept;                  // target_, from power_
+  void make_filter(Channel& channel) noexcept;  // from target_
+  [[nodiscard]] unsigned round_block(Channel& channel, std::span<std::int32_t> samples,
+                                     unsigned bits) noexcept;
+
+  std::uint32_t sample_rate_;
+  unsigned bits_;
+  unsigned level_;
+  std::size_t history_ = 0;  // frames kept before each block: the long analysis less a block
+  std::vector<Analysis> analyses_;
+  std::vector<Band> bands_;
+  std::vector<Channel> channels_;
+  std::vector<double> signal_;              // history_ then the block, of the channel at hand
+  std::vector<double> windowed_;            // what is transformed (up to the long length)
+  std::vector<std::complex<double>> bins_;  // its transform (up to the long length's half, and one)
+  std::vector<double> power_;               // the long analysis's power, bins 0 to length/2
+  std::vector<double> target_;              // per band, dB
+  std::vector<double> noise_;               // kOrder past noise values, then the block's
+  std::vector<double> rounded_;             // the block rounded, before it is kept
+};
+
+}  // namespace foc::sound

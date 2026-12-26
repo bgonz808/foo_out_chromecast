@@ -117,7 +117,7 @@ FOC_TEST(av_muxer_a_shed_sound_goes_in_short_blocks) {
   constexpr std::size_t kShort = foc::FlacEncoder::kShortBlockSize;
   VideoFrames video(1920, 1080, 60, 600);
   push_frames(video, 0, 120, 120);
-  AvMuxer muxer(kCd, video, 0, 12);
+  AvMuxer muxer(kCd, video, 0, {.keep_bits = 12});
   FOC_CHECK(!muxer.header(milliseconds(0)).empty());
   std::vector<std::byte> out;
   // A fragment of 88 short blocks, the 11 long ones' span (not the 86 nearest a second).
@@ -138,7 +138,7 @@ FOC_TEST(av_muxer_short_blocks_are_cut_like_long_ones) {
     video->decided(900);
   }
   AvMuxer long_blocks(kCd, long_video, 0);
-  AvMuxer short_blocks(kCd, short_video, 0, 12);
+  AvMuxer short_blocks(kCd, short_video, 0, {.keep_bits = 12});
   long_blocks.start_small();
   short_blocks.start_small();
   std::vector<std::byte> out;

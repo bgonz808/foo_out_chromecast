@@ -1,0 +1,413 @@
+#include "core/sound/adaptive_shed.h"
+
+#include <algorithm>
+#include <cmath>
+#include <complex>
+#include <limits>
+#include <numbers>
+#include <utility>
+
+#include "core/dsp/fourier.h"
+
+namespace foc::sound {
+namespace {
+
+constexpr double kBitDecibels = 6.020599913279624;  // 20 log10(2)
+constexpr double kLowest = 20.0;                    // Hz, the analyses' range ...
+constexpr double kHighest = 16000.0;                // ... to here
+constexpr double kHighestShare = 0.4535;            // (or this much of the rate, if less)
+constexpr double kSkewDecibels = 36.0;              // the low frequencies' reading lowered: at 20 Hz ...
+constexpr double kSkewTop = 3450.0;                 // ... easing (a sine's quarter, in log frequency) to here
+constexpr unsigned kKeptAlways = 6;
+constexpr double kTiny = 1e-30;
+constexpr double kHalf = 0.5;
+constexpr double kPowerDecibels = 10.0;           // dB per tenfold power
+constexpr double kTurn = 2.0 * std::numbers::pi;  // a full turn, in radians
+
+// What sets each level apart. Fitted to lossyWAV 1.4.2's choices from outside (its levels I, E, H,
+// S, C, P, X; S its default, "considered to be transparent"): the most noise at the quietest pair
+// of bins plus `quietest`, or the average less `average`, dB; `under_rms` bits kept under the
+// block's RMS at least; `clips` rounded samples a block may clip.
+struct Level {
+  double quietest;
+  double average;
+  double under_rms;
+  unsigned clips;
+};
+constexpr std::array<Level, AdaptiveShed::kLevels> kLevelRules{
+    {{.quietest = -9.0, .average = 32.0, .under_rms = 5.0, .clips = 0},
+     {.quietest = -3.0, .average = 28.0, .under_rms = 4.5, .clips = 0},
+     {.quietest = 3.0, .average = 25.0, .under_rms = 3.75, .clips = 1},
+     {.quietest = 6.0, .average = 23.5, .under_rms = 3.5, .clips = 2},
+     {.quietest = 9.0, .average = 22.0, .under_rms = 3.25, .clips = 2},
+     {.quietest = 12.0, .average = 18.0, .under_rms = 3.0, .clips = 3},
+     {.quietest = 12.0, .average = 14.0, .under_rms = 2.71, .clips = 3}}};
+
+// The shaping target: bands 100 Hz wide, then a fifth of their frequency, at most 1 kHz; 10 dB
+// more room under 500 Hz than over 4 kHz; over 16 kHz, 15 dB more noise than at it; neighbors at
+// most 5 dB apart; at most 10 dB under flat noise or 20 over (a filter that stays gentle).
+constexpr double kBandNarrowest = 100.0;
+constexpr double kBandWidest = 1000.0;
+constexpr double kBandShare = 0.2;
+constexpr double kRoomLow = 10.0;
+constexpr double kRoomFrom = 500.0;
+constexpr double kRoomTo = 4000.0;
+constexpr double kAboveHighest = 15.0;
+constexpr double kNeighbors = 5.0;
+constexpr double kUnderFlat = 10.0;
+constexpr double kOverFlat = 20.0;
+constexpr double kNoiseLimit = 64.0;  // steps: the most noise fed back (after a clip, not before)
+
+double decibels(double power) noexcept {
+  return kPowerDecibels * std::log10(power + kTiny);
+}
+
+double power_of(double level) noexcept {
+  constexpr double kTen = 10.0;
+  return std::pow(kTen, level / kPowerDecibels);
+}
+
+std::size_t scale_for(std::uint32_t sample_rate) noexcept {
+  constexpr std::uint32_t kDouble = 64000;
+  constexpr std::uint32_t kFourfold = 128000;
+  if (sample_rate < kDouble) {
+    return 1;
+  }
+  return sample_rate < kFourfold ? 2 : 4;
+}
+
+// Levinson-Durbin: the prediction filter a[1..order] (A(z) = 1 + sum a_k z^-k; `filter` holds a_1
+// on) of autocorrelation `correlation` (r[0] .. r[order]); its inverse, 1/A, has r's spectrum.
+void levinson(std::span<const double> correlation, std::span<double> filter) noexcept {
+  std::ranges::fill(filter, 0.0);
+  std::array<double, AdaptiveShed::kOrder> before{};
+  double error = correlation[0];
+  for (std::size_t order = 1; order <= filter.size(); ++order) {
+    double sum = correlation[order];
+    for (std::size_t k = 1; k < order; ++k) {
+      sum += filter[k - 1] * correlation[order - k];
+    }
+    const double reflection = -sum / error;
+    std::copy_n(filter.begin(), order - 1, before.begin());
+    for (std::size_t k = 1; k < order; ++k) {
+      filter[k - 1] = before.at(k - 1) + (reflection * before.at(order - k - 1));
+    }
+    filter[order - 1] = reflection;
+    error *= 1.0 - (reflection * reflection);
+    if (error <= 0.0) {
+      return;
+    }
+  }
+}
+
+// The bits one window's transform hides: `bins` from the analysis's first to its last, `skew` the
+// readings' lowering on each; 0 on digital silence (nothing to hide noise under).
+int bits_hidden(std::span<const std::complex<double>> bins, std::span<const double> skew,
+                double rounding_decibels, const Level& rules) noexcept {
+  double sum = 0.0;
+  double quietest = std::numeric_limits<double>::max();
+  double previous = 0.0;
+  for (std::size_t bin = 0; bin < bins.size(); ++bin) {
+    const double reading = std::norm(bins[bin]) * skew[bin];
+    sum += reading;
+    if (bin != 0) {
+      quietest = std::min(quietest, kHalf * (previous + reading));
+    }
+    previous = reading;
+  }
+  const double average = sum / static_cast<double>(bins.size());
+  if (quietest <= 0.0 || average <= 0.0) {
+    return 0;
+  }
+  const double most = std::min(decibels(quietest) + rules.quietest, decibels(average) - rules.average);
+  return static_cast<int>(std::max(std::floor((most - rounding_decibels) / kBitDecibels), -1.0));
+}
+
+}  // namespace
+
+AdaptiveShed::AdaptiveShed(std::uint32_t sample_rate, std::size_t channels, unsigned bits_per_sample,
+                           unsigned level)
+    : sample_rate_(std::max<std::uint32_t>(sample_rate, 1)),
+      bits_(bits_per_sample),
+      level_(level <= kLevels && channels != 0 && (bits_per_sample == 16 || bits_per_sample == 24) ? level
+                                                                                                   : 0) {
+  if (level_ == 0) {
+    return;
+  }
+  constexpr std::size_t kShortest = 32;
+  constexpr std::size_t kShort = 64;
+  constexpr std::size_t kLong = 1024;
+  const std::size_t scale = scale_for(sample_rate_);
+  const double rate = sample_rate_;
+  const double highest = std::min(kHighest, kHighestShare * rate);
+  for (const std::size_t base : {kShortest, kShort, kLong}) {
+    Analysis analysis(base * scale);
+    const auto length = static_cast<double>(analysis.length);
+    analysis.first_bin = static_cast<std::size_t>(std::ceil(kLowest * length / rate));
+    analysis.first_bin = std::max<std::size_t>(analysis.first_bin, 1);
+    analysis.last_bin = static_cast<std::size_t>(std::floor(highest * length / rate));
+    analysis.last_bin = std::min(analysis.last_bin, (analysis.length / 2) - 1);
+    analysis.window.resize(analysis.length);
+    for (std::size_t index = 0; index < analysis.length; ++index) {
+      analysis.window.at(index) = kHalf - (kHalf * std::cos(kTurn * static_cast<double>(index) / length));
+    }
+    for (std::size_t bin = analysis.first_bin; bin <= analysis.last_bin; ++bin) {
+      const double frequency = static_cast<double>(bin) * rate / length;
+      const double reach = std::clamp(
+          std::log(std::max(frequency, kLowest) / kLowest) / std::log(kSkewTop / kLowest), 0.0, 1.0);
+      const double lowered = -kSkewDecibels * (1.0 - std::sin(kHalf * std::numbers::pi * reach));
+      analysis.skew.push_back(power_of(lowered));
+    }
+    // Rounding to a step of 1 leaves noise of 1/12 a sample; a Hann window of N reads it, in each
+    // bin, times the sum of its squares, 3N/8: N/32 in all.
+    analysis.rounding_decibels = decibels(length / static_cast<double>(kShortest));
+    analyses_.push_back(std::move(analysis));
+  }
+  const std::size_t longest = analyses_.back().length;
+  history_ = longest - kBlock;
+  const double bin_width = rate / static_cast<double>(longest);
+  for (double edge = 0.0; edge < kHalf * rate;) {
+    const double width = std::clamp(kBandShare * edge, kBandNarrowest, kBandWidest);
+    const double end = std::min(edge + width, kHalf * rate);
+    Band band;
+    band.first = static_cast<std::size_t>(std::ceil(edge / bin_width));
+    band.last = static_cast<std::size_t>(std::ceil(end / bin_width)) - 1;
+    band.centre = kHalf * (edge + end);
+    band.width = end - edge;
+    const double reach = std::clamp(
+        std::log(std::max(band.centre, kRoomFrom) / kRoomFrom) / std::log(kRoomTo / kRoomFrom), 0.0, 1.0);
+    band.room = kRoomLow * (1.0 - reach);
+    if (band.last >= band.first) {
+      bands_.push_back(band);
+    }
+    edge = end;
+  }
+  channels_.resize(channels);
+  for (Channel& channel : channels_) {
+    channel.history.assign(history_, 0.0);
+  }
+  signal_.resize(history_ + kBlock);
+  windowed_.resize(longest);
+  bins_.resize((longest / 2) + 1);
+  power_.resize((longest / 2) + 1);
+  target_.resize(bands_.size());
+  noise_.resize(kOrder + kBlock);
+  rounded_.resize(kBlock);
+}
+
+unsigned AdaptiveShed::removed(std::size_t channel) const noexcept {
+  return channel < channels_.size() ? channels_[channel].removed : 0;
+}
+
+void AdaptiveShed::apply(std::span<std::vector<std::int32_t>> channels, std::size_t frames) noexcept {
+  if (level_ == 0 || frames != kBlock || channels.size() != channels_.size()) {
+    return;
+  }
+  const Level& rules = kLevelRules.at(level_ - 1);
+  // The block's RMS, the least of its channels', in bits: some are kept under it.
+  double least = std::numeric_limits<double>::max();
+  for (const std::vector<std::int32_t>& samples : channels) {
+    double squares = 0.0;
+    for (const std::int32_t sample : std::span(samples).first(kBlock)) {
+      squares += static_cast<double>(sample) * static_cast<double>(sample);
+    }
+    least = std::min(least, std::sqrt(squares / static_cast<double>(kBlock)));
+  }
+  const int under_rms = static_cast<int>(std::floor(std::log2(std::max(least, 1.0)) - rules.under_rms));
+  const int all_but = static_cast<int>(bits_) - static_cast<int>(kKeptAlways);
+  for (std::size_t index = 0; index < channels.size(); ++index) {
+    Channel& channel = channels_[index];
+    const std::span<std::int32_t> samples = std::span(channels[index]).first(kBlock);
+    std::ranges::copy(channel.history, signal_.begin());
+    std::ranges::transform(samples, signal_.begin() + static_cast<std::ptrdiff_t>(history_),
+                           [](std::int32_t sample) { return static_cast<double>(sample); });
+    const int bits = std::min({allowed_bits(), under_rms, all_but, static_cast<int>(channel.removed) + 1});
+    if (bits > 0) {
+      make_filter(channel);
+    }
+    channel.removed = round_block(channel, samples, static_cast<unsigned>(std::max(bits, 0)));
+    std::copy(signal_.end() - static_cast<std::ptrdiff_t>(history_), signal_.end(), channel.history.begin());
+  }
+}
+
+int AdaptiveShed::allowed_bits() noexcept {
+  const Level& rules = kLevelRules.at(level_ - 1);
+  int allowed = std::numeric_limits<int>::max();
+  for (Analysis& analysis : analyses_) {
+    const std::size_t length = analysis.length;
+    // The short analyses every half length, the last ending with the block; the long one ending with it.
+    const std::size_t count = length <= kBlock ? 2 * kBlock / length : 1;
+    const std::size_t first = length <= kBlock ? history_ - (length / 2) : history_ + kBlock - length;
+    const std::span<double> windowed = std::span(windowed_).first(length);
+    const std::span<std::complex<double>> values = std::span(bins_).first((length / 2) + 1);
+    for (std::size_t window = 0; window < count; ++window) {
+      const auto segment = std::span<const double>(signal_).subspan(first + (window * length / 2), length);
+      double mean = 0.0;
+      for (const double sample : segment) {
+        mean += sample;
+      }
+      mean /= static_cast<double>(length);
+      for (std::size_t index = 0; index < length; ++index) {
+        windowed[index] = (segment[index] - mean) * analysis.window[index];
+      }
+      analysis.fourier.transform(windowed, values);
+      if (length > kBlock) {
+        std::ranges::transform(values, power_.begin(),
+                               [](std::complex<double> bin) { return std::norm(bin); });
+      }
+      allowed = std::min(allowed, bits_hidden(values.subspan(analysis.first_bin, analysis.skew.size()),
+                                              analysis.skew, analysis.rounding_decibels, rules));
+      if (allowed <= 0) {
+        return 0;  // (no more to learn: none or less is none)
+      }
+    }
+  }
+  return allowed;
+}
+
+void AdaptiveShed::make_target() noexcept {
+  // The band levels, less the room wanted under each; over 16 kHz more noise than at it.
+  std::size_t top = 0;
+  for (std::size_t index = 0; index < bands_.size(); ++index) {
+    const Band& band = bands_[index];
+    double sum = 0.0;
+    for (std::size_t bin = band.first; bin <= std::min(band.last, power_.size() - 1); ++bin) {
+      sum += power_[bin];
+    }
+    target_[index] = decibels(sum / static_cast<double>(band.last - band.first + 1)) - band.room;
+    if (band.centre < kHighest) {
+      top = index;
+    }
+  }
+  for (std::size_t index = top + 1; index < bands_.size(); ++index) {
+    target_[index] = target_[top] + kAboveHighest;
+  }
+  for (std::size_t index = 1; index < target_.size(); ++index) {
+    target_[index] = std::min(target_[index], target_[index - 1] + kNeighbors);
+  }
+  for (std::size_t index = target_.size() - 1; index-- > 0;) {
+    target_[index] = std::min(target_[index], target_[index + 1] + kNeighbors);
+  }
+  // Relative to flat noise (its log-mean over frequency 0, as the filter's own is), kept gentle.
+  double widths = 0.0;
+  for (const Band& band : bands_) {
+    widths += band.width;
+  }
+  constexpr int kPasses = 3;
+  for (int pass = 0; pass < kPasses; ++pass) {
+    double mean = 0.0;
+    for (std::size_t index = 0; index < bands_.size(); ++index) {
+      mean += target_[index] * bands_[index].width;
+    }
+    mean /= widths;
+    for (double& level : target_) {
+      level = std::clamp(level - mean, -kUnderFlat, kOverFlat);
+    }
+  }
+}
+
+void AdaptiveShed::make_filter(Channel& channel) noexcept {
+  make_target();
+  // On every bin, between the bands' centres, in dB - so from one bin to the next the power grows
+  // by a constant factor along each stretch (one power worked out a stretch, not one a bin); its
+  // autocorrelation by the transform of that even spectrum; the filter whose inverse has it.
+  Analysis& long_analysis = analyses_.back();
+  const std::size_t length = long_analysis.length;
+  const double bin_width = static_cast<double>(sample_rate_) / static_cast<double>(length);
+  const std::span<double> even = std::span(windowed_).first(length);
+  std::size_t band = 0;
+  std::size_t stretch = bands_.size() * 2;  // (none yet)
+  double power = 0.0;
+  double growth = 1.0;
+  for (std::size_t bin = 0; bin <= length / 2; ++bin) {
+    const double frequency = static_cast<double>(bin) * bin_width;
+    while (band + 1 < bands_.size() && bands_[band + 1].centre <= frequency) {
+      ++band;
+    }
+    const bool sloped = frequency > bands_[band].centre && band + 1 < bands_.size();
+    const std::size_t here = sloped ? band : bands_.size() + band;
+    if (here != stretch) {
+      stretch = here;
+      double level = target_[band];
+      double slope = 0.0;  // dB a bin
+      if (sloped) {
+        slope = (target_[band + 1] - target_[band]) / (bands_[band + 1].centre - bands_[band].centre);
+        level += (frequency - bands_[band].centre) * slope;
+        slope *= bin_width;
+      }
+      power = power_of(level);
+      growth = power_of(slope);
+    } else {
+      power *= growth;
+    }
+    even[bin] = power;
+    if (bin != 0 && bin != length / 2) {
+      even[length - bin] = power;
+    }
+  }
+  long_analysis.fourier.transform(even, bins_);
+  std::array<double, kOrder + 1> correlation{};
+  for (std::size_t lag = 0; lag <= kOrder; ++lag) {
+    correlation.at(lag) = bins_[lag].real();
+  }
+  constexpr double kWhiter = 1.0 + 1e-9;
+  correlation[0] *= kWhiter;
+  levinson(correlation, channel.filter);
+}
+
+unsigned AdaptiveShed::round_block(Channel& channel, std::span<std::int32_t> samples,
+                                   unsigned bits) noexcept {
+  static_assert(kOrder % 4 == 0, "the filter is summed four taps at a time");
+  const Level& rules = kLevelRules.at(level_ - 1);
+  const auto block = std::span<const double>(signal_).subspan(history_, kBlock);
+  const double lowest = -std::ldexp(1.0, static_cast<int>(bits_) - 1);
+  const double highest = std::ldexp(1.0, static_cast<int>(bits_) - 1) - 1.0;
+  for (; bits > 0; --bits) {
+    const double step = std::ldexp(1.0, static_cast<int>(bits));
+    const double low = std::ceil(lowest / step) * step;
+    const double high = std::floor(highest / step) * step;
+    // The noise fed back, as it was; scaled down with the step when that falls (louder noise from a
+    // coarser block would otherwise run on into a quieter one).
+    const double scale = std::min(1.0, step / channel.step);
+    for (std::size_t k = 0; k < kOrder; ++k) {
+      noise_[k] = channel.noise.at(k) * scale;
+    }
+    unsigned clips = 0;
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): within the filter's kOrder and
+    // the kOrder noise values before each sample; four sums, not one chain of 32 additions.
+    const double* const filter = channel.filter.data();
+    for (std::size_t index = 0; index < kBlock; ++index) {
+      const double* const past = noise_.data() + index + kOrder - 1;  // past[-k]: the noise k+1 samples back
+      std::array<double, 4> sums{};
+      for (std::size_t k = 0; k < kOrder; k += sums.size()) {
+        sums[0] += filter[k] * *(past - k);
+        sums[1] += filter[k + 1] * *(past - k - 1);
+        sums[2] += filter[k + 2] * *(past - k - 2);
+        sums[3] += filter[k + 3] * *(past - k - 3);
+      }
+      // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+      const double fed_back = (sums[0] + sums[1]) + (sums[2] + sums[3]);
+      const double sound = block[index];
+      double value = std::floor(((sound - fed_back) / step) + kHalf) * step;
+      if (value > high || value < low) {
+        // A sample already past the last whole step is not counted: only what the rounding clips.
+        clips += sound <= high && sound >= low ? 1U : 0U;
+        value = std::clamp(value, low, high);
+      }
+      noise_[kOrder + index] = std::clamp(value - sound, -kNoiseLimit * step, kNoiseLimit * step);
+      rounded_[index] = value;
+    }
+    if (clips <= rules.clips) {
+      std::copy_n(noise_.end() - static_cast<std::ptrdiff_t>(kOrder), kOrder, channel.noise.begin());
+      channel.step = step;
+      std::ranges::transform(rounded_, samples.begin(),
+                             [](double value) { return static_cast<std::int32_t>(value); });
+      return bits;
+    }
+  }
+  channel.noise.fill(0.0);
+  channel.step = 1.0;
+  return 0;
+}
+
+}  // namespace foc::sound

@@ -21,11 +21,10 @@ constexpr std::uint32_t kUnitsPerFrame = 1000;
 
 }  // namespace
 
-AvMuxer::AvMuxer(const PcmFormat& format, VideoFrames& video, std::uint64_t first_frame,
-                 std::uint8_t keep_bits)
+AvMuxer::AvMuxer(const PcmFormat& format, VideoFrames& video, std::uint64_t first_frame, sound::Shed shed)
     : format_(format),
       video_(&video),
-      flac_(flac_format(format, keep_bits)),
+      flac_(flac_format(format, shed)),
       // Fragments are cut in spans of the long block, so that short blocks are cut in the same
       // fragments as long ones. Cut by their own count, a start's were 30% longer (0.24 s, not
       // 0.19, at 44.1 kHz), and the TV stopped 6-7 s in 4 times in 9 casts, against 0 in 9

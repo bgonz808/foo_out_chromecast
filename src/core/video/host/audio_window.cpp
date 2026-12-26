@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "core/diagnostics/moved_bytes.h"
+#include "core/dsp/fourier.h"
 
 namespace foc::video {
 namespace {
@@ -24,44 +25,6 @@ std::size_t power_of_two_at_most(std::size_t value) noexcept {
     result *= 2;
   }
   return result;
-}
-
-// Reorders `values` so that each sits at the position whose number is its own with
-// the bits reversed: the first step of the transform below.
-void reverse_bit_order(std::span<std::complex<double>> values) noexcept {
-  const std::size_t count = values.size();
-  std::size_t reversed = 0;
-  for (std::size_t index = 1; index < count; ++index) {
-    std::size_t bit = count / 2;
-    while ((reversed & bit) != 0) {
-      reversed ^= bit;
-      bit /= 2;
-    }
-    reversed ^= bit;
-    if (index < reversed) {
-      std::swap(values[index], values[reversed]);
-    }
-  }
-}
-
-// The discrete Fourier transform of `values`, in place; their number is a power of two.
-void transform(std::span<std::complex<double>> values) noexcept {
-  const std::size_t count = values.size();
-  reverse_bit_order(values);
-  for (std::size_t length = 2; length <= count; length *= 2) {
-    const std::complex<double> step =
-        std::polar(1.0, (-2.0 * std::numbers::pi) / static_cast<double>(length));
-    for (std::size_t start = 0; start < count; start += length) {
-      std::complex<double> twist = 1.0;
-      for (std::size_t index = 0; index < length / 2; ++index) {
-        const std::complex<double> even = values[start + index];
-        const std::complex<double> odd = values[start + index + (length / 2)] * twist;
-        values[start + index] = even + odd;
-        values[start + index + (length / 2)] = even - odd;
-        twist *= step;
-      }
-    }
-  }
 }
 
 // `value` / `by`, rounded towards minus infinity (`by` > 0).
@@ -84,7 +47,7 @@ void magnitude_spectrum(std::span<const float> samples, std::span<float> bins, S
                                                     static_cast<double>(count)));
     scratch.values[index] = static_cast<double>(samples[index]) * window;
   }
-  transform(scratch.values);
+  dsp::fourier_transform(scratch.values);
   for (std::size_t bin = 0; bin < std::min(bins.size(), count / 2); ++bin) {
     bins[bin] = static_cast<float>((std::abs(scratch.values[bin]) * kScale) / static_cast<double>(count));
   }

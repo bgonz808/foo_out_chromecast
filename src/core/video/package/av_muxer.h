@@ -30,9 +30,9 @@ class AvMuxer {
  public:
   // `first_frame` is the position in the audio (in frames since its start) of the
   // first PCM this muxer will be given: frame n of the video belongs at n / rate
-  // seconds of that same audio. The sound is lossless FLAC, or shed to `keep_bits` (flac_format).
+  // seconds of that same audio. The sound is lossless FLAC, or shed as `shed` says (flac_format).
   AvMuxer(const PcmFormat& format, VideoFrames& video FOC_LIFETIMEBOUND, std::uint64_t first_frame,
-          std::uint8_t keep_bits = 0);
+          sound::Shed shed = {});
 
   // What goes out before anything else. Waits up to `timeout` for the video's first
   // keyframe, which the description needs. Empty if there is still none: the stream

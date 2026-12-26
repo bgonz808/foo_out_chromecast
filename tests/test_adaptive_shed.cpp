@@ -1,0 +1,249 @@
+// Sound shedding that adapts (core/sound/adaptive_shed.h): a shed block keeps whole steps of what
+// it lost, near the sound; dense sound loses far more than a pure tone, silence and a stream's last
+// short block nothing; the loss grows a bit a block at most, never past all but 6 bits; and the
+// noise follows the sound's outline - louder where the sound is, not flat.
+#include <cmath>
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <numbers>
+#include <vector>
+
+#include "core/dsp/fourier.h"
+#include "core/flac/encoder.h"
+#include "core/sound/adaptive_shed.h"
+#include "testing.h"
+
+namespace {
+
+using foc::sound::AdaptiveShed;
+
+constexpr std::uint32_t kRate = 48000;
+constexpr unsigned kTwentyFour = 24;
+constexpr std::size_t kBlock = AdaptiveShed::kBlock;
+constexpr std::size_t kBlocks = 64;
+constexpr unsigned kStandard = 4;
+
+using Channels = std::vector<std::vector<std::int32_t>>;
+
+// `count` blocks of two channels: tones at `tone` (peak), and noise of each channel's own,
+// uniform in +-`noise`.
+Channels sound(double tone, std::int32_t noise, std::size_t count = kBlocks) {
+  Channels channels(2, std::vector<std::int32_t>(count * kBlock));
+  std::uint32_t state = 2024;
+  for (std::size_t frame = 0; frame < count * kBlock; ++frame) {
+    constexpr double kTurn = 2.0 * std::numbers::pi;
+    const double time = static_cast<double>(frame) / kRate;
+    for (std::size_t channel = 0; channel < 2; ++channel) {
+      state = (state * 1664525U) + 1013904223U;
+      const auto spread = static_cast<std::int64_t>(state >> 8U) % ((2 * std::int64_t{noise}) + 1);
+      const double value = tone * std::sin(kTurn * (1000.0 + (500.0 * static_cast<double>(channel))) * time);
+      channels.at(channel).at(frame) =
+          static_cast<std::int32_t>(std::lround(value)) + static_cast<std::int32_t>(spread - noise);
+    }
+  }
+  return channels;
+}
+
+// Sheds `channels` block by block; the bits each block lost, per channel.
+std::vector<std::vector<unsigned>> shed(AdaptiveShed& shedder, Channels& channels) {
+  std::vector<std::vector<unsigned>> removed(channels.size());
+  Channels block(channels.size(), std::vector<std::int32_t>(kBlock));
+  for (std::size_t start = 0; start + kBlock <= channels.front().size(); start += kBlock) {
+    for (std::size_t channel = 0; channel < channels.size(); ++channel) {
+      for (std::size_t index = 0; index < kBlock; ++index) {
+        block.at(channel).at(index) = channels.at(channel).at(start + index);
+      }
+    }
+    shedder.apply(block, kBlock);
+    for (std::size_t channel = 0; channel < channels.size(); ++channel) {
+      for (std::size_t index = 0; index < kBlock; ++index) {
+        channels.at(channel).at(start + index) = block.at(channel).at(index);
+      }
+      removed.at(channel).push_back(shedder.removed(channel));
+    }
+  }
+  return removed;
+}
+
+double mean_of_last(const std::vector<unsigned>& values, std::size_t count) {
+  double sum = 0.0;
+  for (std::size_t index = values.size() - count; index < values.size(); ++index) {
+    sum += values.at(index);
+  }
+  return sum / static_cast<double>(count);
+}
+
+FOC_TEST(an_adaptive_shed_keeps_whole_steps_near_the_sound) {
+  const Channels was = sound(2'000'000.0, 400'000);
+  Channels samples = was;
+  AdaptiveShed shedder(kRate, 2, kTwentyFour, kStandard);
+  FOC_CHECK(shedder.on());
+  const std::vector<std::vector<unsigned>> removed = shed(shedder, samples);
+  bool whole = true;
+  double squares = 0.0;
+  double steps = 0.0;
+  for (std::size_t channel = 0; channel < 2; ++channel) {
+    for (std::size_t block = 0; block < kBlocks; ++block) {
+      const auto step = static_cast<std::int64_t>(std::uint64_t{1} << removed.at(channel).at(block));
+      for (std::size_t index = 0; index < kBlock; ++index) {
+        const std::size_t frame = (block * kBlock) + index;
+        const std::int64_t value = samples.at(channel).at(frame);
+        whole = whole && value % step == 0;
+        const auto error = static_cast<double>(value - was.at(channel).at(frame));
+        squares += error * error;
+        steps += static_cast<double>(step) * static_cast<double>(step);
+      }
+    }
+  }
+  FOC_CHECK(whole);
+  FOC_CHECK(mean_of_last(removed.at(0), kBlocks / 2) >= 8.0);
+  FOC_CHECK(std::sqrt(squares / steps) < 2.0);  // shaped: a few steps at most, for a twelfth of one flat
+}
+
+FOC_TEST(dense_sound_loses_far_more_than_a_pure_tone) {
+  Channels dense = sound(2'000'000.0, 400'000);
+  Channels tone = sound(2'000'000.0, 2);
+  AdaptiveShed dense_shed(kRate, 2, kTwentyFour, kStandard);
+  AdaptiveShed tone_shed(kRate, 2, kTwentyFour, kStandard);
+  const double dense_bits = mean_of_last(shed(dense_shed, dense).at(0), kBlocks / 2);
+  const double tone_bits = mean_of_last(shed(tone_shed, tone).at(0), kBlocks / 2);
+  FOC_CHECK(tone_bits + 6.0 < dense_bits);
+}
+
+FOC_TEST(the_loss_grows_a_bit_a_block_at_most_and_keeps_six) {
+  Channels samples = sound(2'000'000.0, 400'000);
+  AdaptiveShed shedder(kRate, 2, kTwentyFour, 7);
+  const std::vector<std::vector<unsigned>> removed = shed(shedder, samples);
+  bool gentle = removed.at(0).front() <= 1;
+  for (std::size_t block = 1; block < kBlocks; ++block) {
+    gentle = gentle && removed.at(0).at(block) <= removed.at(0).at(block - 1) + 1;
+  }
+  FOC_CHECK(gentle);
+  constexpr unsigned kSixteen = 16;
+  Channels loud(1, std::vector<std::int32_t>(kBlocks * kBlock));
+  std::uint32_t state = 99;
+  for (std::int32_t& sample : loud.front()) {
+    state = (state * 1664525U) + 1013904223U;
+    sample = static_cast<std::int32_t>(state >> 16U) - 32768;
+  }
+  AdaptiveShed sixteen(kRate, 1, kSixteen, 7);
+  bool kept = true;
+  const std::vector<std::vector<unsigned>> sixteen_removed = shed(sixteen, loud);
+  for (const unsigned bits : sixteen_removed.front()) {
+    kept = kept && bits <= kSixteen - 6;
+  }
+  FOC_CHECK(kept);
+}
+
+FOC_TEST(silence_and_a_streams_last_short_block_are_left_as_they_are) {
+  Channels silence(2, std::vector<std::int32_t>(kBlocks * kBlock));
+  AdaptiveShed shedder(kRate, 2, kTwentyFour, 7);
+  const std::vector<std::vector<unsigned>> removed = shed(shedder, silence);
+  FOC_CHECK(silence == Channels(2, std::vector<std::int32_t>(kBlocks * kBlock)));
+  FOC_CHECK(mean_of_last(removed.at(1), kBlocks) == 0.0);
+  Channels music = sound(2'000'000.0, 400'000);
+  AdaptiveShed again(kRate, 2, kTwentyFour, kStandard);
+  (void)shed(again, music);
+  Channels last = sound(2'000'000.0, 400'000, 1);
+  const Channels was = last;
+  again.apply(last, kBlock / 2);
+  FOC_CHECK(last == was);
+  AdaptiveShed off(kRate, 2, kTwentyFour, 0);
+  Channels untouched = was;
+  off.apply(untouched, kBlock);
+  FOC_CHECK(!off.on() && untouched == was);
+}
+
+FOC_TEST(the_same_sound_is_shed_the_same_way) {
+  Channels first = sound(2'000'000.0, 400'000);
+  Channels second = first;
+  AdaptiveShed one(kRate, 2, kTwentyFour, kStandard);
+  AdaptiveShed two(kRate, 2, kTwentyFour, kStandard);
+  (void)shed(one, first);
+  (void)shed(two, second);
+  FOC_CHECK(first == second);
+}
+
+// Power of `values` from `low` to `high` Hz, over the last 4096 frames (Hann).
+double band_power(const std::vector<double>& values, double low, double high) {
+  constexpr std::size_t kLength = 4096;
+  std::vector<std::complex<double>> spectrum(kLength);
+  const std::size_t start = values.size() - kLength;
+  for (std::size_t index = 0; index < kLength; ++index) {
+    const double window =
+        0.5 -
+        (0.5 * std::cos(2.0 * std::numbers::pi * static_cast<double>(index) / static_cast<double>(kLength)));
+    spectrum.at(index) = values.at(start + index) * window;
+  }
+  foc::dsp::fourier_transform(spectrum);
+  double sum = 0.0;
+  for (std::size_t bin = 1; bin < kLength / 2; ++bin) {
+    const double frequency = static_cast<double>(bin) * kRate / static_cast<double>(kLength);
+    if (frequency >= low && frequency < high) {
+      sum += std::norm(spectrum.at(bin));
+    }
+  }
+  return sum;
+}
+
+// Noise of each channel's own, darkened (two one-pole low-passes at 1 kHz: 12 dB an octave over it).
+Channels rumble() {
+  Channels channels(2, std::vector<std::int32_t>(kBlocks * kBlock));
+  const double pole = 1.0 - std::exp(-2.0 * std::numbers::pi * 1000.0 / kRate);
+  std::uint32_t state = 77;
+  for (std::vector<std::int32_t>& samples : channels) {
+    double first = 0.0;
+    double second = 0.0;
+    for (std::int32_t& sample : samples) {
+      state = (state * 1664525U) + 1013904223U;
+      const auto white = static_cast<double>(state >> 8U) - static_cast<double>(1U << 23U);
+      first += pole * (white - first);
+      second += pole * (first - second);
+      sample = static_cast<std::int32_t>(std::lround(second));
+    }
+  }
+  return channels;
+}
+
+FOC_TEST(the_noise_follows_the_sound) {
+  // Flat, rounding noise would be as strong at 8-12 kHz as at 1-2; shaped, it follows the sound's
+  // outline down, under it.
+  const Channels was = rumble();
+  Channels samples = was;
+  AdaptiveShed shedder(kRate, 2, kTwentyFour, kStandard);
+  const std::vector<std::vector<unsigned>> removed = shed(shedder, samples);
+  FOC_CHECK(mean_of_last(removed.at(0), kBlocks / 2) >= 2.0);
+  std::vector<double> noise(was.front().size());
+  for (std::size_t frame = 0; frame < noise.size(); ++frame) {
+    noise.at(frame) = static_cast<double>(samples.front().at(frame) - was.front().at(frame));
+  }
+  const double low = band_power(noise, 1000.0, 2000.0) / 1000.0;
+  const double high = band_power(noise, 8000.0, 12000.0) / 4000.0;
+  FOC_CHECK(low > 10.0 * high);  // over 10 dB
+}
+
+FOC_TEST(the_encoder_sheds_adaptively_in_short_blocks) {
+  const Channels music = sound(2'000'000.0, 400'000);
+  std::vector<std::int32_t> interleaved;
+  for (std::size_t frame = 0; frame < music.front().size(); ++frame) {
+    interleaved.push_back(music.at(0).at(frame));
+    interleaved.push_back(music.at(1).at(frame));
+  }
+  const auto size = [&interleaved](std::uint8_t level) {
+    foc::FlacEncoder encoder(foc::FlacEncoder::Format{.sample_rate = kRate,
+                                                      .channels = 2,
+                                                      .bits_per_sample = kTwentyFour,
+                                                      .short_blocks = true,
+                                                      .shed_level = level});
+    std::vector<std::byte> out;
+    encoder.write(interleaved, out);
+    encoder.finish(out);
+    return out.size();
+  };
+  const std::size_t lossless = size(0);
+  FOC_CHECK(size(kStandard) < lossless / 2);
+  FOC_CHECK(size(7) < size(1));
+}
+
+}  // namespace

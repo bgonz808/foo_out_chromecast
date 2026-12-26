@@ -2,7 +2,7 @@
 // produced. Lossless, about level 4 to 5 of the reference encoder in effort and
 // result: per-block linear prediction up to order 8, all four stereo
 // decorrelations tried, partitioned Rice coding. Lossless unless told to shed bits
-// (core/sound/bit_shed.h): then in short blocks, each shed on its own.
+// (core/sound/bit_shed.h, core/sound/adaptive_shed.h): then in short blocks, each shed on its own.
 //
 // Deliberately narrow: 1 or 2 channels, 16 or 24 bits, two block sizes, no seeking,
 // no metadata beyond the mandatory stream header, unknown total length. Whatever it
@@ -15,6 +15,7 @@
 #include <span>
 #include <vector>
 
+#include "core/sound/adaptive_shed.h"
 #include "core/sound/bit_shed.h"
 
 namespace foc {
@@ -30,6 +31,7 @@ class FlacEncoder {
     std::uint16_t bits_per_sample = 0;  // 16 or 24
     bool short_blocks = false;          // kShortBlockSize, not kBlockSize
     std::uint8_t keep_bits = 0;         // 0: lossless; else bits a sample at most (sound::BitShed)
+    std::uint8_t shed_level = 0;        // 0: none; else sound::AdaptiveShed's level (keep_bits then unused)
   };
 
   explicit FlacEncoder(const Format& format);
@@ -85,6 +87,7 @@ class FlacEncoder {
   std::vector<std::vector<std::int32_t>> pending_;  // one vector of samples per channel (the workspace's)
   std::unique_ptr<Workspace> workspace_;
   sound::BitShed shed_;
+  sound::AdaptiveShed adaptive_;
 };
 
 }  // namespace foc
