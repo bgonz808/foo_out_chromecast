@@ -1,6 +1,7 @@
 #include "core/sound/adaptive_shed.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <complex>
 #include <limits>
@@ -123,6 +124,15 @@ int bits_hidden(std::span<const std::complex<double>> bins, std::span<const doub
   return static_cast<int>(std::max(std::floor((most - rounding_decibels) / kBitDecibels), -1.0));
 }
 
+// The low bits zero in every sample already (16-bit sound in a 24-bit stream has 8); 0 for silence.
+unsigned spare_bits(std::span<const std::int32_t> samples) noexcept {
+  std::uint32_t any = 0;
+  for (const std::int32_t sample : samples) {
+    any |= static_cast<std::uint32_t>(sample);
+  }
+  return any == 0 ? 0 : static_cast<unsigned>(std::countr_zero(any));
+}
+
 }  // namespace
 
 AdaptiveShed::AdaptiveShed(std::uint32_t sample_rate, std::size_t channels, unsigned bits_per_sample,
@@ -221,11 +231,12 @@ void AdaptiveShed::apply(std::span<std::vector<std::int32_t>> channels, std::siz
     std::ranges::copy(channel.history, signal_.begin());
     std::ranges::transform(samples, signal_.begin() + static_cast<std::ptrdiff_t>(history_),
                            [](std::int32_t sample) { return static_cast<double>(sample); });
+    const unsigned spare = spare_bits(samples);
     const int bits = std::min({allowed_bits(), under_rms, all_but, static_cast<int>(channel.removed) + 1});
-    if (bits > 0) {
+    if (std::cmp_greater(bits, spare)) {
       make_filter(channel);
     }
-    channel.removed = round_block(channel, samples, static_cast<unsigned>(std::max(bits, 0)));
+    channel.removed = round_block(channel, samples, static_cast<unsigned>(std::max(bits, 0)), spare);
     std::copy(signal_.end() - static_cast<std::ptrdiff_t>(history_), signal_.end(), channel.history.begin());
   }
 }
@@ -355,14 +366,16 @@ void AdaptiveShed::make_filter(Channel& channel) noexcept {
   levinson(correlation, channel.filter);
 }
 
-unsigned AdaptiveShed::round_block(Channel& channel, std::span<std::int32_t> samples,
-                                   unsigned bits) noexcept {
+unsigned AdaptiveShed::round_block(Channel& channel, std::span<std::int32_t> samples, unsigned bits,
+                                   unsigned spare) noexcept {
   static_assert(kOrder % 4 == 0, "the filter is summed four taps at a time");
   const Level& rules = kLevelRules.at(level_ - 1);
   const auto block = std::span<const double>(signal_).subspan(history_, kBlock);
   const double lowest = -std::ldexp(1.0, static_cast<int>(bits_) - 1);
   const double highest = std::ldexp(1.0, static_cast<int>(bits_) - 1) - 1.0;
-  for (; bits > 0; --bits) {
+  // Not down to `spare` bits or under: those are zero already, and rounding there would only add the
+  // noise fed back from the block before - and bytes, as samples it moves off its steps cost more.
+  for (; bits > spare; --bits) {
     const double step = std::ldexp(1.0, static_cast<int>(bits));
     const double low = std::ceil(lowest / step) * step;
     const double high = std::floor(highest / step) * step;
@@ -407,7 +420,7 @@ unsigned AdaptiveShed::round_block(Channel& channel, std::span<std::int32_t> sam
   }
   channel.noise.fill(0.0);
   channel.step = 1.0;
-  return 0;
+  return spare;
 }
 
 }  // namespace foc::sound

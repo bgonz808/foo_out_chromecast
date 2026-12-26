@@ -14,7 +14,10 @@
 //    is the most rounding noise allowed: the bits removed are the most whose rounding noise stays
 //    under it in every analysis;
 //  - and at most: the block's RMS in bits less a few, all but 6, one more than the block before -
-//    and one fewer for each try at which the rounding clips more samples than the level allows.
+//    and one fewer for each try at which the rounding clips more samples than the level allows;
+//  - a block whose low bits are zero already as far as that (16-bit sound in a 24-bit stream) is left
+//    exact, counted as having lost them: rounding there added noise and no saving (eight 16-bit clips
+//    at level 4, 2026-12-26: up to 16% of blocks did, and cost 0.3-6% more, than now).
 // Rounded, not dithered: the noise stays well under the sound. And shaped: the rounding error is fed
 // back through a filter made from the long spectrum, so that the noise follows the sound (with
 // 10 dB more room under 500 Hz than over 4 kHz, and more of it over 16 kHz) instead of lying flat
@@ -85,8 +88,10 @@ class AdaptiveShed {
   [[nodiscard]] int allowed_bits() noexcept;    // the analyses' limit for the block in signal_
   void make_target() noexcept;                  // target_, from power_
   void make_filter(Channel& channel) noexcept;  // from target_
-  [[nodiscard]] unsigned round_block(Channel& channel, std::span<std::int32_t> samples,
-                                     unsigned bits) noexcept;
+  // Rounds the block to `bits` low bits zero (fewer, while it clips too much), or leaves it as it is
+  // at `spare` or fewer - the bits zero in it already. The bits it then has zero.
+  [[nodiscard]] unsigned round_block(Channel& channel, std::span<std::int32_t> samples, unsigned bits,
+                                     unsigned spare) noexcept;
 
   std::uint32_t sample_rate_;
   unsigned bits_;

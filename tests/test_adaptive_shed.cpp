@@ -1,7 +1,10 @@
 // Sound shedding that adapts (core/sound/adaptive_shed.h): a shed block keeps whole steps of what
 // it lost, near the sound; dense sound loses far more than a pure tone, silence and a stream's last
-// short block nothing; the loss grows a bit a block at most, never past all but 6 bits; and the
-// noise follows the sound's outline - louder where the sound is, not flat.
+// short block nothing; 16-bit sound in a 24-bit stream keeps its zero low bits; the loss grows a bit a
+// block at most, never past all but 6 bits; and the noise follows the sound's outline - louder where
+// the sound is, not flat.
+#include <array>
+#include <bit>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -153,6 +156,49 @@ FOC_TEST(silence_and_a_streams_last_short_block_are_left_as_they_are) {
   Channels untouched = was;
   off.apply(untouched, kBlock);
   FOC_CHECK(!off.on() && untouched == was);
+}
+
+FOC_TEST(sixteen_bit_sound_in_a_24_bit_stream_keeps_its_zero_bits) {
+  // 16-bit sound, its 8 low bits zero in the stream: loud blocks, then quiet ones at one of a range
+  // of levels, in turn - so that some blocks' rules land at or under those 8 bits, right after a
+  // loud block's noise. A block the shed changes must come out with more low bits zero than it had:
+  // else it gained noise, and cost more (measured on music before the guard: 1-6% more at level 4).
+  constexpr std::int32_t kStep = 256;
+  constexpr unsigned kSpare = 8;
+  constexpr std::size_t kEach = 4;  // blocks loud, then as many quiet
+  constexpr std::array<double, 8> kQuiet{2.0, 3.0, 5.0, 8.0, 12.0, 20.0, 32.0, 50.0};
+  Channels samples(2);
+  for (const double level : kQuiet) {
+    const Channels loud = sound(7'800.0, 1'600, kEach);
+    const Channels quiet = sound(level, static_cast<std::int32_t>(level / 4.0) + 1, kEach);
+    for (std::size_t channel = 0; channel < 2; ++channel) {
+      for (const Channels* part : {&loud, &quiet}) {
+        for (const std::int32_t value : part->at(channel)) {
+          samples.at(channel).push_back(value * kStep);
+        }
+      }
+    }
+  }
+  const Channels was = samples;
+  AdaptiveShed shedder(kRate, 2, kTwentyFour, kStandard);
+  const std::vector<std::vector<unsigned>> removed = shed(shedder, samples);
+  bool shed_some = false;
+  bool never_for_nothing = true;
+  for (std::size_t channel = 0; channel < 2; ++channel) {
+    for (std::size_t block = 0; block < removed.at(channel).size(); ++block) {
+      std::uint32_t any = 0;
+      bool changed = false;
+      for (std::size_t index = 0; index < kBlock; ++index) {
+        const std::size_t frame = (block * kBlock) + index;
+        any |= static_cast<std::uint32_t>(samples.at(channel).at(frame));
+        changed = changed || samples.at(channel).at(frame) != was.at(channel).at(frame);
+      }
+      shed_some = shed_some || removed.at(channel).at(block) > kSpare;
+      never_for_nothing = never_for_nothing && (!changed || std::countr_zero(any) > static_cast<int>(kSpare));
+    }
+  }
+  FOC_CHECK(shed_some);
+  FOC_CHECK(never_for_nothing);
 }
 
 FOC_TEST(the_same_sound_is_shed_the_same_way) {
