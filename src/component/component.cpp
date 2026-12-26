@@ -30,7 +30,10 @@ DECLARE_COMPONENT_VERSION("Chromecast Output", FOC_VERSION_STRING,
                           "Pick a device under Preferences > Playback > Output.\n"
                           "Options: Preferences > Advanced > Playback > Chromecast output.\n\n"
                           "The device fetches the audio from this computer over HTTP; allow foobar2000 "
-                          "through Windows Firewall on private networks when prompted.");
+                          "through Windows Firewall on private networks when prompted.\n\n"
+                          "Audio rate shedding after the lossyFLAC method of David Robinson, as Nick "
+                          "Currie developed it in lossyWAV, with noise shaping after Sebastian "
+                          "Gesemann's.");
 
 VALIDATE_COMPONENT_FILENAME("foo_out_chromecast.dll");
 #ifdef __clang__

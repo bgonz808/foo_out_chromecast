@@ -23,3 +23,9 @@ tick *Send the visualizer's picture to the Chromecast*. It is foobar2000's Spect
 another there.
 
 [Listener's guide](docs/guide/README.md) · [Developer notes](docs/dev/README.md)
+
+## Credits
+
+The adaptive audio rate shedding is our own implementation of the lossyFLAC method that David
+Robinson published on Hydrogenaudio in 2007, as Nick Currie developed it in lossyWAV, with noise
+shaping after Sebastian Gesemann's. No lossyWAV code is used.
