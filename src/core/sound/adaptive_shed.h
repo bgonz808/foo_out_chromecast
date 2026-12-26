@@ -102,7 +102,7 @@ class AdaptiveShed {
   std::vector<Band> bands_;
   std::vector<Channel> channels_;
   std::vector<double> signal_;              // history_ then the block, of the channel at hand
-  std::vector<double> windowed_;            // what is transformed (up to the long length)
+  simd::Vector<double> windowed_;           // what is transformed (up to the long length), aligned
   std::vector<std::complex<double>> bins_;  // its transform (up to the long length's half, and one)
   std::vector<double> power_;               // the long analysis's power, bins 0 to length/2
   std::vector<double> target_;              // per band, dB

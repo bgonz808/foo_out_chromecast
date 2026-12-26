@@ -198,7 +198,7 @@ FOC_SIMD_KERNEL Bits windows_kernel(const Windows& job) noexcept {
   }
   Bits bits{};
   for (std::size_t lane = 0; lane < kLanes; ++lane) {
-    bits.at(lane) = bits_of(quietest.lane.at(lane), total.lane.at(lane) / static_cast<double>(job.bins),
+    bits.at(lane) = bits_of(quietest.lane[lane], total.lane[lane] / static_cast<double>(job.bins),
                             job.rounding_decibels, *job.rules);
   }
   return bits;
@@ -477,7 +477,7 @@ void AdaptiveShed::make_filter(Channel& channel) noexcept {
       even[length - bin] = power;
     }
   }
-  long_analysis.fourier.transform(even, bins_);
+  long_analysis.fourier.transform(even, std::span(bins_).first(kOrder + 1));  // (only these are read)
   std::array<double, kOrder + 1> correlation{};
   for (std::size_t lag = 0; lag <= kOrder; ++lag) {
     correlation.at(lag) = bins_[lag].real();
