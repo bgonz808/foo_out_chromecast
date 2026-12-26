@@ -3,8 +3,8 @@
 // weight falls with the stride as measured (far less than in proportion at a constant bitrate), made
 // at most a few seconds ahead of the device. What the device holds and what is made keep the weight
 // they were made at: after a step it plays the frames from before it, and reads as they make room.
-// Raised when the link delivers less than real time, not for this side's own slowness nor a pause;
-// back to every frame once the link has room.
+// Raised when the link delivers less than real time, at once to a stride that fits, not for this
+// side's own slowness nor a pause; back to every frame once the link has room.
 #include <algorithm>
 #include <cstdint>
 #include <deque>
@@ -164,9 +164,9 @@ FOC_TEST(a_short_link_takes_fewer_new_pictures_and_the_sound_goes_on) {
   FOC_CHECK(cast.steps.stride() >= 2);
   FOC_CHECK(raised_after <= 5);
   FOC_CHECK(cast.steps.carried_kbps() > 0 && cast.steps.stream_kbps() > cast.steps.carried_kbps());
-  std::vector<int> tries;
+  std::vector<int> tries;  // (steps down to every frame)
   for (int second = 0; second < 300; ++second) {
-    if (cast.second() == Why::Room) {
+    if (cast.second() == Why::Room && cast.steps.stride() == 1) {
       tries.push_back(second);
     }
   }
@@ -204,7 +204,7 @@ FOC_TEST(a_link_with_room_again_comes_back_to_every_frame) {
 FOC_TEST(a_catch_up_is_not_room_for_the_heavier_stream) {
   Cast cast;
   cast.run(20);
-  cast.capacity = kWeight * 2 / 3;  // (between the weights at 1 in 2 and every frame)
+  cast.capacity = kWeight * 4 / 5;  // (between the weights at 1 in 2 and every frame)
   for (int second = 0; second < 20 && cast.steps.stride() == 1; ++second) {
     (void)cast.second();
   }
@@ -213,15 +213,78 @@ FOC_TEST(a_catch_up_is_not_room_for_the_heavier_stream) {
   FOC_CHECK(held.rooms == 0 && cast.steps.stride() == 2);
 }
 
-// Under half: four times the stride at once.
-FOC_TEST(a_link_under_half_the_stream_takes_four_times_the_stride) {
-  Cast cast;
-  cast.capacity = kWeight / 3;
-  Why why = Why::None;
-  for (int second = 0; second < 20 && why != Why::Short; ++second) {
-    why = cast.second();
+// Short: at once to a stride whose stream fits the link, and held there - nothing more taken off,
+// no step down into the same shortfall. (The first stop, as the link falls short, comes before it
+// shows: the device holds ~2 s of the heavier stream. At a third, one more while the frames made
+// before the raise are sent: they weigh what they weighed, three times their time on that link.)
+FOC_TEST(a_short_link_is_raised_at_once_to_a_stride_that_fits) {
+  for (const double share : {2.0 / 3.0, 1.0 / 3.0}) {
+    Cast cast;
+    cast.run(20);
+    cast.capacity = kWeight * share;
+    const std::uint32_t stalls = cast.stalls;
+    Why why = Why::None;
+    for (int second = 0; second < 10 && why != Why::Short; ++second) {
+      why = cast.second();
+    }
+    FOC_CHECK(why == Why::Short && weight_at(cast.steps.stride()) <= cast.capacity);
+    const Cast::Tally then = cast.run(static_cast<int>(LinkSteps::kFitHold));
+    FOC_CHECK(then.shorts == 0);
+    FOC_CHECK(cast.stalls <= stalls + (share < 0.5 ? 2 : 1));
+    FOC_CHECK(weight_at(cast.steps.stride()) <= cast.capacity);
   }
-  FOC_CHECK(why == Why::Short && cast.steps.stride() == 4);
+}
+
+// An outage (nothing carried): four times the stride at most, and back to every frame after it.
+FOC_TEST(an_outage_takes_four_times_the_stride_at_most) {
+  Cast cast;
+  cast.run(20);
+  cast.capacity = 0.0;
+  const Cast::Tally out = cast.run(10);
+  FOC_CHECK(out.shorts == 1 && cast.steps.stride() == LinkSteps::kMostRaise);
+  cast.capacity = 2 * kWeight;
+  int seconds = 0;
+  while (cast.steps.stride() > 1 && seconds < 200) {
+    (void)cast.second();
+    ++seconds;
+  }
+  FOC_CHECK(cast.steps.stride() == 1);
+}
+
+// While the link is short, the stream sent reads lighter than it is (the device's need slows, its
+// pictures are made late and the sound goes on without them): what it weighs is not learned then -
+// the raise is sized on what it weighed with the link keeping up.
+FOC_TEST(a_stream_thinned_by_a_short_link_is_not_its_weight) {
+  LinkSteps steps;
+  std::uint64_t at = 0;
+  std::uint64_t sent = 0;
+  std::uint64_t bytes = 0;
+  std::uint64_t played = 0;
+  // A second: `delivered` s of the stream at `weight` bytes a second of it; the device plays one.
+  const auto second = [&](double delivered, double weight) {
+    at += 1000;
+    sent += static_cast<std::uint64_t>(delivered * kRate);
+    bytes += static_cast<std::uint64_t>(delivered * weight);
+    played += kRate;
+    return steps.second({.at_ms = at,
+                         .sent_bytes = bytes,
+                         .sent_sound = sent,
+                         .delivered_bytes = bytes,
+                         .played_sound = played,
+                         .ours_ms = 0,
+                         .stalls = 0,
+                         .sample_rate = kRate});
+  };
+  for (int tick = 0; tick < 10; ++tick) {
+    (void)second(1.0, kWeight);
+  }
+  // A link of a third of the stream: half its pictures left out, so it reads half as heavy.
+  Why why = Why::None;
+  for (int tick = 0; tick < 10 && why != Why::Short; ++tick) {
+    why = second(2.0 / 3.0, kWeight / 2);
+  }
+  // Sized on what it weighed with the link keeping up: 1 in 8 (on what it reads short, 1 in 5).
+  FOC_CHECK(why == Why::Short && steps.stride() >= 6);
 }
 
 // This side the slow one (the encoder behind, nothing more to send): the device stops, but the link
@@ -256,9 +319,10 @@ FOC_TEST(a_link_stride_stops_at_its_most) {
   FOC_CHECK(cast.steps.stride() == LinkSteps::kMostStride);
 }
 
-// After a step the device gets the heavier frames made before it for a while: nothing more is taken
-// off until the sends are of frames made after it - however short the link looks meanwhile.
-FOC_TEST(a_raised_stride_waits_for_its_frames_before_the_next) {
+// After a step the device gets the heavier frames made before it for a while: judged by what the
+// new stride's frames will weigh, not raised again on the heavier ones nor lowered on a prediction -
+// and raised again once its own frames, measured, are still too heavy.
+FOC_TEST(a_raised_stride_is_judged_by_its_frames) {
   LinkSteps steps;
   std::uint64_t at = 0;
   std::uint64_t sent = 0;
@@ -284,17 +348,18 @@ FOC_TEST(a_raised_stride_waits_for_its_frames_before_the_next) {
   for (int tick = 0; tick < 10 && why != Why::Short; ++tick) {
     why = second();
   }
-  FOC_CHECK(why == Why::Short && steps.stride() == 2);
-  // Still 70% of real time, the heavier frames still going: held at 1 in 2 while they are sent.
-  FOC_CHECK(second() == Why::None);
-  FOC_CHECK(second() == Why::None);
-  FOC_CHECK(steps.stride() == 2);
-  // Then, still short: 1 in 4.
+  FOC_CHECK(why == Why::Short && steps.stride() == 3);  // (1 in 3 weighs ~47% by the first share)
+  // Still 70% of real time, the heavier frames still going: neither raised nor lowered meanwhile.
+  for (int tick = 0; tick < 5; ++tick) {
+    FOC_CHECK(second() == Why::None);
+  }
+  FOC_CHECK(steps.stride() == 3);
+  // Its own frames as heavy: raised again.
   why = Why::None;
   for (int tick = 0; tick < 10 && why != Why::Short; ++tick) {
     why = second();
   }
-  FOC_CHECK(why == Why::Short && steps.stride() == 4);
+  FOC_CHECK(why == Why::Short && steps.stride() > 3);
 }
 
 // What the link carried and what the stream needs, for the telling; a new connection's counts
