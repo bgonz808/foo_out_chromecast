@@ -226,9 +226,93 @@ WindowsVariant windows_variant() noexcept {
 
 // floor(value), exact (to 2^63), without the library's call: the x64 baseline (SSE2) has no rounding
 // instruction, and in the shed's rounding that call sat on the path from each sample to the next.
-double floor_of(double value) noexcept {
+FOC_SIMD_KERNEL double floor_of(double value) noexcept {
   const auto whole = static_cast<double>(static_cast<std::int64_t>(value));
   return whole > value ? whole - 1.0 : whole;
+}
+
+// One pass of round_block's rounding, in steps: the block rounded to whole steps with the noise fed
+// back through the filter; the samples it clipped. The taps before the newest go kLanes at a time:
+// `backwards` holds them in groups, each group's last first, so that a group meets the noise values
+// it multiplies read forwards - lane i the sum one at a time would have as its sum 3 - i, term for
+// term, so the same bits. Built for any x86 processor, and for SSE4.1 (its rounding instruction for
+// the floor: on the path from each sample to the next) and AVX2.
+constexpr std::size_t kTapGroups = AdaptiveShed::kOrder / kLanes;
+struct Pass {
+  const double* block = nullptr;             // kBlock samples
+  const simd::Doubles* backwards = nullptr;  // kTapGroups
+  double newest = 0.0;                       // the filter's first tap
+  double inverse = 0.0;                      // 1 / the step
+  double low = 0.0;                          // the lowest whole step, and the highest
+  double high = 0.0;
+  double* noise = nullptr;    // noise_: a 0, kOrder past values, then the block's
+  double* rounded = nullptr;  // kBlock
+};
+
+// NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): within the block, noise_ and rounded_
+template <bool RoundingInstruction>
+FOC_SIMD_KERNEL unsigned round_kernel(const Pass& job) noexcept {
+  constexpr std::size_t kOrder = AdaptiveShed::kOrder;
+  const double* const block = job.block;
+  const simd::Doubles* const backwards = job.backwards;
+  double* const noise = job.noise;
+  double* const rounded = job.rounded;
+  unsigned clips = 0;
+  double last = noise[kOrder];  // the noise one sample before
+  for (std::size_t index = 0; index < AdaptiveShed::kBlock; ++index) {
+    const double* const past = noise + index + kOrder - 1;  // past[-k]: the noise k+2 samples back
+    simd::Doubles sums{};
+    for (std::size_t group = 0; group < kTapGroups; ++group) {
+      sums = sums + (backwards[group] * simd::load(past - (group * kLanes) - (kLanes - 1)));
+    }
+    const double fed_back =
+        ((sums.lane[3] + sums.lane[2]) + (sums.lane[1] + sums.lane[0])) + (job.newest * last);
+    const double sound = block[index] * job.inverse;
+    const double unrounded = (sound + kHalf) - fed_back;
+    double value = 0.0;
+    if constexpr (RoundingInstruction) {
+      value = std::floor(unrounded);
+    } else {
+      value = floor_of(unrounded);
+    }
+    if (value > job.high || value < job.low) {
+      // A sample already past the last whole step is not counted: only what the rounding clips.
+      clips += sound <= job.high && sound >= job.low ? 1U : 0U;
+      value = std::clamp(value, job.low, job.high);
+    }
+    last = std::clamp(value - sound, -kNoiseLimit, kNoiseLimit);
+    noise[kOrder + 1 + index] = last;
+    rounded[index] = value;
+  }
+  return clips;
+}
+// NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+
+unsigned round_baseline(const Pass& job) noexcept {
+  return round_kernel<false>(job);
+}
+#if FOC_SIMD_HAVE_VARIANTS
+FOC_SIMD_FOR("sse4.1") unsigned round_sse41(const Pass& job) noexcept {
+  return round_kernel<true>(job);
+}
+FOC_SIMD_FOR("avx2") unsigned round_avx2(const Pass& job) noexcept {
+  return round_kernel<true>(job);
+}
+#endif
+using RoundVariant = unsigned (*)(const Pass&) noexcept;
+RoundVariant round_variant() noexcept {
+#if FOC_SIMD_HAVE_VARIANTS
+  switch (simd::in_use()) {
+    case simd::InstructionSet::Avx2:
+      return round_avx2;
+    case simd::InstructionSet::Sse41:
+      return round_sse41;
+    case simd::InstructionSet::Best:
+    case simd::InstructionSet::Baseline:
+      break;
+  }
+#endif
+  return round_baseline;
 }
 
 // The low bits zero in every sample already (16-bit sound in a 24-bit stream has 8); 0 for silence.
@@ -489,7 +573,7 @@ void AdaptiveShed::make_filter(Channel& channel) noexcept {
 
 unsigned AdaptiveShed::round_block(Channel& channel, std::span<std::int32_t> samples, unsigned bits,
                                    unsigned spare) noexcept {
-  static_assert(kOrder % 4 == 0, "the filter is summed four taps at a time");
+  static_assert(kOrder % kLanes == 0, "the filter is summed kLanes taps at a time");
   const Level& rules = kLevelRules.at(level_ - 1);
   const auto block = std::span<const double>(signal_).subspan(history_, kBlock);
   const double lowest = -std::ldexp(1.0, static_cast<int>(bits_) - 1);
@@ -498,7 +582,13 @@ unsigned AdaptiveShed::round_block(Channel& channel, std::span<std::int32_t> sam
   // what the one before that was being worked out from, so it comes in last, on its own.
   std::array<double, kOrder> older{};
   std::copy(channel.filter.begin() + 1, channel.filter.end(), older.begin());
-  const double newest = channel.filter[0];
+  std::array<simd::Doubles, kTapGroups> backwards{};
+  for (std::size_t group = 0; group < kTapGroups; ++group) {
+    for (std::size_t lane = 0; lane < kLanes; ++lane) {
+      backwards.at(group).lane[lane] = older.at((group * kLanes) + (kLanes - 1 - lane));
+    }
+  }
+  const RoundVariant rounding = round_variant();
   // Not down to `spare` bits or under: those are zero already, and rounding there would only add the
   // noise fed back from the block before - and bytes, as samples it moves off its steps cost more.
   for (; bits > spare; --bits) {
@@ -515,33 +605,14 @@ unsigned AdaptiveShed::round_block(Channel& channel, std::span<std::int32_t> sam
     for (std::size_t k = 0; k < kOrder; ++k) {
       noise_[k + 1] = channel.noise.at(k) * scale;
     }
-    unsigned clips = 0;
-    double last = noise_[kOrder];  // the noise one sample before
-    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): within `older`'s kOrder taps and
-    // the kOrder noise values before the last; four sums, not one chain of 32 additions.
-    const double* const taps = older.data();
-    for (std::size_t index = 0; index < kBlock; ++index) {
-      const double* const past = noise_.data() + index + kOrder - 1;  // past[-k]: the noise k+2 samples back
-      std::array<double, 4> sums{};
-      for (std::size_t k = 0; k < kOrder; k += sums.size()) {
-        sums[0] += taps[k] * *(past - k);
-        sums[1] += taps[k + 1] * *(past - k - 1);
-        sums[2] += taps[k + 2] * *(past - k - 2);
-        sums[3] += taps[k + 3] * *(past - k - 3);
-      }
-      // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-      const double fed_back = ((sums[0] + sums[1]) + (sums[2] + sums[3])) + (newest * last);
-      const double sound = block[index] * inverse;
-      double value = floor_of((sound + kHalf) - fed_back);
-      if (value > high || value < low) {
-        // A sample already past the last whole step is not counted: only what the rounding clips.
-        clips += sound <= high && sound >= low ? 1U : 0U;
-        value = std::clamp(value, low, high);
-      }
-      last = std::clamp(value - sound, -kNoiseLimit, kNoiseLimit);
-      noise_[kOrder + 1 + index] = last;
-      rounded_[index] = value;
-    }
+    const unsigned clips = rounding({.block = block.data(),
+                                     .backwards = backwards.data(),
+                                     .newest = channel.filter[0],
+                                     .inverse = inverse,
+                                     .low = low,
+                                     .high = high,
+                                     .noise = noise_.data(),
+                                     .rounded = rounded_.data()});
     if (clips <= rules.clips) {
       std::ranges::transform(std::span(noise_).last(kOrder), channel.noise.begin(),
                              [step](double noise) { return noise * step; });

@@ -253,20 +253,26 @@ Channels rumble() {
   return channels;
 }
 
-FOC_TEST(every_build_of_the_short_analyses_sheds_the_same) {
-  // (Built for any x86 processor and for AVX2; the processor's best is used: core/simd/simd.h.)
+FOC_TEST(every_build_of_the_shed_sheds_the_same) {
+  // (Built for any x86 processor, for SSE4.1 and for AVX2; the processor's best is used, or the one
+  // asked for: core/simd/simd.h.)
+  using foc::simd::InstructionSet;
   for (const double tone : {2'000'000.0, 30'000.0}) {
-    Channels plain = sound(tone, static_cast<std::int32_t>(tone / 5.0));
-    Channels widest = plain;
-    foc::simd::request(foc::simd::InstructionSet::Baseline);
+    const Channels source = sound(tone, static_cast<std::int32_t>(tone / 5.0));
+    Channels plain = source;
+    foc::simd::request(InstructionSet::Baseline);
     AdaptiveShed one(kRate, 2, kTwentyFour, kStandard);
     const std::vector<std::vector<unsigned>> plain_removed = shed(one, plain);
-    foc::simd::request(foc::simd::InstructionSet::Best);
-    AdaptiveShed two(kRate, 2, kTwentyFour, kStandard);
-    const std::vector<std::vector<unsigned>> widest_removed = shed(two, widest);
-    FOC_CHECK(plain == widest);
-    FOC_CHECK(plain_removed == widest_removed);
+    for (const InstructionSet set : {InstructionSet::Sse41, InstructionSet::Best}) {
+      Channels other = source;
+      foc::simd::request(set);
+      AdaptiveShed two(kRate, 2, kTwentyFour, kStandard);
+      const std::vector<std::vector<unsigned>> other_removed = shed(two, other);
+      FOC_CHECK(plain == other);
+      FOC_CHECK(plain_removed == other_removed);
+    }
   }
+  foc::simd::request(InstructionSet::Best);
 }
 
 FOC_TEST(the_noise_follows_the_sound) {
