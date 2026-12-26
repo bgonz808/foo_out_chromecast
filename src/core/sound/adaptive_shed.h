@@ -67,7 +67,7 @@ class AdaptiveShed {
     dsp::RealFourier fourier;
     std::size_t first_bin = 0;  // 20 Hz ...
     std::size_t last_bin = 0;   // ... to 16 kHz (inclusive)
-    std::vector<double> window;
+    simd::Vector<double> window;
     std::vector<double> skew;      // per bin from first_bin: the low frequencies' reading lowered
     double rounding_decibels = 0;  // how this analysis reads the rounding noise of a step of 1
   };
@@ -76,7 +76,8 @@ class AdaptiveShed {
     std::size_t last = 0;  // (inclusive)
     double centre = 0;
     double width = 0;
-    double room = 0;  // dB less noise than sound wanted here, over what the treble gets
+    double room = 0;   // dB less noise than sound wanted here, over what the treble gets
+    double reach = 0;  // 1 / the Hz to the next band's centre (0 for the last band)
   };
   struct Channel {
     std::vector<double> history;          // the last frames before the block, as they came
@@ -101,14 +102,20 @@ class AdaptiveShed {
   std::vector<Analysis> analyses_;
   std::vector<Band> bands_;
   std::vector<Channel> channels_;
-  std::vector<double> signal_;              // history_ then the block, of the channel at hand
+  simd::Vector<double> signal_;             // history_ then the block, of the channel at hand
   simd::Vector<double> windowed_;           // what is transformed (up to the long length), aligned
   std::vector<std::complex<double>> bins_;  // its transform (up to the long length's half, and one)
   std::vector<double> power_;               // the long analysis's power, bins 0 to length/2
   std::vector<double> target_;              // per band, dB
-  std::vector<double> noise_;               // a 0, kOrder past noise values, then the block's (in steps)
-  std::vector<double> rounded_;             // the block rounded (in steps), before it is kept
-  std::vector<simd::Doubles> lanes_;        // the short analyses' windows, side by side
+  std::vector<double> slopes_;              // per band, dB a Hz to the next band's centre
+  // The shaping spectrum's bins 0 to the long length's half, and kLanes - 1 more: each one's band
+  // (the last whose centre is at or under it), and its Hz past that centre (0 under the first, and
+  // in the last band).
+  std::vector<std::uint32_t> bin_bands_;
+  simd::Vector<double> bin_offsets_;
+  std::vector<double> noise_;         // a 0, kOrder past noise values, then the block's (in steps)
+  std::vector<double> rounded_;       // the block rounded (in steps), before it is kept
+  std::vector<simd::Doubles> lanes_;  // the short analyses' windows, side by side
 };
 
 }  // namespace foc::sound

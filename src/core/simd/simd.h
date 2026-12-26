@@ -5,11 +5,13 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <new>
+#include <numbers>
 #include <vector>
 
 // NOLINTBEGIN(cppcoreguidelines-macro-usage): attributes cannot be spelled any other way
@@ -109,9 +111,12 @@ FOC_SIMD_KERNEL Doubles operator*(const Doubles& left, const Doubles& right) noe
 FOC_SIMD_KERNEL Doubles operator/(const Doubles& left, const Doubles& right) noexcept {
   return {left.lane / right.lane};
 }
-// std::min's, lane by lane: `left` unless `right` is less.
+// std::min's, lane by lane: `left` unless `right` is less; std::max's: `left` unless it is less.
 FOC_SIMD_KERNEL Doubles lesser(const Doubles& left, const Doubles& right) noexcept {
   return {right.lane < left.lane ? right.lane : left.lane};
+}
+FOC_SIMD_KERNEL Doubles greater(const Doubles& left, const Doubles& right) noexcept {
+  return {left.lane < right.lane ? right.lane : left.lane};
 }
 // Lanes picked from two vectors: {left 0, right 0, left 2, right 2}; {left 1, right 1, left 3,
 // right 3}; {left 0, left 1, right 0, right 1}; {left 2, left 3, right 2, right 3}; and one backwards.
@@ -153,6 +158,12 @@ FOC_SIMD_KERNEL Doubles lesser(const Doubles& left, const Doubles& right) noexce
            right.lane[2] < left.lane[2] ? right.lane[2] : left.lane[2],
            right.lane[3] < left.lane[3] ? right.lane[3] : left.lane[3]}};
 }
+FOC_SIMD_KERNEL Doubles greater(const Doubles& left, const Doubles& right) noexcept {
+  return {{left.lane[0] < right.lane[0] ? right.lane[0] : left.lane[0],
+           left.lane[1] < right.lane[1] ? right.lane[1] : left.lane[1],
+           left.lane[2] < right.lane[2] ? right.lane[2] : left.lane[2],
+           left.lane[3] < right.lane[3] ? right.lane[3] : left.lane[3]}};
+}
 FOC_SIMD_KERNEL Doubles evens(const Doubles& left, const Doubles& right) noexcept {
   return {{left.lane[0], right.lane[0], left.lane[2], right.lane[2]}};
 }
@@ -169,6 +180,44 @@ FOC_SIMD_KERNEL Doubles backwards(const Doubles& value) noexcept {
   return {{value.lane[3], value.lane[2], value.lane[1], value.lane[0]}};
 }
 #endif
+
+// 2 to the power of each lane (from -1022 to 1023; past those, the nearest end), to within a few
+// units in the last place: the power's nearest whole number into the exponent, the fraction left (a
+// half each way at most) through the series of e^(f ln 2) to its 13th term (what is left out, under
+// 1e-17 of the result).
+FOC_SIMD_KERNEL Doubles exp2(const Doubles& power) noexcept {
+  constexpr double kLowest = -1022.0;
+  constexpr double kHighest = 1023.0;
+  constexpr double kRounder = 0x1.8p52;  // added and taken away: the nearest whole number
+  constexpr std::int64_t kBias = 1023;   // of a double's exponent
+  constexpr int kExponentShift = 52;
+  // (ln 2)^k / k!, rounded to the nearest double.
+  constexpr std::array<double, 14> kSeries{
+      0x1.0000000000000p+0,  std::numbers::ln2,     0x1.ebfbdff82c58fp-3,  0x1.c6b08d704a0c0p-5,
+      0x1.3b2ab6fba4e77p-7,  0x1.5d87fe78a6731p-10, 0x1.430912f86c787p-13, 0x1.ffcbfc588b0c7p-17,
+      0x1.62c0223a5c824p-20, 0x1.b5253d395e7c4p-24, 0x1.e4cf5158b8ecap-28, 0x1.e8cac7351bb25p-32,
+      0x1.c3bd650fc2986p-36, 0x1.816193166d0f9p-40};
+  const Doubles clamped = lesser(greater(power, splat(kLowest)), splat(kHighest));
+  const Doubles rounded = clamped + splat(kRounder);
+  const Doubles fraction = clamped - (rounded - splat(kRounder));
+  Doubles series = splat(kSeries.back());
+  for (std::size_t term = kSeries.size() - 1; term-- > 0;) {
+    series = (series * fraction) + splat(kSeries.at(term));
+  }
+#ifdef __clang__
+  using Wholes = std::int64_t __attribute__((ext_vector_type(Doubles::kLanes)));
+  const Wholes whole = std::bit_cast<Wholes>(rounded.lane) - std::bit_cast<Wholes>(splat(kRounder).lane);
+  const Doubles scale{std::bit_cast<Doubles::Lanes>((whole + kBias) << kExponentShift)};
+#else
+  Doubles scale;
+  for (std::size_t lane = 0; lane < Doubles::kLanes; ++lane) {
+    const std::int64_t whole =
+        std::bit_cast<std::int64_t>(rounded.lane[lane]) - std::bit_cast<std::int64_t>(kRounder);
+    scale.lane[lane] = std::bit_cast<double>((whole + kBias) << kExponentShift);
+  }
+#endif
+  return series * scale;
+}
 
 // Four vectors turned over: lane l of vector v becomes lane v of vector l.
 FOC_SIMD_KERNEL std::array<Doubles, 4> turned_over(const std::array<Doubles, 4>& rows) noexcept {

@@ -77,6 +77,7 @@ constexpr std::size_t kShort = 64;
 constexpr std::size_t kLong = 1024;
 constexpr std::size_t kMostScale = 4;
 static_assert(kLong >= 2 * AdaptiveShed::kBlock, "the history holds a whole block, at least");
+static_assert(kLong % (4 * simd::Doubles::kLanes) == 0, "the long window is summed in 4 kLanes sums");
 static_assert((2 * AdaptiveShed::kBlock / (kShort * kMostScale)) % simd::Doubles::kLanes == 0,
               "the short analyses' windows go in whole sets of lanes");
 
@@ -234,9 +235,11 @@ FOC_SIMD_KERNEL double floor_of(double value) noexcept {
 // One pass of round_block's rounding, in steps: the block rounded to whole steps with the noise fed
 // back through the filter; the samples it clipped. The taps before the newest go kLanes at a time:
 // `backwards` holds them in groups, each group's last first, so that a group meets the noise values
-// it multiplies read forwards - lane i the sum one at a time would have as its sum 3 - i, term for
-// term, so the same bits. Built for any x86 processor, and for SSE4.1 (its rounding instruction for
-// the floor: on the path from each sample to the next) and AVX2.
+// it multiplies read forwards; the oldest group first, so that the noise worked out last joins the
+// sum last. What is fed back, all but the newest noise's share, is taken from the sound before that
+// share is: only the share waits on the sample before. Built for any x86 processor, and for SSE4.1
+// (its rounding instruction for the floor: on the path from each sample to the next) and AVX2, which
+// all give the same bits.
 constexpr std::size_t kTapGroups = AdaptiveShed::kOrder / kLanes;
 struct Pass {
   const double* block = nullptr;             // kBlock samples
@@ -262,13 +265,12 @@ FOC_SIMD_KERNEL unsigned round_kernel(const Pass& job) noexcept {
   for (std::size_t index = 0; index < AdaptiveShed::kBlock; ++index) {
     const double* const past = noise + index + kOrder - 1;  // past[-k]: the noise k+2 samples back
     simd::Doubles sums{};
-    for (std::size_t group = 0; group < kTapGroups; ++group) {
+    for (std::size_t group = kTapGroups; group-- > 0;) {
       sums = sums + (backwards[group] * simd::load(past - (group * kLanes) - (kLanes - 1)));
     }
-    const double fed_back =
-        ((sums.lane[3] + sums.lane[2]) + (sums.lane[1] + sums.lane[0])) + (job.newest * last);
     const double sound = block[index] * job.inverse;
-    const double unrounded = (sound + kHalf) - fed_back;
+    const double early = (sound + kHalf) - ((sums.lane[0] + sums.lane[1]) + (sums.lane[2] + sums.lane[3]));
+    const double unrounded = early - (job.newest * last);
     double value = 0.0;
     if constexpr (RoundingInstruction) {
       value = std::floor(unrounded);
@@ -313,6 +315,92 @@ RoundVariant round_variant() noexcept {
   }
 #endif
   return round_baseline;
+}
+
+// NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): within the windows and the spectrum
+
+// The long analysis's window: `length` frames (a multiple of 4 kLanes) less their mean, times the
+// window, into `out`. The mean summed in 4 kLanes running sums, not one: a chain a quarter as long,
+// a lane each.
+FOC_SIMD_KERNEL void long_window_kernel(const double* segment, const double* window, double* out,
+                                        std::size_t length) noexcept {
+  std::array<simd::Doubles, 4> sums{};
+  for (std::size_t index = 0; index < length; index += sums.size() * kLanes) {
+    sums[0] = sums[0] + simd::load(segment + index);
+    sums[1] = sums[1] + simd::load(segment + index + kLanes);
+    sums[2] = sums[2] + simd::load(segment + index + (2 * kLanes));
+    sums[3] = sums[3] + simd::load(segment + index + (3 * kLanes));
+  }
+  const simd::Doubles sum = (sums[0] + sums[1]) + (sums[2] + sums[3]);
+  const simd::Doubles mean =
+      simd::splat(((sum.lane[0] + sum.lane[1]) + (sum.lane[2] + sum.lane[3])) / static_cast<double>(length));
+  for (std::size_t index = 0; index < length; index += kLanes) {
+    simd::store((simd::load(segment + index) - mean) * simd::load(window + index), out + index);
+  }
+}
+
+// The shaping filter's even spectrum, into `even` (`length` of it, and kLanes - 1 more): bins 0 to
+// length/2 from the bands' levels and slopes (AdaptiveShed::bin_bands_ and bin_offsets_), kLanes at a
+// time, as powers; then bin length - k the same as bin k.
+struct Spectrum {
+  const std::uint32_t* bands = nullptr;
+  const double* offsets = nullptr;
+  const double* levels = nullptr;  // per band, dB
+  const double* slopes = nullptr;  // per band, dB a Hz
+  double* even = nullptr;
+  std::size_t length = 0;
+};
+FOC_SIMD_KERNEL void powers_kernel(const Spectrum& job) noexcept {
+  constexpr double kTwosPerDecibel = std::numbers::ln10 / (std::numbers::ln2 * kPowerDecibels);
+  const std::uint32_t* const bands = job.bands;
+  const double* const levels = job.levels;
+  const double* const slopes = job.slopes;
+  double* const even = job.even;
+  const std::size_t length = job.length;
+  const std::size_t half = length / 2;
+  for (std::size_t bin = 0; bin <= half; bin += kLanes) {
+    const std::uint32_t* const band = bands + bin;
+    const simd::Doubles level{{levels[band[0]], levels[band[1]], levels[band[2]], levels[band[3]]}};
+    const simd::Doubles slope{{slopes[band[0]], slopes[band[1]], slopes[band[2]], slopes[band[3]]}};
+    const simd::Doubles twos =
+        (level + (simd::load(job.offsets + bin) * slope)) * simd::splat(kTwosPerDecibel);
+    simd::store(simd::exp2(twos), even + bin);
+  }
+  // (The last group writes bin length/2 again, unchanged.)
+  for (std::size_t bin = 1; bin < half; bin += kLanes) {
+    simd::store(simd::backwards(simd::load(even + bin)), even + (length - bin - (kLanes - 1)));
+  }
+}
+
+// NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+
+struct LongKernels {
+  void (*window)(const double*, const double*, double*, std::size_t) noexcept;
+  void (*powers)(const Spectrum&) noexcept;
+};
+void long_window_baseline(const double* segment, const double* window, double* out,
+                          std::size_t length) noexcept {
+  long_window_kernel(segment, window, out, length);
+}
+void powers_baseline(const Spectrum& job) noexcept {
+  powers_kernel(job);
+}
+#if FOC_SIMD_HAVE_VARIANTS
+FOC_SIMD_FOR("avx2")
+void long_window_avx2(const double* segment, const double* window, double* out, std::size_t length) noexcept {
+  long_window_kernel(segment, window, out, length);
+}
+FOC_SIMD_FOR("avx2") void powers_avx2(const Spectrum& job) noexcept {
+  powers_kernel(job);
+}
+#endif
+LongKernels long_kernels() noexcept {
+#if FOC_SIMD_HAVE_VARIANTS
+  if (simd::in_use() == simd::InstructionSet::Avx2) {
+    return {.window = long_window_avx2, .powers = powers_avx2};
+  }
+#endif
+  return {.window = long_window_baseline, .powers = powers_baseline};
 }
 
 // The low bits zero in every sample already (16-bit sound in a 24-bit stream has 8); 0 for silence.
@@ -379,6 +467,22 @@ AdaptiveShed::AdaptiveShed(std::uint32_t sample_rate, std::size_t channels, unsi
       bands_.push_back(band);
     }
     edge = end;
+  }
+  for (std::size_t band = 0; band + 1 < bands_.size(); ++band) {
+    bands_[band].reach = 1.0 / (bands_[band + 1].centre - bands_[band].centre);
+  }
+  slopes_.assign(bands_.size(), 0.0);
+  // Each bin's band, and its Hz past the band's centre, for the shaping spectrum (make_filter).
+  bin_bands_.resize((longest / 2) + kLanes);
+  bin_offsets_.resize((longest / 2) + kLanes);
+  std::size_t band = 0;
+  for (std::size_t bin = 0; bin < bin_bands_.size(); ++bin) {
+    const double frequency = static_cast<double>(std::min(bin, longest / 2)) * bin_width;
+    while (band + 1 < bands_.size() && bands_[band + 1].centre <= frequency) {
+      ++band;
+    }
+    bin_bands_[bin] = static_cast<std::uint32_t>(band);
+    bin_offsets_[bin] = band + 1 < bands_.size() ? std::max(frequency - bands_[band].centre, 0.0) : 0.0;
   }
   channels_.resize(channels);
   for (Channel& channel : channels_) {
@@ -465,14 +569,7 @@ int AdaptiveShed::allowed_bits() noexcept {
     const auto segment = std::span<const double>(signal_).subspan(history_ + kBlock - length, length);
     const std::span<double> windowed = std::span(windowed_).first(length);
     const std::span<std::complex<double>> values = std::span(bins_).first((length / 2) + 1);
-    double mean = 0.0;
-    for (const double sample : segment) {
-      mean += sample;
-    }
-    mean /= static_cast<double>(length);
-    for (std::size_t index = 0; index < length; ++index) {
-      windowed[index] = (segment[index] - mean) * analysis.window[index];
-    }
+    long_kernels().window(segment.data(), analysis.window.data(), windowed.data(), length);
     analysis.fourier.transform(windowed, values);
     std::ranges::transform(values, power_.begin(), [](std::complex<double> bin) { return std::norm(bin); });
     allowed = std::min(allowed, bits_hidden(values.subspan(analysis.first_bin, analysis.skew.size()),
@@ -524,43 +621,21 @@ void AdaptiveShed::make_target() noexcept {
 
 void AdaptiveShed::make_filter(Channel& channel) noexcept {
   make_target();
-  // On every bin, between the bands' centres, in dB - so from one bin to the next the power grows
-  // by a constant factor along each stretch (one power worked out a stretch, not one a bin); its
-  // autocorrelation by the transform of that even spectrum; the filter whose inverse has it.
+  // The level on every bin, in dB, straight from each band's centre to the next; the powers, kLanes
+  // bins at a time; their autocorrelation by the transform of that even spectrum; the filter whose
+  // inverse has it.
   Analysis& long_analysis = analyses_.back();
   const std::size_t length = long_analysis.length;
-  const double bin_width = static_cast<double>(sample_rate_) / static_cast<double>(length);
   const std::span<double> even = std::span(windowed_).first(length);
-  std::size_t band = 0;
-  std::size_t stretch = bands_.size() * 2;  // (none yet)
-  double power = 0.0;
-  double growth = 1.0;
-  for (std::size_t bin = 0; bin <= length / 2; ++bin) {
-    const double frequency = static_cast<double>(bin) * bin_width;
-    while (band + 1 < bands_.size() && bands_[band + 1].centre <= frequency) {
-      ++band;
-    }
-    const bool sloped = frequency > bands_[band].centre && band + 1 < bands_.size();
-    const std::size_t here = sloped ? band : bands_.size() + band;
-    if (here != stretch) {
-      stretch = here;
-      double level = target_[band];
-      double slope = 0.0;  // dB a bin
-      if (sloped) {
-        slope = (target_[band + 1] - target_[band]) / (bands_[band + 1].centre - bands_[band].centre);
-        level += (frequency - bands_[band].centre) * slope;
-        slope *= bin_width;
-      }
-      power = power_of(level);
-      growth = power_of(slope);
-    } else {
-      power *= growth;
-    }
-    even[bin] = power;
-    if (bin != 0 && bin != length / 2) {
-      even[length - bin] = power;
-    }
+  for (std::size_t band = 0; band + 1 < bands_.size(); ++band) {
+    slopes_[band] = (target_[band + 1] - target_[band]) * bands_[band].reach;
   }
+  long_kernels().powers({.bands = bin_bands_.data(),
+                         .offsets = bin_offsets_.data(),
+                         .levels = target_.data(),
+                         .slopes = slopes_.data(),
+                         .even = even.data(),
+                         .length = length});
   long_analysis.fourier.transform(even, std::span(bins_).first(kOrder + 1));  // (only these are read)
   std::array<double, kOrder + 1> correlation{};
   for (std::size_t lag = 0; lag <= kOrder; ++lag) {
