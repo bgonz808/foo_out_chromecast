@@ -124,6 +124,13 @@ int bits_hidden(std::span<const std::complex<double>> bins, std::span<const doub
   return static_cast<int>(std::max(std::floor((most - rounding_decibels) / kBitDecibels), -1.0));
 }
 
+// floor(value), exact (to 2^63), without the library's call: the x64 baseline (SSE2) has no rounding
+// instruction, and in the shed's rounding that call sat on the path from each sample to the next.
+double floor_of(double value) noexcept {
+  const auto whole = static_cast<double>(static_cast<std::int64_t>(value));
+  return whole > value ? whole - 1.0 : whole;
+}
+
 // The low bits zero in every sample already (16-bit sound in a 24-bit stream has 8); 0 for silence.
 unsigned spare_bits(std::span<const std::int32_t> samples) noexcept {
   std::uint32_t any = 0;
@@ -201,7 +208,7 @@ AdaptiveShed::AdaptiveShed(std::uint32_t sample_rate, std::size_t channels, unsi
   bins_.resize((longest / 2) + 1);
   power_.resize((longest / 2) + 1);
   target_.resize(bands_.size());
-  noise_.resize(kOrder + kBlock);
+  noise_.resize(1 + kOrder + kBlock);
   rounded_.resize(kBlock);
 }
 
@@ -373,48 +380,60 @@ unsigned AdaptiveShed::round_block(Channel& channel, std::span<std::int32_t> sam
   const auto block = std::span<const double>(signal_).subspan(history_, kBlock);
   const double lowest = -std::ldexp(1.0, static_cast<int>(bits_) - 1);
   const double highest = std::ldexp(1.0, static_cast<int>(bits_) - 1) - 1.0;
+  // The taps but the first, one sample further back, and a last of 0: the noise one sample before is
+  // what the one before that was being worked out from, so it comes in last, on its own.
+  std::array<double, kOrder> older{};
+  std::copy(channel.filter.begin() + 1, channel.filter.end(), older.begin());
+  const double newest = channel.filter[0];
   // Not down to `spare` bits or under: those are zero already, and rounding there would only add the
   // noise fed back from the block before - and bytes, as samples it moves off its steps cost more.
   for (; bits > spare; --bits) {
+    // All in steps, from here: a power of two, so exact, and a product, not a quotient, a sample.
     const double step = std::ldexp(1.0, static_cast<int>(bits));
-    const double low = std::ceil(lowest / step) * step;
-    const double high = std::floor(highest / step) * step;
+    const double inverse = std::ldexp(1.0, -static_cast<int>(bits));
+    const double low = std::ceil(lowest * inverse);
+    const double high = std::floor(highest * inverse);
     // The noise fed back, as it was; scaled down with the step when that falls (louder noise from a
-    // coarser block would otherwise run on into a quieter one).
-    const double scale = std::min(1.0, step / channel.step);
+    // coarser block would otherwise run on into a quieter one). Before it, one more of 0 (`older`'s
+    // last tap reaches it).
+    const double scale = std::min(1.0, step / channel.step) * inverse;
+    noise_[0] = 0.0;
     for (std::size_t k = 0; k < kOrder; ++k) {
-      noise_[k] = channel.noise.at(k) * scale;
+      noise_[k + 1] = channel.noise.at(k) * scale;
     }
     unsigned clips = 0;
-    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): within the filter's kOrder and
-    // the kOrder noise values before each sample; four sums, not one chain of 32 additions.
-    const double* const filter = channel.filter.data();
+    double last = noise_[kOrder];  // the noise one sample before
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): within `older`'s kOrder taps and
+    // the kOrder noise values before the last; four sums, not one chain of 32 additions.
+    const double* const taps = older.data();
     for (std::size_t index = 0; index < kBlock; ++index) {
-      const double* const past = noise_.data() + index + kOrder - 1;  // past[-k]: the noise k+1 samples back
+      const double* const past = noise_.data() + index + kOrder - 1;  // past[-k]: the noise k+2 samples back
       std::array<double, 4> sums{};
       for (std::size_t k = 0; k < kOrder; k += sums.size()) {
-        sums[0] += filter[k] * *(past - k);
-        sums[1] += filter[k + 1] * *(past - k - 1);
-        sums[2] += filter[k + 2] * *(past - k - 2);
-        sums[3] += filter[k + 3] * *(past - k - 3);
+        sums[0] += taps[k] * *(past - k);
+        sums[1] += taps[k + 1] * *(past - k - 1);
+        sums[2] += taps[k + 2] * *(past - k - 2);
+        sums[3] += taps[k + 3] * *(past - k - 3);
       }
       // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-      const double fed_back = (sums[0] + sums[1]) + (sums[2] + sums[3]);
-      const double sound = block[index];
-      double value = std::floor(((sound - fed_back) / step) + kHalf) * step;
+      const double fed_back = ((sums[0] + sums[1]) + (sums[2] + sums[3])) + (newest * last);
+      const double sound = block[index] * inverse;
+      double value = floor_of((sound + kHalf) - fed_back);
       if (value > high || value < low) {
         // A sample already past the last whole step is not counted: only what the rounding clips.
         clips += sound <= high && sound >= low ? 1U : 0U;
         value = std::clamp(value, low, high);
       }
-      noise_[kOrder + index] = std::clamp(value - sound, -kNoiseLimit * step, kNoiseLimit * step);
+      last = std::clamp(value - sound, -kNoiseLimit, kNoiseLimit);
+      noise_[kOrder + 1 + index] = last;
       rounded_[index] = value;
     }
     if (clips <= rules.clips) {
-      std::copy_n(noise_.end() - static_cast<std::ptrdiff_t>(kOrder), kOrder, channel.noise.begin());
+      std::ranges::transform(std::span(noise_).last(kOrder), channel.noise.begin(),
+                             [step](double noise) { return noise * step; });
       channel.step = step;
       std::ranges::transform(rounded_, samples.begin(),
-                             [](double value) { return static_cast<std::int32_t>(value); });
+                             [step](double value) { return static_cast<std::int32_t>(value * step); });
       return bits;
     }
   }

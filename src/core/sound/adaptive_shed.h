@@ -24,8 +24,8 @@
 // under its quietest point. The bits are the same either way: shaping moves the noise under the
 // music. At the level like lossyWAV's default (4), on four 30 s clips: 437-503 kbit/s, 1.2-2.5%
 // over lossyWAV's, down from 1108-2021 lossless; the noise in a block's most exposed third of an
-// octave (the median block) 2.0-3.3 dB further under the music than lossyWAV's. About 0.5% of a
-// core at 44.1 kHz stereo, beside the encoder's 0.2 (2026-12-25).
+// octave (the median block) 2.0-3.3 dB further under the music than lossyWAV's. About 0.4% of a
+// core at 44.1 kHz stereo, beside the encoder's 0.2 (2026-12-26).
 #pragma once
 
 #include <array>
@@ -105,8 +105,8 @@ class AdaptiveShed {
   std::vector<std::complex<double>> bins_;  // its transform (up to the long length's half, and one)
   std::vector<double> power_;               // the long analysis's power, bins 0 to length/2
   std::vector<double> target_;              // per band, dB
-  std::vector<double> noise_;               // kOrder past noise values, then the block's
-  std::vector<double> rounded_;             // the block rounded, before it is kept
+  std::vector<double> noise_;               // a 0, kOrder past noise values, then the block's (in steps)
+  std::vector<double> rounded_;             // the block rounded (in steps), before it is kept
 };
 
 }  // namespace foc::sound
