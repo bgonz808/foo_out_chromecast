@@ -49,11 +49,11 @@ class AvMuxer {
 
   // For figures: fragments written, video frames written, and video frames that had
   // to be left out (they arrived after a hole and before the next keyframe).
-  // The first fragments small - about a quarter of a second, then half, then the
-  // usual second - so that a device starting on this connection has something to
-  // play sooner, and the rest builds up behind it.
-  void start_small() noexcept { start_small_ = true; }
-  // The stream's first seconds, with start_small(): fragments are short and wait a
+  // Short fragments: about a quarter of a second for the stream's first seconds, so that
+  // a device starting on this connection has something to play sooner, then about half
+  // for the rest of it (see blocks_wanted()).
+  void short_fragments() noexcept { short_fragments_ = true; }
+  // The stream's first seconds, with short_fragments(): fragments are shortest and wait a
   // moment for their frames (see blocks_wanted() and write_fragment()).
   [[nodiscard]] bool starting() const noexcept;
 
@@ -82,7 +82,7 @@ class AvMuxer {
   FlacEncoder flac_;
   std::size_t blocks_per_span_;  // a span: FlacEncoder::kBlockSize frames, whatever the block size
   std::size_t spans_per_fragment_;
-  bool start_small_ = false;
+  bool short_fragments_ = false;
 
   // The sound of the fragment being built: encoded blocks, one after another.
   std::vector<std::byte> sound_;

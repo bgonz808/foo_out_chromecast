@@ -604,7 +604,7 @@ void run_test(GUID visualiser, metadb_handle_ptr playing, int burst_on,
       frames = pipeline->begin_stream(format.sample_rate, format.channels);
       pipeline->set_track(playing);  // as the output does: what the visualizer may show
       muxer = std::make_unique<video::AvMuxer>(format, *frames, 0);
-      muxer->start_small();  // as the server does
+      muxer->short_fragments();  // as the server does
       // Packaged a second behind what has arrived, as the server sends behind what has
       // been written; with the burst at once (the server sends what the output gives).
       packager = std::make_unique<Packager>(*muxer, file, burst.keep(format), format.bytes_per_frame());

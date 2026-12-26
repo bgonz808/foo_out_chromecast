@@ -733,7 +733,7 @@ class StreamEncoder {
   StreamEncoder(const PcmFormat& format, sound::Shed shed, video::VideoFrames& video FOC_LIFETIMEBOUND,
                 std::uint64_t first_frame)
       : video_(&video), muxer_(std::in_place, format, video, first_frame, shed) {
-    muxer_->start_small();
+    muxer_->short_fragments();
   }
 
   // What the fragments written so far carry (AvMuxer::sent_ends); none without a picture.
