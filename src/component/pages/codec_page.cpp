@@ -288,7 +288,19 @@ class CodecContent final : public PageContent {
                page.sound_edited_.shed_top_hz = settings::kShedTops.at(index);
              });
     }
-    controls::note(canvas, "1 finest to 7 smallest; 4 is about 500 kbit/s");
+    // Each level beside the lossyWAV preset it was fitted to and that one's verdict on Hydrogenaudio, with
+    // its median rate on 12 test clips (512-frame blocks, 2026-12-27; lossless 1018 kbit/s).
+    constexpr std::array<std::string_view, sound::AdaptiveShed::kLevels> kLevelNotes{
+        "finest, about 590 kbit/s",
+        "transparent, about 540 kbit/s",
+        "transparent, about 490 kbit/s",
+        "the default: transparent, about 470 kbit/s",
+        "likely transparent, about 440 kbit/s",
+        "portable: may be audible, about 400 kbit/s",
+        "the lowest: may be audible, about 390 kbit/s"};
+    const std::uint32_t deepest =
+        std::clamp<std::uint32_t>(sound_edited_.shed_deepest, 1, sound::AdaptiveShed::kLevels);
+    controls::note(canvas, say("Level {}: {}", deepest, kLevelNotes.at(deepest - 1)));
     if (sound_edited_.shed_top_hz != settings::kShedTops.front()) {
       controls::note(canvas, "Below 16k: sheds more; bright tracks can suffer");
     }
