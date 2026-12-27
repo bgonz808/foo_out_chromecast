@@ -372,6 +372,8 @@ constexpr const char* kLevel = "foo_out_chromecast.picture_level";
 constexpr const char* kCeilingKbps = "foo_out_chromecast.picture_ceiling_kbps";  // unlisted; 0: by level
 constexpr const char* kDrawSmaller = "foo_out_chromecast.picture_draw_smaller";  // unlisted
 constexpr const char* kDrawEighths = "foo_out_chromecast.picture_draw_eighths";
+// (The test aid's key from before it was on the Codec page: 1 was the panel.)
+constexpr const char* kStatsOverlay = "foo_out_chromecast.video.stats_osd";
 }  // namespace picture_keys
 
 std::uint32_t width_for(std::uint32_t height) noexcept {
@@ -443,6 +445,9 @@ PictureFormat picture_format() {
   format.hevc = store.getConfigBool(picture_keys::kHevc, shipped.hevc);
   format.ten_bit = store.getConfigBool(picture_keys::kTenBit, shipped.ten_bit);
   format.key_at_cover = store.getConfigBool(picture_keys::kKeyAtCover, shipped.key_at_cover);
+  format.stats_overlay = static_cast<StatsOverlay>(
+      number(picture_keys::kStatsOverlay, static_cast<std::uint32_t>(shipped.stats_overlay), 0,
+             static_cast<std::uint32_t>(StatsOverlay::Lines)));
   constexpr std::int64_t kHalfEighths = 4;
   constexpr std::int64_t kWholeEighths = 8;
   format.draw_eighths = number(picture_keys::kDrawEighths, shipped.draw_eighths, kHalfEighths, kWholeEighths);
@@ -474,6 +479,7 @@ void save_picture_format(const PictureFormat& format) {
   store.setConfigBool(picture_keys::kHevc, format.hevc);
   store.setConfigBool(picture_keys::kTenBit, format.ten_bit);
   store.setConfigBool(picture_keys::kKeyAtCover, format.key_at_cover);
+  store.setConfigInt(picture_keys::kStatsOverlay, static_cast<std::int64_t>(format.stats_overlay));
   store.setConfigInt(picture_keys::kDrawEighths, format.draw_eighths);
   store.setConfigInt(picture_keys::kRateControl, static_cast<std::int64_t>(format.rate));
   store.setConfigInt(picture_keys::kSpeed, static_cast<std::int64_t>(format.speed));

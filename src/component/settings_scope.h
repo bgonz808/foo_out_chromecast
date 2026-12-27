@@ -42,7 +42,7 @@ template <auto Member>
 }
 
 // One line a field, in PictureFormat's order.
-inline constexpr std::array<Entry, 22> kPicture{{
+inline constexpr std::array<Entry, 23> kPicture{{
     {.scope = Scope::Stream, .changed = &differs<&PictureFormat::width>},
     {.scope = Scope::Stream, .changed = &differs<&PictureFormat::height>},
     {.scope = Scope::Stream, .changed = &differs<&PictureFormat::frames_per_second>},
@@ -52,7 +52,8 @@ inline constexpr std::array<Entry, 22> kPicture{{
     {.scope = Scope::Stream, .changed = &differs<&PictureFormat::hevc>},
     {.scope = Scope::Stream, .changed = &differs<&PictureFormat::ten_bit>},  // HEVC's profile
     {.scope = Scope::Encoder, .changed = &differs<&PictureFormat::key_at_cover>},
-    {.scope = Scope::Stream, .changed = &differs<&PictureFormat::draw_eighths>},  // (could be a retune)
+    {.scope = Scope::Stream, .changed = &differs<&PictureFormat::stats_overlay>},  // made with the composer
+    {.scope = Scope::Stream, .changed = &differs<&PictureFormat::draw_eighths>},   // (could be a retune)
     {.scope = Scope::Retune, .changed = &differs<&PictureFormat::draw_smaller>},
     {.scope = Scope::Encoder, .changed = &differs<&PictureFormat::rate>},
     {.scope = Scope::Encoder, .changed = &differs<&PictureFormat::speed>},

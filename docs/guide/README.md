@@ -180,7 +180,8 @@ again.
 **Seeking or skipping takes a second or two.** That is the device loading the new stream.
 
 **Something else?** The *Recent events* on the *Chromecast* and *Video* pages say what the plugin did and
-why.
+why. To watch the figures on the TV itself, turn on *Stats overlay* on the *Codec* page: the sound, the
+picture, the link and the PC's load over the visualizer, on one panel or behind each line.
 
 ## Every page and setting
 

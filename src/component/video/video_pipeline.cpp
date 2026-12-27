@@ -2930,7 +2930,10 @@ class VideoPipeline::Worker {
           choice, static_cast<float>(setup_.height) / video::layout::kCanvasHeight);
     }
     // The test aid's figures over the visualizer (made anew with the composer: on its device).
-    osd_ = setup_.stats_osd ? std::make_unique<video::StatsOsd>() : nullptr;
+    osd_ = setup_.stats_osd != 0
+               ? std::make_unique<video::StatsOsd>(setup_.stats_osd ==
+                                                   static_cast<std::uint8_t>(settings::StatsOverlay::Lines))
+               : nullptr;
     composer_->set_overlay(osd_.get());
     // The conversion sets the visualizer's picture into the layout where it can (the 3D
     // engine converts): Direct2D then draws only the layout's own changes. Not under the figures:
@@ -4060,7 +4063,7 @@ VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings:
       .reference_every = static_cast<std::uint8_t>(std::clamp<std::int64_t>(
           fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.reference_every", 0), 0,
           UINT8_MAX)),
-      .stats_osd = fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.stats_osd", 0) != 0,
+      .stats_osd = static_cast<std::uint8_t>(format.stats_overlay),
       .quality = format.quality,
       .effort = settings::effort_of(format.speed),
       .keyframe_seconds = format.keyframe_seconds,

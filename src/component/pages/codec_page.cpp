@@ -784,6 +784,14 @@ class CodecContent final : public PageContent {
     }
     toggle(canvas, "Zero copy", "Keep pictures on the graphics card", edited_.zero_copy);
     controls::note(canvas, "Render size and effort per visualizer: Render > Visualizers");
+    constexpr std::array<std::string_view, 3> kOverlays{"Off", "Panel", "Per line"};
+    choice(canvas, "Stats overlay", kOverlays, static_cast<std::size_t>(edited_.stats_overlay),
+           [](CodecContent& page, std::size_t index) {
+             page.edited_.stats_overlay = static_cast<settings::StatsOverlay>(index);
+           });
+    if (edited_.stats_overlay != settings::StatsOverlay::Off) {
+      controls::note(canvas, "The cast's own figures on the TV, for testing");
+    }
   }
 
   void bits(Canvas& canvas) {

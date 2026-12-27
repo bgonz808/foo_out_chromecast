@@ -106,9 +106,9 @@ class VideoPipeline {
     // for scoring the sent stream against (core/video/gpu/reference_copy.h); 0: none. (Also in the
     // hole.)
     std::uint8_t reference_every = 0;
-    // A test aid (unlisted): the cast's figures drawn over its picture (component/video/osd/stats_osd.h).
-    // (Also in the hole.)
-    bool stats_osd = false;
+    // The cast's figures drawn over its picture (component/video/osd/stats_osd.h), for testing: 0 none,
+    // 1 on a panel, 2 a ground under each line (settings::StatsOverlay). (Also in the hole.)
+    std::uint8_t stats_osd = 0;
     std::uint32_t quality = 0;           // 0-100, for RateControl::Quality
     std::uint32_t effort = 0;            // quality against speed, 0-100
     std::uint32_t keyframe_seconds = 2;  // a keyframe at least this often

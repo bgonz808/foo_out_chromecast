@@ -64,8 +64,11 @@ constexpr std::uint32_t kDeepest = 0xEB5757;  // the last level
 constexpr std::uint32_t kVideoBar = 0x5A82BE;
 constexpr std::uint32_t kQuantiserLine = kWarn;
 constexpr std::uint32_t kGround = 0x080A0E;
-constexpr float kGroundOpacity = 0.85F;
-constexpr float kRule = 0.35F;  // a graph's top and bottom lines, the columns' dividers
+constexpr float kGroundOpacity = 0.85F;  // the panel's
+constexpr float kLinePad = 5.0F;         // a line's ground, past its words each side
+constexpr float kLineRound = 4.0F;
+constexpr float kLineInset = 1.0F;  // its top and bottom inside the line's row: the rows' grounds apart
+constexpr float kRule = 0.35F;      // a graph's top and bottom lines, the columns' dividers
 
 constexpr unsigned kLevels = sound::AdaptiveShed::kLevels;
 constexpr std::uint32_t kTenths = 10;
@@ -529,7 +532,7 @@ std::uint64_t ticks(const FILETIME& time) noexcept {
 
 }  // namespace
 
-StatsOsd::StatsOsd() {
+StatsOsd::StatsOsd(bool per_line) : per_line_(per_line) {
   // The graphs' keys, as they stay.
   OsdWords key{};
   coloured(key, kLossless, L"■");
@@ -790,10 +793,34 @@ void StatsOsd::say(ID2D1DeviceContext& context, Line& line, IDWriteTextFormat& f
         line.layout->SetFontSize(kNameSize, range);
       }
     }
+    if (line.layout->GetMetrics(&line.metrics) < 0) {
+      line.metrics = {};
+    }
+  }
+  if (per_line_) {
+    ground(context, line, place);
   }
   if (ID2D1SolidColorBrush* dim = brush(context, kDim); dim != nullptr) {
     context.DrawTextLayout(D2D1::Point2F(place.left, place.top), line.layout.Get(), dim);
   }
+}
+
+void StatsOsd::ground(ID2D1DeviceContext& context, const Line& line, D2D1_RECT_F place) {
+  if (line.metrics.width <= 0.0F) {
+    return;
+  }
+  // A line without a section's name starts at its tab.
+  const float start = line.words.text.front() == L'\t' ? kNameTab : line.metrics.left;
+  const float tall = std::min(line.metrics.top + line.metrics.height, place.bottom - place.top);
+  ground(context, D2D1::RectF(place.left + start - kLinePad, place.top + kLineInset,
+                              place.left + line.metrics.left + line.metrics.width + kLinePad,
+                              place.top + tall - kLineInset));
+}
+
+void StatsOsd::ground(ID2D1DeviceContext& context, D2D1_RECT_F behind) {
+  paint_->SetColor(D2D1::ColorF(kGround));
+  paint_->SetOpacity(1.0F);
+  context.FillRoundedRectangle(D2D1::RoundedRect(behind, kLineRound, kLineRound), paint_.Get());
 }
 
 void StatsOsd::frame_graph(ID2D1DeviceContext& context, D2D1_RECT_F place) {
@@ -890,6 +917,10 @@ void StatsOsd::graph_column(ID2D1DeviceContext& context, std::span<Line> lines, 
   const float top = place.top + (static_cast<float>(lines.size()) * kRow) + kGraphGap;
   const D2D1_RECT_F graph{
       .left = place.left + kNameTab, .top = top, .right = place.right - kTopRoom, .bottom = top + kGraph};
+  if (per_line_) {
+    ground(context, D2D1::RectF(graph.left - kLinePad, graph.top - kLinePad, graph.right + kLinePad,
+                                graph.bottom + kLineInset));
+  }
   frame_graph(context, graph);
   if (sound) {
     sound_graph(context, graph);
@@ -925,15 +956,17 @@ void StatsOsd::paint(ID2D1DeviceContext& context, D2D1_RECT_F area, bool /*pictu
                           .top = area.top + kMargin,
                           .right = area.right - kMargin,
                           .bottom = area.top + kMargin + kHeight};
-  paint_->SetColor(D2D1::ColorF(kGround, kGroundOpacity));
-  paint_->SetOpacity(1.0F);
-  context.FillRoundedRectangle(D2D1::RoundedRect(panel, kRound, kRound), paint_.Get());
+  if (!per_line_) {
+    paint_->SetColor(D2D1::ColorF(kGround, kGroundOpacity));
+    paint_->SetOpacity(1.0F);
+    context.FillRoundedRectangle(D2D1::RoundedRect(panel, kRound, kRound), paint_.Get());
+  }
   float left = panel.left + kPad;
   for (std::size_t index = 0; index < columns; ++index) {
     const float right = left + kColumnWidths.at(index);
     const D2D1_RECT_F place{
         .left = left, .top = panel.top + kPad, .right = right, .bottom = panel.bottom - kPad};
-    if (index > 0) {
+    if (index > 0 && !per_line_) {  // (per line, no rule over the picture between the columns)
       const float between = left - (kColumnGap / 2.0F);
       paint_->SetColor(D2D1::ColorF(kDim));
       paint_->SetOpacity(kRule);

@@ -15,6 +15,9 @@
 // figures are the stream's newest second: the pictures are made as its sound is written, so a picture and the
 // figures drawn on it play together.
 //
+// On one panel (85% opaque), or per line: an opaque ground under each line, graph and key only (the user's
+// taste for text over a picture; as few bits, measured 2026-12-27: the grounds hide the visualizer's motion).
+//
 // Drawn by Direct2D in the visualizer's place (CastComposer::Overlay): the conversion then does not
 // set the visualizer in (VideoPipeline), each new picture of it is drawn. On the picture thread;
 // nothing allocated per picture - a line is laid out again only when its words change (once a
@@ -122,7 +125,7 @@ class StatsOsd final : public CastComposer::Overlay {
     bool guard_holding = false;  // the rate guard holds every other picture
   };
 
-  StatsOsd();
+  explicit StatsOsd(bool per_line);
   ~StatsOsd() override = default;
   StatsOsd(const StatsOsd&) = delete;
   StatsOsd& operator=(const StatsOsd&) = delete;
@@ -144,6 +147,7 @@ class StatsOsd final : public CastComposer::Overlay {
   struct Line {
     OsdWords words;
     Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    DWRITE_TEXT_METRICS metrics{};  // the layout's, as it was made
   };
   struct Brush {
     std::uint32_t colour = 0;
@@ -160,6 +164,9 @@ class StatsOsd final : public CastComposer::Overlay {
   [[nodiscard]] bool prepare(ID2D1DeviceContext& context);
   [[nodiscard]] ID2D1SolidColorBrush* brush(ID2D1DeviceContext& context, std::uint32_t colour);
   void say(ID2D1DeviceContext& context, Line& line, IDWriteTextFormat& format, D2D1_RECT_F place);
+  // Per line: a line's ground, from where its words start to where they end.
+  void ground(ID2D1DeviceContext& context, const Line& line, D2D1_RECT_F place);
+  void ground(ID2D1DeviceContext& context, D2D1_RECT_F behind);
   void sound_graph(ID2D1DeviceContext& context, D2D1_RECT_F place);
   void picture_graph(ID2D1DeviceContext& context, D2D1_RECT_F place);
   void frame_graph(ID2D1DeviceContext& context, D2D1_RECT_F place);  // its top and bottom lines
@@ -196,6 +203,7 @@ class StatsOsd final : public CastComposer::Overlay {
   Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> paint_;  // the ground and the graphs (its colour changes)
   std::array<Brush, kBrushes> brushes_{};               // the words' (each keeps its colour)
   std::size_t brush_count_ = 0;
+  bool per_line_ = false;
   bool changed_ = true;
 };
 

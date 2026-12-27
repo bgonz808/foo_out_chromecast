@@ -77,6 +77,10 @@ enum class PictureRate : std::uint8_t {
   Variable,  // the bitrate on average, up to twice it where the picture needs it
   Quality    // a quality (quality), the bitrate following
 };
+// The cast's own figures over its picture (component/video/osd/stats_osd.h), for testing: on one
+// panel, or a ground under each line.
+enum class StatsOverlay : std::uint8_t { Off, Panel, Lines };
+
 // Speed against quality: the three levels encoders really have.
 enum class PictureSpeed : std::uint8_t { Faster, Balanced, Better };
 
@@ -132,6 +136,7 @@ struct PictureFormat {
   // where the encoder refuses it, without Zero copy, or on a device where it failed.
   bool ten_bit = true;
   bool key_at_cover = true;  // a keyframe where a new cover shows (the interval counted from it)
+  StatsOverlay stats_overlay = StatsOverlay::Off;  // (in the hole before draw_eighths)
   // The visualizer drawn at this many eighths of its place each way, scaled up into it
   // (8: whole; 6, 4: the Codec page's 3/4 and Half) - for one that falls behind.
   std::uint32_t draw_eighths = 8;
