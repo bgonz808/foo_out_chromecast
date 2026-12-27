@@ -276,22 +276,12 @@ class CodecContent final : public PageContent {
     const int group_top = canvas.top();
     canvas.set_sides(outer_left + indent, canvas.right());
     canvas.set_labels(outer_labels - indent);
-    {
-      controls::Pair pair(canvas, canvas.line() * kSecondLabelLines);
-      stepper(canvas, "Deepest", say("Level {}", sound_edited_.shed_deepest), true,
-              [](CodecContent& page, int direction) {
-                const auto moved = static_cast<std::int64_t>(page.sound_edited_.shed_deepest) + direction;
-                page.sound_edited_.shed_deepest = static_cast<std::uint32_t>(
-                    std::clamp<std::int64_t>(moved, 1, sound::AdaptiveShed::kLevels));
-              });
-      pair.second();
-      const std::size_t top =
-          sound_edited_.shed_follows ? 0 : 1 + index_of(settings::kShedTops, sound_edited_.shed_top_hz);
-      choice(canvas, "Analysis", kTops, top, [](CodecContent& page, std::size_t index) {
-        page.sound_edited_.shed_follows = index == 0;
-        page.sound_edited_.shed_top_hz = settings::kShedTops.at(index == 0 ? 0 : index - 1);
-      });
-    }
+    stepper(canvas, "Deepest", say("Level {}", sound_edited_.shed_deepest), true,
+            [](CodecContent& page, int direction) {
+              const auto moved = static_cast<std::int64_t>(page.sound_edited_.shed_deepest) + direction;
+              page.sound_edited_.shed_deepest = static_cast<std::uint32_t>(
+                  std::clamp<std::int64_t>(moved, 1, sound::AdaptiveShed::kLevels));
+            });
     // Each level beside the lossyWAV preset it was fitted to and that one's verdict on Hydrogenaudio, with
     // its median rate on 12 test clips (512-frame blocks, 2026-12-27; lossless 1018 kbit/s).
     constexpr std::array<std::string_view, sound::AdaptiveShed::kLevels> kLevelNotes{
@@ -305,6 +295,12 @@ class CodecContent final : public PageContent {
     const std::uint32_t deepest =
         std::clamp<std::uint32_t>(sound_edited_.shed_deepest, 1, sound::AdaptiveShed::kLevels);
     controls::note(canvas, say("Level {}: {}", deepest, kLevelNotes.at(deepest - 1)));
+    const std::size_t top =
+        sound_edited_.shed_follows ? 0 : 1 + index_of(settings::kShedTops, sound_edited_.shed_top_hz);
+    choice(canvas, "Analysis", kTops, top, [](CodecContent& page, std::size_t index) {
+      page.sound_edited_.shed_follows = index == 0;
+      page.sound_edited_.shed_top_hz = settings::kShedTops.at(index == 0 ? 0 : index - 1);
+    });
     if (sound_edited_.shed_follows) {
       controls::note(canvas, "Follow: reads lower under a master's cut (to 12k)");
     } else if (sound_edited_.shed_top_hz != settings::kShedTops.front()) {
