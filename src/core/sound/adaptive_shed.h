@@ -101,6 +101,10 @@ class AdaptiveShed {
   // The top the analyses read to in a channel's last whole block, in Hz: the tuning's (or the most
   // the rate has), or under it while it follows a cut (Tuning::follows).
   [[nodiscard]] std::uint32_t top_hz(std::size_t channel) const noexcept;
+  // The same, the highest of the channels'; 0 while it sheds nothing (level 0).
+  [[nodiscard]] std::uint32_t top_hz() const noexcept;
+  // The top without a cut: the tuning's, or the most the rate has (0 until a level is set).
+  [[nodiscard]] std::uint32_t ceiling_hz() const noexcept { return ceiling_hz_; }
 
  private:
   static constexpr std::size_t kMostGroups = 32;  // the following top's groups (follow())

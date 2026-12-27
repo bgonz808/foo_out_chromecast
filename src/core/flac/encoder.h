@@ -69,8 +69,12 @@ class FlacEncoder {
     // the sound uses the bits from under them down to the kept ones.
     std::uint64_t headroom_bit_frames = 0;
     std::uint64_t counted_frames = 0;
-    std::uint32_t block = 0;  // the last block's frames
-    std::uint8_t level = 0;   // the adaptive shed's level, the last block
+    // The frames in a row the adaptive shed's top has been under its ceiling (following a cut).
+    std::uint64_t lowered_frames = 0;
+    std::uint32_t block = 0;       // the last block's frames
+    std::uint32_t top_hz = 0;      // the adaptive shed's analysis top, the last block (0: lossless)
+    std::uint32_t ceiling_hz = 0;  // its top without a cut (AdaptiveShed::ceiling_hz)
+    std::uint8_t level = 0;        // the adaptive shed's level, the last block
 
     // Each second of the sound as it closes (whole blocks: the first that reach a second):
     // its rate and bits, for a history a second a column however the stream is read.
@@ -79,6 +83,7 @@ class FlacEncoder {
       std::uint16_t kept_tenths = 0;    // bits kept a sample, in tenths; 0: silence
       std::uint16_t source_tenths = 0;  // before the shed
       std::uint16_t headroom_tenths = 0;
+      std::uint16_t top_hundreds = 0;  // the adaptive shed's top, the second's last block, in 100 Hz
       // How far under the music the adaptive shed's noise stayed, in whole dB (its noise_under), the
       // second's median block of those it added noise to (0 if it came over); kNoNoise if none.
       std::uint8_t noise_under = kNoNoise;

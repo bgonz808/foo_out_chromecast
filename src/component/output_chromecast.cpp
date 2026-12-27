@@ -757,6 +757,7 @@ class OutputChromecast : public output_impl {
                             .kept_tenths = closed.kept_tenths,
                             .source_tenths = closed.source_tenths,
                             .headroom_tenths = closed.headroom_tenths,
+                            .top_hundreds = closed.top_hundreds,
                             .noise_under = closed.noise_under,
                             .level = closed.level};
       now.seconds_known = std::min<std::uint32_t>(now.seconds_known + 1, SoundNow::kSeconds);
@@ -776,6 +777,11 @@ class OutputChromecast : public output_impl {
         kBitsPerKilobit);
     now.block = tally.block;
     now.level = tally.level;
+    now.top_hz = tally.top_hz;
+    now.ceiling_hz = tally.ceiling_hz;
+    now.lowered_seconds =
+        static_cast<std::uint32_t>(tally.lowered_frames / std::max<std::uint32_t>(format_.sample_rate, 1));
+    now.follows = stream->shed().tuning.follows;
     now.variable_blocks = stream->shed().variable_blocks;
     now.note = shed_note_;
     return now;
@@ -1107,7 +1113,8 @@ class OutputChromecast : public output_impl {
       return static_cast<std::uint32_t>(
           std::clamp<std::int64_t>(store->getConfigInt(key, 0), 0, kMostSeconds));
     };
-    sound::Shed shed{.tuning = {.top_hz = sound.shed_top_hz, .shaped = sound.shed_shaped}};
+    sound::Shed shed{
+        .tuning = {.top_hz = sound.shed_top_hz, .shaped = sound.shed_shaped, .follows = sound.shed_follows}};
     shed.keep_bits = static_cast<std::uint8_t>(std::clamp<std::int64_t>(
         store->getConfigInt("foo_out_chromecast.sound_keep_bits", 0), 0, format_.bits_per_sample));
     // Auto sheds nothing yet (its rate controller is to come): lossless in long blocks, as Off.

@@ -1078,6 +1078,14 @@ void count_noise(std::optional<double> under, std::span<std::uint16_t> counts,
   ++blocks;
 }
 
+// A block's analysis top in the tally: the adaptive shed's (0 while lossless), its ceiling, and the
+// frames in a row the top has been under it.
+void tally_top(FlacEncoder::Tally& tally, const sound::AdaptiveShed& shed, std::size_t frames) noexcept {
+  tally.top_hz = shed.top_hz();
+  tally.ceiling_hz = tally.top_hz == 0 ? 0 : shed.ceiling_hz();
+  tally.lowered_frames = tally.top_hz < tally.ceiling_hz ? tally.lowered_frames + frames : 0;
+}
+
 // The step the middle one of `count` counted in `counts` is in; Tally::kNoNoise if none were.
 std::uint8_t median_step(std::span<const std::uint16_t> counts, std::uint32_t count) noexcept {
   std::uint32_t passed = 0;
@@ -1429,6 +1437,7 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   count_block(tally_, std::span(channels).first(format_.channels), zero_before, bits_per_sample, frames,
               out.size() - start);
   tally_.level = level_now_;
+  tally_top(tally_, adaptive_, frames);
   close_block(frames);
 }
 
@@ -1439,6 +1448,7 @@ void FlacEncoder::close_block(std::size_t frames) {
   if (const std::uint64_t length = tally_.frames - second_began_.frames; length >= format_.sample_rate) {
     constexpr std::uint64_t kBitsPerKilobit = 1000;
     constexpr std::uint64_t kTenths = 10;
+    constexpr std::uint32_t kHundred = 100;
     const std::uint64_t counted = tally_.counted_frames - second_began_.counted_frames;
     const auto tenths = [counted](std::uint64_t bit_frames) {
       return counted == 0 ? std::uint16_t{0} : static_cast<std::uint16_t>((bit_frames * kTenths) / counted);
@@ -1450,6 +1460,7 @@ void FlacEncoder::close_block(std::size_t frames) {
         .kept_tenths = tenths(tally_.kept_bit_frames - second_began_.kept_bit_frames),
         .source_tenths = tenths(tally_.source_bit_frames - second_began_.source_bit_frames),
         .headroom_tenths = tenths(tally_.headroom_bit_frames - second_began_.headroom_bit_frames),
+        .top_hundreds = static_cast<std::uint16_t>((tally_.top_hz + (kHundred / 2)) / kHundred),
         .noise_under = median_step(noise_counts_, noise_blocks_),
         .level = tally_.level};
     noise_counts_.fill(0);

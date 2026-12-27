@@ -599,6 +599,17 @@ std::uint32_t AdaptiveShed::top_hz(std::size_t channel) const noexcept {
   return channel < channels_.size() ? channels_[channel].top_hz : 0;
 }
 
+std::uint32_t AdaptiveShed::top_hz() const noexcept {
+  if (level_ == 0) {
+    return 0;
+  }
+  std::uint32_t highest = 0;
+  for (const Channel& channel : channels_) {
+    highest = std::max(highest, channel.top_hz);
+  }
+  return highest;
+}
+
 bool AdaptiveShed::apply(std::span<std::vector<std::int32_t>> channels, std::size_t frames) noexcept {
   noise_under_.reset();
   if (level_ == 0 || frames != kBlock || channels.size() != channels_.size()) {

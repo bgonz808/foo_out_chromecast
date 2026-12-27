@@ -27,6 +27,7 @@ constexpr const char* kRateShed = "foo_out_chromecast.rate_shed";
 constexpr const char* kShedDeepest = "foo_out_chromecast.rate_shed_deepest";
 constexpr const char* kShedShaped = "foo_out_chromecast.rate_shed_shaped";
 constexpr const char* kShedTop = "foo_out_chromecast.rate_shed_top_hz";
+constexpr const char* kShedFollows = "foo_out_chromecast.rate_shed_follows";
 constexpr const char* kVariableBlocks = "foo_out_chromecast.rate_shed_variable_blocks";
 }  // namespace sound_keys
 
@@ -304,6 +305,8 @@ SoundFormat sound_format() {
   const auto rate = store->getConfigInt(sound_keys::kSampleRate, shipped.sample_rate);
   const auto attenuation = store->getConfigInt(sound_keys::kAttenuation, shipped.attenuation_db);
   const auto deepest = store->getConfigInt(sound_keys::kShedDeepest, shipped.shed_deepest);
+  const std::uint32_t top =
+      shed_top_of(store->getConfigInt(sound_keys::kShedTop, shipped.shed_top_hz), shipped.shed_top_hz);
   return SoundFormat{
       .flac = store->getConfigBool(sound_keys::kFlac, shipped.flac),
       .sixteen_bits = store->getConfigBool(sound_keys::kSixteenBits, shipped.sixteen_bits),
@@ -314,8 +317,9 @@ SoundFormat sound_format() {
       .shed_deepest =
           static_cast<std::uint32_t>(std::clamp<std::int64_t>(deepest, 1, sound::AdaptiveShed::kLevels)),
       .shed_shaped = store->getConfigBool(sound_keys::kShedShaped, shipped.shed_shaped),
-      .shed_top_hz =
-          shed_top_of(store->getConfigInt(sound_keys::kShedTop, shipped.shed_top_hz), shipped.shed_top_hz),
+      .shed_follows =
+          store->getConfigBool(sound_keys::kShedFollows, shipped.shed_follows) && top == kShedTops.front(),
+      .shed_top_hz = top,
       .variable_blocks = store->getConfigBool(sound_keys::kVariableBlocks, shipped.variable_blocks)};
 }
 
@@ -329,6 +333,7 @@ void save_sound_format(const SoundFormat& format) {
   store->setConfigInt(sound_keys::kShedDeepest, format.shed_deepest);
   store->setConfigBool(sound_keys::kShedShaped, format.shed_shaped);
   store->setConfigInt(sound_keys::kShedTop, format.shed_top_hz);
+  store->setConfigBool(sound_keys::kShedFollows, format.shed_follows);
   store->setConfigBool(sound_keys::kVariableBlocks, format.variable_blocks);
 }
 

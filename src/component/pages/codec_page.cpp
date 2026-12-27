@@ -252,7 +252,9 @@ class CodecContent final : public PageContent {
   void shedding(Canvas& canvas) {
     using settings::RateShed;
     constexpr std::array<std::string_view, 3> kModes{"Off", "Auto", "Force"};
-    constexpr std::array<std::string_view, settings::kShedTops.size()> kTops{"16k", "14k", "12k"};
+    // Follow first (the first top, lower under a cut), then the tops fixed.
+    constexpr std::array<std::string_view, settings::kShedTops.size() + 1> kTops{"Follow", "16k", "14k",
+                                                                                 "12k"};
     const RateShed mode = sound_edited_.rate_shed;
     choice(canvas, "Rate shedding", kModes, static_cast<std::size_t>(mode),
            [](CodecContent& page, std::size_t index) {
@@ -283,10 +285,12 @@ class CodecContent final : public PageContent {
                     std::clamp<std::int64_t>(moved, 1, sound::AdaptiveShed::kLevels));
               });
       pair.second();
-      choice(canvas, "Analysis", kTops, index_of(settings::kShedTops, sound_edited_.shed_top_hz),
-             [](CodecContent& page, std::size_t index) {
-               page.sound_edited_.shed_top_hz = settings::kShedTops.at(index);
-             });
+      const std::size_t top =
+          sound_edited_.shed_follows ? 0 : 1 + index_of(settings::kShedTops, sound_edited_.shed_top_hz);
+      choice(canvas, "Analysis", kTops, top, [](CodecContent& page, std::size_t index) {
+        page.sound_edited_.shed_follows = index == 0;
+        page.sound_edited_.shed_top_hz = settings::kShedTops.at(index == 0 ? 0 : index - 1);
+      });
     }
     // Each level beside the lossyWAV preset it was fitted to and that one's verdict on Hydrogenaudio, with
     // its median rate on 12 test clips (512-frame blocks, 2026-12-27; lossless 1018 kbit/s).
@@ -301,7 +305,9 @@ class CodecContent final : public PageContent {
     const std::uint32_t deepest =
         std::clamp<std::uint32_t>(sound_edited_.shed_deepest, 1, sound::AdaptiveShed::kLevels);
     controls::note(canvas, say("Level {}: {}", deepest, kLevelNotes.at(deepest - 1)));
-    if (sound_edited_.shed_top_hz != settings::kShedTops.front()) {
+    if (sound_edited_.shed_follows) {
+      controls::note(canvas, "Follow: reads lower under a master's cut (to 12k)");
+    } else if (sound_edited_.shed_top_hz != settings::kShedTops.front()) {
       controls::note(canvas, "Below 16k: sheds more; bright tracks can suffer");
     }
     {
@@ -355,12 +361,30 @@ class CodecContent final : public PageContent {
     if (sound_now_.level != 0 && sound_now_.noise_under != kNoNoise) {
       now.append(" · {} dB margin", sound_now_.noise_under);
     }
+    const bool lowered = sound_now_.level != 0 && sound_now_.top_hz < sound_now_.ceiling_hz;
+    if (lowered) {
+      now.append(" · reads to {}", kilohertz(sound_now_.top_hz));
+    }
     if (sound_now_.variable_blocks) {
       now.append(" · blocks of {}", sound_now_.block);  // (only then do they change)
     }
     live_heading(canvas, "Audio", now);
     bit_bar(canvas);
-    strips(canvas);
+    const StripPlace rate = strips(canvas);
+    if (sound_now_.follows) {
+      top_row(canvas, rate);
+      if (lowered) {
+        controls::note(canvas, say("Reads to {} for {} s: nothing over it (a master's cut)",
+                                   kilohertz(sound_now_.top_hz), sound_now_.lowered_seconds));
+      }
+    }
+  }
+
+  // `hz` in kHz to a tenth: "13.1k".
+  [[nodiscard]] static Line kilohertz(std::uint32_t hz) {
+    constexpr std::uint32_t kHundred = 100;
+    const std::uint32_t hundreds = (hz + (kHundred / 2)) / kHundred;
+    return Line("{}.{}k", hundreds / kTenths, hundreds % kTenths);
   }
 
   // A section's heading with, on its line in the controls' column, what the section does now.
@@ -494,14 +518,20 @@ class CodecContent final : public PageContent {
     canvas.advance(tall + controls::kGap);
   }
 
+  // Where two_strips drew the second strip: its left edge and a column's pitch (0: not drawn).
+  struct StripPlace {
+    int left = 0;
+    int pitch = 0;
+  };
+
   // The last 30 s of the sound, a column a second, oldest left: its bits (the top bit at the top:
   // unused, kept, shed, unused), and its rate (from nothing up to the stream's rate uncompressed).
-  void strips(Canvas& canvas) {
+  StripPlace strips(Canvas& canvas) {
     const BitColours colours = bit_colours(canvas);
     const Line msb("MSB {}b", sound_now_.bits);
     const Line top_rate = thousands(sound_now_.pcm_kbps);
     const auto bits = static_cast<double>(sound_now_.bits) * kTenths;
-    two_strips(
+    return two_strips(
         canvas, {.first_top = msb, .first_bottom = "LSB 0b", .second_top = top_rate, .unit = "kbit/s"},
         sound_now_.seconds_known, [&](bool first, const RECT& column, std::size_t oldest_first) {
           const SoundSecond& second = sound_now_.seconds.at(oldest_first);
@@ -521,6 +551,42 @@ class CodecContent final : public PageContent {
             rise(canvas, column, static_cast<double>(second.kbps) / sound_now_.pcm_kbps, colours.kept);
           }
         });
+  }
+
+  // Under the rate strip, while the shed's top follows the music: a thin row, a column a second, the
+  // accent where it read to its top, amber where it read under it (a master's cut); "top" after it.
+  void top_row(Canvas& canvas, const StripPlace& rate) {
+    const int line = canvas.small_line();
+    if (rate.pitch == 0 || !canvas.shown(line)) {
+      canvas.advance(line + controls::kGap);
+      return;
+    }
+    HDC dc = canvas.dc();
+    HGDIOBJ normal = SelectObject(dc, canvas.small_font());
+    SetTextColor(dc, canvas.theme().dim);
+    const BitColours colours = bit_colours(canvas);
+    constexpr std::uint32_t kHundred = 100;
+    const std::uint32_t ceiling = (sound_now_.ceiling_hz + (kHundred / 2)) / kHundred;
+    const int tall = std::max(line / 3, 2);
+    const int top = canvas.top() + ((line - tall) / 2);
+    const auto seconds = static_cast<int>(kStripSeconds);
+    const auto first_known =
+        static_cast<int>(kStripSeconds - std::min<std::size_t>(sound_now_.seconds_known, kStripSeconds));
+    for (int index = 0; index < seconds; ++index) {
+      const SoundSecond& second = sound_now_.seconds.at(static_cast<std::size_t>(index));
+      COLORREF colour = canvas.theme().track;  // (not known, or lossless)
+      if (index >= first_known && second.top_hundreds != 0) {
+        colour = second.top_hundreds < ceiling ? colours.shed : colours.kept;
+      }
+      const int from = rate.left + (index * rate.pitch);
+      fill(dc, RECT{from, top, from + rate.pitch, top + tall}, colour);
+    }
+    const int right = rate.left + (seconds * rate.pitch);
+    const int gap = canvas.line() / 4;
+    small_print(canvas, "top", RECT{right + gap, canvas.top(), canvas.right(), canvas.top() + line},
+                DT_LEFT | DT_VCENTER);
+    SelectObject(dc, normal);
+    canvas.advance(line + controls::kGap);
   }
 
   // `value` with a thousands comma.
@@ -551,11 +617,11 @@ class CodecContent final : public PageContent {
   };
   static constexpr std::size_t kStripSeconds = SoundNow::kSeconds;
   template <typename Paint>
-  static void two_strips(Canvas& canvas, const StripAxes& axes, std::size_t known, const Paint& paint) {
+  static StripPlace two_strips(Canvas& canvas, const StripAxes& axes, std::size_t known, const Paint& paint) {
     const int tall = 2 * canvas.line();
     if (!canvas.shown(tall)) {
       canvas.advance(tall + controls::kGap);
-      return;
+      return {};
     }
     HDC dc = canvas.dc();
     HGDIOBJ normal = SelectObject(dc, canvas.small_font());
@@ -595,6 +661,7 @@ class CodecContent final : public PageContent {
     }
     SelectObject(dc, normal);
     canvas.advance(tall + controls::kGap);
+    return {.left = second_left, .pitch = pitch};
   }
 
   // The section's heading; while a picture is cast, on the same line what it is now - its codec

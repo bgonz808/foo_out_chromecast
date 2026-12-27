@@ -101,6 +101,8 @@ struct SoundFormat {
   RateShed rate_shed = RateShed::Auto;
   std::uint32_t shed_deepest = 4;  // the adaptive shed's level: Auto goes no deeper, Force sheds at it
   bool shed_shaped = true;         // its noise shaped to follow the sound
+  // Its top follows the music: lower under a master's cut (to 12 kHz). Only with the first top.
+  bool shed_follows = true;
   std::uint32_t shed_top_hz = kShedTops.front();  // the top of what it reads (kShedTops)
   // FLAC's variable block size: 4096-frame blocks while lossless, 512 while shed (else 512 all
   // through when it may shed). Only where the stream's length is known and well under the

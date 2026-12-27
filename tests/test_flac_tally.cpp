@@ -129,4 +129,38 @@ FOC_TEST(flac_tally_closes_the_sound_a_second_at_a_time) {
   FOC_CHECK(finer.seconds.at(1).noise_under > standard);
 }
 
+FOC_TEST(flac_tally_shows_the_shed_top_following_a_cut) {
+  // A tone alone, nothing but its rounding over 12 kHz: following, the top comes down after 2 s (by the
+  // third second's last block), to 12 kHz or a little over; not following, it stays.
+  std::vector<std::int32_t> tone;
+  constexpr std::size_t kTone = (std::size_t{kRate} * 7) / 2;
+  for (std::size_t frame = 0; frame < kTone; ++frame) {
+    const double time = static_cast<double>(frame) / kRate;
+    const auto value =
+        static_cast<std::int32_t>(std::lround(2'000'000.0 * std::sin(2.0 * std::numbers::pi * 440.0 * time)));
+    tone.insert(tone.end(), {value, value});
+  }
+  const auto tally_following = [&tone](bool follows) {
+    FlacEncoder encoder(FlacEncoder::Format{.sample_rate = kRate,
+                                            .channels = 2,
+                                            .bits_per_sample = kTwentyFour,
+                                            .short_blocks = true,
+                                            .shed_level = 4,
+                                            .shed_tuning = {.follows = follows}});
+    std::vector<std::byte> out;
+    encoder.write(tone, out);
+    return encoder.tally();
+  };
+  const FlacEncoder::Tally following = tally_following(true);
+  FOC_CHECK(following.seconds_closed == 3);
+  FOC_CHECK(following.ceiling_hz == 16000);
+  FOC_CHECK(following.top_hz >= 12000 && following.top_hz < 13000);
+  FOC_CHECK(following.lowered_frames > 0 && following.lowered_frames < std::uint64_t{kRate} * 2);
+  FOC_CHECK(following.seconds.at(0).top_hundreds == 160);
+  FOC_CHECK(following.seconds.at(2).top_hundreds == (following.top_hz + 50) / 100);
+  const FlacEncoder::Tally fixed = tally_following(false);
+  FOC_CHECK(fixed.top_hz == 16000 && fixed.ceiling_hz == 16000 && fixed.lowered_frames == 0);
+  FOC_CHECK(fixed.seconds.at(2).top_hundreds == 160);
+}
+
 }  // namespace
