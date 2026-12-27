@@ -2,6 +2,7 @@
 
 #include <SDK/foobar2000.h>
 
+#include <Psapi.h>
 #include <d2d1_1.h>
 #include <d2d1helper.h>
 #include <dwrite.h>
@@ -14,6 +15,7 @@
 #include <string_view>
 #include <utility>
 
+#include "core/diagnostics/own_threads.h"
 #include "core/sound/adaptive_shed.h"
 
 namespace foc::video {
@@ -32,7 +34,7 @@ constexpr float kTextSize = 22.0F;
 constexpr float kSmallSize = 16.0F;
 constexpr float kLabelLeft = 4.0F;  // the graph's top label, inside it
 constexpr float kLabelTop = 2.0F;
-constexpr float kHeight = (2.0F * kPad) + (3.0F * kLine) + (2.0F * kGap) + kGraph;
+constexpr float kHeight = (2.0F * kPad) + (5.0F * kLine) + (2.0F * kGap) + kGraph;
 constexpr float kMargins = 2.0F * kMargin;
 constexpr float kPads = 2.0F * kPad;
 
@@ -78,6 +80,22 @@ D2D1_COLOR_F level_colour(std::uint8_t level) {
   return D2D1::ColorF(mix(kRed), mix(kGreen), mix(0));
 }
 
+// "2.1" for 2100 microseconds.
+struct Milliseconds {
+  std::uint32_t whole = 0;
+  std::uint32_t tenths = 0;
+};
+Milliseconds milliseconds(std::uint32_t micros) {
+  constexpr std::uint32_t kHundredMicros = 100;
+  const std::uint32_t tenths = (micros + (kHundredMicros / 2)) / kHundredMicros;
+  return {.whole = tenths / kTenths, .tenths = tenths % kTenths};
+}
+
+std::uint64_t ticks(const FILETIME& time) noexcept {
+  constexpr unsigned kHighShift = 32;
+  return (static_cast<std::uint64_t>(time.dwHighDateTime) << kHighShift) | time.dwLowDateTime;
+}
+
 }  // namespace
 
 void StatsOsd::take(Line& line, const std::array<wchar_t, kLineRoom>& made, std::size_t length) {
@@ -92,6 +110,8 @@ void StatsOsd::take(Line& line, const std::array<wchar_t, kLineRoom>& made, std:
 void StatsOsd::set_figures(const SoundNow& sound, const Picture& picture) {
   take_sound(sound);
   take_picture(picture);
+  take_visualiser(picture);
+  take_resources();
   std::array<wchar_t, kLineRoom> made{};
   const std::size_t length = sound.pcm_kbps != 0 ? put(made, 0, L"{} kbit/s", sound.pcm_kbps) : 0;
   take(top_, made, length);
@@ -151,6 +171,55 @@ void StatsOsd::take_picture(const Picture& picture) {
     }
   }
   take(picture_, made, length);
+}
+
+void StatsOsd::take_visualiser(const Picture& picture) {
+  std::array<wchar_t, kLineRoom> made{};
+  std::size_t length = 0;
+  if (picture.wanted != 0) {
+    const Milliseconds draw = milliseconds(picture.draw_us);
+    const Milliseconds encode = milliseconds(picture.encode_us);
+    length = put(made, 0, L"Visualizer {} of {} new · draws {}.{} ms · encode {}.{} ms", picture.new_pictures,
+                 picture.wanted, draw.whole, draw.tenths, encode.whole, encode.tenths);
+    constexpr std::uint32_t kWhole = 8;
+    if (picture.draw_eighths < kWhole) {
+      length = put(made, length, L" · at {}/8 size", picture.draw_eighths);
+    }
+  }
+  take(visual_, made, length);
+}
+
+void StatsOsd::take_resources() {
+  FILETIME created{};
+  FILETIME exited{};
+  FILETIME kernel{};
+  FILETIME user{};
+  const std::uint64_t now = GetTickCount64();
+  const std::uint64_t process = GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user) != 0
+                                    ? ticks(kernel) + ticks(user)
+                                    : 0;
+  const std::uint64_t own = own_threads::figures().ticks;
+  std::array<wchar_t, kLineRoom> made{};
+  std::size_t length = 0;
+  if (read_at_ != 0 && now > read_at_ && process >= process_ticks_ && own >= own_ticks_) {
+    // Of one processor, as the Resources page: 100 ns ticks over the milliseconds between.
+    constexpr std::uint64_t kTicksPerPercentMs = 100;  // (10'000 ticks a ms / 100 %)
+    const std::uint64_t took = (now - read_at_) * kTicksPerPercentMs;
+    length = put(made, 0, L"CPU {}% · ours {}%", (process - process_ticks_ + (took / 2)) / took,
+                 (std::min(own - own_ticks_, process - process_ticks_) + (took / 2)) / took);
+    PROCESS_MEMORY_COUNTERS_EX memory{};
+    memory.cb = sizeof(memory);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the extended form of the same structure
+    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory),
+                             sizeof(memory)) != 0) {
+      constexpr std::uint64_t kMegabyte = std::uint64_t{1} << 20U;
+      length = put(made, length, L" · {} MB", memory.PrivateUsage / kMegabyte);
+    }
+  }
+  process_ticks_ = process;
+  own_ticks_ = own;
+  read_at_ = now;
+  take(machine_, made, length);
 }
 
 bool StatsOsd::prepare(ID2D1DeviceContext& context) {
@@ -245,6 +314,10 @@ void StatsOsd::paint(ID2D1DeviceContext& context, D2D1_RECT_F area, bool /*pictu
       kDim);
   top += kGraph + kGap;
   say(context, picture_, *format_.Get(), D2D1::RectF(left, top, right, top + kLine), kText);
+  top += kLine;
+  say(context, visual_, *format_.Get(), D2D1::RectF(left, top, right, top + kLine), kDim);
+  top += kLine;
+  say(context, machine_, *format_.Get(), D2D1::RectF(left, top, right, top + kLine), kDim);
 }
 
 }  // namespace foc::video

@@ -3494,6 +3494,11 @@ class VideoPipeline::Worker {
                                       .kbps = status_.stats.kbps_seconds_ago(0),
                                       .quantiser_tenths = status_.stats.quantiser_tenths_seconds_ago(0),
                                       .stride = status_.stride,
+                                      .new_pictures = second_.new_pictures,
+                                      .wanted = target_fps(),
+                                      .draw_us = stage_second_.draw_mean_us(),
+                                      .encode_us = stage_second_.encode_mean_us(),
+                                      .draw_eighths = status_.draw_eighths,
                                   });
   }
 
