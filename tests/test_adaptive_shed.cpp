@@ -51,8 +51,10 @@ Channels sound(double tone, std::int32_t noise, std::size_t count = kBlocks) {
   return channels;
 }
 
-// Sheds `channels` block by block; the bits each block lost, per channel.
-std::vector<std::vector<unsigned>> shed(AdaptiveShed& shedder, Channels& channels) {
+// Sheds `channels` block by block; the bits each block lost, per channel (and into `tops`, if given,
+// each block's top, the first channel's).
+std::vector<std::vector<unsigned>> shed(AdaptiveShed& shedder, Channels& channels,
+                                        std::vector<std::uint32_t>* tops = nullptr) {
   std::vector<std::vector<unsigned>> removed(channels.size());
   Channels block(channels.size(), std::vector<std::int32_t>(kBlock));
   for (std::size_t start = 0; start + kBlock <= channels.front().size(); start += kBlock) {
@@ -62,6 +64,9 @@ std::vector<std::vector<unsigned>> shed(AdaptiveShed& shedder, Channels& channel
       }
     }
     shedder.apply(block, kBlock);
+    if (tops != nullptr) {
+      tops->push_back(shedder.top_hz(0));
+    }
     for (std::size_t channel = 0; channel < channels.size(); ++channel) {
       for (std::size_t index = 0; index < kBlock; ++index) {
         channels.at(channel).at(start + index) = block.at(channel).at(index);
@@ -366,8 +371,8 @@ FOC_TEST(unshaped_the_noise_is_flat_and_the_bits_the_same) {
 }
 
 // Two channels of noise with nothing over `top` Hz (a long windowed-sinc low-pass), as a master
-// cut there.
-Channels dull(double top) {
+// cut there: `count` blocks.
+Channels dull(double top, std::size_t count = kBlocks) {
   constexpr std::size_t kTaps = 255;
   constexpr std::size_t kCentre = kTaps / 2;
   std::array<double, kTaps> taps{};
@@ -380,7 +385,7 @@ Channels dull(double top) {
         0.5 - (0.5 * std::cos(2.0 * std::numbers::pi * static_cast<double>(tap) / (kTaps - 1)));
     taps.at(tap) = sinc * hann;
   }
-  Channels channels(2, std::vector<std::int32_t>(kBlocks * kBlock));
+  Channels channels(2, std::vector<std::int32_t>(count * kBlock));
   std::uint32_t state = 99;
   for (std::vector<std::int32_t>& samples : channels) {
     std::vector<double> white(samples.size() + kTaps);
@@ -410,6 +415,54 @@ FOC_TEST(a_lower_top_sheds_more_of_sound_cut_under_the_usual_one) {
   const double from_usual = mean_of_last(shed(usual, high).at(0), kBlocks / 2);
   const double from_lower = mean_of_last(shed(lower, low).at(0), kBlocks / 2);
   FOC_CHECK(from_lower > from_usual + 3.0);
+}
+
+constexpr std::size_t kHold = 188;  // blocks: 2 s of 512 frames at 48 kHz (a group's wait to stop counting)
+constexpr std::size_t kPastHold = 256;
+constexpr std::uint32_t kLowestTop = 12000;
+constexpr AdaptiveShed::Tuning kFollowing{.follows = true};
+
+FOC_TEST(following_leaves_sound_up_to_the_top_as_it_was) {
+  const Channels was = sound(2'000'000.0, 400'000, kPastHold);
+  Channels plain = was;
+  Channels followed = was;
+  AdaptiveShed usual(kRate, 2, kTwentyFour, kStandard);
+  AdaptiveShed following(kRate, 2, kTwentyFour, kStandard, kFollowing);
+  std::vector<std::uint32_t> tops;
+  FOC_CHECK(shed(usual, plain) == shed(following, followed, &tops));
+  FOC_CHECK(plain == followed);
+  FOC_CHECK(std::ranges::all_of(tops, [](std::uint32_t top) { return top == AdaptiveShed::kTopHz; }));
+}
+
+FOC_TEST(following_a_cut_brings_the_top_down_after_two_seconds_and_sheds_more) {
+  // Nothing over 11 kHz: every group from 12 kHz up empty, from the first block.
+  const Channels was = dull(11000.0, kPastHold);
+  Channels plain = was;
+  Channels followed = was;
+  AdaptiveShed usual(kRate, 2, kTwentyFour, kStandard);
+  AdaptiveShed following(kRate, 2, kTwentyFour, kStandard, kFollowing);
+  std::vector<std::uint32_t> tops;
+  const std::vector<unsigned> from_usual = shed(usual, plain).at(0);
+  const std::vector<unsigned> from_following = shed(following, followed, &tops).at(0);
+  FOC_CHECK(tops.at(kHold - 2) == AdaptiveShed::kTopHz);
+  FOC_CHECK(tops.at(kHold + 1) == kLowestTop);
+  FOC_CHECK(tops.back() == kLowestTop);
+  constexpr std::size_t kLast = 32;
+  FOC_CHECK(mean_of_last(from_following, kLast) > mean_of_last(from_usual, kLast) + 3.0);
+}
+
+FOC_TEST(following_goes_back_up_with_the_first_block_of_sound_over_the_cut) {
+  constexpr std::size_t kCut = kHold + 12;
+  Channels music = dull(11000.0, kCut);
+  const Channels bright = sound(2'000'000.0, 400'000, 8);
+  for (std::size_t channel = 0; channel < music.size(); ++channel) {
+    music.at(channel).insert(music.at(channel).end(), bright.at(channel).begin(), bright.at(channel).end());
+  }
+  AdaptiveShed following(kRate, 2, kTwentyFour, kStandard, kFollowing);
+  std::vector<std::uint32_t> tops;
+  (void)shed(following, music, &tops);
+  FOC_CHECK(tops.at(kCut - 1) == kLowestTop);
+  FOC_CHECK(tops.at(kCut) == AdaptiveShed::kTopHz);
 }
 
 FOC_TEST(the_encoder_sheds_adaptively_in_short_blocks) {

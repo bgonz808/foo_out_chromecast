@@ -110,6 +110,7 @@ struct Options {
   unsigned level = 0;
   unsigned top_hz = foc::sound::kShedTopHz;
   bool flat = false;
+  bool follow = false;
 };
 
 // A whole number from 0 to `most`, else what `error` says.
@@ -134,6 +135,9 @@ Options read_options(std::span<const std::string_view>& arguments) {
       arguments = arguments.subspan(1);
     } else if (arguments.front() == "--flat") {
       options.flat = true;
+      arguments = arguments.subspan(1);
+    } else if (arguments.front() == "--follow") {
+      options.follow = true;
       arguments = arguments.subspan(1);
     } else if (arguments.front() == "--top" && arguments.size() > 1) {
       constexpr unsigned kMostTop = 24000;
@@ -186,7 +190,7 @@ void set_total_frames(std::vector<std::byte>& stream, std::uint64_t frames) {
 
 int run(std::span<const std::string_view> arguments) {
   constexpr unsigned kSixteen = 16;
-  const auto [short_blocks, variable_blocks, every_seconds, keep_bits, level, top_hz, flat] =
+  const auto [short_blocks, variable_blocks, every_seconds, keep_bits, level, top_hz, flat, follow] =
       read_options(arguments);
   // An optional last argument pins the instruction set, to test each build of the
   // arithmetic loops.
@@ -203,8 +207,8 @@ int run(std::span<const std::string_view> arguments) {
   const bool benchmark = arguments.size() == 2 && arguments[0] == "bench";
   if (arguments.size() != 2) {
     (void)std::fputs(
-        "usage: foc_flac [--short | --variable [--every S]] [--keep N | --level N] <input.wav> "
-        "<output.flac>\n"
+        "usage: foc_flac [--short | --variable [--every S]] [--keep N | --level N [--top HZ] [--flat] "
+        "[--follow]] <input.wav> <output.flac>\n"
         "       foc_flac [...] bench <input.wav>\n",
         stderr);
     return 2;
@@ -215,7 +219,7 @@ int run(std::span<const std::string_view> arguments) {
   wave.format.variable_blocks = variable_blocks;
   wave.format.short_blocks = !variable_blocks && (short_blocks || level != 0);
   wave.format.shed_every = variable_blocks ? every_seconds * wave.format.sample_rate : 0;
-  wave.format.shed_tuning = {.top_hz = top_hz, .shaped = !flat};
+  wave.format.shed_tuning = {.top_hz = top_hz, .shaped = !flat, .follows = follow};
   wave.format.keep_bits = static_cast<std::uint8_t>(keep_bits);
   wave.format.shed_level = static_cast<std::uint8_t>(level);
   const unsigned bits = wave.format.bits_per_sample;

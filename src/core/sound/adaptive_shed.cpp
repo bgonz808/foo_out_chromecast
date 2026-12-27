@@ -374,11 +374,52 @@ FOC_SIMD_KERNEL void powers_kernel(const Spectrum& job) noexcept {
   }
 }
 
+// The following top's readings (AdaptiveShed::follow): the long analysis's power from
+// `reference_first` to `first`, summed (returned), and each group of kLanes bins from `first` on, its
+// own sum into `sums`. Both on multiples of kLanes: a vector a group.
+struct Groups {
+  const double* power = nullptr;
+  std::size_t reference_first = 0;
+  std::size_t first = 0;
+  std::size_t groups = 0;
+  double* sums = nullptr;
+};
+FOC_SIMD_KERNEL double groups_kernel(const Groups& job) noexcept {
+  simd::Doubles reference{};
+  for (std::size_t bin = job.reference_first; bin < job.first; bin += kLanes) {
+    reference = reference + simd::load(job.power + bin);
+  }
+  for (std::size_t group = 0; group < job.groups; ++group) {
+    const simd::Doubles four = simd::load(job.power + job.first + (group * kLanes));
+    job.sums[group] = (four.lane[0] + four.lane[1]) + (four.lane[2] + four.lane[3]);
+  }
+  return (reference.lane[0] + reference.lane[1]) + (reference.lane[2] + reference.lane[3]);
+}
+
 // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+
+// The following top (Tuning::follows; 12 clips and 4 copies cut at 13 kHz, 2026-12-27): groups of
+// kLanes bins from 12 kHz up, against the mean from 8 kHz to them. A group 30 dB under it (full-band
+// music's top bands were 2-21 dB under in the median block, 42 in its quietest 1%; a cut's 70-114) or
+// within 10 dB of one source step's rounding is empty; one empty for 2 s in a row stops counting, one
+// with sound counts again at once. Under the highest that counts (if not the top's own), the top
+// comes down past the cut's slope too: the groups 10 dB under the mean, at most 3 (a 13 kHz cut read
+// to 13.25 kHz still kept 655-700 kbit/s, to 13.1: 342-376) - and no lower than 12 kHz (under it the
+// average limits, not the quietest). Over it, to 16 kHz, the noise stays 20 dB under the last band of
+// music.
+constexpr double kFollowLowest = 12000.0;
+constexpr double kFollowReference = 8000.0;
+constexpr double kEmptyShare = 1e-3;  // 30 dB under the reference
+constexpr double kSlopeShare = 1e-1;  // 10 dB
+constexpr double kFloorOver = 10.0;   // dB over one source step's rounding noise
+constexpr double kHoldSeconds = 2.0;
+constexpr std::ptrdiff_t kSlopeGroups = 3;
+constexpr double kOverTopUnder = 20.0;  // dB
 
 struct LongKernels {
   void (*window)(const double*, const double*, double*, std::size_t) noexcept;
   void (*powers)(const Spectrum&) noexcept;
+  double (*groups)(const Groups&) noexcept;
 };
 void long_window_baseline(const double* segment, const double* window, double* out,
                           std::size_t length) noexcept {
@@ -386,6 +427,9 @@ void long_window_baseline(const double* segment, const double* window, double* o
 }
 void powers_baseline(const Spectrum& job) noexcept {
   powers_kernel(job);
+}
+double groups_baseline(const Groups& job) noexcept {
+  return groups_kernel(job);
 }
 #if FOC_SIMD_HAVE_VARIANTS
 FOC_SIMD_FOR("avx2")
@@ -395,14 +439,17 @@ void long_window_avx2(const double* segment, const double* window, double* out, 
 FOC_SIMD_FOR("avx2") void powers_avx2(const Spectrum& job) noexcept {
   powers_kernel(job);
 }
+FOC_SIMD_FOR("avx2") double groups_avx2(const Groups& job) noexcept {
+  return groups_kernel(job);
+}
 #endif
 LongKernels long_kernels() noexcept {
 #if FOC_SIMD_HAVE_VARIANTS
   if (simd::in_use() == simd::InstructionSet::Avx2) {
-    return {.window = long_window_avx2, .powers = powers_avx2};
+    return {.window = long_window_avx2, .powers = powers_avx2, .groups = groups_avx2};
   }
 #endif
-  return {.window = long_window_baseline, .powers = powers_baseline};
+  return {.window = long_window_baseline, .powers = powers_baseline, .groups = groups_baseline};
 }
 
 // The bits any of the samples sets: its low zeros are those zero in every sample already (16-bit
@@ -437,6 +484,9 @@ void AdaptiveShed::set_level(unsigned level) {
       channel.noise = {};
       channel.filter = {};
       channel.step = 1.0;
+      channel.top_hz = ceiling_hz_;
+      channel.empty_for = {};
+      channel.under_for = {};
     }
   }
   for (Channel& channel : channels_) {
@@ -511,10 +561,25 @@ void AdaptiveShed::build() {
   for (Channel& channel : channels_) {
     channel.history.assign(history_, 0.0);
   }
+  // The following top's groups and its reference, on multiples of kLanes bins (follow()).
+  const Analysis& long_analysis = analyses_.back();
+  ceiling_hz_ = static_cast<std::uint32_t>(std::lround(highest));
+  lowest_bin_ = static_cast<std::size_t>(std::floor(kFollowLowest / bin_width));
+  group_first_ = ((lowest_bin_ + 1) / kLanes) * kLanes;
+  reference_first_ = (static_cast<std::size_t>(std::ceil(kFollowReference / bin_width)) / kLanes) * kLanes;
+  groups_ = tuning_.follows && long_analysis.last_bin > lowest_bin_
+                ? std::min(kMostGroups, ((long_analysis.last_bin - group_first_) / kLanes) + 1)
+                : 0;
+  constexpr long kMostHold = UINT16_MAX;
+  hold_ = static_cast<std::uint16_t>(
+      std::clamp(std::lround(kHoldSeconds * rate / static_cast<double>(kBlock)), 1L, kMostHold));
+  for (std::size_t index = 0; index < analyses_.size(); ++index) {
+    reading_.at(index) = analyses_[index].skew.size();
+  }
   signal_.resize(history_ + kBlock);
   windowed_.resize(longest);
   bins_.resize((longest / 2) + 1);
-  power_.resize((longest / 2) + 1);
+  power_.resize((longest / 2) + kLanes);  // (the last group may read a few bins past the top: zeros)
   band_levels_.resize(bands_.size());
   target_.resize(bands_.size());
   noise_.resize(1 + kOrder + kBlock);
@@ -528,6 +593,10 @@ unsigned AdaptiveShed::removed(std::size_t channel) const noexcept {
 
 unsigned AdaptiveShed::zero_before(std::size_t channel) const noexcept {
   return channel < channels_.size() ? channels_[channel].zero_before : 0;
+}
+
+std::uint32_t AdaptiveShed::top_hz(std::size_t channel) const noexcept {
+  return channel < channels_.size() ? channels_[channel].top_hz : 0;
 }
 
 bool AdaptiveShed::apply(std::span<std::vector<std::int32_t>> channels, std::size_t frames) noexcept {
@@ -556,61 +625,175 @@ bool AdaptiveShed::apply(std::span<std::vector<std::int32_t>> channels, std::siz
     const std::uint32_t any = bits_set(samples);
     const unsigned spare = any == 0 ? 0 : static_cast<unsigned>(std::countr_zero(any));  // (0 for silence)
     channel.zero_before = any == 0 ? bits_ : spare;
-    const int bits = std::min({allowed_bits(), under_rms, all_but, static_cast<int>(channel.removed) + 1});
+    const int allowed = allowed_bits(channel, spare);
+    int bits = std::min({allowed, under_rms, all_but, static_cast<int>(channel.removed) + 1});
+    bool target_made = false;
+    if (channel.top_hz != ceiling_hz_ && std::cmp_greater(bits, spare)) {
+      // Under a cut: the noise over the top held under the music below it.
+      if (tuning_.shaped) {
+        make_target();
+      } else {
+        band_levels();
+      }
+      target_made = tuning_.shaped;
+      bits = std::min(bits, over_top_bits());
+    }
     if (tuning_.shaped && std::cmp_greater(bits, spare)) {
+      if (!target_made) {
+        make_target();
+      }
       make_filter(channel);  // (not shaped: the filter stays all zero, the noise flat)
     }
     channel.removed = round_block(channel, samples, static_cast<unsigned>(std::max(bits, 0)), spare);
     if (channel.removed > spare) {
-      note_noise(channel.removed);  // (power_ is this channel's: a block that rounds read it whole)
+      // (power_ is this channel's: a block that rounds read it whole)
+      note_noise(channel.removed, channel.top_hz);
     }
     std::copy(signal_.end() - static_cast<std::ptrdiff_t>(history_), signal_.end(), channel.history.begin());
   }
   return true;
 }
 
-int AdaptiveShed::allowed_bits() noexcept {
+int AdaptiveShed::allowed_bits(Channel& channel, unsigned spare) noexcept {
   const Level& rules = kLevelRules.at(level_ - 1);
   const WindowsVariant short_windows = windows_variant();
   int allowed = std::numeric_limits<int>::max();
-  for (Analysis& analysis : analyses_) {
+  // Following, the long one first: its spectrum sets the top the short ones read to. Else last, as
+  // the short ones may find nothing to hide first.
+  const bool follows = groups_ != 0;
+  if (follows) {
+    read_long();
+    follow(channel, spare);
+    allowed = long_bits();
+  }
+  for (std::size_t index = 0; index + 1 < analyses_.size(); ++index) {
+    // The short analyses every half length, the last ending with the block: kLanes at a time.
+    Analysis& analysis = analyses_[index];
     const std::size_t length = analysis.length;
-    if (length <= kBlock) {
-      // The short analyses every half length, the last ending with the block: kLanes at a time.
-      const std::size_t first = history_ - (length / 2);
-      Windows job{.hop = length / 2,
-                  .fourier = &analysis.fourier,
-                  .window = analysis.window.data(),
-                  .skew = analysis.skew.data(),
-                  .first_bin = analysis.first_bin,
-                  .bins = analysis.skew.size(),
-                  .rounding_decibels = analysis.rounding_decibels,
-                  .rules = &rules,
-                  .frames = lanes_.data(),
-                  .real = std::span(lanes_).subspan(length).data(),
-                  .imag = std::span(lanes_).subspan(length + (length / 2)).data()};
-      for (std::size_t window = 0; window < 2 * kBlock / length; window += kLanes) {
-        job.signal = std::span<const double>(signal_).subspan(first + (window * length / 2)).data();
-        for (const int bits : short_windows(job)) {
-          allowed = std::min(allowed, bits);
-        }
-        if (allowed <= 0) {
-          return 0;  // (no more to learn: none or less is none)
-        }
+    const std::size_t first = history_ - (length / 2);
+    Windows job{.hop = length / 2,
+                .fourier = &analysis.fourier,
+                .window = analysis.window.data(),
+                .skew = analysis.skew.data(),
+                .first_bin = analysis.first_bin,
+                .bins = reading_.at(index),
+                .rounding_decibels = analysis.rounding_decibels,
+                .rules = &rules,
+                .frames = lanes_.data(),
+                .real = std::span(lanes_).subspan(length).data(),
+                .imag = std::span(lanes_).subspan(length + (length / 2)).data()};
+    for (std::size_t window = 0; window < 2 * kBlock / length; window += kLanes) {
+      job.signal = std::span<const double>(signal_).subspan(first + (window * length / 2)).data();
+      for (const int bits : short_windows(job)) {
+        allowed = std::min(allowed, bits);
       }
-      continue;
+      if (allowed <= 0) {
+        return 0;  // (no more to learn: none or less is none)
+      }
     }
-    // The long one, ending with the block.
-    const auto segment = std::span<const double>(signal_).subspan(history_ + kBlock - length, length);
-    const std::span<double> windowed = std::span(windowed_).first(length);
-    const std::span<std::complex<double>> values = std::span(bins_).first((length / 2) + 1);
-    long_kernels().window(segment.data(), analysis.window.data(), windowed.data(), length);
-    analysis.fourier.transform(windowed, values);
-    std::ranges::transform(values, power_.begin(), [](std::complex<double> bin) { return std::norm(bin); });
-    allowed = std::min(allowed, bits_hidden(values.subspan(analysis.first_bin, analysis.skew.size()),
-                                            analysis.skew, analysis.rounding_decibels, rules));
+  }
+  if (!follows) {
+    read_long();
+    allowed = std::min(allowed, long_bits());
   }
   return std::max(allowed, 0);
+}
+
+void AdaptiveShed::read_long() noexcept {
+  // The long analysis, ending with the block.
+  Analysis& analysis = analyses_.back();
+  const std::size_t length = analysis.length;
+  const auto segment = std::span<const double>(signal_).subspan(history_ + kBlock - length, length);
+  const std::span<double> windowed = std::span(windowed_).first(length);
+  const std::span<std::complex<double>> values = std::span(bins_).first((length / 2) + 1);
+  long_kernels().window(segment.data(), analysis.window.data(), windowed.data(), length);
+  analysis.fourier.transform(windowed, values);
+  std::ranges::transform(values, power_.begin(), [](std::complex<double> bin) { return std::norm(bin); });
+}
+
+int AdaptiveShed::long_bits() noexcept {
+  const Analysis& analysis = analyses_.back();
+  const std::size_t bins = reading_.back();
+  return bits_hidden(std::span<const std::complex<double>>(bins_).subspan(analysis.first_bin, bins),
+                     std::span(analysis.skew).first(bins), analysis.rounding_decibels,
+                     kLevelRules.at(level_ - 1));
+}
+
+void AdaptiveShed::follow(Channel& channel, unsigned spare) noexcept {
+  // Each group's power and the reference's (its mean a bin), compared as powers: a group is kLanes bins.
+  const double reference = long_kernels().groups({.power = power_.data(),
+                                                  .reference_first = reference_first_,
+                                                  .first = group_first_,
+                                                  .groups = groups_,
+                                                  .sums = group_power_.data()}) /
+                           static_cast<double>(group_first_ - reference_first_);
+  const double source_floor =
+      power_of(analyses_.back().rounding_decibels + (kBitDecibels * static_cast<double>(spare)) + kFloorOver);
+  const double empty_under = std::max(reference * kEmptyShare, source_floor) * static_cast<double>(kLanes);
+  const double slope_under = reference * kSlopeShare * static_cast<double>(kLanes);
+  std::ptrdiff_t music = -1;  // the highest group that counts
+  std::ptrdiff_t near = -1;   // the highest not under the slope's mark
+  for (std::size_t group = 0; group < groups_; ++group) {
+    const double power = group_power_.at(group);
+    std::uint16_t& empty = channel.empty_for.at(group);
+    std::uint16_t& under = channel.under_for.at(group);
+    empty = power < empty_under ? static_cast<std::uint16_t>(std::min<unsigned>(empty + 1U, hold_)) : 0;
+    under = power < slope_under ? static_cast<std::uint16_t>(std::min<unsigned>(under + 1U, hold_)) : 0;
+    if (empty < hold_) {
+      music = static_cast<std::ptrdiff_t>(group);
+    }
+    if (under < hold_) {
+      near = static_cast<std::ptrdiff_t>(group);
+    }
+  }
+  if (music + 1 == static_cast<std::ptrdiff_t>(groups_)) {
+    // Sound to the top: every analysis to its own, as without following.
+    channel.top_hz = ceiling_hz_;
+    for (std::size_t index = 0; index < analyses_.size(); ++index) {
+      reading_.at(index) = analyses_[index].skew.size();
+    }
+    return;
+  }
+  // A cut: the top under the highest group that counts, and past the slope under it.
+  const Analysis& long_analysis = analyses_.back();
+  const std::ptrdiff_t below = std::max(std::min(near, music), music - kSlopeGroups);
+  const std::size_t last =
+      std::clamp(below < 0 ? lowest_bin_ : group_first_ + (static_cast<std::size_t>(below + 1) * kLanes) - 1,
+                 lowest_bin_, long_analysis.last_bin);
+  const double rate = sample_rate_;
+  const double top = static_cast<double>(last) * rate / static_cast<double>(long_analysis.length);
+  channel.top_hz = static_cast<std::uint32_t>(std::lround(top));
+  for (std::size_t index = 0; index < analyses_.size(); ++index) {
+    const Analysis& analysis = analyses_[index];
+    const std::size_t bin =
+        index + 1 == analyses_.size()
+            ? last
+            : static_cast<std::size_t>(std::floor(top * static_cast<double>(analysis.length) / rate));
+    reading_.at(index) = std::clamp(bin, analysis.first_bin, analysis.last_bin) - analysis.first_bin + 1;
+  }
+}
+
+std::size_t AdaptiveShed::last_band_read() const noexcept {
+  const std::size_t last = analyses_.back().first_bin + reading_.back() - 1;
+  std::size_t music = 0;
+  for (std::size_t index = 0; index < bands_.size() && bands_[index].last <= last; ++index) {
+    music = index;
+  }
+  return music;
+}
+
+int AdaptiveShed::over_top_bits() noexcept {
+  // From band_levels_ (and target_, shaped), made for this block: the noise in each band over the
+  // top, to kHighest, kOverTopUnder under the last band wholly under it - rounding noise as note_noise
+  // reads it.
+  const std::size_t music = last_band_read();
+  const double most = band_levels_[music] - kOverTopUnder - analyses_.back().rounding_decibels;
+  int bits = std::numeric_limits<int>::max();
+  for (std::size_t index = music + 1; index < bands_.size() && bands_[index].centre < kHighest; ++index) {
+    const double shaped = tuning_.shaped ? target_[index] : 0.0;
+    bits = std::min(bits, static_cast<int>(std::floor((most - shaped) / kBitDecibels)));
+  }
+  return bits;
 }
 
 void AdaptiveShed::band_levels() noexcept {
@@ -625,8 +808,21 @@ void AdaptiveShed::band_levels() noexcept {
 }
 
 void AdaptiveShed::make_target() noexcept {
-  // The band levels, less the room wanted under each; over 16 kHz more noise than at it.
+  // The band levels, less the room wanted under each; over 16 kHz more noise than at it. Over the top
+  // the analyses read to, a band counts as at least the last band of music less kOverTopUnder: noise
+  // may go there as it may under that music, as well as under the band's own sound. Else, over a cut
+  // (nothing there), the filter, its log-mean 0, put the noise those bands would not take into the
+  // music's: on a 13 kHz cut read to 12 kHz, 15-21 dB under the music from 630 Hz to 4 kHz, against
+  // 33-39 unshaped (PEAQ ODG -0.26 against +0.03; 2026-12-27).
   band_levels();
+  const bool lowered = reading_.back() < analyses_.back().skew.size() || tuning_.top_hz < kShedTopHz;
+  if (lowered) {  // (following a cut, or a lower top set: not the rate's own limit)
+    const std::size_t music = last_band_read();
+    const double least = band_levels_[music] - kOverTopUnder;
+    for (std::size_t index = music + 1; index < bands_.size() && bands_[index].centre < kHighest; ++index) {
+      band_levels_[index] = std::max(band_levels_[index], least);
+    }
+  }
   std::size_t top = 0;
   for (std::size_t index = 0; index < bands_.size(); ++index) {
     target_[index] = band_levels_[index] - bands_[index].room;
@@ -662,7 +858,6 @@ void AdaptiveShed::make_target() noexcept {
 }
 
 void AdaptiveShed::make_filter(Channel& channel) noexcept {
-  make_target();
   // The level on every bin, in dB, straight from each band's centre to the next; the powers, kLanes
   // bins at a time; their autocorrelation by the transform of that even spectrum; the filter whose
   // inverse has it.
@@ -688,11 +883,11 @@ void AdaptiveShed::make_filter(Channel& channel) noexcept {
   levinson(correlation, channel.filter);
 }
 
-void AdaptiveShed::note_noise(unsigned removed) noexcept {
+void AdaptiveShed::note_noise(unsigned removed, std::uint32_t top_hz) noexcept {
   // Against the band levels make_target read (unshaped, read here), rounding noise as the long
   // analysis reads it in a bin: a step of 1's, 6 dB more a bit removed, and shaped, the target's
   // offset in the band. A band no louder than a step of 1's noise holds nothing to hide more under
-  // (a 16-bit source's floor, or silence): left out.
+  // (a 16-bit source's floor, or silence): left out; so are those over the top it read to.
   if (!tuning_.shaped) {
     band_levels();
   }
@@ -701,7 +896,8 @@ void AdaptiveShed::note_noise(unsigned removed) noexcept {
   std::optional<double> closest;
   for (std::size_t index = 0; index < bands_.size(); ++index) {
     const double level = band_levels_[index];
-    if (bands_[index].centre < kMeasuredFrom || bands_[index].centre > kHighest || level <= unit) {
+    const double centre = bands_[index].centre;
+    if (centre < kMeasuredFrom || centre > kHighest || centre > top_hz || level <= unit) {
       continue;
     }
     const double under = level - flat - (tuning_.shaped ? target_[index] : 0.0);
