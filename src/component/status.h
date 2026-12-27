@@ -23,15 +23,29 @@ inline constexpr std::size_t kStatusSeconds = 600;
 using StatusHistory = RollingSeries<std::uint16_t, kStatusSeconds>;
 
 // The sound as the last second sent it (FLAC): its rate, the bits it kept, its blocks.
+// One of those seconds, for the Codec page's strips.
+struct SoundSecond {
+  std::uint32_t kbps = 0;
+  std::uint16_t kept_tenths = 0;    // 0: silence
+  std::uint16_t source_tenths = 0;  // the bits before the shed
+  friend bool operator==(const SoundSecond&, const SoundSecond&) = default;
+};
+
 struct SoundNow {
-  bool known = false;             // a FLAC stream has sent sound
-  std::uint32_t kbps = 0;         // a second of the sound, as encoded
-  std::uint32_t kept_tenths = 0;  // high bits kept a sample, on average, in tenths; 0: silence
-  std::uint32_t bits = 0;         // of the stream's samples
-  std::uint32_t block = 0;        // frames, the last block
-  std::uint8_t level = 0;         // the adaptive shed's, the last block (0: lossless)
-  bool forced = false;            // shed because the settings say so (Force)
-  std::string note;               // why its blocks are as they are, if not plain
+  static constexpr std::size_t kSeconds = 30;  // the strips' length
+
+  bool known = false;                           // a FLAC stream has sent sound
+  std::uint32_t kbps = 0;                       // a second of the sound, as encoded
+  std::uint32_t kept_tenths = 0;                // high bits kept a sample, on average, in tenths; 0: silence
+  std::uint32_t source_tenths = 0;              // the same before the shed (a 16-bit source's 16 of 24)
+  std::uint32_t bits = 0;                       // of the stream's samples
+  std::uint32_t pcm_kbps = 0;                   // the stream's rate uncompressed: the rate strip's top
+  std::uint32_t block = 0;                      // frames, the last block
+  std::uint8_t level = 0;                       // the adaptive shed's, the last block (0: lossless)
+  bool variable_blocks = false;                 // FLAC's variable block size (the block's frames change)
+  std::string note;                             // why its blocks are as they are, if not plain
+  std::array<SoundSecond, kSeconds> seconds{};  // the last ones, the newest last
+  std::uint32_t seconds_known = 0;              // how many of them are (the last ones)
   friend bool operator==(const SoundNow&, const SoundNow&) = default;
 };
 

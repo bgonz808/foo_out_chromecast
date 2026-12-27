@@ -1,6 +1,6 @@
 // The FLAC encoder's tally (FlacEncoder::Tally), the live figures' source: the bytes of its frames,
 // and the bits its samples kept - 24 for 24-bit sound, 16 for 16-bit sound in a 24-bit stream,
-// fewer where the sound was shed; silence left out.
+// fewer where the sound was shed; silence left out - and those they had before the shed.
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -19,10 +19,10 @@ constexpr std::uint16_t kTwentyFour = 24;
 constexpr std::size_t kFrames = FlacEncoder::kBlockSize * 4;
 
 // Two channels of a tone with noise, `shift` low bits zero (a narrower source), interleaved.
-std::vector<std::int32_t> sound(unsigned shift) {
+std::vector<std::int32_t> sound(unsigned shift, std::size_t frames = kFrames) {
   std::vector<std::int32_t> interleaved;
   std::uint32_t noise = 4242;
-  for (std::size_t frame = 0; frame < kFrames; ++frame) {
+  for (std::size_t frame = 0; frame < frames; ++frame) {
     const double time = static_cast<double>(frame) / kRate;
     for (std::size_t channel = 0; channel < 2; ++channel) {
       noise = (noise * 1664525U) + 1013904223U;
@@ -51,6 +51,10 @@ double kept(const FlacEncoder::Tally& tally) {
   return static_cast<double>(tally.kept_bit_frames) / static_cast<double>(tally.counted_frames);
 }
 
+double had(const FlacEncoder::Tally& tally) {
+  return static_cast<double>(tally.source_bit_frames) / static_cast<double>(tally.counted_frames);
+}
+
 FOC_TEST(flac_tally_counts_frames_bytes_and_the_bits_kept) {
   std::vector<std::byte> out;
   const FlacEncoder::Tally whole = tally_of(sound(0), 0, out);
@@ -59,8 +63,22 @@ FOC_TEST(flac_tally_counts_frames_bytes_and_the_bits_kept) {
   FOC_CHECK(whole.block == FlacEncoder::kBlockSize);
   FOC_CHECK(whole.level == 0);
   FOC_CHECK(kept(whole) == 24.0);
+  FOC_CHECK(had(whole) == 24.0);
   out.clear();
-  FOC_CHECK(kept(tally_of(sound(8), 0, out)) == 16.0);  // 16-bit sound in the 24-bit stream
+  const FlacEncoder::Tally narrow = tally_of(sound(8), 0, out);  // 16-bit sound in the 24-bit stream
+  FOC_CHECK(kept(narrow) == 16.0);
+  FOC_CHECK(had(narrow) == 16.0);
+}
+
+FOC_TEST(flac_tally_tells_the_shed_from_a_narrower_source) {
+  std::vector<std::byte> out;
+  const FlacEncoder::Tally wide = tally_of(sound(0), 4, out);
+  FOC_CHECK(had(wide) == 24.0);
+  FOC_CHECK(kept(wide) < had(wide));
+  out.clear();
+  const FlacEncoder::Tally narrow = tally_of(sound(8), 4, out);
+  FOC_CHECK(had(narrow) == 16.0);  // the pad is not counted as shed
+  FOC_CHECK(kept(narrow) < 16.0);
 }
 
 FOC_TEST(flac_tally_shows_the_shed_and_leaves_out_silence) {
@@ -75,6 +93,25 @@ FOC_TEST(flac_tally_shows_the_shed_and_leaves_out_silence) {
   const FlacEncoder::Tally quiet = tally_of(with_silence, 0, out);
   FOC_CHECK(quiet.frames == kFrames + (FlacEncoder::kBlockSize * 2));
   FOC_CHECK(quiet.counted_frames == kFrames * 2);  // (two channels)
+}
+
+FOC_TEST(flac_tally_closes_the_sound_a_second_at_a_time) {
+  // 2.5 s in 4096-frame blocks: a second closes with the 12th block (49,152 frames), the next with the 24th.
+  std::vector<std::byte> out;
+  const FlacEncoder::Tally whole = tally_of(sound(0, (std::size_t{kRate} * 5) / 2), 0, out);
+  FOC_CHECK(whole.seconds_closed == 2);
+  for (std::size_t second = 0; second < 2; ++second) {
+    const FlacEncoder::Tally::Second& closed = whole.seconds.at(second);
+    FOC_CHECK(closed.kept_tenths == 240);
+    FOC_CHECK(closed.source_tenths == 240);
+    FOC_CHECK(closed.kbps > 0 && closed.kbps < 2304);  // (under the stream's rate uncompressed)
+  }
+  out.clear();
+  const FlacEncoder::Tally shed = tally_of(sound(8, (std::size_t{kRate} * 5) / 2), 4, out);
+  FOC_CHECK(shed.seconds_closed == 2);  // (94 blocks of 512 a second)
+  FOC_CHECK(shed.seconds.at(1).source_tenths == 160);
+  FOC_CHECK(shed.seconds.at(1).kept_tenths < 160);
+  FOC_CHECK(shed.seconds.at(1).kbps < whole.seconds.at(1).kbps);
 }
 
 }  // namespace

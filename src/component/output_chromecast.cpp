@@ -733,10 +733,10 @@ class OutputChromecast : public output_impl {
     StatusBoard::instance().publish(report);
   }
 
-  // The last second's sound, from the encoder's tally of the stream being written: its rate per
-  // second of sound (not of sending), and the bits its samples kept.
+  // The sound's seconds as the encoder closed them (FlacEncoder::Tally::seconds): the newest one's
+  // rate and bits, and the last ones for the Codec page's strips - a second of sound a column,
+  // however the device reads the stream. Kept across streams (a stream a track).
   [[nodiscard]] SoundNow sound_now() const {
-    SoundNow now = sound_now_;
     if (segments_.empty() || !flac_in_use_) {
       return SoundNow{};
     }
@@ -744,30 +744,33 @@ class OutputChromecast : public output_impl {
     const FlacEncoder::Tally tally = stream->sound_tally();
     if (stream != tally_stream_) {
       tally_stream_ = stream;
-      last_tally_ = {};
+      seconds_taken_ = 0;
     }
-    const std::uint64_t frames = tally.frames - last_tally_.frames;
-    if (frames != 0) {
-      constexpr std::uint64_t kBitsPerByte = 8;
-      constexpr std::uint64_t kBitsPerKilobit = 1000;
-      constexpr std::uint64_t kTenths = 10;
-      const std::uint64_t counted = tally.counted_frames - last_tally_.counted_frames;
+    SoundNow& now = sound_now_;
+    constexpr std::uint64_t kHeld = FlacEncoder::Tally::kSeconds;
+    const std::uint64_t oldest = tally.seconds_closed > kHeld ? tally.seconds_closed - kHeld : 0;
+    for (std::uint64_t second = std::max(seconds_taken_, oldest); second < tally.seconds_closed; ++second) {
+      const FlacEncoder::Tally::Second& closed = tally.seconds.at(second % kHeld);
+      std::ranges::copy(std::span(now.seconds).subspan(1), now.seconds.begin());  // (one second along)
+      now.seconds.back() = {
+          .kbps = closed.kbps, .kept_tenths = closed.kept_tenths, .source_tenths = closed.source_tenths};
+      now.seconds_known = std::min<std::uint32_t>(now.seconds_known + 1, SoundNow::kSeconds);
       now.known = true;
-      now.kbps = static_cast<std::uint32_t>(
-          ((tally.bytes - last_tally_.bytes) * kBitsPerByte * format_.sample_rate) /
-          (frames * kBitsPerKilobit));
-      now.kept_tenths =
-          counted == 0 ? 0
-                       : static_cast<std::uint32_t>(
-                             ((tally.kept_bit_frames - last_tally_.kept_bit_frames) * kTenths) / counted);
-      now.bits = format_.bits_per_sample;
-      now.block = tally.block;
-      now.level = tally.level;
-      now.forced = stream->shed().level != 0;
-      now.note = shed_note_;
-      last_tally_ = tally;
-      sound_now_ = now;
+      now.kbps = closed.kbps;
+      now.kept_tenths = closed.kept_tenths;
+      now.source_tenths = closed.source_tenths;
     }
+    seconds_taken_ = tally.seconds_closed;
+    constexpr std::uint64_t kBitsPerKilobit = 1000;
+    now.bits = format_.bits_per_sample;
+    now.pcm_kbps = static_cast<std::uint32_t>(
+        ((std::uint64_t{format_.sample_rate} * format_.channels * format_.bits_per_sample) +
+         (kBitsPerKilobit / 2)) /
+        kBitsPerKilobit);
+    now.block = tally.block;
+    now.level = tally.level;
+    now.variable_blocks = stream->shed().variable_blocks;
+    now.note = shed_note_;
     return now;
   }
 
@@ -1049,7 +1052,7 @@ class OutputChromecast : public output_impl {
   // picture, or one stream for all), so its length is not known at its start.
   //
   // Unlisted test switches: sound_keep_bits N keeps at most N bits a sample (BitShed, 512-frame
-  // blocks); with Changing blocks, sound_shed_toggle_s N turns the shed off and on in turns of N s,
+  // blocks); with variable blocks, sound_shed_toggle_s N turns the shed off and on in turns of N s,
   // and sound_first_sample_s N numbers the frames from N s short of 2^31 samples, where FFmpeg stops
   // reading them (to see what a device does there without playing for 12 hours).
   [[nodiscard]] sound::Shed sound_shed(bool continuous) {
@@ -1075,23 +1078,23 @@ class OutputChromecast : public output_impl {
     if (!shed.on()) {
       return shed;
     }
-    // Changing blocks where the stream's frames will stay well under 2^31 (FFmpeg reads no more):
+    // Variable blocks where the stream's frames will stay well under 2^31 (FFmpeg reads no more):
     // its length known, and under half that.
     constexpr std::uint64_t kNumberLimit = std::uint64_t{1} << 31U;  // FFmpeg reads sample numbers under it
     constexpr auto kHalfOfLimit = static_cast<double>(kNumberLimit) / 2.0;
     const double frames = track_seconds_ * format_.sample_rate;
     const std::uint32_t first_short = seconds_of("foo_out_chromecast.sound_first_sample_s");
-    if (sound.changing_blocks && shed.level != 0) {
+    if (sound.variable_blocks && shed.level != 0) {
       if (first_short != 0) {
         shed.variable_blocks = true;
         shed.first_sample = kNumberLimit - (std::uint64_t{first_short} * format_.sample_rate);
-        shed_note_ = std::format("numbered from {} s short of 2^31 (sound_first_sample_s)", first_short);
+        shed_note_ = std::format("Numbered from {} s short of 2^31 (sound_first_sample_s)", first_short);
       } else if (continuous) {
-        shed_note_ = "fixed blocks: the stream runs across tracks";
+        shed_note_ = "Fixed blocks: one stream across tracks";
       } else if (frames <= 0.0) {
-        shed_note_ = "fixed blocks: its length is not known";
+        shed_note_ = "Fixed blocks: length unknown";
       } else if (frames >= kHalfOfLimit) {
-        shed_note_ = "fixed blocks: too long for changing ones";
+        shed_note_ = "Fixed blocks: track too long";
       } else {
         shed.variable_blocks = true;
       }
@@ -1099,13 +1102,13 @@ class OutputChromecast : public output_impl {
     if (const std::uint32_t toggle = seconds_of("foo_out_chromecast.sound_shed_toggle_s");
         toggle != 0 && shed.variable_blocks) {
       shed.shed_every = toggle * format_.sample_rate;
-      shed_note_ = std::format("{}{}off and on in turns of {} s (sound_shed_toggle_s)", shed_note_,
-                               shed_note_.empty() ? "" : "; ", toggle);
+      shed_note_ = std::format("{}{} off and on every {} s (sound_shed_toggle_s)", shed_note_,
+                               shed_note_.empty() ? "Shed" : "; shed", toggle);
     }
     if (shed.level != 0) {
       log(LogLevel::Info, "output: audio rate shedding forced, level {} of {}, top {} Hz{}, {} blocks{}{}",
           shed.level, sound::AdaptiveShed::kLevels, shed.tuning.top_hz,
-          shed.tuning.shaped ? "" : ", noise flat", shed.variable_blocks ? "changing" : "512-frame",
+          shed.tuning.shaped ? "" : ", noise flat", shed.variable_blocks ? "variable" : "512-frame",
           shed_note_.empty() ? "" : "; ", shed_note_);
     } else {
       log(LogLevel::Info,
@@ -1770,9 +1773,10 @@ class OutputChromecast : public output_impl {
   std::string album_;
   double track_seconds_ = 0.0;
   std::string shed_note_;  // why the sound's blocks are as they are, if not plain (sound_shed)
-  // The live figures' last tally, and of which stream (sound_now: the once-a-second report's).
+  // The live figures (sound_now: the once-a-second report's): of which stream, how many of its
+  // closed seconds were taken, and the figures with their history.
   mutable const PcmStream* tally_stream_ = nullptr;
-  mutable FlacEncoder::Tally last_tally_;
+  mutable std::uint64_t seconds_taken_ = 0;
   mutable SoundNow sound_now_;
   std::shared_ptr<CoverArtRequest> cover_art_;
   // The last stream lost and given again (lost_stream_given_again): which, when, how many before it,

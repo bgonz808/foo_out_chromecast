@@ -27,7 +27,7 @@ constexpr const char* kRateShed = "foo_out_chromecast.rate_shed";
 constexpr const char* kShedDeepest = "foo_out_chromecast.rate_shed_deepest";
 constexpr const char* kShedShaped = "foo_out_chromecast.rate_shed_shaped";
 constexpr const char* kShedTop = "foo_out_chromecast.rate_shed_top_hz";
-constexpr const char* kChangingBlocks = "foo_out_chromecast.rate_shed_changing_blocks";
+constexpr const char* kVariableBlocks = "foo_out_chromecast.rate_shed_variable_blocks";
 }  // namespace sound_keys
 
 namespace {
@@ -316,7 +316,7 @@ SoundFormat sound_format() {
       .shed_shaped = store->getConfigBool(sound_keys::kShedShaped, shipped.shed_shaped),
       .shed_top_hz =
           shed_top_of(store->getConfigInt(sound_keys::kShedTop, shipped.shed_top_hz), shipped.shed_top_hz),
-      .changing_blocks = store->getConfigBool(sound_keys::kChangingBlocks, shipped.changing_blocks)};
+      .variable_blocks = store->getConfigBool(sound_keys::kVariableBlocks, shipped.variable_blocks)};
 }
 
 void save_sound_format(const SoundFormat& format) {
@@ -329,7 +329,7 @@ void save_sound_format(const SoundFormat& format) {
   store->setConfigInt(sound_keys::kShedDeepest, format.shed_deepest);
   store->setConfigBool(sound_keys::kShedShaped, format.shed_shaped);
   store->setConfigInt(sound_keys::kShedTop, format.shed_top_hz);
-  store->setConfigBool(sound_keys::kChangingBlocks, format.changing_blocks);
+  store->setConfigBool(sound_keys::kVariableBlocks, format.variable_blocks);
 }
 
 bool picture_on_demand() {

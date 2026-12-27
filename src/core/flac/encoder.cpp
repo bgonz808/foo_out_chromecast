@@ -1004,19 +1004,54 @@ std::uint8_t first_level(const FlacEncoder::Format& format) noexcept {
   return format.variable_blocks && format.shed_every != 0 ? 0 : format.shed_level;
 }
 
-// A block in the tally: its frames and bytes, and the bits each channel kept.
+constexpr std::size_t kMostChannels = 2;  // (Format::channels)
+
+// The low bits zero in every sample of each channel before the shed (a 16-bit source's eight
+// in a 24-bit stream), for the tally; `bits_per_sample` for a channel all zero.
+using ZeroBits = std::array<unsigned, kMostChannels>;
+
+unsigned zero_low_bits(std::span<const std::int32_t> samples, unsigned bits_per_sample) noexcept {
+  std::uint32_t any = 0;
+  for (const std::int32_t sample : samples) {
+    any |= static_cast<std::uint32_t>(sample);
+  }
+  return any == 0 ? bits_per_sample : std::min(static_cast<unsigned>(std::countr_zero(any)), bits_per_sample);
+}
+
+// Before a shed, the low bits zero in each channel's next `frames`, into `into`; none when
+// nothing is to be shed (the tally then takes the bits kept).
+std::span<const unsigned> zero_bits_before(std::span<const std::vector<std::int32_t>> channels,
+                                           std::size_t frames, unsigned bits_per_sample, bool shedding,
+                                           ZeroBits& into) noexcept {
+  if (!shedding) {
+    return {};
+  }
+  for (std::size_t channel = 0; channel < channels.size(); ++channel) {
+    into.at(channel) = zero_low_bits(std::span(channels[channel]).first(frames), bits_per_sample);
+  }
+  return std::span<const unsigned>(into).first(channels.size());
+}
+
+// A block in the tally: its frames and bytes, the bits each channel kept, and those it had
+// before the shed (`before`: none given, the kept ones - nothing was shed).
 void count_block(FlacEncoder::Tally& tally, std::span<const CandidateChannel> channels,
-                 unsigned bits_per_sample, std::size_t frames, std::size_t bytes) noexcept {
+                 std::span<const unsigned> before, unsigned bits_per_sample, std::size_t frames,
+                 std::size_t bytes) noexcept {
   tally.frames += frames;
   tally.bytes += bytes;
   tally.block = static_cast<std::uint32_t>(frames);
-  for (const CandidateChannel& channel : channels) {
+  for (std::size_t index = 0; index < channels.size(); ++index) {
+    const CandidateChannel& channel = channels[index];
     // (Its samples as encoded, without the wasted bits: all zero only if the sound was.)
     if (channel.wasted == 0 &&
         std::ranges::all_of(channel.samples, [](std::int32_t sample) { return sample == 0; })) {
       continue;
     }
-    tally.kept_bit_frames += std::uint64_t{bits_per_sample - channel.wasted} * frames;
+    const unsigned kept = bits_per_sample - channel.wasted;
+    // (Rounding with shaped noise can fill a pad the shed kept under: had no fewer than kept.)
+    const unsigned had = before.empty() ? kept : std::max(bits_per_sample - before[index], kept);
+    tally.kept_bit_frames += std::uint64_t{kept} * frames;
+    tally.source_bit_frames += std::uint64_t{had} * frames;
     tally.counted_frames += frames;
   }
 }
@@ -1217,7 +1252,11 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   const unsigned bits_per_sample = format_.bits_per_sample;
   const std::size_t block = block_size();
   const std::span<const double> window = frames == block ? tukey_window(block) : std::span<const double>{};
-  // The sound shed, if told to (Format::keep_bits, Format::shed_level).
+  // The sound shed, if told to (Format::keep_bits, Format::shed_level); what it had before, tallied.
+  ZeroBits zero_room{};
+  const std::span<const unsigned> zero_before =
+      zero_bits_before(std::span(pending_).first(format_.channels), frames, bits_per_sample,
+                       format_.keep_bits != 0 || level_now_ != 0, zero_room);
   shed_.apply(pending_, frames);
   adaptive_.apply(pending_, frames);
 
@@ -1325,7 +1364,7 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   bits.align();
   bits.put(crc16(std::span<const std::byte>(out).subspan(start)), kSixteen);
   bits.flush_bytes();
-  count_block(tally_, std::span(channels).first(format_.channels), bits_per_sample, frames,
+  count_block(tally_, std::span(channels).first(format_.channels), zero_before, bits_per_sample, frames,
               out.size() - start);
   tally_.level = level_now_;
   close_block(frames);
@@ -1335,6 +1374,26 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
 void FlacEncoder::close_block(std::size_t frames) {
   ++frame_number_;
   first_sample_ += frames;
+  if (const std::uint64_t length = tally_.frames - second_began_.frames; length >= format_.sample_rate) {
+    constexpr std::uint64_t kBitsPerKilobit = 1000;
+    constexpr std::uint64_t kTenths = 10;
+    const std::uint64_t counted = tally_.counted_frames - second_began_.counted_frames;
+    const auto tenths = [counted](std::uint64_t bit_frames) {
+      return counted == 0 ? std::uint16_t{0} : static_cast<std::uint16_t>((bit_frames * kTenths) / counted);
+    };
+    tally_.seconds.at(tally_.seconds_closed % Tally::kSeconds) = {
+        .kbps = static_cast<std::uint32_t>(
+            ((tally_.bytes - second_began_.bytes) * std::uint64_t{kBitsPerByte} * format_.sample_rate) /
+            (length * kBitsPerKilobit)),
+        .kept_tenths = tenths(tally_.kept_bit_frames - second_began_.kept_bit_frames),
+        .source_tenths = tenths(tally_.source_bit_frames - second_began_.source_bit_frames)};
+    ++tally_.seconds_closed;
+    second_began_ = {.frames = tally_.frames,
+                     .bytes = tally_.bytes,
+                     .kept_bit_frames = tally_.kept_bit_frames,
+                     .source_bit_frames = tally_.source_bit_frames,
+                     .counted_frames = tally_.counted_frames};
+  }
   for (std::vector<std::int32_t>& samples : pending_) {
     samples.erase(samples.begin(), samples.begin() + static_cast<std::ptrdiff_t>(frames));
   }

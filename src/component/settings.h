@@ -105,7 +105,7 @@ struct SoundFormat {
   // FLAC's variable block size: 4096-frame blocks while lossless, 512 while shed (else 512 all
   // through when it may shed). Only where the stream's length is known and well under the
   // 2^31 samples FFmpeg reads (FlacEncoder::Format::variable_blocks).
-  bool changing_blocks = false;
+  bool variable_blocks = false;
   friend bool operator==(const SoundFormat&, const SoundFormat&) = default;
 };
 inline constexpr std::array<unsigned, 5> kSampleRateChoices{0, 44100, 48000, 88200, 96000};

@@ -10,6 +10,7 @@
 // against the reference decoder.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -56,9 +57,23 @@ class FlacEncoder {
     // source's), times the frames they were kept for, summed over the channels; and the
     // channel-frames counted. Silence (a channel all zero) is left out: it tells nothing.
     std::uint64_t kept_bit_frames = 0;
+    // The same before the shed: the bits the sound had (a 16-bit source's 16 of 24). Equal to
+    // the kept ones while lossless.
+    std::uint64_t source_bit_frames = 0;
     std::uint64_t counted_frames = 0;
     std::uint32_t block = 0;  // the last block's frames
     std::uint8_t level = 0;   // the adaptive shed's level, the last block
+
+    // Each second of the sound as it closes (whole blocks: the first that reach a second):
+    // its rate and bits, for a history a second a column however the stream is read.
+    struct Second {
+      std::uint32_t kbps = 0;
+      std::uint16_t kept_tenths = 0;    // bits kept a sample, in tenths; 0: silence
+      std::uint16_t source_tenths = 0;  // before the shed
+    };
+    static constexpr std::size_t kSeconds = 32;
+    std::array<Second, kSeconds> seconds{};  // second n at n % kSeconds: the last kSeconds
+    std::uint64_t seconds_closed = 0;
   };
 
   explicit FlacEncoder(const Format& format);
@@ -128,6 +143,15 @@ class FlacEncoder {
   std::uint32_t frame_number_ = 0;
   std::uint64_t first_sample_ = 0;  // of the next block (frames numbered by sample: variable_blocks)
   Tally tally_;
+  // The tally's counts where the open second began.
+  struct SecondBegan {
+    std::uint64_t frames = 0;
+    std::uint64_t bytes = 0;
+    std::uint64_t kept_bit_frames = 0;
+    std::uint64_t source_bit_frames = 0;
+    std::uint64_t counted_frames = 0;
+  };
+  SecondBegan second_began_;
   std::uint8_t level_now_ = 0;     // the adaptive shed's, for the block being filled
   std::uint8_t level_wanted_ = 0;  // from the next block on
   bool short_now_ = false;
