@@ -6,8 +6,9 @@ groups.
 - Lossless and gapless: the music as it is.
 - Title, artist and cover art on screens.
 - Your visualizer on the TV with the sound: projectM, MilkDrop 2, any foobar2000
-  visualization, up to 4K at 60 frames a second.
-- Keeps playing through Wi-Fi hiccups and foobar2000 restarts.
+  visualization, up to 4K at 60 frames a second, in H.264 or 10-bit HEVC.
+- Keeps playing through Wi-Fi hiccups, slow links and foobar2000 restarts. When the link or the PC
+  falls short, the picture gives way, never the music.
 
 ## Use
 
@@ -26,6 +27,7 @@ another there.
 
 ## Credits
 
-The adaptive audio rate shedding is our own implementation of the lossyFLAC method that David
-Robinson published on Hydrogenaudio in 2007, as Nick Currie developed it in lossyWAV, with noise
-shaping after Sebastian Gesemann's. No lossyWAV code is used.
+Audio rate shedding, the opt-in fallback for a link too slow for lossless sound, is our own
+implementation of the lossyFLAC method that David Robinson published on Hydrogenaudio in 2007, as
+Nick Currie developed it in lossyWAV, with noise shaping after Sebastian Gesemann's. No lossyWAV code
+is used.

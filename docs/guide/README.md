@@ -63,7 +63,9 @@ second, in H.264 or HEVC:
 - **H.264** plays on every Chromecast. It is the one to use up to 1080p.
 - **HEVC** is the better choice for 2160p, on devices that play it: Chromecast Ultra, Chromecast with
   Google TV, and many TVs with Cast built in. It needs fewer bits for the same picture. Your PC needs a
-  graphics card that can encode it.
+  graphics card that can encode it. It is sent at 10 bits, with fewer bands in smooth shades; the
+  *10-bit* switch turns that off, and the plugin falls back to 8 by itself where the encoder or the
+  device refuses 10, or without *Zero copy*.
 
 2160p60 in H.264 is more than Google lists for a Chromecast Ultra, yet it plays there while the bitrate
 stays low. If yours stops to buffer, choose HEVC or a lower bitrate.
@@ -113,11 +115,37 @@ On the *Codec* page, under *Audio*:
 
 More than two channels are mixed down to stereo.
 
+**Rate shedding** (with FLAC) is for a link that cannot carry lossless sound beside a picture. It
+rounds away the low bits the music hides, as lossyWAV does, so FLAC packs what is left in fewer bytes:
+about 470 kbit/s at level 4, where the same music lossless takes about 1,000 (median of 12 test clips).
+A decoded MP3, AAC or Opus file fills all 24 bits, so lossless it takes more than its CD did (on a test
+clip 1,600-1,900 against 1,100); shed, it lands where the CD does.
+
+- *Rate shedding:* **Auto** (the default) stays lossless for now; its rate control is still to come.
+  **Force** sheds all the time, to try it. **Off** is lossless always.
+- *Deepest:* how far it may go, from level 1 (finest, about 590 kbit/s) to 7 (portable, may be audible,
+  about 390). The page says what each level gives.
+- *Analysis:* how high in the sound it looks for what hides the noise. **Follow** (the default) reads to
+  16 kHz, and lower, down to 12, under a master that is cut off below that; 16k, 14k and 12k are fixed.
+  Lower sheds more, and bright tracks can suffer.
+- *Rounding:* **Shaped** puts the added noise where the music hides it best; **Plain** spreads it flat.
+- *Blocks:* **Fixed** sends 512-frame blocks whenever shedding can happen. **Variable** sends 4096 while
+  lossless and 512 while shedding, for sound alone only; not every device plays it.
+
+While a cast plays, the *Audio* heading shows the sound now: lossless or its level, the rate, the bits it
+uses, how far under the music the added noise stays, and how high the analysis reads when a cut has
+lowered it. Under it, the bits and the rate of the last 30 seconds.
+
 ## Wi-Fi, gaps and restarts
 
 The device holds about 20 seconds of music ahead, so a short Wi-Fi dropout is not heard. If your network
 stalls for longer, the plugin notices and holds more, up to a minute. The *Chromecast* page shows how
 steady your network has been.
+
+**A slow link.** When the link to the device carries less than the picture's stream needs, the picture
+takes fewer new frames (1 in 2, then 1 in 4, up to 1 in 30), which lightens the stream even at a
+constant bitrate, so the sound keeps playing. Every frame comes back once the link has room again. The
+*Video* page says what the link carries against what the stream needs, and the bitrate that would fit.
 
 You can close foobar2000 and open it again while music plays, to install a component for example: the
 device plays on from what it holds, and playback picks up where it got to. To have the device stop
@@ -159,7 +187,7 @@ why.
 | Page | What it is for |
 |---|---|
 | *Chromecast* | Live: what the device is doing, how steady the network is, recent events |
-| *Codec* | Sound and picture formats, size, frames a second, bitrate |
+| *Codec* | Sound and picture formats, size, frames a second, bitrate, rate shedding; live: the sound and picture now |
 | *Render* | Live: how each picture is made, how long each step takes, suggestions |
 | *Render > Layout* | What the TV shows around the visualizer |
 | *Render > Visualizers* | Choose and tune each visualizer |

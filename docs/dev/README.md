@@ -15,6 +15,12 @@ web server, tells the device to play from it, and feeds that stream as foobar200
    JSON. It starts Google's Default Media Receiver and sends load, play, pause, stop and volume.
 3. **The stream** is served by an HTTP/1.1 server inside foobar2000, from a ring of sound ready to send:
    FLAC from the project's own encoder, or WAV. Stream URLs carry a 128-bit random token.
+
+   **Rate shedding** (opt-in, `src/core/sound/adaptive_shed.h`) runs before the encoder, per 512-frame
+   block: short and long spectra (real FFTs four windows to a vector, `src/core/dsp`, `src/core/simd`)
+   give how many low bits the music hides; those are rounded away with noise shaped by a 32-tap filter,
+   and FLAC stores the zero bits for free. The analysis top follows the music down under a master's cut.
+   Method credits are in the README.
 4. **The output** reports its latency as the sound handed over less the position the device reports, so
    foobar2000's seekbar shows what is heard.
 
@@ -46,6 +52,9 @@ web server, tells the device to play from it, and feeds that stream as foobar200
 - **Expensive work is skipped, not queued.** When drawing or encoding falls behind, the visualizer draws
   smaller or new pictures come at an even 1 in 2, 3, 4... until there is room. Each decision says why, at
   what rate, and what setting would help (the events, and an ETW event).
+- **A slow link costs frames, not sound.** What the device acknowledges is weighed against what the
+  stream needs; short of it, new frames come at 1 in 2 up to 1 in 30 (`src/core/video/stream/link_steps.h`),
+  and a try back up that falls short waits longer before the next, from 30 s to 4 minutes.
 - **The route is chosen by cost.** Which card or processor draws, composes, converts and encodes is
   weighed from measured costs (`src/core/video/route`).
 - **A change restarts only what it must.** Every setting of the picture has one line in
@@ -69,7 +78,8 @@ check; its exact bounds are still open. The limits used now are in
 - **No certificate validation on the control channel.** Cast devices present a certificate that chains to
   a Google root in no system's trust store and names no host. As with every Cast sender, the trust
   boundary is the LAN.
-- **Lossless only.** There is no lossy sound format to choose.
+- **Lossless by default.** There is no lossy codec. The one exception is rate shedding, opt-in: still
+  FLAC, its low bits rounded away where the music hides them.
 - **No third-party libraries** beyond the foobar2000 SDK: TLS, codecs and graphics are Windows' own.
 
 ## Build
@@ -269,6 +279,8 @@ input); `discover` only listens.
 src/core/             no foobar2000 here: unit tested on its own
   cast/, devices/     what devices are told and known to play
   flac/, json/        the project's own encoder, reader and writer
+  sound/              rate shedding: the adaptive shed and the fixed one
+  dsp/, simd/         transforms; vector types, alignment and instruction-set dispatch
   video/host/         pure rules for hosting a visualizer (sizes, rates, names)
   video/route/        which card or processor does what, by cost
   video/encode/       encoders, levels, keyframes
