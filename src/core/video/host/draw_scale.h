@@ -271,6 +271,18 @@ struct DrawnSize {
                    .height = even(static_cast<double>(height) * side)};
 }
 
+// A stage's times over a second: how many, and their microseconds in all.
+struct StageSum {
+  std::uint32_t count = 0;
+  std::uint32_t us = 0;
+
+  constexpr void add(std::uint32_t micros) noexcept {
+    ++count;
+    us += micros;
+  }
+  [[nodiscard]] constexpr std::uint32_t mean_us() const noexcept { return count > 0 ? us / count : 0; }
+};
+
 // A second of the visualizer's drawing (on demand: the ask to its picture; live: between its
 // pictures) and of the encoder's hand-overs: how many, and their microseconds in all.
 struct StageSecond {

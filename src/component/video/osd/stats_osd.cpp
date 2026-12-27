@@ -12,83 +12,403 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <span>
 #include <string_view>
 #include <utility>
 
+#include "core/diagnostics/own_heap.h"
 #include "core/diagnostics/own_threads.h"
 #include "core/sound/adaptive_shed.h"
 
 namespace foc::video {
 namespace {
 
-// In canvas units (1920 x 1080 whatever the picture's size).
+// In canvas units (1920 x 1080 whatever the picture's size). Sized for a television: small, as an
+// overlay's figures are, and crisp at 1080p.
 constexpr float kMargin = 16.0F;  // from the place's corner
-constexpr float kPad = 12.0F;
-constexpr float kWidth = 560.0F;
-constexpr float kLine = 28.0F;
-constexpr float kGap = 6.0F;
-constexpr float kGraph = 80.0F;
-constexpr float kColumnGap = 2.0F;
+constexpr float kPad = 10.0F;
+constexpr std::array<float, 3> kColumnWidths{400.0F, 410.0F, 470.0F};
+constexpr float kColumnGap = 18.0F;
+constexpr float kRow = 20.0F;
+constexpr float kTextSize = 16.0F;
+constexpr float kNameSize = 12.5F;   // a section's name
+constexpr float kSmallSize = 12.0F;  // a graph's top and key
+constexpr float kNameTab = 66.0F;    // where a line's words start, after its section's name
+constexpr float kGraphGap = 4.0F;    // over a graph
+constexpr float kGraph = 30.0F;
+constexpr float kKeyGap = 2.0F;  // under a graph, its key
+constexpr float kKeyRow = 15.0F;
+constexpr float kTopRoom = 36.0F;  // right of a graph: its top's figure
+constexpr float kTopGap = 4.0F;
+constexpr float kTopRaise = 8.0F;
+constexpr float kBarGap = 2.0F;
+constexpr float kQuantiserWidth = 1.5F;
 constexpr float kRound = 8.0F;
-constexpr float kTextSize = 22.0F;
-constexpr float kSmallSize = 16.0F;
-constexpr float kLabelLeft = 4.0F;  // the graph's top label, inside it
-constexpr float kLabelTop = 2.0F;
-constexpr float kHeight = (2.0F * kPad) + (5.0F * kLine) + (2.0F * kGap) + kGraph;
-constexpr float kMargins = 2.0F * kMargin;
+constexpr float kGraphLines = 4.0F;  // the audio's and the video's (StatsOsd::kColumnLines)
+constexpr float kRestLines = 7.0F;
+constexpr float kGraphColumn = (kGraphLines * kRow) + kGraphGap + kGraph + kKeyGap + kKeyRow;
+constexpr float kRestColumn = kRestLines * kRow;
 constexpr float kPads = 2.0F * kPad;
+constexpr float kMargins = 2.0F * kMargin;
+constexpr float kHeight = kPads + std::max(kGraphColumn, kRestColumn);
 
 constexpr std::uint32_t kText = 0xE8EAF0;
-constexpr std::uint32_t kDim = 0x9AA1B0;
+constexpr std::uint32_t kDim = 0x969DAC;
+constexpr std::uint32_t kAccent = 0x7FB2F0;
+constexpr std::uint32_t kWarn = 0xF2C94C;
 constexpr std::uint32_t kLossless = 0x5B9BD5;
 constexpr std::uint32_t kFinest = 0xF2C94C;   // level 1
 constexpr std::uint32_t kDeepest = 0xEB5757;  // the last level
-constexpr float kGround = 0.6F;               // the panel's black, how opaque
-constexpr float kRule = 0.35F;                // the graph's top and bottom lines
+constexpr std::uint32_t kVideoBar = 0x5A82BE;
+constexpr std::uint32_t kQuantiserLine = kWarn;
+constexpr std::uint32_t kGround = 0x080A0E;
+constexpr float kGroundOpacity = 0.85F;
+constexpr float kRule = 0.35F;  // a graph's top and bottom lines, the columns' dividers
 
+constexpr unsigned kLevels = sound::AdaptiveShed::kLevels;
 constexpr std::uint32_t kTenths = 10;
 constexpr std::uint32_t kThousand = 1000;
-constexpr std::uint32_t kHundred = 100;
+constexpr std::uint32_t kPercent = 100;
 constexpr std::uint8_t kNoNoise = 0xFF;  // (SoundSecond::noise_under)
+constexpr double kCoarsest = 510.0;      // the quantizer's coarsest (51), in tenths
+constexpr std::size_t kNameRoom = 64;    // the visualizer's name: wide characters read
+constexpr std::size_t kNameShown = 24;   // and shown
 
-// Appends to `words` from `at` on (as far as it holds), the end returned.
-template <std::size_t Room, typename... Args>
-std::size_t put(std::array<wchar_t, Room>& words, std::size_t at, std::wformat_string<Args...> format,
-                Args&&... args) {
-  const auto room = static_cast<std::ptrdiff_t>(words.size() - std::min(at, words.size()));
-  const auto result = std::format_to_n(words.begin() + static_cast<std::ptrdiff_t>(at), room, format,
+// Appends to `words` (as far as they hold).
+template <typename... Args>
+void plain(OsdWords& words, std::wformat_string<Args...> format, Args&&... args) {
+  const std::size_t at = std::min<std::size_t>(words.length, words.text.size());
+  const auto room = static_cast<std::ptrdiff_t>(words.text.size() - at);
+  const auto result = std::format_to_n(words.text.begin() + static_cast<std::ptrdiff_t>(at), room, format,
                                        std::forward<Args>(args)...);
-  return at + static_cast<std::size_t>(std::min(result.size, room));
+  words.length = static_cast<std::uint32_t>(at + static_cast<std::size_t>(std::min(result.size, room)));
+}
+
+// What was appended since `from` in a colour of its own.
+void mark(OsdWords& words, std::uint32_t from, std::uint32_t colour, bool strong) {
+  if (words.length > from && words.span_count < words.spans.size()) {
+    words.spans.at(words.span_count) = OsdSpan{.from = static_cast<std::uint16_t>(from),
+                                               .length = static_cast<std::uint8_t>(words.length - from),
+                                               .strong = static_cast<std::uint8_t>(strong ? 1 : 0),
+                                               .colour = colour};
+    ++words.span_count;
+  }
+}
+
+template <typename... Args>
+void coloured(OsdWords& words, std::uint32_t colour, std::wformat_string<Args...> format, Args&&... args) {
+  const std::uint32_t from = words.length;
+  plain(words, format, std::forward<Args>(args)...);
+  mark(words, from, colour, false);
+}
+
+// A figure: bright, the words around it dim.
+template <typename... Args>
+void figure(OsdWords& words, std::wformat_string<Args...> format, Args&&... args) {
+  coloured(words, kText, format, std::forward<Args>(args)...);
+}
+
+// `value` in `unit`s to a tenth ("8.1"), as a figure or dim.
+void tenths(OsdWords& words, std::uint64_t value, std::uint32_t unit, bool lit) {
+  const std::uint64_t rounded = ((value * kTenths) + (unit / 2)) / unit;
+  const std::uint32_t from = words.length;
+  plain(words, L"{}.{}", rounded / kTenths, rounded % kTenths);
+  if (lit) {
+    mark(words, from, kText, false);
+  }
+}
+
+// A line's start: its section's name, if any, then the step to where its words start.
+void section(OsdWords& words, std::wstring_view name) {
+  if (!name.empty()) {
+    const std::uint32_t from = words.length;
+    plain(words, L"{}", name);
+    mark(words, from, kAccent, true);
+  }
+  plain(words, L"\t");
 }
 
 // A level's colour: lossless blue, then from yellow (the finest) to red (the deepest).
-D2D1_COLOR_F level_colour(std::uint8_t level) {
+std::uint32_t level_colour(std::uint8_t level) {
   if (level == 0) {
-    return D2D1::ColorF(kLossless);
+    return kLossless;
   }
-  constexpr unsigned kChannel = 0xFF;
-  constexpr unsigned kLevels = sound::AdaptiveShed::kLevels;
-  const float share =
-      static_cast<float>(std::min<unsigned>(level, kLevels) - 1) / static_cast<float>(kLevels - 1);
-  const auto mix = [share](unsigned shift) {
-    const auto from = static_cast<float>((kFinest >> shift) & kChannel);
-    const auto to = static_cast<float>((kDeepest >> shift) & kChannel);
-    return (from + ((to - from) * share)) / static_cast<float>(kChannel);
+  constexpr std::uint32_t kChannel = 0xFF;
+  const int step = static_cast<int>(std::min<unsigned>(level, kLevels)) - 1;
+  constexpr int kSteps = static_cast<int>(kLevels) - 1;
+  const auto mix = [step](unsigned shift) {
+    const auto from = static_cast<int>((kFinest >> shift) & kChannel);
+    const auto to = static_cast<int>((kDeepest >> shift) & kChannel);
+    return static_cast<std::uint32_t>(from + (((to - from) * step) / kSteps)) << shift;
   };
   constexpr unsigned kRed = 16;
   constexpr unsigned kGreen = 8;
-  return D2D1::ColorF(mix(kRed), mix(kGreen), mix(0));
+  return mix(kRed) | mix(kGreen) | mix(0);
 }
 
-// "2.1" for 2100 microseconds.
-struct Milliseconds {
-  std::uint32_t whole = 0;
-  std::uint32_t tenths = 0;
-};
-Milliseconds milliseconds(std::uint32_t micros) {
-  constexpr std::uint32_t kHundredMicros = 100;
-  const std::uint32_t tenths = (micros + (kHundredMicros / 2)) / kHundredMicros;
-  return {.whole = tenths / kTenths, .tenths = tenths % kTenths};
+// The picture graph's top: the next of 1, 2, 5 times a power of ten (kbit/s) at or over `kbps`.
+std::uint32_t scale_over(std::uint32_t kbps) {
+  constexpr std::uint32_t kFirst = 100;
+  constexpr std::uint32_t kLast = 100'000'000;
+  constexpr std::array<std::uint32_t, 3> kTimes{1, 2, 5};
+  for (std::uint32_t step = kFirst; step <= kLast; step *= kTenths) {
+    for (const std::uint32_t times : kTimes) {
+      if (step * times >= kbps) {
+        return step * times;
+      }
+    }
+  }
+  return kbps;
+}
+
+std::wstring_view effort_word(std::uint32_t effort) {
+  // The encoders' three levels: 0-32, 33-66, 67-100.
+  constexpr std::uint32_t kBalanced = 33;
+  constexpr std::uint32_t kBetter = 67;
+  if (effort < kBalanced) {
+    return L"Faster";
+  }
+  return effort < kBetter ? L"Balanced" : L"Better";
+}
+
+std::wstring_view codec_name(const StatsOsd::Picture& picture) {
+  if (!picture.hevc) {
+    return L"H.264";
+  }
+  return picture.ten_bit ? L"HEVC 10-bit" : L"HEVC";
+}
+
+// The encoder's maker, from its name (none if it does not say).
+std::wstring_view maker(std::string_view encoder) {
+  constexpr std::array<std::pair<std::string_view, std::wstring_view>, 4> kMakers{
+      {{"Intel", L"Intel"}, {"NVIDIA", L"NVIDIA"}, {"AMD", L"AMD"}, {"Qualcomm", L"Qualcomm"}}};
+  for (const auto& [name, said] : kMakers) {
+    if (encoder.find(name) != std::string_view::npos) {
+      return said;
+    }
+  }
+  return {};
+}
+
+// A UTF-8 name as wide characters into `room` (cut short).
+std::wstring_view widen(std::string_view name, std::span<wchar_t> room) {
+  const int bytes = static_cast<int>(std::min(name.size(), room.size()));
+  const int size = static_cast<int>(room.size());
+  // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage): its length is given, it is not read to a zero
+  const int made = MultiByteToWideChar(CP_UTF8, 0, name.data(), bytes, room.data(), size);
+  return {room.data(), static_cast<std::size_t>(std::max(made, 0))};
+}
+
+void audio_format(OsdWords& words, const SoundNow& sound, const DeliveryNow& delivery) {
+  section(words, L"AUDIO");
+  if (!sound.known) {
+    plain(words, L"no FLAC figures");
+    return;
+  }
+  plain(words, L"FLAC · ");
+  if (delivery.sample_rate != 0) {
+    tenths(words, delivery.sample_rate, kThousand, true);
+    plain(words, L" kHz · ");
+  }
+  const std::uint32_t source = (sound.source_tenths + (kTenths / 2)) / kTenths;
+  if (source != 0 && source < sound.bits) {
+    figure(words, L"{}", source);
+    plain(words, L" of {}-bit", sound.bits);
+  } else {
+    figure(words, L"{}", sound.bits);
+    plain(words, L"-bit");
+  }
+}
+
+void audio_level(OsdWords& words, const SoundNow& sound) {
+  section(words, {});
+  if (!sound.known) {
+    return;
+  }
+  if (sound.level == 0) {
+    coloured(words, kLossless, L"Lossless");
+  } else {
+    coloured(words, level_colour(sound.level), L"Level {}", static_cast<unsigned>(sound.level));
+    plain(words, L" of {}", kLevels);
+  }
+  plain(words, L" · blocks of ");
+  figure(words, L"{}", sound.block);
+}
+
+void audio_rate(OsdWords& words, const SoundNow& sound) {
+  section(words, {});
+  if (!sound.known) {
+    return;
+  }
+  figure(words, L"{}", sound.kbps);
+  plain(words, L" kbit/s");
+  if (sound.pcm_kbps != 0) {
+    plain(words, L" · ");
+    figure(words, L"{}%", ((sound.kbps * kPercent) + (sound.pcm_kbps / 2)) / sound.pcm_kbps);
+    plain(words, L" of {} uncompressed", sound.pcm_kbps);
+  }
+}
+
+// The bits the sound uses, from under its headroom down to the kept ones (as the Codec page), and how
+// far under the music the shed's noise stays.
+void audio_bits(OsdWords& words, const SoundNow& sound) {
+  section(words, {});
+  if (!sound.known) {
+    return;
+  }
+  if (sound.kept_tenths == 0) {
+    plain(words, L"silence");
+    return;
+  }
+  const std::uint32_t used = sound.kept_tenths - std::min(sound.headroom_tenths, sound.kept_tenths);
+  const auto edge = [&sound](std::uint32_t tenths_down) {
+    return ((sound.bits * kTenths) - std::min(tenths_down, sound.bits * kTenths) + (kTenths / 2)) / kTenths;
+  };
+  figure(words, L"{}.{}", used / kTenths, used % kTenths);
+  plain(words, L" bits ({}–{})", edge(sound.headroom_tenths), edge(sound.kept_tenths));
+  if (sound.level != 0 && sound.noise_under != kNoNoise) {
+    plain(words, L" · noise ");
+    figure(words, L"{} dB", static_cast<unsigned>(sound.noise_under));
+    plain(words, L" under");
+  }
+}
+
+void video_header(OsdWords& words, const StatsOsd::Picture& picture) {
+  section(words, L"VIDEO");
+  if (picture.height == 0) {
+    plain(words, L"starting");
+    return;
+  }
+  plain(words, L"{} · ", codec_name(picture));
+  if (const std::wstring_view made_by = maker(picture.encoder); !made_by.empty()) {
+    plain(words, L"{} ", made_by);
+  }
+  plain(words, L"{} · ", picture.hardware ? L"hardware" : L"software");
+  figure(words, L"{}p{}", picture.height, picture.frames_per_second);
+}
+
+void video_mode(OsdWords& words, const StatsOsd::Picture& picture) {
+  section(words, {});
+  switch (picture.rate_control) {
+    case RateControl::ConstantBitrate:
+    case RateControl::VariableBitrate:
+      plain(words, L"{} ", picture.rate_control == RateControl::ConstantBitrate ? L"constant" : L"variable");
+      tenths(words, picture.target_kbps, kThousand, true);
+      plain(words, L" Mbit/s");
+      break;
+    case RateControl::Quality:
+      plain(words, L"quality ");
+      figure(words, L"{}", picture.quality);
+      break;
+  }
+  plain(words, L" · {} · ", effort_word(picture.effort));
+  const std::uint32_t references = picture.references_now != 0 ? picture.references_now : picture.references;
+  if (references == 0) {
+    plain(words, L"refs auto");
+  } else {
+    plain(words, L"{} refs", references);
+  }
+  plain(words, L" · key {} s", picture.keyframe_seconds);
+}
+
+void video_rate(OsdWords& words, const StatsOsd::Picture& picture, std::uint32_t kbps, std::uint32_t peak) {
+  section(words, {});
+  tenths(words, kbps, kThousand, true);
+  plain(words, L" Mbit/s · peak ");
+  tenths(words, peak, kThousand, true);
+  if (picture.ceiling_kbps != 0) {
+    plain(words, L" · ceiling ");
+    tenths(words, picture.ceiling_kbps, kThousand, false);
+  }
+}
+
+// The quantizer this second (mean, finest to coarsest), the frames since a keyframe, the rate guard's
+// hand when it takes over.
+void video_quantiser(OsdWords& words, const StatsOsd::Picture& picture, const VideoStats& stats) {
+  section(words, {});
+  const std::uint32_t mean = stats.quantiser_tenths_seconds_ago(0);
+  if (mean == 0) {
+    plain(words, L"QP not said");
+  } else {
+    plain(words, L"QP ");
+    figure(words, L"{}", (mean + (kTenths / 2)) / kTenths);
+    const std::uint32_t least = stats.quantiser_least_seconds_ago(0);
+    const std::uint32_t most = stats.quantiser_most_seconds_ago(0);
+    if (most > least) {
+      plain(words, L" (");
+      figure(words, L"{}–{}", least, most);
+      plain(words, L")");
+    }
+  }
+  plain(words, L" · key ");
+  figure(words, L"{}", picture.since_keyframe);
+  plain(words, L" frames ago");
+  if (picture.guard_holding) {
+    coloured(words, kWarn, L" · guard holding");
+  } else if (picture.guard_quantiser != 0) {
+    coloured(words, kWarn, L" · guard QP {}", picture.guard_quantiser);
+  }
+}
+
+void visual_line(OsdWords& words, const StatsOsd::Picture& picture) {
+  section(words, L"VISUAL");
+  std::array<wchar_t, kNameRoom> room{};
+  const std::wstring_view name = widen(picture.visualiser, room);
+  if (!name.empty()) {
+    plain(words, L"{} · ", name.substr(0, kNameShown));
+  }
+  if (picture.drawn_width != 0) {
+    figure(words, L"{}×{}", picture.drawn_width, picture.drawn_height);
+    plain(words, L" · ");
+  }
+  figure(words, L"{}/{}", picture.new_pictures, picture.wanted);
+  plain(words, L" new · still ");
+  figure(words, L"{} ms", picture.still_ms);
+}
+
+// Each stage's mean a frame.
+void stage_line(OsdWords& words, const StatsOsd::Picture& picture) {
+  section(words, L"FRAME");
+  constexpr std::array<std::wstring_view, 5> kStages{L"draw ", L" · take ", L" · layout ", L" · convert ",
+                                                     L" · encode "};
+  const std::array<std::uint32_t, kStages.size()> micros{picture.draw_us, picture.take_us, picture.layout_us,
+                                                         picture.convert_us, picture.encode_us};
+  for (std::size_t stage = 0; stage < kStages.size(); ++stage) {
+    plain(words, L"{}", kStages.at(stage));
+    tenths(words, micros.at(stage), kThousand, true);
+  }
+  plain(words, L" ms");
+}
+
+void pace_line(OsdWords& words, const StatsOsd::Picture& picture) {
+  section(words, L"PACE");
+  if (picture.stride <= 1) {
+    figure(words, L"full rate");
+  } else {
+    figure(words, L"1 frame in {}", picture.stride);
+    plain(words, L" ({})", picture.link_stride ? L"link" : L"encoder");
+  }
+  plain(words, L" · encoder ");
+  if (picture.encoder_pace == 0) {
+    plain(words, L"keeps up");
+  } else {
+    coloured(words, kWarn, L"{}/s", picture.encoder_pace);
+  }
+  plain(words, L" · held ");
+  figure(words, L"{}", picture.held);
+  plain(words, L" · waits ");
+  figure(words, L"{} ms", picture.waited_ms);
+}
+
+void memory_line(OsdWords& words, std::uint64_t private_bytes, const own_heap::Figures& heap,
+                 std::uint64_t allocations) {
+  constexpr std::uint64_t kMegabyte = std::uint64_t{1} << 20U;
+  section(words, L"MEMORY");
+  figure(words, L"{} MB", private_bytes / kMegabyte);
+  plain(words, L" · our heap ");
+  figure(words, L"{} MB", static_cast<std::uint64_t>(std::max<std::int64_t>(heap.bytes, 0)) / kMegabyte);
+  plain(words, L" · allocs ");
+  figure(words, L"{}/s", allocations);
 }
 
 std::uint64_t ticks(const FILETIME& time) noexcept {
@@ -98,95 +418,156 @@ std::uint64_t ticks(const FILETIME& time) noexcept {
 
 }  // namespace
 
-void StatsOsd::take(Line& line, const std::array<wchar_t, kLineRoom>& made, std::size_t length) {
-  if (std::wstring_view(made.data(), length) != line.text()) {
-    std::copy_n(made.begin(), length, line.words.begin());
-    line.length = length;
+StatsOsd::StatsOsd() {
+  // The graphs' keys, as they stay.
+  OsdWords key{};
+  coloured(key, kLossless, L"■");
+  plain(key, L" lossless");
+  for (unsigned level = 1; level <= kLevels; ++level) {
+    coloured(key, level_colour(static_cast<std::uint8_t>(level)), L"  ■");
+    plain(key, L" {}", level);
+  }
+  plain(key, L" · kbit/s, 30 s");
+  audio_key_.words = key;
+  key = {};
+  coloured(key, kVideoBar, L"■");
+  plain(key, L" Mbit/s  ");
+  coloured(key, kQuantiserLine, L"▬");
+  plain(key, L" QP, finer up · 30 s");
+  video_key_.words = key;
+}
+
+void StatsOsd::take(Line& line, const OsdWords& made) {
+  if (made != line.words) {
+    line.words = made;
     line.layout.Reset();
     changed_ = true;
   }
 }
 
-void StatsOsd::set_figures(const SoundNow& sound, const Picture& picture) {
-  take_sound(sound);
-  take_picture(picture);
-  take_visualiser(picture);
+void StatsOsd::set_figures(const SoundNow& sound, const DeliveryNow& delivery, const Picture& picture,
+                           const VideoStats& stats) {
+  take_sound(sound, delivery);
+  take_picture(picture, stats);
+  take_graphs(sound, picture, stats);
+  take_delivery(delivery, picture);
+  take_frames(picture);
   take_resources();
-  std::array<wchar_t, kLineRoom> made{};
-  const std::size_t length = sound.pcm_kbps != 0 ? put(made, 0, L"{} kbit/s", sound.pcm_kbps) : 0;
-  take(top_, made, length);
+}
+
+void StatsOsd::take_sound(const SoundNow& sound, const DeliveryNow& delivery) {
+  std::array<OsdWords, kColumnLines> made{};
+  audio_format(made.at(0), sound, delivery);
+  audio_level(made.at(1), sound);
+  audio_rate(made.at(2), sound);
+  audio_bits(made.at(3), sound);
+  for (std::size_t line = 0; line < kColumnLines; ++line) {
+    take(audio_.at(line), made.at(line));
+  }
+}
+
+void StatsOsd::take_picture(const Picture& picture, const VideoStats& stats) {
+  std::uint32_t peak = 0;
+  for (std::size_t ago = 0; ago < std::min<std::uint64_t>(stats.seconds(), kSeconds); ++ago) {
+    peak = std::max(peak, stats.kbps_seconds_ago(ago));
+  }
+  std::array<OsdWords, kColumnLines> made{};
+  video_header(made.at(0), picture);
+  video_mode(made.at(1), picture);
+  video_rate(made.at(2), picture, stats.kbps_seconds_ago(0), peak);
+  video_quantiser(made.at(3), picture, stats);
+  for (std::size_t line = 0; line < kColumnLines; ++line) {
+    take(video_.at(line), made.at(line));
+  }
+}
+
+void StatsOsd::take_graphs(const SoundNow& sound, const Picture& picture, const VideoStats& stats) {
+  OsdWords top{};
+  if (sound.pcm_kbps != 0) {
+    plain(top, L"{}", sound.pcm_kbps);
+  }
+  take(audio_top_, top);
   if (sound.seconds != seconds_ || sound.seconds_known != seconds_known_ || sound.pcm_kbps != pcm_kbps_) {
     seconds_ = sound.seconds;
     seconds_known_ = sound.seconds_known;
     pcm_kbps_ = sound.pcm_kbps;
     changed_ = true;
   }
-}
 
-void StatsOsd::take_sound(const SoundNow& sound) {
-  std::array<wchar_t, kLineRoom> made{};
-  std::size_t length = 0;
-  if (!sound.known) {
-    length = put(made, 0, L"Sound: no FLAC figures");
+  std::array<std::uint32_t, kSeconds> kbps{};
+  std::array<std::uint32_t, kSeconds> quantiser{};
+  for (std::size_t ago = 0; ago < std::min<std::uint64_t>(stats.seconds(), kSeconds); ++ago) {
+    kbps.at(kSeconds - 1 - ago) = stats.kbps_seconds_ago(ago);
+    quantiser.at(kSeconds - 1 - ago) = stats.quantiser_tenths_seconds_ago(ago);
+  }
+  const std::uint32_t target = picture.rate_control == RateControl::Quality ? 0 : picture.target_kbps;
+  const std::uint32_t scale = scale_over(std::max(*std::ranges::max_element(kbps), target));
+  if (kbps != video_kbps_ || quantiser != video_quantiser_ || scale != video_scale_kbps_ ||
+      target != video_target_kbps_) {
+    video_kbps_ = kbps;
+    video_quantiser_ = quantiser;
+    video_scale_kbps_ = scale;
+    video_target_kbps_ = target;
+    changed_ = true;
+  }
+  top = {};
+  if (scale % kThousand == 0) {
+    plain(top, L"{}", scale / kThousand);
   } else {
-    length = sound.level == 0 ? put(made, 0, L"Lossless") : put(made, 0, L"Level {}", sound.level);
-    length = put(made, length, L" · {} kbit/s", sound.kbps);
-    if (sound.variable_blocks) {
-      length = put(made, length, L" · blocks of {}", sound.block);
-    }
+    tenths(top, scale, kThousand, false);
   }
-  take(sound_, made, length);
-
-  length = 0;
-  if (sound.known) {
-    // The bits the sound uses, from under its headroom down to the kept ones (as the Codec page).
-    const std::uint32_t used = sound.kept_tenths - std::min(sound.headroom_tenths, sound.kept_tenths);
-    const auto edge = [&sound](std::uint32_t tenths_down) {
-      return ((sound.bits * kTenths) - tenths_down + (kTenths / 2)) / kTenths;
-    };
-    length = sound.kept_tenths == 0 ? put(made, 0, L"silence")
-                                    : put(made, 0, L"{}.{} bits ({}–{})", used / kTenths, used % kTenths,
-                                          edge(sound.headroom_tenths), edge(sound.kept_tenths));
-    if (sound.level != 0 && sound.noise_under != kNoNoise) {
-      length = put(made, length, L" · {} dB margin", sound.noise_under);
-    }
-  }
-  take(bits_, made, length);
+  take(video_top_, top);
 }
 
-void StatsOsd::take_picture(const Picture& picture) {
-  std::array<wchar_t, kLineRoom> made{};
-  std::size_t length = 0;
-  if (picture.height != 0) {
-    const std::uint32_t rounded = picture.kbps + (kHundred / 2);
-    length =
-        put(made, 0, L"{}{}, {} · {}p{} · {}.{} Mbit/s", picture.hevc ? L"HEVC" : L"H.264",
-            picture.ten_bit ? L" 10-bit" : L"", picture.hardware ? L"hardware" : L"software", picture.height,
-            picture.frames_per_second, rounded / kThousand, (rounded % kThousand) / kHundred);
-    if (picture.quantiser_tenths != 0) {
-      length = put(made, length, L" · QP {}", (picture.quantiser_tenths + (kTenths / 2)) / kTenths);
-    }
-    if (picture.stride > 1) {
-      length = put(made, length, L" · 1 frame in {}", picture.stride);
-    }
+void StatsOsd::take_delivery(const DeliveryNow& delivery, const Picture& picture) {
+  OsdWords tv{};
+  section(tv, L"TV");
+  if (delivery.sample_rate == 0) {
+    plain(tv, L"no sound");
+  } else {
+    plain(tv, L"sound ");
+    tenths(tv, delivery.device_ms, kThousand, true);
+    plain(tv, L" s held · lead ");
+    tenths(tv, delivery.lead_ms, kThousand, false);
+    plain(tv, L" s");
   }
-  take(picture_, made, length);
+  if (picture.playing) {
+    plain(tv, L" · picture ");
+    const std::int64_t ahead = picture.ahead_ms;
+    tenths(tv, static_cast<std::uint64_t>(ahead >= 0 ? ahead : -ahead), kThousand, true);
+    plain(tv, L" s {}", ahead >= 0 ? L"ahead" : L"behind");
+  }
+  take(rest_.at(0), tv);
+
+  OsdWords link{};
+  section(link, L"LINK");
+  plain(link, L"delivery ");
+  if (delivery.delay_observed) {
+    figure(link, L"{} ms", delivery.last_delay_ms);
+  } else {
+    plain(link, L"–");
+  }
+  plain(link, L" · plugin holds ");
+  tenths(link, delivery.queued_ms, kThousand, true);
+  plain(link, L" s");
+  if (picture.link_percent != 0) {
+    plain(link, L" · carries ");
+    figure(link, L"{}%", picture.link_percent);
+    plain(link, L" of need");
+  }
+  take(rest_.at(1), link);
 }
 
-void StatsOsd::take_visualiser(const Picture& picture) {
-  std::array<wchar_t, kLineRoom> made{};
-  std::size_t length = 0;
-  if (picture.wanted != 0) {
-    const Milliseconds draw = milliseconds(picture.draw_us);
-    const Milliseconds encode = milliseconds(picture.encode_us);
-    length = put(made, 0, L"Visualizer {} of {} new · draws {}.{} ms · encode {}.{} ms", picture.new_pictures,
-                 picture.wanted, draw.whole, draw.tenths, encode.whole, encode.tenths);
-    constexpr std::uint32_t kWhole = 8;
-    if (picture.draw_eighths < kWhole) {
-      length = put(made, length, L" · at {}/8 size", picture.draw_eighths);
-    }
-  }
-  take(visual_, made, length);
+void StatsOsd::take_frames(const Picture& picture) {
+  OsdWords made{};
+  visual_line(made, picture);
+  take(rest_.at(2), made);
+  made = {};
+  stage_line(made, picture);
+  take(rest_.at(3), made);
+  made = {};
+  pace_line(made, picture);
+  take(rest_.at(4), made);
 }
 
 void StatsOsd::take_resources() {
@@ -199,27 +580,35 @@ void StatsOsd::take_resources() {
                                     ? ticks(kernel) + ticks(user)
                                     : 0;
   const std::uint64_t own = own_threads::figures().ticks;
-  std::array<wchar_t, kLineRoom> made{};
-  std::size_t length = 0;
-  if (read_at_ != 0 && now > read_at_ && process >= process_ticks_ && own >= own_ticks_) {
+  const own_heap::Figures heap = own_heap::figures();
+  OsdWords processor{};
+  OsdWords memory{};
+  section(processor, L"CPU");
+  if (read_at_ != 0 && now > read_at_ && process >= process_ticks_ && own >= own_ticks_ &&
+      heap.allocations >= allocations_) {
     // Of one processor, as the Resources page: 100 ns ticks over the milliseconds between.
     constexpr std::uint64_t kTicksPerPercentMs = 100;  // (10'000 ticks a ms / 100 %)
+    constexpr std::uint64_t kMillisPerSecond = 1000;
     const std::uint64_t took = (now - read_at_) * kTicksPerPercentMs;
-    length = put(made, 0, L"CPU {}% · ours {}%", (process - process_ticks_ + (took / 2)) / took,
-                 (std::min(own - own_ticks_, process - process_ticks_) + (took / 2)) / took);
-    PROCESS_MEMORY_COUNTERS_EX memory{};
-    memory.cb = sizeof(memory);
+    figure(processor, L"{}%", (process - process_ticks_ + (took / 2)) / took);
+    plain(processor, L" · ours ");
+    figure(processor, L"{}%", (std::min(own - own_ticks_, process - process_ticks_) + (took / 2)) / took);
+    plain(processor, L" (of one core)");
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    counters.cb = sizeof(counters);
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the extended form of the same structure
-    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory),
-                             sizeof(memory)) != 0) {
-      constexpr std::uint64_t kMegabyte = std::uint64_t{1} << 20U;
-      length = put(made, length, L" · {} MB", memory.PrivateUsage / kMegabyte);
+    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+                             sizeof(counters)) != 0) {
+      memory_line(memory, counters.PrivateUsage, heap,
+                  ((heap.allocations - allocations_) * kMillisPerSecond) / (now - read_at_));
     }
   }
   process_ticks_ = process;
   own_ticks_ = own;
+  allocations_ = heap.allocations;
   read_at_ = now;
-  take(machine_, made, length);
+  take(rest_.at(5), processor);
+  take(rest_.at(6), memory);
 }
 
 bool StatsOsd::prepare(ID2D1DeviceContext& context) {
@@ -239,38 +628,70 @@ bool StatsOsd::prepare(ID2D1DeviceContext& context) {
       return false;
     }
     format_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    format_->SetIncrementalTabStop(kNameTab);
     small_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
   }
-  return brush_ != nullptr || context.CreateSolidColorBrush(D2D1::ColorF(kText), &brush_) >= 0;
+  return paint_ != nullptr || context.CreateSolidColorBrush(D2D1::ColorF(kText), &paint_) >= 0;
 }
 
-void StatsOsd::say(ID2D1DeviceContext& context, Line& line, IDWriteTextFormat& format, D2D1_RECT_F place,
-                   std::uint32_t colour) {
-  if (line.length == 0) {
-    return;
+ID2D1SolidColorBrush* StatsOsd::brush(ID2D1DeviceContext& context, std::uint32_t colour) {
+  for (std::size_t index = 0; index < brush_count_; ++index) {
+    if (brushes_.at(index).colour == colour) {
+      return brushes_.at(index).brush.Get();
+    }
   }
-  if (line.layout == nullptr &&
-      text_factory_->CreateTextLayout(line.words.data(), static_cast<UINT32>(line.length), &format,
-                                      place.right - place.left, place.bottom - place.top, &line.layout) < 0) {
-    return;
+  if (brush_count_ == brushes_.size()) {
+    return brushes_.front().brush.Get();  // (more colours than kept: the first)
   }
-  brush_->SetColor(D2D1::ColorF(colour));
-  brush_->SetOpacity(1.0F);
-  context.DrawTextLayout(D2D1::Point2F(place.left, place.top), line.layout.Get(), brush_.Get());
+  Brush& made = brushes_.at(brush_count_);
+  if (context.CreateSolidColorBrush(D2D1::ColorF(colour), &made.brush) < 0) {
+    return nullptr;
+  }
+  made.colour = colour;
+  ++brush_count_;
+  return made.brush.Get();
 }
 
-void StatsOsd::graph(ID2D1DeviceContext& context, D2D1_RECT_F place) {
-  // The top (the rate uncompressed) and the bottom, faint.
-  brush_->SetColor(D2D1::ColorF(kDim));
-  brush_->SetOpacity(kRule);
-  context.DrawLine(D2D1::Point2F(place.left, place.top), D2D1::Point2F(place.right, place.top), brush_.Get());
+void StatsOsd::say(ID2D1DeviceContext& context, Line& line, IDWriteTextFormat& format, D2D1_RECT_F place) {
+  const OsdWords& words = line.words;
+  if (words.length == 0) {
+    return;
+  }
+  if (line.layout == nullptr) {
+    if (text_factory_->CreateTextLayout(words.text.data(), words.length, &format, place.right - place.left,
+                                        place.bottom - place.top, &line.layout) < 0) {
+      return;
+    }
+    for (const OsdSpan& span :
+         std::span(words.spans).first(std::min<std::size_t>(words.span_count, OsdWords::kSpans))) {
+      const DWRITE_TEXT_RANGE range{.startPosition = span.from, .length = span.length};
+      if (ID2D1SolidColorBrush* colour = brush(context, span.colour); colour != nullptr) {
+        line.layout->SetDrawingEffect(colour, range);
+      }
+      if (span.strong != 0) {
+        line.layout->SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range);
+        line.layout->SetFontSize(kNameSize, range);
+      }
+    }
+  }
+  if (ID2D1SolidColorBrush* dim = brush(context, kDim); dim != nullptr) {
+    context.DrawTextLayout(D2D1::Point2F(place.left, place.top), line.layout.Get(), dim);
+  }
+}
+
+void StatsOsd::frame_graph(ID2D1DeviceContext& context, D2D1_RECT_F place) {
+  paint_->SetColor(D2D1::ColorF(kDim));
+  paint_->SetOpacity(kRule);
+  context.DrawLine(D2D1::Point2F(place.left, place.top), D2D1::Point2F(place.right, place.top), paint_.Get());
   context.DrawLine(D2D1::Point2F(place.left, place.bottom), D2D1::Point2F(place.right, place.bottom),
-                   brush_.Get());
-  brush_->SetOpacity(1.0F);
-  // A column a second, the newest at the right.
-  constexpr auto kColumns = static_cast<float>(SoundNow::kSeconds);
-  const float pitch = (place.right - place.left + kColumnGap) / kColumns;
-  const float top = static_cast<float>(std::max<std::uint32_t>(pcm_kbps_, 1));
+                   paint_.Get());
+  paint_->SetOpacity(1.0F);
+}
+
+void StatsOsd::sound_graph(ID2D1DeviceContext& context, D2D1_RECT_F place) {
+  // A column a second, the newest at the right; its top the rate uncompressed.
+  const float pitch = (place.right - place.left + kBarGap) / static_cast<float>(kSeconds);
+  const auto top = static_cast<float>(std::max<std::uint32_t>(pcm_kbps_, 1));
   const std::size_t known = std::min<std::size_t>(seconds_known_, seconds_.size());
   for (std::size_t index = seconds_.size() - known; index < seconds_.size(); ++index) {
     const SoundSecond& second = seconds_.at(index);
@@ -280,10 +701,82 @@ void StatsOsd::graph(ID2D1DeviceContext& context, D2D1_RECT_F place) {
     const float share = std::min(static_cast<float>(second.kbps) / top, 1.0F);
     const float left = place.left + (static_cast<float>(index) * pitch);
     const float height = std::max(share * (place.bottom - place.top), 1.0F);
-    brush_->SetColor(level_colour(second.level));
-    context.FillRectangle(D2D1::RectF(left, place.bottom - height, left + pitch - kColumnGap, place.bottom),
-                          brush_.Get());
+    paint_->SetColor(D2D1::ColorF(level_colour(second.level)));
+    context.FillRectangle(D2D1::RectF(left, place.bottom - height, left + pitch - kBarGap, place.bottom),
+                          paint_.Get());
   }
+}
+
+void StatsOsd::picture_graph(ID2D1DeviceContext& context, D2D1_RECT_F place) {
+  // The rate a second, a column each, the newest at the right; the target a faint line; the quantizer
+  // a line over them, finer up (0 at the top, 51 at the bottom).
+  const float pitch = (place.right - place.left + kBarGap) / static_cast<float>(kSeconds);
+  const auto scale = static_cast<float>(std::max<std::uint32_t>(video_scale_kbps_, 1));
+  const float height = place.bottom - place.top;
+  paint_->SetColor(D2D1::ColorF(kVideoBar));
+  for (std::size_t index = 0; index < kSeconds; ++index) {
+    const std::uint32_t kbps = video_kbps_.at(index);
+    if (kbps == 0) {
+      continue;
+    }
+    const float tall = std::max(std::min(static_cast<float>(kbps) / scale, 1.0F) * height, 1.0F);
+    const float left = place.left + (static_cast<float>(index) * pitch);
+    context.FillRectangle(D2D1::RectF(left, place.bottom - tall, left + pitch - kBarGap, place.bottom),
+                          paint_.Get());
+  }
+  if (video_target_kbps_ != 0) {
+    const float level =
+        place.bottom - (std::min(static_cast<float>(video_target_kbps_) / scale, 1.0F) * height);
+    paint_->SetColor(D2D1::ColorF(kText));
+    paint_->SetOpacity(kRule);
+    context.DrawLine(D2D1::Point2F(place.left, level), D2D1::Point2F(place.right, level), paint_.Get());
+    paint_->SetOpacity(1.0F);
+  }
+  paint_->SetColor(D2D1::ColorF(kQuantiserLine));
+  bool drawn = false;
+  D2D1_POINT_2F last{};
+  for (std::size_t index = 0; index < kSeconds; ++index) {
+    const std::uint32_t quantiser = video_quantiser_.at(index);
+    if (quantiser == 0) {
+      drawn = false;
+      continue;
+    }
+    const D2D1_POINT_2F point{
+        .x = place.left + (static_cast<float>(index) * pitch) + ((pitch - kBarGap) / 2.0F),
+        .y = place.top +
+             (std::min(static_cast<float>(static_cast<double>(quantiser) / kCoarsest), 1.0F) * height)};
+    if (drawn) {
+      context.DrawLine(last, point, paint_.Get(), kQuantiserWidth);
+    }
+    last = point;
+    drawn = true;
+  }
+}
+
+void StatsOsd::column(ID2D1DeviceContext& context, std::span<Line> lines, D2D1_RECT_F place) {
+  float top = place.top;
+  for (Line& line : lines) {
+    say(context, line, *format_.Get(), D2D1::RectF(place.left, top, place.right, top + kRow));
+    top += kRow;
+  }
+}
+
+void StatsOsd::graph_column(ID2D1DeviceContext& context, std::span<Line> lines, D2D1_RECT_F place,
+                            bool sound) {
+  column(context, lines, place);
+  const float top = place.top + (static_cast<float>(lines.size()) * kRow) + kGraphGap;
+  const D2D1_RECT_F graph{
+      .left = place.left + kNameTab, .top = top, .right = place.right - kTopRoom, .bottom = top + kGraph};
+  frame_graph(context, graph);
+  if (sound) {
+    sound_graph(context, graph);
+  } else {
+    picture_graph(context, graph);
+  }
+  say(context, sound ? audio_top_ : video_top_, *small_.Get(),
+      D2D1::RectF(graph.right + kTopGap, graph.top - kTopRaise, place.right, graph.top + kRow));
+  say(context, sound ? audio_key_ : video_key_, *small_.Get(),
+      D2D1::RectF(graph.left, graph.bottom + kKeyGap, place.right, graph.bottom + kKeyGap + kKeyRow));
 }
 
 void StatsOsd::paint(ID2D1DeviceContext& context, D2D1_RECT_F area, bool /*picture*/) {
@@ -291,33 +784,48 @@ void StatsOsd::paint(ID2D1DeviceContext& context, D2D1_RECT_F area, bool /*pictu
   if (!prepare(context)) {
     return;
   }
-  const float width = std::min(kWidth, area.right - area.left - kMargins);
-  if (width <= kPads || area.bottom - area.top < kHeight + kMargin) {
+  // As many columns as fit, from the left.
+  const float room = area.right - area.left - kMargins;
+  float width = kPads - kColumnGap;
+  std::size_t columns = 0;
+  for (const float column_width : kColumnWidths) {
+    if (width + kColumnGap + column_width > room) {
+      break;
+    }
+    width += kColumnGap + column_width;
+    ++columns;
+  }
+  if (columns == 0 || area.bottom - area.top < kHeight + kMargin) {
     return;  // (no room)
   }
   const D2D1_RECT_F panel{.left = area.right - kMargin - width,
                           .top = area.top + kMargin,
                           .right = area.right - kMargin,
                           .bottom = area.top + kMargin + kHeight};
-  brush_->SetColor(D2D1::ColorF(0x000000U, kGround));
-  brush_->SetOpacity(1.0F);
-  context.FillRoundedRectangle(D2D1::RoundedRect(panel, kRound, kRound), brush_.Get());
-  const float left = panel.left + kPad;
-  const float right = panel.right - kPad;
-  float top = panel.top + kPad;
-  say(context, sound_, *format_.Get(), D2D1::RectF(left, top, right, top + kLine), kText);
-  top += kLine;
-  say(context, bits_, *format_.Get(), D2D1::RectF(left, top, right, top + kLine), kDim);
-  top += kLine + kGap;
-  graph(context, D2D1::RectF(left, top, right, top + kGraph));
-  say(context, top_, *small_.Get(), D2D1::RectF(left + kLabelLeft, top + kLabelTop, right, top + kLine),
-      kDim);
-  top += kGraph + kGap;
-  say(context, picture_, *format_.Get(), D2D1::RectF(left, top, right, top + kLine), kText);
-  top += kLine;
-  say(context, visual_, *format_.Get(), D2D1::RectF(left, top, right, top + kLine), kDim);
-  top += kLine;
-  say(context, machine_, *format_.Get(), D2D1::RectF(left, top, right, top + kLine), kDim);
+  paint_->SetColor(D2D1::ColorF(kGround, kGroundOpacity));
+  paint_->SetOpacity(1.0F);
+  context.FillRoundedRectangle(D2D1::RoundedRect(panel, kRound, kRound), paint_.Get());
+  float left = panel.left + kPad;
+  for (std::size_t index = 0; index < columns; ++index) {
+    const float right = left + kColumnWidths.at(index);
+    const D2D1_RECT_F place{
+        .left = left, .top = panel.top + kPad, .right = right, .bottom = panel.bottom - kPad};
+    if (index > 0) {
+      const float between = left - (kColumnGap / 2.0F);
+      paint_->SetColor(D2D1::ColorF(kDim));
+      paint_->SetOpacity(kRule);
+      context.DrawLine(D2D1::Point2F(between, place.top), D2D1::Point2F(between, place.bottom), paint_.Get());
+      paint_->SetOpacity(1.0F);
+    }
+    if (index == 0) {
+      graph_column(context, audio_, place, true);
+    } else if (index == 1) {
+      graph_column(context, video_, place, false);
+    } else {
+      column(context, rest_, place);
+    }
+    left = right + kColumnGap;
+  }
 }
 
 }  // namespace foc::video

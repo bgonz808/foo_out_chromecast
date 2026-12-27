@@ -114,4 +114,17 @@ void StatusBoard::sound(SoundNow& into) const {
   into.known = into.known && current_.active;
 }
 
+DeliveryNow StatusBoard::delivery() const {
+  const MutexLock lock(mutex_);
+  if (!current_.active) {
+    return {};
+  }
+  return DeliveryNow{.sample_rate = current_.sample_rate,
+                     .lead_ms = current_.lead_ms,
+                     .device_ms = current_.device_ms,
+                     .queued_ms = current_.queued_ms,
+                     .last_delay_ms = current_.last_delay_ms,
+                     .delay_observed = current_.delay_observed};
+}
+
 }  // namespace foc

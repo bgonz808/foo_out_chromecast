@@ -1,10 +1,16 @@
-// The cast's own figures drawn over its picture, in the visualizer's top right corner (a test aid,
-// unlisted: video.stats_osd 1): the sound's level, rate, bits and noise margin, its rate a second
-// for the last 30 s coloured by level, the picture's codec, rate and quantizer, the visualizer's new
-// pictures and drawing time, and foobar2000's processor and memory as the Resources page reads them -
-// what the TV plays, on the TV, so that a test can be watched without the pages. The sound's figures are
-// the stream's newest second: the pictures are made as its sound is written, so a picture and the
-// figures drawn on it play together.
+// The cast's own figures drawn over its picture, along the top of the visualizer's place (a test aid,
+// unlisted: video.stats_osd 1) - what the TV plays, on the TV, so that a test can be watched without the
+// pages. Three columns, as many as fit, from the left:
+// - Audio: the stream's format; the shed's level and its blocks; the rate, of the rate uncompressed; the
+//   bits used and how far under the music the shed's noise stays; the rate a second for the last 30 s,
+//   coloured by level.
+// - Video: codec, encoder, size; the rate control, effort, reference frames and keyframe spacing; the
+//   rate, its peak and the ceiling; the quantizer (mean and range this second, the rate guard's when it
+//   takes over) and the frames since a keyframe; the rate and quantizer a second for the last 30 s.
+// - A line each: the TV's buffer and the picture's lead; delivery and the link; the visualizer; each
+//   stage's time a frame; the pace; the processor; memory.
+// Dense on purpose: it is read on a television. The sound's figures are the stream's newest second: the
+// pictures are made as its sound is written, so a picture and the figures drawn on it play together.
 //
 // Drawn by Direct2D in the visualizer's place (CastComposer::Overlay): the conversion then does not
 // set the visualizer in (VideoPipeline), each new picture of it is drawn. On the picture thread;
@@ -21,35 +27,90 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string_view>
 
 #include "component/status.h"
 #include "component/video/compose/cast_composer.h"
+#include "core/video/encode/encoder_catalog.h"
+#include "core/video/stats/video_stats.h"
 
 namespace foc::video {
+
+// A part of an OSD line in a colour of its own (the rest of the line dim): a figure, a section's name.
+struct OsdSpan {
+  std::uint16_t from = 0;
+  std::uint8_t length = 0;
+  std::uint8_t strong = 0;  // a section's name: bold and smaller
+  std::uint32_t colour = 0;
+  friend bool operator==(const OsdSpan&, const OsdSpan&) = default;
+};
+
+// An OSD line's words and its coloured parts (made afresh each time: what lies past them stays zero).
+struct OsdWords {
+  static constexpr std::size_t kRoom = 112;
+  static constexpr std::size_t kSpans = 14;
+  std::array<wchar_t, kRoom> text{};
+  std::array<OsdSpan, kSpans> spans{};
+  std::uint32_t length = 0;
+  std::uint32_t span_count = 0;
+  friend bool operator==(const OsdWords&, const OsdWords&) = default;
+};
 
 class StatsOsd final : public CastComposer::Overlay {
  public:
   // The picture's figures, the last second's.
   struct Picture {
+    std::string_view encoder;          // its name (UTF-8)
+    std::string_view visualiser;       // the visualizer's name (UTF-8)
+    std::uint64_t since_keyframe = 0;  // frames
+    std::uint32_t height = 0;
+    std::uint32_t frames_per_second = 0;
+    // As set: the rate (or the quality, 0-100), the effort (0-100), the reference frames (0: the
+    // encoder's choice) and what the encoder read back (0: it did not say), the keyframe spacing; the
+    // most the stream may carry; the rate guard's quantizer for predicted frames (0: the encoder's own).
+    std::uint32_t target_kbps = 0;
+    std::uint32_t quality = 0;
+    std::uint32_t effort = 0;
+    std::uint32_t references = 0;
+    std::uint32_t references_now = 0;
+    std::uint32_t keyframe_seconds = 0;
+    std::uint32_t ceiling_kbps = 0;
+    std::uint32_t guard_quantiser = 0;
+    // The visualizer: the size drawn, the new pictures the device was shown of those wanted a second,
+    // the longest stretch without one (ms).
+    std::uint32_t drawn_width = 0;
+    std::uint32_t drawn_height = 0;
+    std::uint32_t new_pictures = 0;
+    std::uint32_t wanted = 0;
+    std::uint32_t still_ms = 0;
+    // Each stage's mean a frame (microseconds): the visualizer's drawing, taking its picture, the
+    // layout, the conversion, the encoder.
+    std::uint32_t draw_us = 0;
+    std::uint32_t take_us = 0;
+    std::uint32_t layout_us = 0;
+    std::uint32_t convert_us = 0;
+    std::uint32_t encode_us = 0;
+    // The pace: one frame in `stride` gets a new picture; the encoder's pictures a second while they
+    // wait for it (0: it keeps up); frames held late, for weight or passed by the clock; the sound's
+    // wait for the picture (ms); how far ahead of the device's need the picture was made (ms); what
+    // the link carried of what the stream needs (%, 0: not measured).
+    std::uint32_t stride = 1;
+    std::uint32_t encoder_pace = 0;
+    std::uint32_t held = 0;
+    std::uint32_t waited_ms = 0;
+    std::int32_t ahead_ms = 0;
+    std::uint32_t link_percent = 0;
+    video::RateControl rate_control = video::RateControl::ConstantBitrate;
     bool hevc = false;
     bool ten_bit = false;
     bool hardware = false;
-    std::uint32_t height = 0;
-    std::uint32_t frames_per_second = 0;
-    std::uint32_t kbps = 0;              // as encoded
-    std::uint32_t quantiser_tenths = 0;  // mean; 0: not reported
-    std::uint32_t stride = 1;            // one new frame in so many (paced)
-    // The visualizer: new pictures the device was shown, of those wanted a second; its drawing and the
-    // encoder's time a picture (mean, microseconds); the size it draws at, in eighths of its place.
-    std::uint32_t new_pictures = 0;
-    std::uint32_t wanted = 0;
-    std::uint32_t draw_us = 0;
-    std::uint32_t encode_us = 0;
-    std::uint32_t draw_eighths = 8;
+    bool playing = false;        // the device plays (ahead_ms is known)
+    bool link_stride = false;    // the link set the stride, not the encoder
+    bool guard_holding = false;  // the rate guard holds every other picture
   };
 
-  StatsOsd() = default;
+  StatsOsd();
   ~StatsOsd() override = default;
   StatsOsd(const StatsOsd&) = delete;
   StatsOsd& operator=(const StatsOsd&) = delete;
@@ -57,47 +118,70 @@ class StatsOsd final : public CastComposer::Overlay {
   StatsOsd& operator=(StatsOsd&&) = delete;
 
   // Once a second: the figures to show (changed() if they look different).
-  void set_figures(const SoundNow& sound, const Picture& picture);
+  void set_figures(const SoundNow& sound, const DeliveryNow& delivery, const Picture& picture,
+                   const VideoStats& stats);
 
   [[nodiscard]] bool changed() noexcept override { return changed_; }
   void paint(ID2D1DeviceContext& context, D2D1_RECT_F area, bool picture) override;
 
  private:
-  static constexpr std::size_t kLineRoom = 96;
+  static constexpr std::size_t kSeconds = SoundNow::kSeconds;  // the graphs'
+  static constexpr std::size_t kColumnLines = 4;               // the audio's and the video's
+  static constexpr std::size_t kRestLines = 7;
+  static constexpr std::size_t kBrushes = 16;
   struct Line {
-    std::array<wchar_t, kLineRoom> words{};
-    std::size_t length = 0;
+    OsdWords words;
     Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-    [[nodiscard]] std::wstring_view text() const noexcept { return {words.data(), length}; }
   };
-  // `made` (of kLineRoom at most) into `line` if it differs; changed_ then.
-  void take(Line& line, const std::array<wchar_t, kLineRoom>& made, std::size_t length);
-  void take_sound(const SoundNow& sound);  // its two lines
-  void take_picture(const Picture& picture);
-  void take_visualiser(const Picture& picture);
-  void take_resources();  // the process's, since the last time
+  struct Brush {
+    std::uint32_t colour = 0;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+  };
+  // `made` into `line` if it differs; changed_ then.
+  void take(Line& line, const OsdWords& made);
+  void take_sound(const SoundNow& sound, const DeliveryNow& delivery);
+  void take_picture(const Picture& picture, const VideoStats& stats);
+  void take_graphs(const SoundNow& sound, const Picture& picture, const VideoStats& stats);
+  void take_delivery(const DeliveryNow& delivery, const Picture& picture);
+  void take_frames(const Picture& picture);  // the visualizer, the stages, the pace
+  void take_resources();                     // the process's, since the last time
   [[nodiscard]] bool prepare(ID2D1DeviceContext& context);
-  void say(ID2D1DeviceContext& context, Line& line, IDWriteTextFormat& format, D2D1_RECT_F place,
-           std::uint32_t colour);
-  void graph(ID2D1DeviceContext& context, D2D1_RECT_F place);
+  [[nodiscard]] ID2D1SolidColorBrush* brush(ID2D1DeviceContext& context, std::uint32_t colour);
+  void say(ID2D1DeviceContext& context, Line& line, IDWriteTextFormat& format, D2D1_RECT_F place);
+  void sound_graph(ID2D1DeviceContext& context, D2D1_RECT_F place);
+  void picture_graph(ID2D1DeviceContext& context, D2D1_RECT_F place);
+  void frame_graph(ID2D1DeviceContext& context, D2D1_RECT_F place);  // its top and bottom lines
+  // A column of lines from `place`'s top; with a graph and its key under them (the sound's or the
+  // picture's).
+  void column(ID2D1DeviceContext& context, std::span<Line> lines, D2D1_RECT_F place);
+  void graph_column(ID2D1DeviceContext& context, std::span<Line> lines, D2D1_RECT_F place, bool sound);
 
-  Line sound_;    // "Level 4 · 432 kbit/s"
-  Line bits_;     // "7.7 bits (24–16) · 30 dB margin"
-  Line picture_;  // "H.264, hardware · 1080p30 · 8.0 Mbit/s · QP 11"
-  Line visual_;   // "Visualizer 30 of 30 new · draws 2.1 ms · encode 1.4 ms"
-  Line machine_;  // "CPU 12% · ours 8% · 412 MB" (of one processor, as the Resources page)
-  Line top_;      // the graph's top: the stream's rate uncompressed
-  std::array<SoundSecond, SoundNow::kSeconds> seconds_{};
+  std::array<Line, kColumnLines> audio_;
+  std::array<Line, kColumnLines> video_;
+  std::array<Line, kRestLines> rest_;
+  Line audio_top_;  // the graphs' tops: the sound's rate uncompressed, the picture's scale (Mbit/s)
+  Line video_top_;
+  Line audio_key_;  // the graphs' keys
+  Line video_key_;
+  std::array<SoundSecond, kSeconds> seconds_{};
   std::uint32_t seconds_known_ = 0;
   std::uint32_t pcm_kbps_ = 0;
-  // take_resources(): the process's and our threads' processor time (100 ns) when last read, and when.
+  std::array<std::uint32_t, kSeconds> video_kbps_{};  // the oldest first
+  std::array<std::uint32_t, kSeconds> video_quantiser_{};
+  std::uint32_t video_scale_kbps_ = 1;  // the picture graph's top
+  std::uint32_t video_target_kbps_ = 0;
+  // take_resources(): the process's and our threads' processor time (100 ns) when last read, our
+  // allocations, and when.
   std::uint64_t process_ticks_ = 0;
   std::uint64_t own_ticks_ = 0;
+  std::uint64_t allocations_ = 0;
   std::uint64_t read_at_ = 0;  // GetTickCount64, ms
   Microsoft::WRL::ComPtr<IDWriteFactory> text_factory_;
   Microsoft::WRL::ComPtr<IDWriteTextFormat> format_;
   Microsoft::WRL::ComPtr<IDWriteTextFormat> small_;
-  Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
+  Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> paint_;  // the ground and the graphs (its colour changes)
+  std::array<Brush, kBrushes> brushes_{};               // the words' (each keeps its colour)
+  std::size_t brush_count_ = 0;
   bool changed_ = true;
 };
 

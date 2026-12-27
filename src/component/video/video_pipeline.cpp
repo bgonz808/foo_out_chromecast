@@ -2304,6 +2304,7 @@ class VideoPipeline::Worker {
                                        std::to_string(millis_since(began_)) + " ms");
     }
     timings_.take.record(picture_.read_micros);
+    stage_sums_.take.add(picture_.read_micros);
     if (picture_.finished != Clock::time_point{}) {
       timings_.age_taken.record(micros_since(picture_.finished));
     }
@@ -2359,6 +2360,8 @@ class VideoPipeline::Worker {
         timings_.compose_draw.record(timing.paint_us);
         timings_.compose_end.record(timing.end_draw_us);
         timings_.convert.record(vp);
+        stage_sums_.layout.add(timing.acquire_us + timing.paint_us + timing.end_draw_us);
+        stage_sums_.convert.add(vp);
         note_band_card(composer_->take_band_card());
       }
       if (converted == nullptr) {
@@ -2375,7 +2378,9 @@ class VideoPipeline::Worker {
       if (converted == nullptr) {
         return false;
       }
-      timings_.convert.record(micros_since(converting));
+      const std::uint32_t converted_us = micros_since(converting);
+      timings_.convert.record(converted_us);
+      stage_sums_.convert.add(converted_us);
       card_picture_ = converted;
       ++second_.on_card;
       return true;
@@ -2387,7 +2392,9 @@ class VideoPipeline::Worker {
     nv12_.resize(video::nv12_bytes(setup_.width, setup_.height));
     video::bgra_to_nv12(picture_.pixels, setup_.width, setup_.height, nv12_);
     moved::add(moved::Stage::Convert, nv12_.size());
-    timings_.convert.record(micros_since(converting));
+    const std::uint32_t converted_us = micros_since(converting);
+    timings_.convert.record(converted_us);
+    stage_sums_.convert.add(converted_us);
     return true;
   }
 
@@ -2427,7 +2434,9 @@ class VideoPipeline::Worker {
     if (converted == nullptr) {
       return false;
     }
-    timings_.convert.record(micros_since(converting));
+    const std::uint32_t converted_us = micros_since(converting);
+    timings_.convert.record(converted_us);
+    stage_sums_.convert.add(converted_us);
     card_picture_ = converted;
     return true;
   }
@@ -3480,26 +3489,58 @@ class VideoPipeline::Worker {
   // Once a second: the second's figures into the histories, the board and the trace.
   // The test aid's figures over the picture, once a second: the sound's newest second (the output's, on
   // the status board) and the picture's.
-  void tell_osd() {
+  void tell_osd(std::uint64_t waited_ms) {
     if (osd_ == nullptr) {
       return;
     }
     StatusBoard::instance().sound(osd_sound_);
-    osd_->set_figures(osd_sound_, video::StatsOsd::Picture{
-                                      .hevc = status_.hevc,
-                                      .ten_bit = status_.ten_bit,
-                                      .hardware = status_.hardware,
-                                      .height = setup_.height,
-                                      .frames_per_second = setup_.frames_per_second,
-                                      .kbps = status_.stats.kbps_seconds_ago(0),
-                                      .quantiser_tenths = status_.stats.quantiser_tenths_seconds_ago(0),
-                                      .stride = status_.stride,
-                                      .new_pictures = second_.new_pictures,
-                                      .wanted = target_fps(),
-                                      .draw_us = stage_second_.draw_mean_us(),
-                                      .encode_us = stage_second_.encode_mean_us(),
-                                      .draw_eighths = status_.draw_eighths,
-                                  });
+    std::uint32_t references_now = 0;  // (as the encoder read it back)
+    for (const video::SettingNote& note : status_.settings_taken) {
+      if (note.name == "reference frames") {
+        references_now = note.now.value_or(0);
+      }
+    }
+    const bool playing = second_.ahead_ms != trace::kNotPlaying;
+    osd_->set_figures(
+        osd_sound_, StatusBoard::instance().delivery(),
+        video::StatsOsd::Picture{
+            .encoder = status_.encoder,
+            .visualiser = status_.visualiser,
+            .since_keyframe = status_.stats.frames_since_keyframe(),
+            .height = setup_.height,
+            .frames_per_second = setup_.frames_per_second,
+            .target_kbps = setup_.kbps,
+            .quality = setup_.quality,
+            .effort = setup_.effort,
+            .references = setup_.references,
+            .references_now = references_now,
+            .keyframe_seconds = setup_.keyframe_seconds,
+            .ceiling_kbps = ceiling(),
+            .guard_quantiser = status_.weight.quantiser,
+            .drawn_width = status_.drawn_width,
+            .drawn_height = status_.drawn_height,
+            .new_pictures = second_.new_pictures,
+            .wanted = target_fps(),
+            .still_ms = second_.still_ms,
+            .draw_us = stage_second_.draw_mean_us(),
+            .take_us = stage_sums_.take.mean_us(),
+            .layout_us = stage_sums_.layout.mean_us(),
+            .convert_us = stage_sums_.convert.mean_us(),
+            .encode_us = stage_second_.encode_mean_us(),
+            .stride = status_.stride,
+            .encoder_pace = second_.encoder_pace,
+            .held = second_.held_late + second_.held_heavy + second_.held_passed,
+            .waited_ms = static_cast<std::uint32_t>(std::min<std::uint64_t>(waited_ms, UINT32_MAX)),
+            .ahead_ms = playing ? second_.ahead_ms : 0,
+            .link_percent = link_steps_.carried_kbps() != 0 ? link_steps_.share_percent() : 0,
+            .rate_control = setup_.rate_control,
+            .hevc = status_.hevc,
+            .ten_bit = status_.ten_bit,
+            .hardware = status_.hardware,
+            .playing = playing,
+            .link_stride = link_stride_on_ && link_steps_.stride() > stride_steps_.stride(),
+            .guard_holding = status_.weight.helping},
+        status_.stats);
   }
 
   void publish_second() {
@@ -3627,8 +3668,9 @@ class VideoPipeline::Worker {
     tend_draw_rate();
     tend_draw_scale();
     watch_answers();
-    tell_osd();
+    tell_osd(waited);
     stage_second_ = {};
+    stage_sums_ = {};
     if (++seconds_published_ % kRotateEverySeconds == 0) {
       status_.stats.rotate();
       timings_.age_taken.rotate();
@@ -3753,6 +3795,14 @@ class VideoPipeline::Worker {
   SIZE drawn_before_{};              // the size before the last resize
   SIZE awaited_{};                   // a resize's size whose first picture has not come (cx 0: none)
   video::StageSecond stage_second_;  // this second's drawing and hand-overs (tend_draw_scale)
+  // The other stages' times this second (the figures over the picture): taking the visualizer's
+  // picture, the layout, the conversion.
+  struct StageSums {
+    video::StageSum take;
+    video::StageSum layout;
+    video::StageSum convert;
+  };
+  StageSums stage_sums_;
   // This second's timed bands on the card (the test aid's figures): how many, each step's sum.
   struct CardSecond {
     std::uint32_t bands = 0;

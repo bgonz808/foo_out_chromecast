@@ -226,7 +226,8 @@ FOC_TEST(video_stats_counts_each_frame_type_s_sizes_and_quantisers) {
 }
 
 // Audio counted alongside shares the video's seconds, and the chart's top covers both.
-// Each whole second also keeps its frames' mean quantiser, in tenths, of those that reported one.
+// Each whole second also keeps its frames' mean quantiser, in tenths, of those that reported one, and
+// their finest and coarsest.
 FOC_TEST(video_stats_keeps_a_quantiser_timeline) {
   VideoStats stats(4, 640, 360);
   for (const std::uint32_t quantiser : {20U, 30U, 25U, 0U}) {  // the last reported none
@@ -236,7 +237,11 @@ FOC_TEST(video_stats_keeps_a_quantiser_timeline) {
     stats.add(frame(FrameKind::Predicted, 1000));  // a second without one
   }
   FOC_CHECK(stats.quantiser_tenths_seconds_ago(1) == 250);
+  FOC_CHECK(stats.quantiser_least_seconds_ago(1) == 20);  // (the frame without one is not the finest)
+  FOC_CHECK(stats.quantiser_most_seconds_ago(1) == 30);
   FOC_CHECK(stats.quantiser_tenths_seconds_ago(0) == 0);
+  FOC_CHECK(stats.quantiser_least_seconds_ago(0) == 0);
+  FOC_CHECK(stats.quantiser_most_seconds_ago(0) == 0);
   stats.add(frame(FrameKind::Predicted, 1000, 31));
   stats.add(frame(FrameKind::Predicted, 1000, 32));
   stats.hold();

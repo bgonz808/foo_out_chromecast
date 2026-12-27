@@ -55,6 +55,17 @@ struct SoundNow {
   friend bool operator==(const SoundNow&, const SoundNow&) = default;
 };
 
+// The sound's delivery, live (the figures over the picture): its sample rate, the lead in use, what
+// the device holds and what waits in the plugin, and the last second's worst delivery delay.
+struct DeliveryNow {
+  std::uint32_t sample_rate = 0;
+  std::uint32_t lead_ms = 0;
+  std::uint32_t device_ms = 0;
+  std::uint32_t queued_ms = 0;
+  std::uint32_t last_delay_ms = 0;
+  bool delay_observed = false;
+};
+
 struct StatusSnapshot {
   bool active = false;  // an output exists and has reported
   std::string device;
@@ -107,6 +118,8 @@ class StatusBoard {
   [[nodiscard]] bool active() const FOC_EXCLUDES(mutex_);
   // The sound's live figures alone, into one kept by the caller (the Codec page, each second).
   void sound(SoundNow& into) const FOC_EXCLUDES(mutex_);
+  // The sound's delivery alone (nothing allocated: the figures over the picture, each second).
+  [[nodiscard]] DeliveryNow delivery() const FOC_EXCLUDES(mutex_);
 
   static constexpr std::size_t kTimelineSeconds = kStatusSeconds;
   static constexpr std::size_t kMaxEvents = 12;
