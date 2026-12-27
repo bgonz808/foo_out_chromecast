@@ -16,6 +16,7 @@
 #include <string_view>
 #include <utility>
 
+#include "core/attributes.h"
 #include "core/diagnostics/own_heap.h"
 #include "core/diagnostics/own_threads.h"
 #include "core/sound/adaptive_shed.h"
@@ -42,6 +43,7 @@ constexpr float kTopRoom = 36.0F;  // right of a graph: its top's figure
 constexpr float kTopGap = 4.0F;
 constexpr float kTopRaise = 8.0F;
 constexpr float kBarGap = 2.0F;
+constexpr float kTopMark = 3.0F;  // along the sound graph's top, a second the shed read lower
 constexpr float kQuantiserWidth = 1.5F;
 constexpr float kRound = 8.0F;
 constexpr float kGraphLines = 4.0F;  // the audio's and the video's (StatsOsd::kColumnLines)
@@ -69,10 +71,62 @@ constexpr unsigned kLevels = sound::AdaptiveShed::kLevels;
 constexpr std::uint32_t kTenths = 10;
 constexpr std::uint32_t kThousand = 1000;
 constexpr std::uint32_t kPercent = 100;
-constexpr std::uint8_t kNoNoise = 0xFF;  // (SoundSecond::noise_under)
-constexpr double kCoarsest = 510.0;      // the quantizer's coarsest (51), in tenths
-constexpr std::size_t kNameRoom = 64;    // the visualizer's name: wide characters read
-constexpr std::size_t kNameShown = 24;   // and shown
+constexpr std::uint8_t kNoNoise = 0xFF;   // (SoundSecond::noise_under)
+constexpr double kCoarsest = 510.0;       // the quantizer's coarsest (51), in tenths
+constexpr std::size_t kNameRoom = 64;     // the visualizer's name: wide characters read
+constexpr std::size_t kNameShown = 24;    // and shown
+constexpr std::uint32_t kTop = 0xC08BF0;  // the shed's top under a master's cut: its words, the graph's marks
+constexpr wchar_t kFigureSpace = 0x2007;  // as wide as a digit (Segoe UI's ten digits are one width)
+constexpr std::uint8_t kNarrowSeconds = 30;
+constexpr std::size_t kFigureRoom = 24;  // a figure's characters
+constexpr std::uint32_t kDimWords = 0;   // (in_slot: no colour of its own)
+
+// The figures that change, each with its room (OsdSlot).
+enum class Slot : std::uint8_t {
+  SampleRate,
+  Bits,
+  Block,
+  Top,
+  Rate,
+  Share,
+  Used,
+  Edges,
+  Noise,
+  Target,
+  VideoRate,
+  Peak,
+  Ceiling,
+  Quantiser,
+  QuantiserRange,
+  SinceKey,
+  Drawn,
+  NewPictures,
+  Still,
+  Draw,
+  Take,
+  Layout,
+  Convert,
+  Encode,
+  Held,
+  Waits,
+  DeviceHeld,
+  Lead,
+  Ahead,
+  Delivery,
+  Queued,
+  Link,
+  Processor,
+  Ours,
+  Private,
+  Heap,
+  Allocations,
+  Count
+};
+static_assert(static_cast<std::size_t>(Slot::Count) <= kOsdSlots);
+
+OsdSlot& at(OsdSlots& slots FOC_LIFETIMEBOUND, Slot slot) {
+  return slots.at(static_cast<std::size_t>(slot));
+}
 
 // Appends to `words` (as far as they hold).
 template <typename... Args>
@@ -108,7 +162,49 @@ void figure(OsdWords& words, std::wformat_string<Args...> format, Args&&... args
   coloured(words, kText, format, std::forward<Args>(args)...);
 }
 
-// `value` in `unit`s to a tenth ("8.1"), as a figure or dim.
+// `made` in its room: figure spaces before it to the slot's width (so what follows stays put), the slot
+// widened at once or narrowed after kNarrowSeconds of narrower figures; in `colour` (kDimWords: none).
+void in_slot(OsdWords& words, OsdSlot& slot, std::wstring_view made, std::uint32_t colour) {
+  const auto length = static_cast<std::uint8_t>(std::min(made.size(), kFigureRoom));
+  if (length >= slot.width || ++slot.narrower_for >= kNarrowSeconds) {
+    slot.width = length;
+    slot.narrower_for = 0;
+  }
+  const std::uint32_t from = words.length;
+  for (std::uint8_t pad = length; pad < slot.width && words.length < words.text.size(); ++pad) {
+    words.text.at(words.length) = kFigureSpace;
+    ++words.length;
+  }
+  plain(words, L"{}", made.substr(0, length));
+  if (colour != kDimWords) {
+    mark(words, from, colour, false);
+  }
+}
+
+// A figure in its room, in `colour`.
+template <typename... Args>
+void slotted(OsdWords& words, OsdSlot& slot, std::uint32_t colour, std::wformat_string<Args...> format,
+             Args&&... args) {
+  std::array<wchar_t, kFigureRoom> room{};
+  const auto made = std::format_to_n(room.begin(), static_cast<std::ptrdiff_t>(room.size()), format,
+                                     std::forward<Args>(args)...);
+  const auto length = static_cast<std::size_t>(std::min<std::ptrdiff_t>(made.size, std::ssize(room)));
+  in_slot(words, slot, std::wstring_view(room.data(), length), colour);
+}
+
+// A figure in its room, bright.
+template <typename... Args>
+void number(OsdWords& words, OsdSlot& slot, std::wformat_string<Args...> format, Args&&... args) {
+  slotted(words, slot, kText, format, std::forward<Args>(args)...);
+}
+
+// `value` in `unit`s to a tenth ("8.1") in its room, as a figure or dim.
+void tenths(OsdWords& words, OsdSlot& slot, std::uint64_t value, std::uint32_t unit, bool lit) {
+  const std::uint64_t rounded = ((value * kTenths) + (unit / 2)) / unit;
+  slotted(words, slot, lit ? kText : kDimWords, L"{}.{}", rounded / kTenths, rounded % kTenths);
+}
+
+// The same where it does not change often (a graph's top).
 void tenths(OsdWords& words, std::uint64_t value, std::uint32_t unit, bool lit) {
   const std::uint64_t rounded = ((value * kTenths) + (unit / 2)) / unit;
   const std::uint32_t from = words.length;
@@ -199,7 +295,7 @@ std::wstring_view widen(std::string_view name, std::span<wchar_t> room) {
   return {room.data(), static_cast<std::size_t>(std::max(made, 0))};
 }
 
-void audio_format(OsdWords& words, const SoundNow& sound, const DeliveryNow& delivery) {
+void audio_format(OsdWords& words, OsdSlots& slots, const SoundNow& sound, const DeliveryNow& delivery) {
   section(words, L"AUDIO");
   if (!sound.known) {
     plain(words, L"no FLAC figures");
@@ -207,20 +303,20 @@ void audio_format(OsdWords& words, const SoundNow& sound, const DeliveryNow& del
   }
   plain(words, L"FLAC · ");
   if (delivery.sample_rate != 0) {
-    tenths(words, delivery.sample_rate, kThousand, true);
+    tenths(words, at(slots, Slot::SampleRate), delivery.sample_rate, kThousand, true);
     plain(words, L" kHz · ");
   }
   const std::uint32_t source = (sound.source_tenths + (kTenths / 2)) / kTenths;
   if (source != 0 && source < sound.bits) {
-    figure(words, L"{}", source);
+    number(words, at(slots, Slot::Bits), L"{}", source);
     plain(words, L" of {}-bit", sound.bits);
   } else {
-    figure(words, L"{}", sound.bits);
+    number(words, at(slots, Slot::Bits), L"{}", sound.bits);
     plain(words, L"-bit");
   }
 }
 
-void audio_level(OsdWords& words, const SoundNow& sound) {
+void audio_level(OsdWords& words, OsdSlots& slots, const SoundNow& sound) {
   section(words, {});
   if (!sound.known) {
     return;
@@ -232,26 +328,33 @@ void audio_level(OsdWords& words, const SoundNow& sound) {
     plain(words, L" of {}", kLevels);
   }
   plain(words, L" · blocks of ");
-  figure(words, L"{}", sound.block);
+  number(words, at(slots, Slot::Block), L"{}", sound.block);
+  if (sound.level != 0 && sound.top_hz < sound.ceiling_hz) {
+    constexpr std::uint32_t kHundred = 100;
+    const std::uint32_t hundreds = (sound.top_hz + (kHundred / 2)) / kHundred;
+    plain(words, L" · reads to ");
+    slotted(words, at(slots, Slot::Top), kTop, L"{}.{}k", hundreds / kTenths, hundreds % kTenths);
+  }
 }
 
-void audio_rate(OsdWords& words, const SoundNow& sound) {
+void audio_rate(OsdWords& words, OsdSlots& slots, const SoundNow& sound) {
   section(words, {});
   if (!sound.known) {
     return;
   }
-  figure(words, L"{}", sound.kbps);
+  number(words, at(slots, Slot::Rate), L"{}", sound.kbps);
   plain(words, L" kbit/s");
   if (sound.pcm_kbps != 0) {
     plain(words, L" · ");
-    figure(words, L"{}%", ((sound.kbps * kPercent) + (sound.pcm_kbps / 2)) / sound.pcm_kbps);
+    number(words, at(slots, Slot::Share), L"{}%",
+           ((sound.kbps * kPercent) + (sound.pcm_kbps / 2)) / sound.pcm_kbps);
     plain(words, L" of {} uncompressed", sound.pcm_kbps);
   }
 }
 
 // The bits the sound uses, from under its headroom down to the kept ones (as the Codec page), and how
 // far under the music the shed's noise stays.
-void audio_bits(OsdWords& words, const SoundNow& sound) {
+void audio_bits(OsdWords& words, OsdSlots& slots, const SoundNow& sound) {
   section(words, {});
   if (!sound.known) {
     return;
@@ -264,11 +367,14 @@ void audio_bits(OsdWords& words, const SoundNow& sound) {
   const auto edge = [&sound](std::uint32_t tenths_down) {
     return ((sound.bits * kTenths) - std::min(tenths_down, sound.bits * kTenths) + (kTenths / 2)) / kTenths;
   };
-  figure(words, L"{}.{}", used / kTenths, used % kTenths);
-  plain(words, L" bits ({}–{})", edge(sound.headroom_tenths), edge(sound.kept_tenths));
+  number(words, at(slots, Slot::Used), L"{}.{}", used / kTenths, used % kTenths);
+  plain(words, L" bits (");
+  slotted(words, at(slots, Slot::Edges), kDimWords, L"{}–{}", edge(sound.headroom_tenths),
+          edge(sound.kept_tenths));
+  plain(words, L")");
   if (sound.level != 0 && sound.noise_under != kNoNoise) {
     plain(words, L" · noise ");
-    figure(words, L"{} dB", static_cast<unsigned>(sound.noise_under));
+    number(words, at(slots, Slot::Noise), L"{} dB", static_cast<unsigned>(sound.noise_under));
     plain(words, L" under");
   }
 }
@@ -287,18 +393,18 @@ void video_header(OsdWords& words, const StatsOsd::Picture& picture) {
   figure(words, L"{}p{}", picture.height, picture.frames_per_second);
 }
 
-void video_mode(OsdWords& words, const StatsOsd::Picture& picture) {
+void video_mode(OsdWords& words, OsdSlots& slots, const StatsOsd::Picture& picture) {
   section(words, {});
   switch (picture.rate_control) {
     case RateControl::ConstantBitrate:
     case RateControl::VariableBitrate:
       plain(words, L"{} ", picture.rate_control == RateControl::ConstantBitrate ? L"constant" : L"variable");
-      tenths(words, picture.target_kbps, kThousand, true);
+      tenths(words, at(slots, Slot::Target), picture.target_kbps, kThousand, true);
       plain(words, L" Mbit/s");
       break;
     case RateControl::Quality:
       plain(words, L"quality ");
-      figure(words, L"{}", picture.quality);
+      number(words, at(slots, Slot::Target), L"{}", picture.quality);
       break;
   }
   plain(words, L" · {} · ", effort_word(picture.effort));
@@ -311,37 +417,39 @@ void video_mode(OsdWords& words, const StatsOsd::Picture& picture) {
   plain(words, L" · key {} s", picture.keyframe_seconds);
 }
 
-void video_rate(OsdWords& words, const StatsOsd::Picture& picture, std::uint32_t kbps, std::uint32_t peak) {
+void video_rate(OsdWords& words, OsdSlots& slots, const StatsOsd::Picture& picture, std::uint32_t kbps,
+                std::uint32_t peak) {
   section(words, {});
-  tenths(words, kbps, kThousand, true);
+  tenths(words, at(slots, Slot::VideoRate), kbps, kThousand, true);
   plain(words, L" Mbit/s · peak ");
-  tenths(words, peak, kThousand, true);
+  tenths(words, at(slots, Slot::Peak), peak, kThousand, true);
   if (picture.ceiling_kbps != 0) {
     plain(words, L" · ceiling ");
-    tenths(words, picture.ceiling_kbps, kThousand, false);
+    tenths(words, at(slots, Slot::Ceiling), picture.ceiling_kbps, kThousand, false);
   }
 }
 
 // The quantizer this second (mean, finest to coarsest), the frames since a keyframe, the rate guard's
 // hand when it takes over.
-void video_quantiser(OsdWords& words, const StatsOsd::Picture& picture, const VideoStats& stats) {
+void video_quantiser(OsdWords& words, OsdSlots& slots, const StatsOsd::Picture& picture,
+                     const VideoStats& stats) {
   section(words, {});
   const std::uint32_t mean = stats.quantiser_tenths_seconds_ago(0);
   if (mean == 0) {
     plain(words, L"QP not said");
   } else {
     plain(words, L"QP ");
-    figure(words, L"{}", (mean + (kTenths / 2)) / kTenths);
+    number(words, at(slots, Slot::Quantiser), L"{}", (mean + (kTenths / 2)) / kTenths);
     const std::uint32_t least = stats.quantiser_least_seconds_ago(0);
     const std::uint32_t most = stats.quantiser_most_seconds_ago(0);
     if (most > least) {
       plain(words, L" (");
-      figure(words, L"{}–{}", least, most);
+      number(words, at(slots, Slot::QuantiserRange), L"{}–{}", least, most);
       plain(words, L")");
     }
   }
   plain(words, L" · key ");
-  figure(words, L"{}", picture.since_keyframe);
+  number(words, at(slots, Slot::SinceKey), L"{}", picture.since_keyframe);
   plain(words, L" frames ago");
   if (picture.guard_holding) {
     coloured(words, kWarn, L" · guard holding");
@@ -350,7 +458,7 @@ void video_quantiser(OsdWords& words, const StatsOsd::Picture& picture, const Vi
   }
 }
 
-void visual_line(OsdWords& words, const StatsOsd::Picture& picture) {
+void visual_line(OsdWords& words, OsdSlots& slots, const StatsOsd::Picture& picture) {
   section(words, L"VISUAL");
   std::array<wchar_t, kNameRoom> room{};
   const std::wstring_view name = widen(picture.visualiser, room);
@@ -358,29 +466,31 @@ void visual_line(OsdWords& words, const StatsOsd::Picture& picture) {
     plain(words, L"{} · ", name.substr(0, kNameShown));
   }
   if (picture.drawn_width != 0) {
-    figure(words, L"{}×{}", picture.drawn_width, picture.drawn_height);
+    number(words, at(slots, Slot::Drawn), L"{}×{}", picture.drawn_width, picture.drawn_height);
     plain(words, L" · ");
   }
-  figure(words, L"{}/{}", picture.new_pictures, picture.wanted);
+  number(words, at(slots, Slot::NewPictures), L"{}/{}", picture.new_pictures, picture.wanted);
   plain(words, L" new · still ");
-  figure(words, L"{} ms", picture.still_ms);
+  number(words, at(slots, Slot::Still), L"{} ms", picture.still_ms);
 }
 
 // Each stage's mean a frame.
-void stage_line(OsdWords& words, const StatsOsd::Picture& picture) {
+void stage_line(OsdWords& words, OsdSlots& slots, const StatsOsd::Picture& picture) {
   section(words, L"FRAME");
   constexpr std::array<std::wstring_view, 5> kStages{L"draw ", L" · take ", L" · layout ", L" · convert ",
                                                      L" · encode "};
   const std::array<std::uint32_t, kStages.size()> micros{picture.draw_us, picture.take_us, picture.layout_us,
                                                          picture.convert_us, picture.encode_us};
+  constexpr std::array<Slot, kStages.size()> kRooms{Slot::Draw, Slot::Take, Slot::Layout, Slot::Convert,
+                                                    Slot::Encode};
   for (std::size_t stage = 0; stage < kStages.size(); ++stage) {
     plain(words, L"{}", kStages.at(stage));
-    tenths(words, micros.at(stage), kThousand, true);
+    tenths(words, at(slots, kRooms.at(stage)), micros.at(stage), kThousand, true);
   }
   plain(words, L" ms");
 }
 
-void pace_line(OsdWords& words, const StatsOsd::Picture& picture) {
+void pace_line(OsdWords& words, OsdSlots& slots, const StatsOsd::Picture& picture) {
   section(words, L"PACE");
   if (picture.stride <= 1) {
     figure(words, L"full rate");
@@ -395,20 +505,21 @@ void pace_line(OsdWords& words, const StatsOsd::Picture& picture) {
     coloured(words, kWarn, L"{}/s", picture.encoder_pace);
   }
   plain(words, L" · held ");
-  figure(words, L"{}", picture.held);
+  number(words, at(slots, Slot::Held), L"{}", picture.held);
   plain(words, L" · waits ");
-  figure(words, L"{} ms", picture.waited_ms);
+  number(words, at(slots, Slot::Waits), L"{} ms", picture.waited_ms);
 }
 
-void memory_line(OsdWords& words, std::uint64_t private_bytes, const own_heap::Figures& heap,
+void memory_line(OsdWords& words, OsdSlots& slots, std::uint64_t private_bytes, const own_heap::Figures& heap,
                  std::uint64_t allocations) {
   constexpr std::uint64_t kMegabyte = std::uint64_t{1} << 20U;
   section(words, L"MEMORY");
-  figure(words, L"{} MB", private_bytes / kMegabyte);
+  number(words, at(slots, Slot::Private), L"{} MB", private_bytes / kMegabyte);
   plain(words, L" · our heap ");
-  figure(words, L"{} MB", static_cast<std::uint64_t>(std::max<std::int64_t>(heap.bytes, 0)) / kMegabyte);
+  number(words, at(slots, Slot::Heap), L"{} MB",
+         static_cast<std::uint64_t>(std::max<std::int64_t>(heap.bytes, 0)) / kMegabyte);
   plain(words, L" · allocs ");
-  figure(words, L"{}/s", allocations);
+  number(words, at(slots, Slot::Allocations), L"{}/s", allocations);
 }
 
 std::uint64_t ticks(const FILETIME& time) noexcept {
@@ -457,10 +568,10 @@ void StatsOsd::set_figures(const SoundNow& sound, const DeliveryNow& delivery, c
 
 void StatsOsd::take_sound(const SoundNow& sound, const DeliveryNow& delivery) {
   std::array<OsdWords, kColumnLines> made{};
-  audio_format(made.at(0), sound, delivery);
-  audio_level(made.at(1), sound);
-  audio_rate(made.at(2), sound);
-  audio_bits(made.at(3), sound);
+  audio_format(made.at(0), slots_, sound, delivery);
+  audio_level(made.at(1), slots_, sound);
+  audio_rate(made.at(2), slots_, sound);
+  audio_bits(made.at(3), slots_, sound);
   for (std::size_t line = 0; line < kColumnLines; ++line) {
     take(audio_.at(line), made.at(line));
   }
@@ -473,9 +584,9 @@ void StatsOsd::take_picture(const Picture& picture, const VideoStats& stats) {
   }
   std::array<OsdWords, kColumnLines> made{};
   video_header(made.at(0), picture);
-  video_mode(made.at(1), picture);
-  video_rate(made.at(2), picture, stats.kbps_seconds_ago(0), peak);
-  video_quantiser(made.at(3), picture, stats);
+  video_mode(made.at(1), slots_, picture);
+  video_rate(made.at(2), slots_, picture, stats.kbps_seconds_ago(0), peak);
+  video_quantiser(made.at(3), slots_, picture, stats);
   for (std::size_t line = 0; line < kColumnLines; ++line) {
     take(video_.at(line), made.at(line));
   }
@@ -487,10 +598,14 @@ void StatsOsd::take_graphs(const SoundNow& sound, const Picture& picture, const 
     plain(top, L"{}", sound.pcm_kbps);
   }
   take(audio_top_, top);
-  if (sound.seconds != seconds_ || sound.seconds_known != seconds_known_ || sound.pcm_kbps != pcm_kbps_) {
+  constexpr std::uint32_t kHundred = 100;
+  const std::uint32_t ceiling = (sound.ceiling_hz + (kHundred / 2)) / kHundred;
+  if (sound.seconds != seconds_ || sound.seconds_known != seconds_known_ || sound.pcm_kbps != pcm_kbps_ ||
+      ceiling != ceiling_hundreds_) {
     seconds_ = sound.seconds;
     seconds_known_ = sound.seconds_known;
     pcm_kbps_ = sound.pcm_kbps;
+    ceiling_hundreds_ = ceiling;
     changed_ = true;
   }
 
@@ -526,15 +641,16 @@ void StatsOsd::take_delivery(const DeliveryNow& delivery, const Picture& picture
     plain(tv, L"no sound");
   } else {
     plain(tv, L"sound ");
-    tenths(tv, delivery.device_ms, kThousand, true);
+    tenths(tv, at(slots_, Slot::DeviceHeld), delivery.device_ms, kThousand, true);
     plain(tv, L" s held · lead ");
-    tenths(tv, delivery.lead_ms, kThousand, false);
+    tenths(tv, at(slots_, Slot::Lead), delivery.lead_ms, kThousand, false);
     plain(tv, L" s");
   }
   if (picture.playing) {
     plain(tv, L" · picture ");
     const std::int64_t ahead = picture.ahead_ms;
-    tenths(tv, static_cast<std::uint64_t>(ahead >= 0 ? ahead : -ahead), kThousand, true);
+    tenths(tv, at(slots_, Slot::Ahead), static_cast<std::uint64_t>(ahead >= 0 ? ahead : -ahead), kThousand,
+           true);
     plain(tv, L" s {}", ahead >= 0 ? L"ahead" : L"behind");
   }
   take(rest_.at(0), tv);
@@ -543,16 +659,16 @@ void StatsOsd::take_delivery(const DeliveryNow& delivery, const Picture& picture
   section(link, L"LINK");
   plain(link, L"delivery ");
   if (delivery.delay_observed) {
-    figure(link, L"{} ms", delivery.last_delay_ms);
+    number(link, at(slots_, Slot::Delivery), L"{} ms", delivery.last_delay_ms);
   } else {
     plain(link, L"–");
   }
   plain(link, L" · plugin holds ");
-  tenths(link, delivery.queued_ms, kThousand, true);
+  tenths(link, at(slots_, Slot::Queued), delivery.queued_ms, kThousand, true);
   plain(link, L" s");
   if (picture.link_percent != 0) {
     plain(link, L" · carries ");
-    figure(link, L"{}%", picture.link_percent);
+    number(link, at(slots_, Slot::Link), L"{}%", picture.link_percent);
     plain(link, L" of need");
   }
   take(rest_.at(1), link);
@@ -560,13 +676,13 @@ void StatsOsd::take_delivery(const DeliveryNow& delivery, const Picture& picture
 
 void StatsOsd::take_frames(const Picture& picture) {
   OsdWords made{};
-  visual_line(made, picture);
+  visual_line(made, slots_, picture);
   take(rest_.at(2), made);
   made = {};
-  stage_line(made, picture);
+  stage_line(made, slots_, picture);
   take(rest_.at(3), made);
   made = {};
-  pace_line(made, picture);
+  pace_line(made, slots_, picture);
   take(rest_.at(4), made);
 }
 
@@ -590,16 +706,17 @@ void StatsOsd::take_resources() {
     constexpr std::uint64_t kTicksPerPercentMs = 100;  // (10'000 ticks a ms / 100 %)
     constexpr std::uint64_t kMillisPerSecond = 1000;
     const std::uint64_t took = (now - read_at_) * kTicksPerPercentMs;
-    figure(processor, L"{}%", (process - process_ticks_ + (took / 2)) / took);
+    number(processor, at(slots_, Slot::Processor), L"{}%", (process - process_ticks_ + (took / 2)) / took);
     plain(processor, L" · ours ");
-    figure(processor, L"{}%", (std::min(own - own_ticks_, process - process_ticks_) + (took / 2)) / took);
+    number(processor, at(slots_, Slot::Ours), L"{}%",
+           (std::min(own - own_ticks_, process - process_ticks_) + (took / 2)) / took);
     plain(processor, L" (of one core)");
     PROCESS_MEMORY_COUNTERS_EX counters{};
     counters.cb = sizeof(counters);
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the extended form of the same structure
     if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
                              sizeof(counters)) != 0) {
-      memory_line(memory, counters.PrivateUsage, heap,
+      memory_line(memory, slots_, counters.PrivateUsage, heap,
                   ((heap.allocations - allocations_) * kMillisPerSecond) / (now - read_at_));
     }
   }
@@ -704,6 +821,12 @@ void StatsOsd::sound_graph(ID2D1DeviceContext& context, D2D1_RECT_F place) {
     paint_->SetColor(D2D1::ColorF(level_colour(second.level)));
     context.FillRectangle(D2D1::RectF(left, place.bottom - height, left + pitch - kBarGap, place.bottom),
                           paint_.Get());
+    if (second.top_hundreds != 0 && second.top_hundreds < ceiling_hundreds_) {
+      // (The shed read under its top this second: a master's cut. The level line says how far.)
+      paint_->SetColor(D2D1::ColorF(kTop));
+      context.FillRectangle(D2D1::RectF(left, place.top, left + pitch - kBarGap, place.top + kTopMark),
+                            paint_.Get());
+    }
   }
 }
 

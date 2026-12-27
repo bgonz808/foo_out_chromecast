@@ -1,16 +1,19 @@
 // The cast's own figures drawn over its picture, along the top of the visualizer's place (a test aid,
 // unlisted: video.stats_osd 1) - what the TV plays, on the TV, so that a test can be watched without the
 // pages. Three columns, as many as fit, from the left:
-// - Audio: the stream's format; the shed's level and its blocks; the rate, of the rate uncompressed; the
-//   bits used and how far under the music the shed's noise stays; the rate a second for the last 30 s,
-//   coloured by level.
+// - Audio: the stream's format; the shed's level, its blocks and how high it reads under a master's cut;
+//   the rate, of the rate uncompressed; the bits used and how far under the music the shed's noise
+//   stays; the rate a second for the last 30 s, coloured by level, marked along its top where the shed
+//   read lower.
 // - Video: codec, encoder, size; the rate control, effort, reference frames and keyframe spacing; the
 //   rate, its peak and the ceiling; the quantizer (mean and range this second, the rate guard's when it
 //   takes over) and the frames since a keyframe; the rate and quantizer a second for the last 30 s.
 // - A line each: the TV's buffer and the picture's lead; delivery and the link; the visualizer; each
 //   stage's time a frame; the pace; the processor; memory.
-// Dense on purpose: it is read on a television. The sound's figures are the stream's newest second: the
-// pictures are made as its sound is written, so a picture and the figures drawn on it play together.
+// Dense on purpose: it is read on a television. Each figure that changes keeps its room (OsdSlot), so
+// the words after it stay put and the picture under them still: less to see move, less to encode. The sound's
+// figures are the stream's newest second: the pictures are made as its sound is written, so a picture and the
+// figures drawn on it play together.
 //
 // Drawn by Direct2D in the visualizer's place (CastComposer::Overlay): the conversion then does not
 // set the visualizer in (VideoPipeline), each new picture of it is drawn. On the picture thread;
@@ -56,6 +59,15 @@ struct OsdWords {
   std::uint32_t span_count = 0;
   friend bool operator==(const OsdWords&, const OsdWords&) = default;
 };
+
+// A changing figure's room, in characters: it grows at once to a wider figure and comes back down only
+// after 30 s of narrower ones. A figure is padded to it with figure spaces, as wide as a digit.
+struct OsdSlot {
+  std::uint8_t width = 0;
+  std::uint8_t narrower_for = 0;  // seconds (the figures come once a second)
+};
+inline constexpr std::size_t kOsdSlots = 40;
+using OsdSlots = std::array<OsdSlot, kOsdSlots>;
 
 class StatsOsd final : public CastComposer::Overlay {
  public:
@@ -163,9 +175,11 @@ class StatsOsd final : public CastComposer::Overlay {
   Line video_top_;
   Line audio_key_;  // the graphs' keys
   Line video_key_;
+  OsdSlots slots_{};
   std::array<SoundSecond, kSeconds> seconds_{};
   std::uint32_t seconds_known_ = 0;
   std::uint32_t pcm_kbps_ = 0;
+  std::uint32_t ceiling_hundreds_ = 0;  // the shed's top without a cut, in 100 Hz (the graph's marks)
   std::array<std::uint32_t, kSeconds> video_kbps_{};  // the oldest first
   std::array<std::uint32_t, kSeconds> video_quantiser_{};
   std::uint32_t video_scale_kbps_ = 1;  // the picture graph's top
