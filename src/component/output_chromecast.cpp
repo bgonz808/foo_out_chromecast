@@ -752,13 +752,16 @@ class OutputChromecast : public output_impl {
     for (std::uint64_t second = std::max(seconds_taken_, oldest); second < tally.seconds_closed; ++second) {
       const FlacEncoder::Tally::Second& closed = tally.seconds.at(second % kHeld);
       std::ranges::copy(std::span(now.seconds).subspan(1), now.seconds.begin());  // (one second along)
-      now.seconds.back() = {
-          .kbps = closed.kbps, .kept_tenths = closed.kept_tenths, .source_tenths = closed.source_tenths};
+      now.seconds.back() = {.kbps = closed.kbps,
+                            .kept_tenths = closed.kept_tenths,
+                            .source_tenths = closed.source_tenths,
+                            .headroom_tenths = closed.headroom_tenths};
       now.seconds_known = std::min<std::uint32_t>(now.seconds_known + 1, SoundNow::kSeconds);
       now.known = true;
       now.kbps = closed.kbps;
       now.kept_tenths = closed.kept_tenths;
       now.source_tenths = closed.source_tenths;
+      now.headroom_tenths = closed.headroom_tenths;
     }
     seconds_taken_ = tally.seconds_closed;
     constexpr std::uint64_t kBitsPerKilobit = 1000;

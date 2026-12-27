@@ -403,13 +403,14 @@ LongKernels long_kernels() noexcept {
   return {.window = long_window_baseline, .powers = powers_baseline};
 }
 
-// The low bits zero in every sample already (16-bit sound in a 24-bit stream has 8); 0 for silence.
-unsigned spare_bits(std::span<const std::int32_t> samples) noexcept {
+// The bits any of the samples sets: its low zeros are those zero in every sample already (16-bit
+// sound in a 24-bit stream has 8).
+std::uint32_t bits_set(std::span<const std::int32_t> samples) noexcept {
   std::uint32_t any = 0;
   for (const std::int32_t sample : samples) {
     any |= static_cast<std::uint32_t>(sample);
   }
-  return any == 0 ? 0 : static_cast<unsigned>(std::countr_zero(any));
+  return any;
 }
 
 }  // namespace
@@ -522,9 +523,13 @@ unsigned AdaptiveShed::removed(std::size_t channel) const noexcept {
   return channel < channels_.size() ? channels_[channel].removed : 0;
 }
 
-void AdaptiveShed::apply(std::span<std::vector<std::int32_t>> channels, std::size_t frames) noexcept {
+unsigned AdaptiveShed::zero_before(std::size_t channel) const noexcept {
+  return channel < channels_.size() ? channels_[channel].zero_before : 0;
+}
+
+bool AdaptiveShed::apply(std::span<std::vector<std::int32_t>> channels, std::size_t frames) noexcept {
   if (level_ == 0 || frames != kBlock || channels.size() != channels_.size()) {
-    return;
+    return false;
   }
   const Level& rules = kLevelRules.at(level_ - 1);
   // The block's RMS, the least of its channels', in bits: some are kept under it.
@@ -544,7 +549,9 @@ void AdaptiveShed::apply(std::span<std::vector<std::int32_t>> channels, std::siz
     std::ranges::copy(channel.history, signal_.begin());
     std::ranges::transform(samples, signal_.begin() + static_cast<std::ptrdiff_t>(history_),
                            [](std::int32_t sample) { return static_cast<double>(sample); });
-    const unsigned spare = spare_bits(samples);
+    const std::uint32_t any = bits_set(samples);
+    const unsigned spare = any == 0 ? 0 : static_cast<unsigned>(std::countr_zero(any));  // (0 for silence)
+    channel.zero_before = any == 0 ? bits_ : spare;
     const int bits = std::min({allowed_bits(), under_rms, all_but, static_cast<int>(channel.removed) + 1});
     if (tuning_.shaped && std::cmp_greater(bits, spare)) {
       make_filter(channel);  // (not shaped: the filter stays all zero, the noise flat)
@@ -552,6 +559,7 @@ void AdaptiveShed::apply(std::span<std::vector<std::int32_t>> channels, std::siz
     channel.removed = round_block(channel, samples, static_cast<unsigned>(std::max(bits, 0)), spare);
     std::copy(signal_.end() - static_cast<std::ptrdiff_t>(history_), signal_.end(), channel.history.begin());
   }
+  return true;
 }
 
 int AdaptiveShed::allowed_bits() noexcept {

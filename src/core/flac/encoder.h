@@ -60,6 +60,9 @@ class FlacEncoder {
     // The same before the shed: the bits the sound had (a 16-bit source's 16 of 24). Equal to
     // the kept ones while lossless.
     std::uint64_t source_bit_frames = 0;
+    // The top bits the samples leave unused (the block's loudest under full scale), the same way:
+    // the sound uses the bits from under them down to the kept ones.
+    std::uint64_t headroom_bit_frames = 0;
     std::uint64_t counted_frames = 0;
     std::uint32_t block = 0;  // the last block's frames
     std::uint8_t level = 0;   // the adaptive shed's level, the last block
@@ -70,6 +73,7 @@ class FlacEncoder {
       std::uint32_t kbps = 0;
       std::uint16_t kept_tenths = 0;    // bits kept a sample, in tenths; 0: silence
       std::uint16_t source_tenths = 0;  // before the shed
+      std::uint16_t headroom_tenths = 0;
     };
     static constexpr std::size_t kSeconds = 32;
     std::array<Second, kSeconds> seconds{};  // second n at n % kSeconds: the last kSeconds
@@ -149,6 +153,7 @@ class FlacEncoder {
     std::uint64_t bytes = 0;
     std::uint64_t kept_bit_frames = 0;
     std::uint64_t source_bit_frames = 0;
+    std::uint64_t headroom_bit_frames = 0;
     std::uint64_t counted_frames = 0;
   };
   SecondBegan second_began_;

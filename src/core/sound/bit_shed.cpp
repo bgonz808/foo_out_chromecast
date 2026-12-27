@@ -30,9 +30,9 @@ std::uint64_t BitShed::next() noexcept {
   return mixed ^ (mixed >> kThree);
 }
 
-void BitShed::apply(std::span<std::vector<std::int32_t>> channels, std::size_t frames) noexcept {
+bool BitShed::apply(std::span<std::vector<std::int32_t>> channels, std::size_t frames) noexcept {
   if (shift_ == 0 || frames == 0) {
-    return;
+    return false;
   }
   // The block's own depth: low bits zero in every sample are not there to lose.
   std::uint32_t any = 0;
@@ -41,8 +41,9 @@ void BitShed::apply(std::span<std::vector<std::int32_t>> channels, std::size_t f
       any |= static_cast<std::uint32_t>(sample);
     }
   }
+  zero_before_ = any == 0 ? bits_ : static_cast<unsigned>(std::countr_zero(any));
   if (any == 0 || std::cmp_greater_equal(std::countr_zero(any), shift_)) {
-    return;
+    return false;
   }
   constexpr unsigned kHalfWord = 32;
   const std::uint32_t step_bits = std::uint32_t{1} << shift_;
@@ -64,6 +65,7 @@ void BitShed::apply(std::span<std::vector<std::int32_t>> channels, std::size_t f
       sample = std::clamp(rounded, lowest, highest);
     }
   }
+  return true;
 }
 
 }  // namespace foc::sound

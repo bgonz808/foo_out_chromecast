@@ -29,7 +29,11 @@ class BitShed {
   [[nodiscard]] unsigned keep() const noexcept { return bits_ - shift_; }
 
   // One block, in place: the first `frames` samples of each channel (sign-extended to 32 bits).
-  void apply(std::span<std::vector<std::int32_t>> channels, std::size_t frames) noexcept;
+  // Returns whether it shed the block (not when its bits were zero already).
+  bool apply(std::span<std::vector<std::int32_t>> channels, std::size_t frames) noexcept;
+  // The low bits zero in all the channels' last block before it was shed (all of them for
+  // silence): its depth guard's measure, for a tally.
+  [[nodiscard]] unsigned zero_before() const noexcept { return zero_before_; }
 
  private:
   [[nodiscard]] std::uint64_t next() noexcept;
@@ -37,6 +41,7 @@ class BitShed {
   std::uint64_t state_;  // of the dither's random numbers (splitmix64): the same from every start
   unsigned bits_;
   unsigned shift_;  // the low bits that go
+  unsigned zero_before_ = 0;
 };
 
 }  // namespace foc::sound

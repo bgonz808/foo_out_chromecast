@@ -744,6 +744,17 @@ class StreamEncoder {
     return flac_ ? &flac_->tally() : nullptr;
   }
 
+  // The sound's tally if a second of it closed since the last one asked for (FlacEncoder::Tally::
+  // seconds), else none: the stream is told once a second, not with every block.
+  [[nodiscard]] const FlacEncoder::Tally* new_second() noexcept FOC_LIFETIMEBOUND {
+    const FlacEncoder::Tally* const tally = sound_tally();
+    if (tally == nullptr || tally->seconds_closed == seconds_told_) {
+      return nullptr;
+    }
+    seconds_told_ = tally->seconds_closed;
+    return tally;
+  }
+
   // What the fragments written so far carry (AvMuxer::sent_ends); none without a picture.
   [[nodiscard]] std::optional<video::AvMuxer::SentEnds> sent_ends() const noexcept {
     return muxer_ ? std::optional(muxer_->sent_ends()) : std::nullopt;
@@ -802,6 +813,7 @@ class StreamEncoder {
   std::optional<FlacEncoder> flac_;
   std::optional<video::AvMuxer> muxer_;
   std::vector<std::byte> encoded_;
+  std::uint64_t seconds_told_ = 0;  // (new_second)
 };
 
 // The server's fragment buffer (StreamServer::take_spare) lent to a connection's encoder
@@ -857,7 +869,7 @@ std::optional<std::span<const std::byte>> encode_view(PcmStream& stream, std::ui
   if (const std::optional<video::AvMuxer::SentEnds> ends = encoder->sent_ends(); ends && ends->picture) {
     stream.note_sent_ends(ends->sound, *ends->picture);
   }
-  if (const FlacEncoder::Tally* tally = encoder->sound_tally(); tally != nullptr && !encoded.empty()) {
+  if (const FlacEncoder::Tally* tally = encoder->new_second(); tally != nullptr) {
     stream.note_sound(*tally);
   }
   stream.consume(token, view.bytes());

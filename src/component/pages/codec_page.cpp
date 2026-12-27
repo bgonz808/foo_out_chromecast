@@ -306,9 +306,17 @@ class CodecContent final : public PageContent {
     if (!sound_now_.known) {
       return;
     }
-    const Line kept = sound_now_.kept_tenths == 0 ? Line("silence")
-                                                  : Line("{}.{} of {} bits", sound_now_.kept_tenths / kTenths,
-                                                         sound_now_.kept_tenths % kTenths, sound_now_.bits);
+    // The bits the sound uses: from under the top ones it leaves unused (the headroom) down to the
+    // kept ones - their count, and where they lie on the strips' scale (MSB 24 .. LSB 0).
+    const std::uint32_t used =
+        sound_now_.kept_tenths - std::min(sound_now_.headroom_tenths, sound_now_.kept_tenths);
+    const auto edge = [this](std::uint32_t tenths_down) {
+      return ((sound_now_.bits * kTenths) - tenths_down + (kTenths / 2)) / kTenths;
+    };
+    const Line kept = sound_now_.kept_tenths == 0
+                          ? Line("silence")
+                          : Line("{}.{} bits ({}–{})", used / kTenths, used % kTenths,
+                                 edge(sound_now_.headroom_tenths), edge(sound_now_.kept_tenths));
     const Line how = sound_now_.level == 0 ? Line("Lossless") : Line("Shed, level {}", sound_now_.level);
     controls::label(canvas, "Now", true);
     // (The block's frames only when they change: with variable blocks.)
@@ -330,18 +338,18 @@ class CodecContent final : public PageContent {
 
   static constexpr std::uint32_t kTenths = 10;
 
-  // The bits' colours: kept the accent, shed amber, pad (and what is not known) the track.
+  // The bits' colours: kept the accent, shed amber, unused (and what is not known) the track.
   struct BitColours {
     COLORREF kept;
     COLORREF shed;
-    COLORREF pad;
+    COLORREF unused;
   };
   [[nodiscard]] static BitColours bit_colours(const Canvas& canvas) {
     constexpr COLORREF kShedOnDark = RGB(214, 150, 70);
     constexpr COLORREF kShedOnLight = RGB(196, 118, 36);
     return {.kept = canvas.theme().accent,
             .shed = ui_config_manager::g_is_dark_mode() ? kShedOnDark : kShedOnLight,
-            .pad = canvas.theme().track};
+            .unused = canvas.theme().track};
   }
 
   // Small print in `place`, dim, where `format` puts it (draw_line's).
@@ -350,8 +358,9 @@ class CodecContent final : public PageContent {
     draw_line(canvas.dc(), words.data(), words.size(), place, DT_SINGLELINE | DT_NOPREFIX | format);
   }
 
-  // The stream's bits, the top one (MSB) first: a cell a bit - kept, shed (the last kept one
-  // filled for its share), pad - and a key after them, if there is room.
+  // The stream's bits, the top one (MSB) first: a cell a bit - unused over the loudest sample
+  // (the headroom), kept, shed, unused under the source's last bit (a 16-bit source's eight) -
+  // edges filled for their share; and a key after them, if there is room.
   void bit_bar(Canvas& canvas) const {
     const int tall = canvas.small_line();
     if (!canvas.shown(tall)) {
@@ -369,28 +378,35 @@ class CodecContent final : public PageContent {
     constexpr int kEighths = 8;
     const int pitch = std::max((canvas.line() * 3) / kEighths, 3);  // a cell and a pixel of air
     const auto bits = static_cast<int>(sound_now_.bits);
-    const int kept = static_cast<int>(sound_now_.kept_tenths);  // in tenths of a bit
+    // In tenths of a bit down from the top: where the used bits begin, end, and where the shed's end.
+    const int headroom = static_cast<int>(sound_now_.headroom_tenths);
+    const int kept = static_cast<int>(sound_now_.kept_tenths);
     const int had = static_cast<int>(std::max(sound_now_.source_tenths, sound_now_.kept_tenths));
     const auto ten = static_cast<int>(kTenths);
     for (int bit = 0; bit < bits; ++bit) {
       const RECT cell{left + (bit * pitch), top + 1, left + (bit * pitch) + pitch - 1, top + tall - 1};
-      if (bit * ten >= had) {
-        fill(dc, cell, colours.pad);
-        continue;
-      }
-      fill(dc, cell, colours.shed);
-      const int share = std::clamp(kept - (bit * ten), 0, ten);  // of this bit, in tenths
-      if (share > 0) {
-        fill(dc, RECT{cell.left, cell.top, cell.left + std::max(((pitch - 1) * share) / ten, 1), cell.bottom},
-             colours.kept);
-      }
+      fill(dc, cell, colours.unused);
+      // The share of this bit from `from` to `to` (tenths down from the top), in `colour`.
+      const auto part = [&](int from, int to, COLORREF colour) {
+        const int first = std::clamp(from - (bit * ten), 0, ten);
+        const int last = std::clamp(to - (bit * ten), 0, ten);
+        if (last > first) {
+          const int span = pitch - 1;
+          fill(dc,
+               RECT{cell.left + ((span * first) / ten), cell.top,
+                    cell.left + std::max((span * last) / ten, ((span * first) / ten) + 1), cell.bottom},
+               colour);
+        }
+      };
+      part(headroom, kept, colours.kept);
+      part(kept, had, colours.shed);
     }
     int along = left + (bits * pitch) + gap;
     const int lsb = static_cast<int>(controls::text_size(dc, L"LSB").cx);
     small_print(canvas, "LSB", RECT{along, top, along + lsb, top + tall}, DT_LEFT | DT_VCENTER);
-    along += lsb + canvas.line();
+    along += lsb + (canvas.line() / 2);
     const std::array<std::pair<std::string_view, COLORREF>, 3> key{
-        {{"kept", colours.kept}, {"shed", colours.shed}, {"pad", colours.pad}}};
+        {{"kept", colours.kept}, {"shed", colours.shed}, {"unused", colours.unused}}};
     const int square = tall / 2;
     for (const auto& [name, colour] : key) {
       const int width = square + gap + static_cast<int>(controls::text_size(dc, WideLine(name).view()).cx);
@@ -407,8 +423,9 @@ class CodecContent final : public PageContent {
     canvas.advance(tall + controls::kGap);
   }
 
-  // The last 30 s, a column a second, oldest left: the bits (top bit at the top: kept, shed,
-  // pad), then the rate (from nothing up to the stream's rate uncompressed), each with its axis.
+  // The last 30 s, a column a second, oldest left: the bits (top bit at the top: unused, kept,
+  // shed, unused), then the rate (from nothing up to the stream's rate uncompressed), each with
+  // its axis.
   void strips(Canvas& canvas) {
     const int tall = 2 * canvas.line();
     if (!canvas.shown(tall)) {
@@ -457,15 +474,16 @@ class CodecContent final : public PageContent {
       const SoundSecond& second = sound_now_.seconds.at(static_cast<std::size_t>(index));
       const bool is_known = index >= seconds - known;
       const RECT bits_column{left + (index * pitch), top, left + (index * pitch) + width, bottom};
-      fill(dc, bits_column, colours.pad);
+      fill(dc, bits_column, colours.unused);
       if (is_known && second.kept_tenths != 0) {
         const double had = std::max(second.source_tenths, second.kept_tenths);
-        fill(dc, RECT{bits_column.left, top, bits_column.right, down(had / bits)}, colours.shed);
-        fill(dc, RECT{bits_column.left, top, bits_column.right, down(second.kept_tenths / bits)},
+        const int kept_end = down(second.kept_tenths / bits);
+        fill(dc, RECT{bits_column.left, kept_end, bits_column.right, down(had / bits)}, colours.shed);
+        fill(dc, RECT{bits_column.left, down(second.headroom_tenths / bits), bits_column.right, kept_end},
              colours.kept);
       }
       const RECT rate_column{rate_left + (index * pitch), top, rate_left + (index * pitch) + width, bottom};
-      fill(dc, rate_column, colours.pad);
+      fill(dc, rate_column, colours.unused);
       if (is_known && sound_now_.pcm_kbps != 0) {
         const double share = static_cast<double>(second.kbps) / sound_now_.pcm_kbps;
         fill(dc, RECT{rate_column.left, bottom - (down(share) - top), rate_column.right, bottom},

@@ -26,8 +26,9 @@ using StatusHistory = RollingSeries<std::uint16_t, kStatusSeconds>;
 // One of those seconds, for the Codec page's strips.
 struct SoundSecond {
   std::uint32_t kbps = 0;
-  std::uint16_t kept_tenths = 0;    // 0: silence
-  std::uint16_t source_tenths = 0;  // the bits before the shed
+  std::uint16_t kept_tenths = 0;      // 0: silence
+  std::uint16_t source_tenths = 0;    // the bits before the shed
+  std::uint16_t headroom_tenths = 0;  // the top bits the sound left unused
   friend bool operator==(const SoundSecond&, const SoundSecond&) = default;
 };
 
@@ -38,6 +39,8 @@ struct SoundNow {
   std::uint32_t kbps = 0;                       // a second of the sound, as encoded
   std::uint32_t kept_tenths = 0;                // high bits kept a sample, on average, in tenths; 0: silence
   std::uint32_t source_tenths = 0;              // the same before the shed (a 16-bit source's 16 of 24)
+  std::uint32_t headroom_tenths = 0;            // the top bits unused (under full scale): the sound
+                                                // uses those from under them down to the kept ones
   std::uint32_t bits = 0;                       // of the stream's samples
   std::uint32_t pcm_kbps = 0;                   // the stream's rate uncompressed: the rate strip's top
   std::uint32_t block = 0;                      // frames, the last block

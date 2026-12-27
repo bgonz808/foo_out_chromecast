@@ -78,10 +78,14 @@ class AdaptiveShed {
   // One block, in place: the first `frames` samples of each channel (sign-extended to 32 bits). Only
   // whole blocks (kBlock) are shed, and remembered for the next one's analyses; a shorter one - a
   // stream's last - goes as it is.
-  void apply(std::span<std::vector<std::int32_t>> channels, std::size_t frames) noexcept;
+  // Returns whether it shed the block (a whole one, at a level).
+  bool apply(std::span<std::vector<std::int32_t>> channels, std::size_t frames) noexcept;
 
   // The low bits the last whole block lost, per channel.
   [[nodiscard]] unsigned removed(std::size_t channel) const noexcept;
+  // The low bits zero in a channel's last whole block before it was shed (a 16-bit source's eight
+  // in a 24-bit stream; all of them for silence): its depth guard's measure, for a tally.
+  [[nodiscard]] unsigned zero_before(std::size_t channel) const noexcept;
 
  private:
   struct Analysis {
@@ -107,6 +111,7 @@ class AdaptiveShed {
     std::array<double, kOrder> noise{};   // the last noise added, oldest first
     std::array<double, kOrder> filter{};  // the shaping filter: noise n follows n - sum(filter[k] n[-1-k])
     unsigned removed = 0;
+    unsigned zero_before = 0;  // (zero_before())
     double step = 1.0;
   };
 

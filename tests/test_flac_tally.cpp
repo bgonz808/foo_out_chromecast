@@ -55,6 +55,10 @@ double had(const FlacEncoder::Tally& tally) {
   return static_cast<double>(tally.source_bit_frames) / static_cast<double>(tally.counted_frames);
 }
 
+double headroom(const FlacEncoder::Tally& tally) {
+  return static_cast<double>(tally.headroom_bit_frames) / static_cast<double>(tally.counted_frames);
+}
+
 FOC_TEST(flac_tally_counts_frames_bytes_and_the_bits_kept) {
   std::vector<std::byte> out;
   const FlacEncoder::Tally whole = tally_of(sound(0), 0, out);
@@ -64,6 +68,8 @@ FOC_TEST(flac_tally_counts_frames_bytes_and_the_bits_kept) {
   FOC_CHECK(whole.level == 0);
   FOC_CHECK(kept(whole) == 24.0);
   FOC_CHECK(had(whole) == 24.0);
+  // (The tone and its noise peak under 2^21 in every block: 22 bits with the sign, 2 unused.)
+  FOC_CHECK(headroom(whole) == 2.0);
   out.clear();
   const FlacEncoder::Tally narrow = tally_of(sound(8), 0, out);  // 16-bit sound in the 24-bit stream
   FOC_CHECK(kept(narrow) == 16.0);
@@ -79,6 +85,7 @@ FOC_TEST(flac_tally_tells_the_shed_from_a_narrower_source) {
   const FlacEncoder::Tally narrow = tally_of(sound(8), 4, out);
   FOC_CHECK(had(narrow) == 16.0);  // the pad is not counted as shed
   FOC_CHECK(kept(narrow) < 16.0);
+  FOC_CHECK(headroom(narrow) == 2.0);  // the shed leaves the top as it was
 }
 
 FOC_TEST(flac_tally_shows_the_shed_and_leaves_out_silence) {
@@ -104,6 +111,7 @@ FOC_TEST(flac_tally_closes_the_sound_a_second_at_a_time) {
     const FlacEncoder::Tally::Second& closed = whole.seconds.at(second);
     FOC_CHECK(closed.kept_tenths == 240);
     FOC_CHECK(closed.source_tenths == 240);
+    FOC_CHECK(closed.headroom_tenths == 20);
     FOC_CHECK(closed.kbps > 0 && closed.kbps < 2304);  // (under the stream's rate uncompressed)
   }
   out.clear();
