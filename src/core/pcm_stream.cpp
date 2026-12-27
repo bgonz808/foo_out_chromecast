@@ -127,7 +127,8 @@ FlacEncoder::Format flac_format(const PcmFormat& format, sound::Shed shed) noexc
           .shed_level = shed.level,
           .shed_every = shed.shed_every,
           .shed_tuning = shed.tuning,
-          .first_sample = shed.first_sample};
+          .first_sample = shed.first_sample,
+          .step_every = shed.step_every};
 }
 
 std::vector<std::byte> make_wav_header(const PcmFormat& format, bool extensible) {

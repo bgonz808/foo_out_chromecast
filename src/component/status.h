@@ -30,6 +30,7 @@ struct SoundSecond {
   std::uint16_t source_tenths = 0;    // the bits before the shed
   std::uint16_t headroom_tenths = 0;  // the top bits the sound left unused
   std::uint8_t noise_under = 0xFF;    // dB the shed's noise stayed under the music; 0xFF: none added
+  std::uint8_t level = 0;             // the adaptive shed's, the second's last block (0: lossless)
   friend bool operator==(const SoundSecond&, const SoundSecond&) = default;
 };
 

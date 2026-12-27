@@ -167,6 +167,24 @@ FOC_TEST(flac_shed_every_turns_the_shed_off_and_on) {
   FOC_CHECK(shorts == 16);
 }
 
+FOC_TEST(flac_step_every_steps_the_level_up_and_back) {
+  constexpr std::uint8_t kTop = 3;
+  FlacEncoder encoder(FlacEncoder::Format{.sample_rate = kRate,
+                                          .channels = 2,
+                                          .bits_per_sample = kTwentyFour,
+                                          .short_blocks = true,
+                                          .shed_level = kTop,
+                                          .step_every = 2 * kShort});
+  // Two blocks a step: 0 up to 3, back down to 0, and up again; the blocks stay short.
+  constexpr std::array<std::uint8_t, 16> kLevels{0, 0, 1, 1, 2, 2, 3, 3, 2, 2, 1, 1, 0, 0, 1, 1};
+  std::vector<std::byte> out;
+  for (std::size_t block = 0; block < kLevels.size(); ++block) {
+    FOC_CHECK(encoder.shed_level() == kLevels.at(block));
+    FOC_CHECK(encoder.block_size() == kShort);
+    encoder.write(sound(block * kShort, kShort), out);
+  }
+}
+
 FOC_TEST(flac_fixed_blocks_are_numbered_by_frame) {
   FlacEncoder encoder(
       FlacEncoder::Format{.sample_rate = kRate, .channels = 2, .bits_per_sample = kTwentyFour});
@@ -176,6 +194,20 @@ FOC_TEST(flac_fixed_blocks_are_numbered_by_frame) {
     FOC_CHECK(frames.at(index).sync == 0xFFF8);
     FOC_CHECK(frames.at(index).first == index);
   }
+}
+
+// The test switch (Format::first_sample) with fixed blocks: numbered from the frame that sample falls in.
+FOC_TEST(flac_fixed_blocks_can_be_numbered_from_far_on) {
+  constexpr std::uint64_t kFifth = 5;
+  FlacEncoder encoder(FlacEncoder::Format{.sample_rate = kRate,
+                                          .channels = 2,
+                                          .bits_per_sample = kTwentyFour,
+                                          .first_sample = (kFifth * kLong) + 7});
+  const std::vector<Frame> frames = write(encoder, 0, 2 * kLong);
+  FOC_CHECK(frames.size() == 2);
+  FOC_CHECK(frames.at(0).sync == 0xFFF8);
+  FOC_CHECK(frames.at(0).first == kFifth);
+  FOC_CHECK(frames.at(1).first == kFifth + 1);
 }
 
 }  // namespace

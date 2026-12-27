@@ -44,9 +44,13 @@ class FlacEncoder {
     // frames of the stream (0: always at shed_level).
     std::uint32_t shed_every = 0;
     sound::AdaptiveShed::Tuning shed_tuning{};  // the adaptive shed's top and shaping
-    // A test switch (variable_blocks): the first frame's sample number, so that a stream can be
-    // made to reach a decoder's limit (FFmpeg reads sample numbers to 2^31 only) in seconds.
+    // A test switch: the first frame's sample number (fixed blocks: its frame number, the block that
+    // sample falls in), so that a stream can be made to reach a decoder's limit (FFmpeg reads sample
+    // numbers to 2^31 only) in seconds.
     std::uint64_t first_sample = 0;
+    // A test switch: the adaptive shed's level stepped from 0 up to shed_level and back down, a step
+    // every this many frames of the stream (shed_every then unused), to hear every level in one stream.
+    std::uint32_t step_every = 0;
   };
 
   // What the stream carried so far: for a live figure of its rate, and of the bits its sound keeps.
@@ -78,6 +82,7 @@ class FlacEncoder {
       // How far under the music the adaptive shed's noise stayed, in whole dB (its noise_under), the
       // second's median block of those it added noise to (0 if it came over); kNoNoise if none.
       std::uint8_t noise_under = kNoNoise;
+      std::uint8_t level = 0;  // the adaptive shed's, the second's last block
     };
     static constexpr std::size_t kSeconds = 32;
     std::array<Second, kSeconds> seconds{};  // second n at n % kSeconds: the last kSeconds

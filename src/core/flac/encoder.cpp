@@ -1030,9 +1030,18 @@ const char* FlacEncoder::instruction_set_name() noexcept {
 
 namespace {
 
-// The adaptive shed's level for a stream's first block: with the test switch (shed_every), off.
+// The adaptive shed's level for a stream's first block: with a test switch (shed_every, step_every),
+// off.
 std::uint8_t first_level(const FlacEncoder::Format& format) noexcept {
-  return format.variable_blocks && format.shed_every != 0 ? 0 : format.shed_level;
+  return (format.variable_blocks && format.shed_every != 0) || format.step_every != 0 ? 0 : format.shed_level;
+}
+
+// The test switch's level (Format::step_every) for the block after `frames`: up from 0 to `top`, a
+// step every `every` frames, and back down.
+std::uint8_t stepped_level(std::uint64_t frames, std::uint32_t every, std::uint8_t top) noexcept {
+  const std::uint64_t turn = 2ULL * top;
+  const std::uint64_t step = turn == 0 ? 0 : (frames / every) % turn;
+  return static_cast<std::uint8_t>(step <= top ? step : turn - step);
 }
 
 constexpr std::size_t kMostChannels = 2;  // (Format::channels)
@@ -1115,6 +1124,10 @@ FlacEncoder::FlacEncoder(const Format& format)
       shed_(format.bits_per_sample, format.shed_level != 0 ? 0 : format.keep_bits),
       adaptive_(format.sample_rate, format.channels, format.bits_per_sample, first_level(format),
                 format.shed_tuning) {
+  // (The test switch, fixed blocks: the frames numbered from the one its sample falls in.)
+  if (!format.variable_blocks) {
+    frame_number_ = static_cast<std::uint32_t>(format.first_sample / block_size());
+  }
   pending_ = std::move(workspace_->pending);
   pending_.resize(format.channels);
   for (std::vector<std::int32_t>& samples : pending_) {
@@ -1207,7 +1220,9 @@ void FlacEncoder::set_shed_level(std::uint8_t level) {
 
 // Between blocks: the level wanted (and with it the block size) taken.
 void FlacEncoder::take_shed_level() {
-  if (format_.variable_blocks && format_.shed_every != 0) {
+  if (format_.step_every != 0) {
+    level_wanted_ = stepped_level(tally_.frames, format_.step_every, format_.shed_level);
+  } else if (format_.variable_blocks && format_.shed_every != 0) {
     level_wanted_ = (first_sample_ / format_.shed_every) % 2 == 1 ? format_.shed_level : 0;
   }
   if (level_wanted_ != level_now_) {
@@ -1435,7 +1450,8 @@ void FlacEncoder::close_block(std::size_t frames) {
         .kept_tenths = tenths(tally_.kept_bit_frames - second_began_.kept_bit_frames),
         .source_tenths = tenths(tally_.source_bit_frames - second_began_.source_bit_frames),
         .headroom_tenths = tenths(tally_.headroom_bit_frames - second_began_.headroom_bit_frames),
-        .noise_under = median_step(noise_counts_, noise_blocks_)};
+        .noise_under = median_step(noise_counts_, noise_blocks_),
+        .level = tally_.level};
     noise_counts_.fill(0);
     noise_blocks_ = 0;
     ++tally_.seconds_closed;

@@ -19,8 +19,10 @@ struct Shed {
   // A test switch (with variable_blocks): the adaptive shed off, then on, in turns of this many frames.
   std::uint32_t shed_every = 0;
   AdaptiveShed::Tuning tuning{};  // the adaptive shed's top and shaping
-  // A test switch (with variable_blocks): the first frame's sample number (FlacEncoder::Format).
+  // A test switch: the first frame's sample number (FlacEncoder::Format).
   std::uint64_t first_sample = 0;
+  // A test switch: the level stepped from 0 up to `level` and back down, a step every this many frames.
+  std::uint32_t step_every = 0;
 
   [[nodiscard]] constexpr bool on() const noexcept { return keep_bits != 0 || level != 0; }
   friend constexpr bool operator==(const Shed&, const Shed&) = default;

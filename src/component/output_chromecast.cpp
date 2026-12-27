@@ -23,6 +23,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -756,7 +757,8 @@ class OutputChromecast : public output_impl {
                             .kept_tenths = closed.kept_tenths,
                             .source_tenths = closed.source_tenths,
                             .headroom_tenths = closed.headroom_tenths,
-                            .noise_under = closed.noise_under};
+                            .noise_under = closed.noise_under,
+                            .level = closed.level};
       now.seconds_known = std::min<std::uint32_t>(now.seconds_known + 1, SoundNow::kSeconds);
       now.known = true;
       now.kbps = closed.kbps;
@@ -1057,9 +1059,42 @@ class OutputChromecast : public output_impl {
   // picture, or one stream for all), so its length is not known at its start.
   //
   // Unlisted test switches: sound_keep_bits N keeps at most N bits a sample (BitShed, 512-frame
-  // blocks); with variable blocks, sound_shed_toggle_s N turns the shed off and on in turns of N s,
-  // and sound_first_sample_s N numbers the frames from N s short of 2^31 samples, where FFmpeg stops
-  // reading them (to see what a device does there without playing for 12 hours).
+  // blocks); sound_shed_steps_s N steps the shed's level from 0 up to the deepest and back, a step
+  // every N s (every level heard in one stream); with variable blocks, sound_shed_toggle_s N turns the
+  // shed off and on in turns of N s; sound_first_sample_s N numbers the frames from N s short of 2^31
+  // samples, where FFmpeg stops reading sample numbers (fixed blocks: from the frame that sample falls
+  // in), to see what a device does there without playing for 12 hours.
+  // Why a stream that may shed keeps fixed blocks (empty: it may vary them): its frames must stay well
+  // under 2^31 (FFmpeg reads no more) - its length known, and under half that.
+  [[nodiscard]] std::string_view fixed_blocks_why(bool continuous) const {
+    constexpr auto kHalfOfLimit = static_cast<double>(std::uint64_t{1} << 31U) / 2.0;
+    const double frames = track_seconds_ * format_.sample_rate;
+    if (continuous) {
+      return "Fixed blocks: one stream across tracks";
+    }
+    if (frames <= 0.0) {
+      return "Fixed blocks: length unknown";
+    }
+    if (frames >= kHalfOfLimit) {
+      return "Fixed blocks: track too long";
+    }
+    return {};
+  }
+
+  // The test switches that move the shed's level within the stream: stepped (`steps` s a step), or with
+  // variable blocks off and on (`toggle` s each).
+  void move_level_for_tests(sound::Shed& shed, std::uint32_t steps, std::uint32_t toggle) {
+    if (steps != 0 && shed.level != 0) {
+      shed.step_every = steps * format_.sample_rate;
+      shed_note_ = std::format("{}{} 0 to {} and back, a step every {} s (sound_shed_steps_s)", shed_note_,
+                               shed_note_.empty() ? "Level" : "; level", shed.level, steps);
+    } else if (toggle != 0 && shed.variable_blocks) {
+      shed.shed_every = toggle * format_.sample_rate;
+      shed_note_ = std::format("{}{} off and on every {} s (sound_shed_toggle_s)", shed_note_,
+                               shed_note_.empty() ? "Shed" : "; shed", toggle);
+    }
+  }
+
   [[nodiscard]] sound::Shed sound_shed(bool continuous) {
     const settings::SoundFormat sound = settings::sound_format();
     shed_note_.clear();
@@ -1080,36 +1115,26 @@ class OutputChromecast : public output_impl {
       shed.level = static_cast<std::uint8_t>(sound.shed_deepest);
       shed.keep_bits = 0;
     }
+    constexpr std::uint64_t kNumberLimit = std::uint64_t{1} << 31U;  // FFmpeg reads sample numbers under it
+    // (Fixed blocks too, lossless or shed: their frames numbered from the one that sample falls in.)
+    const std::uint32_t first_short = seconds_of("foo_out_chromecast.sound_first_sample_s");
+    if (first_short != 0) {
+      shed.first_sample = kNumberLimit - (std::uint64_t{first_short} * format_.sample_rate);
+      shed_note_ = std::format("Numbered from {} s short of 2^31 (sound_first_sample_s)", first_short);
+      log(LogLevel::Info, "output: the sound's frames numbered from {} s short of 2^31 samples", first_short);
+    }
     if (!shed.on()) {
       return shed;
     }
-    // Variable blocks where the stream's frames will stay well under 2^31 (FFmpeg reads no more):
-    // its length known, and under half that.
-    constexpr std::uint64_t kNumberLimit = std::uint64_t{1} << 31U;  // FFmpeg reads sample numbers under it
-    constexpr auto kHalfOfLimit = static_cast<double>(kNumberLimit) / 2.0;
-    const double frames = track_seconds_ * format_.sample_rate;
-    const std::uint32_t first_short = seconds_of("foo_out_chromecast.sound_first_sample_s");
     if (sound.variable_blocks && shed.level != 0) {
-      if (first_short != 0) {
-        shed.variable_blocks = true;
-        shed.first_sample = kNumberLimit - (std::uint64_t{first_short} * format_.sample_rate);
-        shed_note_ = std::format("Numbered from {} s short of 2^31 (sound_first_sample_s)", first_short);
-      } else if (continuous) {
-        shed_note_ = "Fixed blocks: one stream across tracks";
-      } else if (frames <= 0.0) {
-        shed_note_ = "Fixed blocks: length unknown";
-      } else if (frames >= kHalfOfLimit) {
-        shed_note_ = "Fixed blocks: track too long";
-      } else {
-        shed.variable_blocks = true;
+      const std::string_view fixed = first_short != 0 ? std::string_view{} : fixed_blocks_why(continuous);
+      shed.variable_blocks = fixed.empty();
+      if (!fixed.empty()) {
+        shed_note_ = fixed;
       }
     }
-    if (const std::uint32_t toggle = seconds_of("foo_out_chromecast.sound_shed_toggle_s");
-        toggle != 0 && shed.variable_blocks) {
-      shed.shed_every = toggle * format_.sample_rate;
-      shed_note_ = std::format("{}{} off and on every {} s (sound_shed_toggle_s)", shed_note_,
-                               shed_note_.empty() ? "Shed" : "; shed", toggle);
-    }
+    move_level_for_tests(shed, seconds_of("foo_out_chromecast.sound_shed_steps_s"),
+                         seconds_of("foo_out_chromecast.sound_shed_toggle_s"));
     if (shed.level != 0) {
       log(LogLevel::Info, "output: audio rate shedding forced, level {} of {}, top {} Hz{}, {} blocks{}{}",
           shed.level, sound::AdaptiveShed::kLevels, shed.tuning.top_hz,
