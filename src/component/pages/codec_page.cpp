@@ -211,7 +211,7 @@ class CodecContent final : public PageContent {
     constexpr std::array<std::string_view, 2> kDepths{"24", "16"};
     constexpr std::array<std::string_view, settings::kSampleRateChoices.size()> kRates{"Track", "44.1", "48",
                                                                                        "88.2", "96"};
-    canvas.heading("Audio");
+    sound_heading(canvas);
     {
       controls::Pair pair(canvas, canvas.line() * kSecondLabelLines);
       choice(canvas, "Format", kFormats, sound_edited_.flac ? 0 : 1,
@@ -245,7 +245,7 @@ class CodecContent final : public PageContent {
     }
   }
 
-  static constexpr int kSecondLabelLines = 5;  // a pair's second label (controls::Pair)
+  static constexpr int kSecondLabelLines = 4;  // a pair's second label (controls::Pair)
 
   // Audio rate shedding (FLAC): when, how deep and how; and the sound now, while a cast plays.
   void shedding(Canvas& canvas) {
@@ -266,6 +266,13 @@ class CodecContent final : public PageContent {
     }
     const bool rows_were = rows_on_;
     rows_on_ = rows_were && mode != RateShed::Off;
+    // Its own rows, indented under it, a rule beside them; their controls in the page's column.
+    const int outer_left = canvas.left();
+    const int outer_labels = canvas.labels();
+    const int indent = canvas.line();
+    const int group_top = canvas.top();
+    canvas.set_sides(outer_left + indent, canvas.right());
+    canvas.set_labels(outer_labels - indent);
     {
       controls::Pair pair(canvas, canvas.line() * kSecondLabelLines);
       stepper(canvas, "Deepest", say("Level {}", sound_edited_.shed_deepest), true,
@@ -285,27 +292,41 @@ class CodecContent final : public PageContent {
       controls::note(canvas, "Below 16k: sheds more; bright tracks can suffer");
     }
     {
+      constexpr std::array<std::string_view, 2> kRoundings{"Plain", "Shaped"};
+      constexpr std::array<std::string_view, 2> kBlocks{"Fixed", "Variable"};
       controls::Pair pair(canvas, canvas.line() * kSecondLabelLines);
-      toggle(canvas, "Noise", "Shaped", sound_edited_.shed_shaped);
+      choice(canvas, "Rounding", kRoundings, sound_edited_.shed_shaped ? 1 : 0,
+             [](CodecContent& page, std::size_t index) { page.sound_edited_.shed_shaped = index == 1; });
       pair.second();
-      toggle(canvas, "Blocks", "Variable", sound_edited_.variable_blocks);
+      choice(canvas, "Blocks", kBlocks, sound_edited_.variable_blocks ? 1 : 0,
+             [](CodecContent& page, std::size_t index) { page.sound_edited_.variable_blocks = index == 1; });
     }
     if (sound_edited_.variable_blocks) {
       controls::note(canvas, "Long blocks while lossless; may not play everywhere");
       controls::note(canvas, "Only for sound alone, with a stream per track");
     }
+    if (sound_now_.known && !sound_now_.note.empty()) {
+      controls::note(canvas, sound_now_.note);  // (why the cast's blocks are as they are)
+    }
+    constexpr int kRuleWidth = 2;
+    const int rule = outer_left + (indent / 2) - (kRuleWidth / 2);
+    fill(canvas.dc(), RECT{rule, group_top, rule + kRuleWidth, canvas.top() - controls::kGap},
+         canvas.theme().track);
+    canvas.set_sides(outer_left, canvas.right());
+    canvas.set_labels(outer_labels);
     rows_on_ = rows_were;
-    sound_now(canvas);
   }
 
-  // The sound as the last second sent it: lossless or shed, its rate, the bits it kept. Under it,
-  // its bits as a bar (kept, shed, pad; the top bit first), and the last 30 s of the bits and of
-  // the rate as strips.
-  void sound_now(Canvas& canvas) {
+  // The section's heading; while a FLAC cast plays, on the same line what its sound is now -
+  // lossless or shed, its rate, the bits it uses (count and range) - and under it, its bits as a
+  // bar and the last 30 s of the bits and of the rate as strips.
+  void sound_heading(Canvas& canvas) {
     StatusBoard::instance().sound(sound_now_);
     if (!sound_now_.known) {
+      canvas.heading("Audio");
       return;
     }
+    canvas.advance(canvas.line() / 2);
     // The bits the sound uses: from under the top ones it leaves unused (the headroom) down to the
     // kept ones - their count, and where they lie on the strips' scale (MSB 24 .. LSB 0).
     const std::uint32_t used =
@@ -318,22 +339,21 @@ class CodecContent final : public PageContent {
                           : Line("{}.{} bits ({}–{})", used / kTenths, used % kTenths,
                                  edge(sound_now_.headroom_tenths), edge(sound_now_.kept_tenths));
     const Line how = sound_now_.level == 0 ? Line("Lossless") : Line("Shed, level {}", sound_now_.level);
-    controls::label(canvas, "Now", true);
     // (The block's frames only when they change: with variable blocks.)
-    const WideLine words(sound_now_.variable_blocks ? say("{}   {} kbit/s   {}   blocks of {}", how,
+    const WideLine words(sound_now_.variable_blocks ? say("{} · {} kbit/s · {} · blocks of {}", how,
                                                           sound_now_.kbps, kept, sound_now_.block)
-                                                    : say("{}   {} kbit/s   {}", how, sound_now_.kbps, kept));
+                                                    : say("{} · {} kbit/s · {}", how, sound_now_.kbps, kept));
+    const WideLine name("Audio");
+    const RECT label{canvas.left(), canvas.top(), canvas.left() + canvas.labels(),
+                     canvas.top() + canvas.line()};
+    SetTextColor(canvas.dc(), canvas.theme().dim);
+    draw_line(canvas.dc(), name.data(), name.size(), label, DT_SINGLELINE | DT_NOPREFIX);
+    const RECT place{label.right, label.top, canvas.right(), label.bottom};
     SetTextColor(canvas.dc(), canvas.theme().text);
-    const RECT place{canvas.left() + canvas.labels(), canvas.top(), canvas.right(),
-                     canvas.top() + controls::row_height(canvas)};
-    draw_line(canvas.dc(), words.data(), words.size(), place,
-              DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-    controls::end_row(canvas);
+    draw_line(canvas.dc(), words.data(), words.size(), place, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    canvas.advance(canvas.line() + controls::kGap);
     bit_bar(canvas);
     strips(canvas);
-    if (!sound_now_.note.empty()) {
-      controls::note(canvas, sound_now_.note);
-    }
   }
 
   static constexpr std::uint32_t kTenths = 10;
@@ -374,7 +394,8 @@ class CodecContent final : public PageContent {
     const int top = canvas.top();
     const int left = canvas.left() + canvas.labels();
     const int gap = canvas.line() / 4;
-    small_print(canvas, "MSB", RECT{canvas.left(), top, left - gap, top + tall}, DT_RIGHT | DT_VCENTER);
+    small_print(canvas, say("MSB {}b", sound_now_.bits).view(),
+                RECT{canvas.left(), top, left - gap, top + tall}, DT_RIGHT | DT_VCENTER);
     constexpr int kEighths = 8;
     const int pitch = std::max((canvas.line() * 3) / kEighths, 3);  // a cell and a pixel of air
     const auto bits = static_cast<int>(sound_now_.bits);
@@ -402,11 +423,12 @@ class CodecContent final : public PageContent {
       part(kept, had, colours.shed);
     }
     int along = left + (bits * pitch) + gap;
-    const int lsb = static_cast<int>(controls::text_size(dc, L"LSB").cx);
-    small_print(canvas, "LSB", RECT{along, top, along + lsb, top + tall}, DT_LEFT | DT_VCENTER);
+    const int lsb = static_cast<int>(controls::text_size(dc, L"0b LSB").cx);
+    small_print(canvas, "0b LSB", RECT{along, top, along + lsb, top + tall}, DT_LEFT | DT_VCENTER);
     along += lsb + (canvas.line() / 2);
-    const std::array<std::pair<std::string_view, COLORREF>, 3> key{
-        {{"kept", colours.kept}, {"shed", colours.shed}, {"unused", colours.unused}}};
+    // (Unused bits are the track's grey, as nothing is on the other pages' charts: not keyed.)
+    const std::array<std::pair<std::string_view, COLORREF>, 2> key{
+        {{"kept", colours.kept}, {"shed", colours.shed}}};
     const int square = tall / 2;
     for (const auto& [name, colour] : key) {
       const int width = square + gap + static_cast<int>(controls::text_size(dc, WideLine(name).view()).cx);
@@ -449,8 +471,8 @@ class CodecContent final : public PageContent {
     const int unit = static_cast<int>(controls::text_size(dc, L"kbit/s").cx) + gap;
     const int strip = std::max((canvas.right() - left - axis - unit - canvas.line()) / 2, 0);
     const auto seconds = static_cast<int>(SoundNow::kSeconds);
-    const int pitch = std::max(strip / seconds, 2);
-    const int width = std::max(pitch - 1, 1);
+    const int pitch = std::max(strip / seconds, 1);
+    const int width = pitch;  // (edge to edge, as the other pages' charts)
     const int known = static_cast<int>(sound_now_.seconds_known);
     const auto bits = static_cast<double>(sound_now_.bits) * kTenths;
     const auto down = [top, tall](double share) {
@@ -459,7 +481,7 @@ class CodecContent final : public PageContent {
 
     small_print(canvas, say("MSB {}b", sound_now_.bits).view(),
                 RECT{canvas.left(), top, left - gap, top + line}, DT_RIGHT | DT_TOP);
-    small_print(canvas, "LSB 0", RECT{canvas.left(), bottom - line, left - gap, bottom},
+    small_print(canvas, "LSB 0b", RECT{canvas.left(), bottom - line, left - gap, bottom},
                 DT_RIGHT | DT_BOTTOM);
     const int rate_left = left + (seconds * pitch) + axis + canvas.line();
     small_print(canvas, top_rate.view(), RECT{rate_left - axis, top, rate_left - gap, top + line},
