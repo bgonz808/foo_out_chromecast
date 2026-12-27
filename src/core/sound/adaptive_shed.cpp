@@ -6,6 +6,7 @@
 #include <complex>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <utility>
 
 #include "core/attributes.h"
@@ -19,6 +20,7 @@ namespace {
 constexpr double kBitDecibels = 6.020599913279624;  // 20 log10(2)
 constexpr double kLowest = 20.0;                    // Hz, the analyses' range, to Tuning::top_hz
 constexpr double kHighest = 16000.0;                // the shaping's: more noise over it (make_target)
+constexpr double kMeasuredFrom = 100.0;             // Hz: noise_under's lowest band, to kHighest
 constexpr double kHighestShare = 0.4535;            // (or this much of the rate, if less)
 constexpr double kSkewDecibels = 36.0;              // the low frequencies' reading lowered: at 20 Hz ...
 constexpr double kSkewTop = 3450.0;                 // ... easing (a sine's quarter, in log frequency) to here
@@ -513,6 +515,7 @@ void AdaptiveShed::build() {
   windowed_.resize(longest);
   bins_.resize((longest / 2) + 1);
   power_.resize((longest / 2) + 1);
+  band_levels_.resize(bands_.size());
   target_.resize(bands_.size());
   noise_.resize(1 + kOrder + kBlock);
   lanes_.resize(2 * analyses_.at(1).length);  // the longest short analysis: its frames, then its values
@@ -528,6 +531,7 @@ unsigned AdaptiveShed::zero_before(std::size_t channel) const noexcept {
 }
 
 bool AdaptiveShed::apply(std::span<std::vector<std::int32_t>> channels, std::size_t frames) noexcept {
+  noise_under_.reset();
   if (level_ == 0 || frames != kBlock || channels.size() != channels_.size()) {
     return false;
   }
@@ -557,6 +561,9 @@ bool AdaptiveShed::apply(std::span<std::vector<std::int32_t>> channels, std::siz
       make_filter(channel);  // (not shaped: the filter stays all zero, the noise flat)
     }
     channel.removed = round_block(channel, samples, static_cast<unsigned>(std::max(bits, 0)), spare);
+    if (channel.removed > spare) {
+      note_noise(channel.removed);  // (power_ is this channel's: a block that rounds read it whole)
+    }
     std::copy(signal_.end() - static_cast<std::ptrdiff_t>(history_), signal_.end(), channel.history.begin());
   }
   return true;
@@ -606,17 +613,24 @@ int AdaptiveShed::allowed_bits() noexcept {
   return std::max(allowed, 0);
 }
 
-void AdaptiveShed::make_target() noexcept {
-  // The band levels, less the room wanted under each; over 16 kHz more noise than at it.
-  std::size_t top = 0;
+void AdaptiveShed::band_levels() noexcept {
   for (std::size_t index = 0; index < bands_.size(); ++index) {
     const Band& band = bands_[index];
     double sum = 0.0;
     for (std::size_t bin = band.first; bin <= std::min(band.last, power_.size() - 1); ++bin) {
       sum += power_[bin];
     }
-    target_[index] = decibels(sum / static_cast<double>(band.last - band.first + 1)) - band.room;
-    if (band.centre < kHighest) {
+    band_levels_[index] = decibels(sum / static_cast<double>(band.last - band.first + 1));
+  }
+}
+
+void AdaptiveShed::make_target() noexcept {
+  // The band levels, less the room wanted under each; over 16 kHz more noise than at it.
+  band_levels();
+  std::size_t top = 0;
+  for (std::size_t index = 0; index < bands_.size(); ++index) {
+    target_[index] = band_levels_[index] - bands_[index].room;
+    if (bands_[index].centre < kHighest) {
       top = index;
     }
   }
@@ -672,6 +686,30 @@ void AdaptiveShed::make_filter(Channel& channel) noexcept {
   constexpr double kWhiter = 1.0 + 1e-9;
   correlation[0] *= kWhiter;
   levinson(correlation, channel.filter);
+}
+
+void AdaptiveShed::note_noise(unsigned removed) noexcept {
+  // Against the band levels make_target read (unshaped, read here), rounding noise as the long
+  // analysis reads it in a bin: a step of 1's, 6 dB more a bit removed, and shaped, the target's
+  // offset in the band. A band no louder than a step of 1's noise holds nothing to hide more under
+  // (a 16-bit source's floor, or silence): left out.
+  if (!tuning_.shaped) {
+    band_levels();
+  }
+  const double unit = analyses_.back().rounding_decibels;
+  const double flat = unit + (kBitDecibels * static_cast<double>(removed));
+  std::optional<double> closest;
+  for (std::size_t index = 0; index < bands_.size(); ++index) {
+    const double level = band_levels_[index];
+    if (bands_[index].centre < kMeasuredFrom || bands_[index].centre > kHighest || level <= unit) {
+      continue;
+    }
+    const double under = level - flat - (tuning_.shaped ? target_[index] : 0.0);
+    closest = std::min(closest.value_or(under), under);
+  }
+  if (closest) {
+    noise_under_ = std::min(noise_under_.value_or(*closest), *closest);
+  }
 }
 
 unsigned AdaptiveShed::round_block(Channel& channel, std::span<std::int32_t> samples, unsigned bits,

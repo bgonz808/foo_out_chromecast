@@ -33,6 +33,7 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -86,6 +87,11 @@ class AdaptiveShed {
   // The low bits zero in a channel's last whole block before it was shed (a 16-bit source's eight
   // in a 24-bit stream; all of them for silence): its depth guard's measure, for a tally.
   [[nodiscard]] unsigned zero_before(std::size_t channel) const noexcept;
+  // How far under the music the last block's rounding noise stayed, in dB: in the band (its own
+  // bands, from 100 Hz to 16 kHz, by the long analysis) where the noise came closest, the least of
+  // the channels'. None if it added no noise: not shed, its low bits zero already, or no band held
+  // more than the source's own rounding.
+  [[nodiscard]] std::optional<double> noise_under() const noexcept { return noise_under_; }
 
  private:
   struct Analysis {
@@ -117,12 +123,14 @@ class AdaptiveShed {
 
   void build();                                 // the analyses and the tables, for channel_count_
   [[nodiscard]] int allowed_bits() noexcept;    // the analyses' limit for the block in signal_
-  void make_target() noexcept;                  // target_, from power_
+  void band_levels() noexcept;                  // band_levels_, from power_
+  void make_target() noexcept;                  // target_, from band_levels
   void make_filter(Channel& channel) noexcept;  // from target_
   // Rounds the block to `bits` low bits zero (fewer, while it clips too much), or leaves it as it is
   // at `spare` or fewer - the bits zero in it already. The bits it then has zero.
   [[nodiscard]] unsigned round_block(Channel& channel, std::span<std::int32_t> samples, unsigned bits,
                                      unsigned spare) noexcept;
+  void note_noise(unsigned removed) noexcept;  // into noise_under_, from band_levels_ and target_
 
   std::uint32_t sample_rate_;
   unsigned bits_;
@@ -137,6 +145,7 @@ class AdaptiveShed {
   simd::Vector<double> windowed_;           // what is transformed (up to the long length), aligned
   std::vector<std::complex<double>> bins_;  // its transform (up to the long length's half, and one)
   std::vector<double> power_;               // the long analysis's power, bins 0 to length/2
+  std::vector<double> band_levels_;         // per band, dB: the long analysis's mean power a bin
   std::vector<double> target_;              // per band, dB
   std::vector<double> slopes_;              // per band, dB a Hz to the next band's centre
   // The shaping spectrum's bins 0 to the long length's half, and kLanes - 1 more: each one's band
@@ -144,9 +153,10 @@ class AdaptiveShed {
   // in the last band).
   std::vector<std::uint32_t> bin_bands_;
   simd::Vector<double> bin_offsets_;
-  std::vector<double> noise_;         // a 0, kOrder past noise values, then the block's (in steps)
-  std::vector<double> rounded_;       // the block rounded (in steps), before it is kept
-  std::vector<simd::Doubles> lanes_;  // the short analyses' windows, side by side
+  std::vector<double> noise_;          // a 0, kOrder past noise values, then the block's (in steps)
+  std::vector<double> rounded_;        // the block rounded (in steps), before it is kept
+  std::vector<simd::Doubles> lanes_;   // the short analyses' windows, side by side
+  std::optional<double> noise_under_;  // (noise_under)
 };
 
 }  // namespace foc::sound

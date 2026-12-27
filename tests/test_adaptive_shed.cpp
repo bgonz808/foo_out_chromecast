@@ -3,6 +3,7 @@
 // short block nothing; 16-bit sound in a 24-bit stream keeps its zero low bits; the loss grows a bit a
 // block at most, never past all but 6 bits; and the noise follows the sound's outline - louder where
 // the sound is, not flat.
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -10,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <optional>
 #include <vector>
 
 #include "core/dsp/fourier.h"
@@ -103,6 +105,36 @@ FOC_TEST(an_adaptive_shed_keeps_whole_steps_near_the_sound) {
   FOC_CHECK(whole);
   FOC_CHECK(mean_of_last(removed.at(0), kBlocks / 2) >= 8.0);
   FOC_CHECK(std::sqrt(squares / steps) < 2.0);  // shaped: a few steps at most, for a twelfth of one flat
+}
+
+// Each block it sheds says how far under the sound its noise stayed: further at a finer level, and
+// nothing once it is off.
+FOC_TEST(the_shed_tells_how_far_under_the_sound_its_noise_stays) {
+  std::vector<double> medians;
+  for (const unsigned level : {1U, kStandard, 7U}) {
+    Channels samples = sound(2'000'000.0, 400'000);
+    AdaptiveShed shedder(kRate, 2, kTwentyFour, level);
+    std::vector<double> under;
+    Channels block(2, std::vector<std::int32_t>(kBlock));
+    for (std::size_t start = 0; start + kBlock <= samples.front().size(); start += kBlock) {
+      for (std::size_t channel = 0; channel < 2; ++channel) {
+        std::copy_n(samples.at(channel).begin() + static_cast<std::ptrdiff_t>(start), kBlock,
+                    block.at(channel).begin());
+      }
+      shedder.apply(block, kBlock);
+      if (const std::optional<double> noise = shedder.noise_under(); noise) {
+        under.push_back(*noise);
+      }
+    }
+    FOC_CHECK(under.size() > kBlocks / 2);
+    std::ranges::sort(under);
+    medians.push_back(under.at(under.size() / 2));
+    shedder.set_level(0);
+    shedder.apply(block, kBlock);
+    FOC_CHECK(!shedder.noise_under());
+  }
+  FOC_CHECK(medians.at(2) > 0.0);
+  FOC_CHECK(medians.at(0) > medians.at(1) && medians.at(1) > medians.at(2));
 }
 
 FOC_TEST(dense_sound_loses_far_more_than_a_pure_tone) {

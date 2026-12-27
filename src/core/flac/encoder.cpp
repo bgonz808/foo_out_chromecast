@@ -15,6 +15,7 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -1056,6 +1057,30 @@ std::span<const unsigned> zero_bits_before(const sound::BitShed& fixed_shed, boo
 
 // A block in the tally: its frames and bytes, the bits each channel kept, and those it had
 // before the shed (`before`: none given, the kept ones - nothing was shed).
+// A block's noise figure (AdaptiveShed::noise_under), if it has one, counted in the second's
+// `counts` (a whole dB each, more in the last) and `blocks`.
+void count_noise(std::optional<double> under, std::span<std::uint16_t> counts,
+                 std::uint16_t& blocks) noexcept {
+  if (!under) {
+    return;
+  }
+  const long step = std::clamp(std::lround(*under), 0L, static_cast<long>(counts.size() - 1));
+  ++counts[static_cast<std::size_t>(step)];
+  ++blocks;
+}
+
+// The step the middle one of `count` counted in `counts` is in; Tally::kNoNoise if none were.
+std::uint8_t median_step(std::span<const std::uint16_t> counts, std::uint32_t count) noexcept {
+  std::uint32_t passed = 0;
+  for (std::size_t step = 0; step < counts.size() && count != 0; ++step) {
+    passed += counts[step];
+    if (2 * passed >= count) {
+      return static_cast<std::uint8_t>(step);
+    }
+  }
+  return FlacEncoder::Tally::kNoNoise;
+}
+
 void count_block(FlacEncoder::Tally& tally, std::span<const CandidateChannel> channels,
                  std::span<const unsigned> before, unsigned bits_per_sample, std::size_t frames,
                  std::size_t bytes) noexcept {
@@ -1277,6 +1302,7 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   // The sound shed, if told to (Format::keep_bits, Format::shed_level); what it had before, tallied.
   const bool fixed = shed_.apply(pending_, frames);
   const bool adaptive = adaptive_.apply(pending_, frames);
+  count_noise(adaptive_.noise_under(), noise_counts_, noise_blocks_);  // (none unless it shed)
   ZeroBits zero_room{};
   const std::span<const unsigned> zero_before =
       zero_bits_before(shed_, fixed, adaptive_, adaptive, format_.channels, zero_room);
@@ -1408,7 +1434,10 @@ void FlacEncoder::close_block(std::size_t frames) {
             (length * kBitsPerKilobit)),
         .kept_tenths = tenths(tally_.kept_bit_frames - second_began_.kept_bit_frames),
         .source_tenths = tenths(tally_.source_bit_frames - second_began_.source_bit_frames),
-        .headroom_tenths = tenths(tally_.headroom_bit_frames - second_began_.headroom_bit_frames)};
+        .headroom_tenths = tenths(tally_.headroom_bit_frames - second_began_.headroom_bit_frames),
+        .noise_under = median_step(noise_counts_, noise_blocks_)};
+    noise_counts_.fill(0);
+    noise_blocks_ = 0;
     ++tally_.seconds_closed;
     second_began_ = {.frames = tally_.frames,
                      .bytes = tally_.bytes,

@@ -112,7 +112,8 @@ FOC_TEST(flac_tally_closes_the_sound_a_second_at_a_time) {
     FOC_CHECK(closed.kept_tenths == 240);
     FOC_CHECK(closed.source_tenths == 240);
     FOC_CHECK(closed.headroom_tenths == 20);
-    FOC_CHECK(closed.kbps > 0 && closed.kbps < 2304);  // (under the stream's rate uncompressed)
+    FOC_CHECK(closed.kbps > 0 && closed.kbps < 2304);               // (under the stream's rate uncompressed)
+    FOC_CHECK(closed.noise_under == FlacEncoder::Tally::kNoNoise);  // (lossless: none added)
   }
   out.clear();
   const FlacEncoder::Tally shed = tally_of(sound(8, (std::size_t{kRate} * 5) / 2), 4, out);
@@ -120,6 +121,12 @@ FOC_TEST(flac_tally_closes_the_sound_a_second_at_a_time) {
   FOC_CHECK(shed.seconds.at(1).source_tenths == 160);
   FOC_CHECK(shed.seconds.at(1).kept_tenths < 160);
   FOC_CHECK(shed.seconds.at(1).kbps < whole.seconds.at(1).kbps);
+  // The shed's noise, the second's median block: under the music, and further at a finer level.
+  out.clear();
+  const FlacEncoder::Tally finer = tally_of(sound(8, (std::size_t{kRate} * 5) / 2), 1, out);
+  const std::uint8_t standard = shed.seconds.at(1).noise_under;
+  FOC_CHECK(standard != FlacEncoder::Tally::kNoNoise && standard > 0);
+  FOC_CHECK(finer.seconds.at(1).noise_under > standard);
 }
 
 }  // namespace

@@ -755,13 +755,15 @@ class OutputChromecast : public output_impl {
       now.seconds.back() = {.kbps = closed.kbps,
                             .kept_tenths = closed.kept_tenths,
                             .source_tenths = closed.source_tenths,
-                            .headroom_tenths = closed.headroom_tenths};
+                            .headroom_tenths = closed.headroom_tenths,
+                            .noise_under = closed.noise_under};
       now.seconds_known = std::min<std::uint32_t>(now.seconds_known + 1, SoundNow::kSeconds);
       now.known = true;
       now.kbps = closed.kbps;
       now.kept_tenths = closed.kept_tenths;
       now.source_tenths = closed.source_tenths;
       now.headroom_tenths = closed.headroom_tenths;
+      now.noise_under = closed.noise_under;
     }
     seconds_taken_ = tally.seconds_closed;
     constexpr std::uint64_t kBitsPerKilobit = 1000;

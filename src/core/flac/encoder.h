@@ -51,8 +51,9 @@ class FlacEncoder {
 
   // What the stream carried so far: for a live figure of its rate, and of the bits its sound keeps.
   struct Tally {
-    std::uint64_t frames = 0;  // encoded
-    std::uint64_t bytes = 0;   // of the frames (not the stream header)
+    static constexpr std::uint8_t kNoNoise = 0xFF;  // (Second::noise_under)
+    std::uint64_t frames = 0;                       // encoded
+    std::uint64_t bytes = 0;                        // of the frames (not the stream header)
     // Bits kept a sample (the stream's less the low bits that are zero: shed, or a narrower
     // source's), times the frames they were kept for, summed over the channels; and the
     // channel-frames counted. Silence (a channel all zero) is left out: it tells nothing.
@@ -74,6 +75,9 @@ class FlacEncoder {
       std::uint16_t kept_tenths = 0;    // bits kept a sample, in tenths; 0: silence
       std::uint16_t source_tenths = 0;  // before the shed
       std::uint16_t headroom_tenths = 0;
+      // How far under the music the adaptive shed's noise stayed, in whole dB (its noise_under), the
+      // second's median block of those it added noise to (0 if it came over); kNoNoise if none.
+      std::uint8_t noise_under = kNoNoise;
     };
     static constexpr std::size_t kSeconds = 32;
     std::array<Second, kSeconds> seconds{};  // second n at n % kSeconds: the last kSeconds
@@ -157,6 +161,11 @@ class FlacEncoder {
     std::uint64_t counted_frames = 0;
   };
   SecondBegan second_began_;
+  // The second's blocks by how far under the music the shed's noise stayed, a count a whole dB
+  // (more in the last), for its median: a counter a block, a pass a second.
+  static constexpr std::size_t kNoiseSteps = 100;
+  std::array<std::uint16_t, kNoiseSteps> noise_counts_{};
+  std::uint16_t noise_blocks_ = 0;
   std::uint8_t level_now_ = 0;     // the adaptive shed's, for the block being filled
   std::uint8_t level_wanted_ = 0;  // from the next block on
   bool short_now_ = false;

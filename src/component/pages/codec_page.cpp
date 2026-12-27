@@ -338,12 +338,15 @@ class CodecContent final : public PageContent {
                           ? Line("silence")
                           : Line("{}.{} bits ({}–{})", used / kTenths, used % kTenths,
                                  edge(sound_now_.headroom_tenths), edge(sound_now_.kept_tenths));
-    const Line how = sound_now_.level == 0 ? Line("Lossless") : Line("Shed, level {}", sound_now_.level);
-    // (The block's frames only when they change: with variable blocks.)
-    live_heading(canvas, "Audio",
-                 sound_now_.variable_blocks
-                     ? say("{} · {} kbit/s · {} · blocks of {}", how, sound_now_.kbps, kept, sound_now_.block)
-                     : say("{} · {} kbit/s · {}", how, sound_now_.kbps, kept));
+    const Line how = sound_now_.level == 0 ? Line("Lossless") : Line("Level {}", sound_now_.level);
+    Line now("{} · {} kbit/s · {}", how, sound_now_.kbps, kept);
+    if (sound_now_.level != 0 && sound_now_.noise_under != kNoNoise) {
+      now.append(" · {} dB margin", sound_now_.noise_under);
+    }
+    if (sound_now_.variable_blocks) {
+      now.append(" · blocks of {}", sound_now_.block);  // (only then do they change)
+    }
+    live_heading(canvas, "Audio", now);
     bit_bar(canvas);
     strips(canvas);
   }
@@ -364,6 +367,16 @@ class CodecContent final : public PageContent {
   }
 
   static constexpr std::uint32_t kTenths = 10;
+  static constexpr std::uint8_t kNoNoise = 0xFF;  // (SoundSecond::noise_under)
+  // Where the shed's noise margin reaches, in tenths of a bit down from the top: `noise_under` dB
+  // (6 a bit) over the kept bits' end, where the noise lies. -1 if there is none.
+  [[nodiscard]] static double margin_tenths(std::uint32_t kept_tenths, std::uint8_t noise_under) {
+    constexpr double kBitDecibels = 6.020599913279624;  // 20 log10 2
+    if (noise_under == kNoNoise || kept_tenths == 0) {
+      return -1.0;
+    }
+    return std::max(static_cast<double>(kept_tenths) - (noise_under * kTenths / kBitDecibels), 0.0);
+  }
 
   // The bits' colours: kept the accent, shed amber, unused (and what is not known) the track.
   struct BitColours {
@@ -403,8 +416,8 @@ class CodecContent final : public PageContent {
     const int gap = canvas.line() / 4;
     small_print(canvas, say("MSB {}b", sound_now_.bits).view(),
                 RECT{canvas.left(), top, left - gap, top + tall}, DT_RIGHT | DT_VCENTER);
-    constexpr int kEighths = 8;
-    const int pitch = std::max((canvas.line() * 3) / kEighths, 3);  // a cell and a pixel of air
+    constexpr int kSixteenths = 16;
+    const int pitch = std::max((canvas.line() * 5) / kSixteenths, 3);  // a cell and a pixel of air
     const auto bits = static_cast<int>(sound_now_.bits);
     // In tenths of a bit down from the top: where the used bits begin, end, and where the shed's end.
     const int headroom = static_cast<int>(sound_now_.headroom_tenths);
@@ -429,21 +442,38 @@ class CodecContent final : public PageContent {
       part(headroom, kept, colours.kept);
       part(kept, had, colours.shed);
     }
+    if (const double reach = margin_tenths(sound_now_.kept_tenths, sound_now_.noise_under);
+        sound_now_.level != 0 && reach >= 0.0) {
+      const int at = left + static_cast<int>(std::lround(reach * pitch / kTenths));
+      fill(dc, RECT{at - 1, top, at + 1, top + tall}, canvas.theme().text);
+    }
     int along = left + (bits * pitch) + gap;
     const int lsb = static_cast<int>(controls::text_size(dc, L"0b LSB").cx);
     small_print(canvas, "0b LSB", RECT{along, top, along + lsb, top + tall}, DT_LEFT | DT_VCENTER);
     along += lsb + (canvas.line() / 2);
     // (Unused bits are the track's grey, as nothing is on the other pages' charts: not keyed.)
-    const std::array<std::pair<std::string_view, COLORREF>, 2> key{
-        {{"kept", colours.kept}, {"shed", colours.shed}}};
+    // (The margin's mark - the noise's distance under the music - while shedding.)
+    const std::array<std::pair<std::string_view, COLORREF>, 3> key{
+        {{"kept", colours.kept}, {"shed", colours.shed}, {"margin", canvas.theme().text}}};
     const int square = tall / 2;
     for (const auto& [name, colour] : key) {
+      const bool mark = colour == canvas.theme().text;
+      if (mark && sound_now_.level == 0) {
+        break;
+      }
       const int width = square + gap + static_cast<int>(controls::text_size(dc, WideLine(name).view()).cx);
       if (along + width > canvas.right()) {
         break;
       }
       const int middle = top + (tall / 2);
-      fill(dc, RECT{along, middle - (square / 2), along + square, middle - (square / 2) + square}, colour);
+      if (mark) {
+        fill(dc,
+             RECT{along + (square / 2) - 1, middle - (square / 2), along + (square / 2) + 1,
+                  middle - (square / 2) + square},
+             colour);
+      } else {
+        fill(dc, RECT{along, middle - (square / 2), along + square, middle - (square / 2) + square}, colour);
+      }
       small_print(canvas, name, RECT{along + square + gap, top, along + width, top + tall},
                   DT_LEFT | DT_VCENTER);
       along += width + (canvas.line() / 2);
@@ -459,22 +489,26 @@ class CodecContent final : public PageContent {
     const Line msb("MSB {}b", sound_now_.bits);
     const Line top_rate = thousands(sound_now_.pcm_kbps);
     const auto bits = static_cast<double>(sound_now_.bits) * kTenths;
-    two_strips(canvas, {.first_top = msb, .first_bottom = "LSB 0b", .second_top = top_rate, .unit = "kbit/s"},
-               sound_now_.seconds_known, [&](bool first, const RECT& column, std::size_t oldest_first) {
-                 const SoundSecond& second = sound_now_.seconds.at(oldest_first);
-                 if (first && second.kept_tenths != 0) {
-                   const double had = std::max(second.source_tenths, second.kept_tenths);
-                   const int kept_end = down(column, second.kept_tenths / bits);
-                   fill(canvas.dc(), RECT{column.left, kept_end, column.right, down(column, had / bits)},
-                        colours.shed);
-                   fill(
-                       canvas.dc(),
-                       RECT{column.left, down(column, second.headroom_tenths / bits), column.right, kept_end},
-                       colours.kept);
-                 } else if (!first && sound_now_.pcm_kbps != 0) {
-                   rise(canvas, column, static_cast<double>(second.kbps) / sound_now_.pcm_kbps, colours.kept);
-                 }
-               });
+    two_strips(
+        canvas, {.first_top = msb, .first_bottom = "LSB 0b", .second_top = top_rate, .unit = "kbit/s"},
+        sound_now_.seconds_known, [&](bool first, const RECT& column, std::size_t oldest_first) {
+          const SoundSecond& second = sound_now_.seconds.at(oldest_first);
+          if (first && second.kept_tenths != 0) {
+            const double had = std::max(second.source_tenths, second.kept_tenths);
+            const int kept_end = down(column, second.kept_tenths / bits);
+            fill(canvas.dc(), RECT{column.left, kept_end, column.right, down(column, had / bits)},
+                 colours.shed);
+            fill(canvas.dc(),
+                 RECT{column.left, down(column, second.headroom_tenths / bits), column.right, kept_end},
+                 colours.kept);
+            if (const double reach = margin_tenths(second.kept_tenths, second.noise_under); reach >= 0.0) {
+              const int at = down(column, reach / bits);
+              fill(canvas.dc(), RECT{column.left, at - 1, column.right, at + 1}, canvas.theme().text);
+            }
+          } else if (!first && sound_now_.pcm_kbps != 0) {
+            rise(canvas, column, static_cast<double>(second.kbps) / sound_now_.pcm_kbps, colours.kept);
+          }
+        });
   }
 
   // `value` with a thousands comma.
