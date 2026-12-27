@@ -121,6 +121,8 @@ class VideoStats {
       ++kind.quantiser_frames;
       quantiser_.record(frame.quantiser);
       quantiser_by_kind_.at(static_cast<std::size_t>(frame.kind)).record(frame.quantiser);
+      second_quantiser_sum_ += frame.quantiser;
+      ++second_quantiser_frames_;
     }
     frame_bytes_.record(frame.bytes);
     frame_bytes_by_kind_.at(static_cast<std::size_t>(frame.kind)).record(frame.bytes);
@@ -166,6 +168,14 @@ class VideoStats {
       constexpr std::uint64_t kBitsPerKilobit = 1000;
       video_kbps_.push(static_cast<std::uint32_t>(second_bits_ / kBitsPerKilobit));
       audio_kbps_.push(static_cast<std::uint32_t>(audio_second_bits_ / kBitsPerKilobit));
+      constexpr std::uint64_t kTenths = 10;
+      quantiser_tenths_.push(second_quantiser_frames_ == 0
+                                 ? std::uint16_t{0}
+                                 : static_cast<std::uint16_t>(
+                                       ((second_quantiser_sum_ * kTenths) + (second_quantiser_frames_ / 2)) /
+                                       second_quantiser_frames_));
+      second_quantiser_sum_ = 0;
+      second_quantiser_frames_ = 0;
       kind_bytes_.advance();
       kind_frames_.advance();
       second_bits_ = 0;
@@ -271,6 +281,11 @@ class VideoStats {
   [[nodiscard]] std::uint32_t kbps_seconds_ago(std::size_t ago) const noexcept {
     return video_kbps_.ago(ago);
   }
+  // The mean quantiser of the frames of one of those seconds that reported one, in tenths; 0 if
+  // none did (or not recorded).
+  [[nodiscard]] std::uint32_t quantiser_tenths_seconds_ago(std::size_t ago) const noexcept {
+    return quantiser_tenths_.ago(ago);
+  }
   // The same for the audio sent alongside, and the total of audio bytes.
   [[nodiscard]] std::uint32_t audio_kbps_seconds_ago(std::size_t ago) const noexcept {
     return audio_kbps_.ago(ago);
@@ -324,6 +339,7 @@ class VideoStats {
   RollingCounts<KeyframeGapScale> keyframe_gap_;
   RollingSeries<std::uint32_t, kTimelineSeconds> video_kbps_;
   RollingSeries<std::uint32_t, kTimelineSeconds> audio_kbps_;
+  RollingSeries<std::uint16_t, kTimelineSeconds> quantiser_tenths_;
   KindGrid kind_bytes_;
   KindGrid kind_frames_;
   GapGrid gaps_over_time_;
@@ -331,11 +347,13 @@ class VideoStats {
   std::uint64_t frames_ = 0;
   std::uint64_t second_bits_ = 0;
   std::uint64_t audio_second_bits_ = 0;
+  std::uint64_t second_quantiser_sum_ = 0;
   std::uint64_t audio_bytes_ = 0;
   std::uint64_t near_empty_ = 0;
   std::uint64_t keyframe_count_ = 0;
   std::uint64_t held_ = 0;
   std::uint64_t last_keyframe_ = 0;
+  std::uint32_t second_quantiser_frames_ = 0;
   bool seen_keyframe_ = false;
 };
 

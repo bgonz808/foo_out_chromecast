@@ -88,6 +88,7 @@ class CodecContent final : public PageContent {
     Canvas canvas(dc, area, theme);
     hits_.clear();
     rows_on_ = true;
+    VideoBoard::instance().snapshot(status_);  // (the picture's heading, and taken)
     audio(canvas);
     picture(canvas);  // (its Video row Off: the picture's rows out of use from there)
     bits(canvas);
@@ -326,7 +327,6 @@ class CodecContent final : public PageContent {
       canvas.heading("Audio");
       return;
     }
-    canvas.advance(canvas.line() / 2);
     // The bits the sound uses: from under the top ones it leaves unused (the headroom) down to the
     // kept ones - their count, and where they lie on the strips' scale (MSB 24 .. LSB 0).
     const std::uint32_t used =
@@ -340,20 +340,27 @@ class CodecContent final : public PageContent {
                                  edge(sound_now_.headroom_tenths), edge(sound_now_.kept_tenths));
     const Line how = sound_now_.level == 0 ? Line("Lossless") : Line("Shed, level {}", sound_now_.level);
     // (The block's frames only when they change: with variable blocks.)
-    const WideLine words(sound_now_.variable_blocks ? say("{} · {} kbit/s · {} · blocks of {}", how,
-                                                          sound_now_.kbps, kept, sound_now_.block)
-                                                    : say("{} · {} kbit/s · {}", how, sound_now_.kbps, kept));
-    const WideLine name("Audio");
+    live_heading(canvas, "Audio",
+                 sound_now_.variable_blocks
+                     ? say("{} · {} kbit/s · {} · blocks of {}", how, sound_now_.kbps, kept, sound_now_.block)
+                     : say("{} · {} kbit/s · {}", how, sound_now_.kbps, kept));
+    bit_bar(canvas);
+    strips(canvas);
+  }
+
+  // A section's heading with, on its line in the controls' column, what the section does now.
+  static void live_heading(Canvas& canvas, std::string_view name, std::string_view now) {
+    canvas.advance(canvas.line() / 2);
+    const WideLine name_words(name);
     const RECT label{canvas.left(), canvas.top(), canvas.left() + canvas.labels(),
                      canvas.top() + canvas.line()};
     SetTextColor(canvas.dc(), canvas.theme().dim);
-    draw_line(canvas.dc(), name.data(), name.size(), label, DT_SINGLELINE | DT_NOPREFIX);
+    draw_line(canvas.dc(), name_words.data(), name_words.size(), label, DT_SINGLELINE | DT_NOPREFIX);
+    const WideLine words(now);
     const RECT place{label.right, label.top, canvas.right(), label.bottom};
     SetTextColor(canvas.dc(), canvas.theme().text);
     draw_line(canvas.dc(), words.data(), words.size(), place, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     canvas.advance(canvas.line() + controls::kGap);
-    bit_bar(canvas);
-    strips(canvas);
   }
 
   static constexpr std::uint32_t kTenths = 10;
@@ -445,10 +452,60 @@ class CodecContent final : public PageContent {
     canvas.advance(tall + controls::kGap);
   }
 
-  // The last 30 s, a column a second, oldest left: the bits (top bit at the top: unused, kept,
-  // shed, unused), then the rate (from nothing up to the stream's rate uncompressed), each with
-  // its axis.
+  // The last 30 s of the sound, a column a second, oldest left: its bits (the top bit at the top:
+  // unused, kept, shed, unused), and its rate (from nothing up to the stream's rate uncompressed).
   void strips(Canvas& canvas) {
+    const BitColours colours = bit_colours(canvas);
+    const Line msb("MSB {}b", sound_now_.bits);
+    const Line top_rate = thousands(sound_now_.pcm_kbps);
+    const auto bits = static_cast<double>(sound_now_.bits) * kTenths;
+    two_strips(canvas, {.first_top = msb, .first_bottom = "LSB 0b", .second_top = top_rate, .unit = "kbit/s"},
+               sound_now_.seconds_known, [&](bool first, const RECT& column, std::size_t oldest_first) {
+                 const SoundSecond& second = sound_now_.seconds.at(oldest_first);
+                 if (first && second.kept_tenths != 0) {
+                   const double had = std::max(second.source_tenths, second.kept_tenths);
+                   const int kept_end = down(column, second.kept_tenths / bits);
+                   fill(canvas.dc(), RECT{column.left, kept_end, column.right, down(column, had / bits)},
+                        colours.shed);
+                   fill(
+                       canvas.dc(),
+                       RECT{column.left, down(column, second.headroom_tenths / bits), column.right, kept_end},
+                       colours.kept);
+                 } else if (!first && sound_now_.pcm_kbps != 0) {
+                   rise(canvas, column, static_cast<double>(second.kbps) / sound_now_.pcm_kbps, colours.kept);
+                 }
+               });
+  }
+
+  // `value` with a thousands comma.
+  [[nodiscard]] static Line thousands(std::uint32_t value) {
+    return value >= kThousand ? Line("{},{:03}", value / kThousand, value % kThousand) : Line("{}", value);
+  }
+  // Where `share` of the way down `column` is.
+  [[nodiscard]] static int down(const RECT& column, double share) {
+    return column.top +
+           static_cast<int>(std::lround((column.bottom - column.top) * std::clamp(share, 0.0, 1.0)));
+  }
+  // `column` filled from its foot up to `share` of it.
+  static void rise(Canvas& canvas, const RECT& column, double share, COLORREF colour) {
+    fill(canvas.dc(),
+         RECT{column.left, column.bottom - (down(column, share) - column.top), column.right, column.bottom},
+         colour);
+  }
+
+  // Two strips side by side, the last kStripSeconds a column a second (oldest left, edge to edge,
+  // as the other pages' charts), the track's grey where nothing is known: the first with its
+  // axis in the labels' column, the second with its own and its unit after it. `paint(first,
+  // column, oldest_first)` fills a known column (the last `known` of them).
+  struct StripAxes {
+    std::string_view first_top;
+    std::string_view first_bottom;
+    std::string_view second_top;
+    std::string_view unit;
+  };
+  static constexpr std::size_t kStripSeconds = SoundNow::kSeconds;
+  template <typename Paint>
+  static void two_strips(Canvas& canvas, const StripAxes& axes, std::size_t known, const Paint& paint) {
     const int tall = 2 * canvas.line();
     if (!canvas.shown(tall)) {
       canvas.advance(tall + controls::kGap);
@@ -457,63 +514,102 @@ class CodecContent final : public PageContent {
     HDC dc = canvas.dc();
     HGDIOBJ normal = SelectObject(dc, canvas.small_font());
     SetTextColor(dc, canvas.theme().dim);
-    const BitColours colours = bit_colours(canvas);
     const int top = canvas.top();
     const int bottom = top + tall;
     const int line = canvas.small_line();
     const int left = canvas.left() + canvas.labels();
     const int gap = canvas.line() / 4;
-    const Line top_rate = sound_now_.pcm_kbps >= kThousand ? say("{},{:03}", sound_now_.pcm_kbps / kThousand,
-                                                                 sound_now_.pcm_kbps % kThousand)
-                                                           : say("{}", sound_now_.pcm_kbps);
     const int axis =
-        static_cast<int>(controls::text_size(dc, WideLine(top_rate.view()).view()).cx) + (2 * gap);
-    const int unit = static_cast<int>(controls::text_size(dc, L"kbit/s").cx) + gap;
+        static_cast<int>(controls::text_size(dc, WideLine(axes.second_top).view()).cx) + (2 * gap);
+    const int unit = static_cast<int>(controls::text_size(dc, WideLine(axes.unit).view()).cx) + gap;
     const int strip = std::max((canvas.right() - left - axis - unit - canvas.line()) / 2, 0);
-    const auto seconds = static_cast<int>(SoundNow::kSeconds);
+    const auto seconds = static_cast<int>(kStripSeconds);
     const int pitch = std::max(strip / seconds, 1);
-    const int width = pitch;  // (edge to edge, as the other pages' charts)
-    const int known = static_cast<int>(sound_now_.seconds_known);
-    const auto bits = static_cast<double>(sound_now_.bits) * kTenths;
-    const auto down = [top, tall](double share) {
-      return top + static_cast<int>(std::lround(tall * std::clamp(share, 0.0, 1.0)));
-    };
-
-    small_print(canvas, say("MSB {}b", sound_now_.bits).view(),
-                RECT{canvas.left(), top, left - gap, top + line}, DT_RIGHT | DT_TOP);
-    small_print(canvas, "LSB 0b", RECT{canvas.left(), bottom - line, left - gap, bottom},
+    small_print(canvas, axes.first_top, RECT{canvas.left(), top, left - gap, top + line}, DT_RIGHT | DT_TOP);
+    small_print(canvas, axes.first_bottom, RECT{canvas.left(), bottom - line, left - gap, bottom},
                 DT_RIGHT | DT_BOTTOM);
-    const int rate_left = left + (seconds * pitch) + axis + canvas.line();
-    small_print(canvas, top_rate.view(), RECT{rate_left - axis, top, rate_left - gap, top + line},
+    const int second_left = left + (seconds * pitch) + axis + canvas.line();
+    small_print(canvas, axes.second_top, RECT{second_left - axis, top, second_left - gap, top + line},
                 DT_RIGHT | DT_TOP);
-    small_print(canvas, "0", RECT{rate_left - axis, bottom - line, rate_left - gap, bottom},
+    small_print(canvas, "0", RECT{second_left - axis, bottom - line, second_left - gap, bottom},
                 DT_RIGHT | DT_BOTTOM);
-    const int rate_right = rate_left + (seconds * pitch);
-    small_print(canvas, "kbit/s", RECT{rate_right + gap, bottom - line, rate_right + unit, bottom},
+    const int second_right = second_left + (seconds * pitch);
+    small_print(canvas, axes.unit, RECT{second_right + gap, bottom - line, second_right + unit, bottom},
                 DT_LEFT | DT_BOTTOM);
-
+    const auto first_known = static_cast<int>(kStripSeconds - std::min(known, kStripSeconds));
     for (int index = 0; index < seconds; ++index) {
-      const SoundSecond& second = sound_now_.seconds.at(static_cast<std::size_t>(index));
-      const bool is_known = index >= seconds - known;
-      const RECT bits_column{left + (index * pitch), top, left + (index * pitch) + width, bottom};
-      fill(dc, bits_column, colours.unused);
-      if (is_known && second.kept_tenths != 0) {
-        const double had = std::max(second.source_tenths, second.kept_tenths);
-        const int kept_end = down(second.kept_tenths / bits);
-        fill(dc, RECT{bits_column.left, kept_end, bits_column.right, down(had / bits)}, colours.shed);
-        fill(dc, RECT{bits_column.left, down(second.headroom_tenths / bits), bits_column.right, kept_end},
-             colours.kept);
-      }
-      const RECT rate_column{rate_left + (index * pitch), top, rate_left + (index * pitch) + width, bottom};
-      fill(dc, rate_column, colours.unused);
-      if (is_known && sound_now_.pcm_kbps != 0) {
-        const double share = static_cast<double>(second.kbps) / sound_now_.pcm_kbps;
-        fill(dc, RECT{rate_column.left, bottom - (down(share) - top), rate_column.right, bottom},
-             colours.kept);
+      for (const bool first : {true, false}) {
+        const int from = (first ? left : second_left) + (index * pitch);
+        const RECT column{from, top, from + pitch, bottom};
+        fill(dc, column, canvas.theme().track);
+        if (index >= first_known) {
+          paint(first, column, static_cast<std::size_t>(index));
+        }
       }
     }
     SelectObject(dc, normal);
     canvas.advance(tall + controls::kGap);
+  }
+
+  // The section's heading; while a picture is cast, on the same line what it is now - its codec
+  // and encoder, size and frame rate, the last second's rate and mean quantiser (QP: lower keeps
+  // more detail), and how few frames get a new picture if the encoder falls behind - and under
+  // it, the last 30 s of the quantiser (finer upward) and of the rate as strips.
+  void picture_heading(Canvas& canvas) {
+    const VideoStatus& status = status_;
+    const video::VideoStats& stats = status.stats;
+    if (status.state != "running" || stats.seconds() == 0) {
+      canvas.heading("Picture");
+      return;
+    }
+    constexpr std::uint32_t kHundred = 100;
+    const std::uint32_t kbps = stats.kbps_seconds_ago(0);
+    Line now("{}{}, {} · {}p{} · {}.{} Mbit/s", status.hevc ? "HEVC" : "H.264",
+             status.ten_bit ? " 10-bit" : "", status.hardware ? "hardware" : "software", status.height,
+             status.frames_per_second, (kbps + (kHundred / 2)) / kThousand,
+             ((kbps + (kHundred / 2)) % kThousand) / kHundred);
+    if (const std::uint32_t quantiser = stats.quantiser_tenths_seconds_ago(0); quantiser != 0) {
+      now.append(" · QP {}", (quantiser + (kTenths / 2)) / kTenths);
+    }
+    if (status.stride > 1) {
+      now.append(" · paced: 1 frame in {} new", status.stride);
+    }
+    live_heading(canvas, "Picture", now);
+    picture_strips(canvas);
+  }
+
+  void picture_strips(Canvas& canvas) const {
+    constexpr std::uint32_t kFinest = 0;
+    constexpr std::uint32_t kCoarsest = 51;  // H.264's and HEVC's at 8 bits
+    const video::VideoStats& stats = status_.stats;
+    const std::size_t known =
+        static_cast<std::size_t>(std::min<std::uint64_t>(stats.seconds(), kStripSeconds));
+    // The rate's axis: up to the rate asked for, or the most a second took if more.
+    std::uint32_t highest = std::max<std::uint32_t>(status_.kbps, 1);
+    for (std::size_t ago = 0; ago < known; ++ago) {
+      highest = std::max(highest, stats.kbps_seconds_ago(ago));
+    }
+    constexpr std::uint32_t kHundred = 100;
+    const std::uint32_t tenths = (highest + (kHundred / 2)) / kHundred;
+    const Line top_rate = tenths % kTenths == 0 ? Line("{}", tenths / kTenths)
+                                                : Line("{}.{}", tenths / kTenths, tenths % kTenths);
+    const Line finest("QP {}", kFinest);
+    const Line coarsest("{}", kCoarsest);
+    const COLORREF colour = canvas.theme().accent;
+    two_strips(canvas,
+               {.first_top = finest, .first_bottom = coarsest, .second_top = top_rate, .unit = "Mbit/s"},
+               known, [&](bool first, const RECT& column, std::size_t oldest_first) {
+                 const std::size_t ago = kStripSeconds - 1 - oldest_first;
+                 if (first) {
+                   const std::uint32_t quantiser = stats.quantiser_tenths_seconds_ago(ago);
+                   if (quantiser != 0) {
+                     const double coarse = static_cast<double>(quantiser) / (kCoarsest * kTenths);
+                     rise(canvas, column, 1.0 - coarse, colour);
+                   }
+                 } else {
+                   rise(canvas, column, static_cast<double>(stats.kbps_seconds_ago(ago)) / highest, colour);
+                 }
+               });
   }
 
   static constexpr std::uint32_t kThousand = 1000;
@@ -521,7 +617,7 @@ class CodecContent final : public PageContent {
   void picture(Canvas& canvas) {
     constexpr std::array<std::string_view, 4> kSizes{"720p", "1080p", "1440p", "2160p"};
     constexpr std::array<std::string_view, 5> kRates{"24", "25", "30", "50", "60"};
-    canvas.heading("Picture");
+    picture_heading(canvas);
     // Off, H.264, and HEVC where this PC can encode it (or it is the one chosen).
     const bool offer_hevc = hevc_here_ || edited_.hevc;
     const std::array<std::string_view, 3> all{"Off", "H.264", "HEVC"};
@@ -705,7 +801,6 @@ class CodecContent final : public PageContent {
 
   // What the encoder of the last picture was asked for, and what it took.
   void taken(Canvas& canvas) {
-    VideoBoard::instance().snapshot(status_);
     const VideoStatus& status = status_;
     canvas.heading("This PC's encoder (last picture)");
     if (status.encoder.empty()) {

@@ -226,6 +226,24 @@ FOC_TEST(video_stats_counts_each_frame_type_s_sizes_and_quantisers) {
 }
 
 // Audio counted alongside shares the video's seconds, and the chart's top covers both.
+// Each whole second also keeps its frames' mean quantiser, in tenths, of those that reported one.
+FOC_TEST(video_stats_keeps_a_quantiser_timeline) {
+  VideoStats stats(4, 640, 360);
+  for (const std::uint32_t quantiser : {20U, 30U, 25U, 0U}) {  // the last reported none
+    stats.add(frame(FrameKind::Predicted, 1000, quantiser));
+  }
+  for (int index = 0; index < 4; ++index) {
+    stats.add(frame(FrameKind::Predicted, 1000));  // a second without one
+  }
+  FOC_CHECK(stats.quantiser_tenths_seconds_ago(1) == 250);
+  FOC_CHECK(stats.quantiser_tenths_seconds_ago(0) == 0);
+  stats.add(frame(FrameKind::Predicted, 1000, 31));
+  stats.add(frame(FrameKind::Predicted, 1000, 32));
+  stats.hold();
+  stats.hold();  // (held frames count toward the second, but have no quantiser)
+  FOC_CHECK(stats.quantiser_tenths_seconds_ago(0) == 315);
+}
+
 FOC_TEST(video_stats_keeps_audio_bitrate_beside_video) {
   VideoStats stats(4, 640, 360);
   stats.add_audio(500);  // 4000 bits in the first second

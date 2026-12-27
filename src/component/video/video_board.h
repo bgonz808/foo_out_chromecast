@@ -40,6 +40,8 @@ struct VideoStatus {
   std::string encoder;
   bool hardware = false;
   bool gpu = false;      // pictures reach the encoder as textures on its graphics card
+  bool hevc = false;     // the codec it encodes (else H.264), after any fall back
+  bool ten_bit = false;  // HEVC Main10
   std::string gpu_note;  // how setting that up went
   // The settings the encoder was asked for and what became of each (the Codec page).
   std::vector<video::SettingNote> settings_taken;

@@ -914,6 +914,8 @@ class VideoPipeline::Worker {
         std::format("Picture: never more than {} kbit/s ({})", ceiling(),
                     setup_.ceiling_kbps != 0 ? "as set" : "its level's ceiling"));
     status_.encoder = encoder.name();
+    status_.hevc = codec_.load() == video::Codec::Hevc;
+    status_.ten_bit = depth_ == video::Depth::Ten;
     status_.hardware = encoder.hardware();
     status_.gpu = encoder.gpu();
     status_.gpu_note = encoder.gpu_note();
