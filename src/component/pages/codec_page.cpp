@@ -16,10 +16,12 @@
 
 #include "charts.h"
 #include "component/settings.h"
+#include "component/status.h"
 #include "component/video/video_board.h"
 #include "component/video/video_settings.h"
 #include "controls.h"
 #include "core/cast/device_levels.h"
+#include "core/sound/adaptive_shed.h"
 #include "core/video/codec.h"
 #include "core/video/encode/level_limits.h"
 #include "core/video/encode/video_encoder.h"
@@ -232,6 +234,78 @@ class CodecContent final : public PageContent {
                   std::clamp<std::int64_t>(moved, 0, settings::kMostAttenuationDb));
             });
     controls::note(canvas, "Headroom for a device that distorts");
+    if (sound_edited_.flac) {
+      shedding(canvas);
+    }
+  }
+
+  // Audio rate shedding (FLAC): when, how deep and how; and the sound now, while a cast plays.
+  void shedding(Canvas& canvas) {
+    using settings::RateShed;
+    constexpr std::array<std::string_view, 3> kModes{"Off", "Auto", "Force"};
+    constexpr std::array<std::string_view, settings::kShedTops.size()> kTops{"16", "14", "12"};
+    const RateShed mode = sound_edited_.rate_shed;
+    choice(canvas, "Rate shedding", kModes, static_cast<std::size_t>(mode),
+           [](CodecContent& page, std::size_t index) {
+             page.sound_edited_.rate_shed = static_cast<RateShed>(index);
+           });
+    if (mode == RateShed::Off) {
+      controls::note(canvas, "Lossless always");
+    } else if (mode == RateShed::Auto) {
+      controls::note(canvas, "Smaller only when the link falls short (to come: lossless for now)");
+    } else {
+      controls::note(canvas, "Always smaller, at Deepest: to try it");
+    }
+    const bool rows_were = rows_on_;
+    rows_on_ = rows_were && mode != RateShed::Off;
+    stepper(canvas, "Deepest", say("Level {}", sound_edited_.shed_deepest), true,
+            [](CodecContent& page, int direction) {
+              const auto moved = static_cast<std::int64_t>(page.sound_edited_.shed_deepest) + direction;
+              page.sound_edited_.shed_deepest = static_cast<std::uint32_t>(
+                  std::clamp<std::int64_t>(moved, 1, sound::AdaptiveShed::kLevels));
+            });
+    controls::note(canvas, "1 the finest, 7 the smallest; 4 about 500 kbit/s");
+    toggle(canvas, "Shaped noise", "The noise follows the music", sound_edited_.shed_shaped);
+    choice(canvas, "Top (kHz)", kTops, index_of(settings::kShedTops, sound_edited_.shed_top_hz),
+           [](CodecContent& page, std::size_t index) {
+             page.sound_edited_.shed_top_hz = settings::kShedTops.at(index);
+           });
+    if (sound_edited_.shed_top_hz != settings::kShedTops.front()) {
+      controls::note(canvas, "Sheds more of dull sound; bright sound can suffer");
+    }
+    toggle(canvas, "Changing blocks", "Long blocks while lossless", sound_edited_.changing_blocks);
+    if (sound_edited_.changing_blocks) {
+      controls::note(canvas, "Fewer players take it. A track a stream, sound alone");
+    }
+    rows_on_ = rows_were;
+    sound_now(canvas);
+  }
+
+  // The sound as the last second sent it: lossless or shed, its rate, the bits it kept.
+  void sound_now(Canvas& canvas) {
+    StatusBoard::instance().sound(sound_now_);
+    if (!sound_now_.known) {
+      return;
+    }
+    constexpr std::uint32_t kTenths = 10;
+    const Line kept = sound_now_.kept_tenths == 0 ? Line("silence")
+                                                  : Line("{}.{} of {} bits", sound_now_.kept_tenths / kTenths,
+                                                         sound_now_.kept_tenths % kTenths, sound_now_.bits);
+    const Line how = sound_now_.level == 0
+                         ? Line("lossless")
+                         : Line("shed, level {}{}", sound_now_.level, sound_now_.forced ? " (Force)" : "");
+    controls::label(canvas, "Now", true);
+    const WideLine words(
+        say("{}   {} kbit/s   {}   {}-frame blocks", how, sound_now_.kbps, kept, sound_now_.block));
+    SetTextColor(canvas.dc(), canvas.theme().text);
+    const RECT place{canvas.left() + canvas.labels(), canvas.top(), canvas.right(),
+                     canvas.top() + controls::row_height(canvas)};
+    draw_line(canvas.dc(), words.data(), words.size(), place,
+              DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    controls::end_row(canvas);
+    if (!sound_now_.note.empty()) {
+      controls::note(canvas, sound_now_.note);
+    }
   }
 
   void picture(Canvas& canvas) {
@@ -448,6 +522,7 @@ class CodecContent final : public PageContent {
   PictureFormat kept_;
   PictureFormat edited_;
   settings::SoundFormat sound_kept_;
+  SoundNow sound_now_;  // (the live row's, its note's room kept)
   settings::SoundFormat sound_edited_;
   bool send_kept_ = false;  // the Video row: a picture is sent (video_settings::send_picture)
   bool send_edited_ = false;

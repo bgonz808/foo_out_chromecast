@@ -193,6 +193,10 @@ class PcmStream {
   // holding 2.2 s more sound than picture (on the mock TV, 2026-12-20).
   void note_sent_ends(std::uint64_t sound, std::uint64_t picture) FOC_EXCLUDES(mutex_);
   static constexpr std::chrono::seconds kMostPictureCredit{4};
+  // What the FLAC encoder carried so far (FlacEncoder::Tally), told by the connection after each
+  // send; read once a second for the live figures (the encoder is the connection's own).
+  void note_sound(const FlacEncoder::Tally& tally) FOC_EXCLUDES(mutex_);
+  [[nodiscard]] FlacEncoder::Tally sound_tally() const FOC_EXCLUDES(mutex_);
   // Suspends or restores pacing. While suspended the reader may take everything
   // that is buffered. A device that is trying to play but is not playing wants a
   // deep buffer before it (re)starts; drip-feeding it at real-time speed turns a
@@ -429,6 +433,7 @@ class PcmStream {
   // What the fragments sent carry (note_sent_ends); no picture end until one is told.
   std::uint64_t sent_sound_end_ FOC_GUARDED_BY(mutex_) = 0;
   std::optional<std::uint64_t> sent_picture_end_ FOC_GUARDED_BY(mutex_);
+  FlacEncoder::Tally sound_tally_ FOC_GUARDED_BY(mutex_);
   bool pacing_suspended_ FOC_GUARDED_BY(mutex_) = false;
   bool clock_running_ FOC_GUARDED_BY(mutex_) = false;
   Clock::time_point clock_started_ FOC_GUARDED_BY(mutex_);

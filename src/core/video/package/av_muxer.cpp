@@ -25,11 +25,6 @@ AvMuxer::AvMuxer(const PcmFormat& format, VideoFrames& video, std::uint64_t firs
     : format_(format),
       video_(&video),
       flac_(flac_format(format, shed)),
-      // Fragments are cut in spans of the long block, so that short blocks are cut in the same
-      // fragments as long ones. Cut by their own count, a start's were 30% longer (0.24 s, not
-      // 0.19, at 44.1 kHz), and the TV stopped 6-7 s in 4 times in 9 casts, against 0 in 9
-      // (2026-12-25).
-      blocks_per_span_(FlacEncoder::kBlockSize / flac_.block_size()),
       // About a second: the number of whole spans nearest to one.
       spans_per_fragment_(std::max<std::size_t>(
           (format.sample_rate + (FlacEncoder::kBlockSize / 2)) / FlacEncoder::kBlockSize, 1)),
@@ -72,8 +67,9 @@ void AvMuxer::add(std::span<const std::byte> pcm, std::chrono::milliseconds pati
                                        .duration = static_cast<std::uint32_t>(block),
                                        .key = true});
       audio_frames_ += block;
+      fragment_frames_ += block;
       frames_in_block_ = 0;
-      if (blocks_.size() >= blocks_wanted()) {
+      if (fragment_frames_ >= frames_wanted()) {
         write_fragment(patience, out);
       }
     }
@@ -88,6 +84,7 @@ void AvMuxer::finish(std::chrono::milliseconds patience, std::vector<std::byte>&
                                      .duration = static_cast<std::uint32_t>(frames_in_block_),
                                      .key = true});
     audio_frames_ += frames_in_block_;
+    fragment_frames_ += frames_in_block_;
     frames_in_block_ = 0;
   }
   if (!blocks_.empty()) {
@@ -95,21 +92,24 @@ void AvMuxer::finish(std::chrono::milliseconds patience, std::vector<std::byte>&
   }
 }
 
-// Blocks in the fragment being built: about a second's spans, or with short_fragments() a
-// quarter of them for the stream's first seconds (the start: see starting()), then half
-// for the rest of it. A device can use a fragment only when it has all of it, and one is
-// cut only when the sound reaches its end - on a slow link some 2 s ahead of the device -
-// so a fragment of a second has a second to arrive, half of one 1.6 s. At a start, short
-// ones also keep the picture's first frames - megabytes, when they came in one fragment -
-// in pieces the device reads as they come. Fragments went to a whole second 6 s in until
-// 2026-12-25: the TV, its link still warming up there, stopped at 6-7 s in 1 cast in 13.
-std::size_t AvMuxer::blocks_wanted() const noexcept {
+// Frames of sound in the fragment being built: about a second's spans of the long block, or with
+// short_fragments() a quarter of them for the stream's first seconds (the start: see starting()),
+// then half for the rest of it. Spans, whatever the blocks' size: short blocks are cut in the same
+// fragments as long ones (cut by their own count, a start's were 30% longer - 0.24 s, not 0.19, at
+// 44.1 kHz - and the TV stopped 6-7 s in 4 times in 9 casts, against 0 in 9: 2026-12-25), and a
+// stream whose block size changes is cut by its frames. A device can use a fragment only when it has all of
+// it, and one is cut only when the sound reaches its end - on a slow link some 2 s ahead of the device - so a
+// fragment of a second has a second to arrive, half of one 1.6 s. At a start, short ones also keep the
+// picture's first frames - megabytes, when they came in one fragment - in pieces the device reads as they
+// come. Fragments went to a whole second 6 s in until 2026-12-25: the TV, its link still warming up there,
+// stopped at 6-7 s in 1 cast in 13.
+std::size_t AvMuxer::frames_wanted() const noexcept {
   constexpr std::size_t kQuarter = 4;
   if (!short_fragments_) {
-    return spans_per_fragment_ * blocks_per_span_;
+    return spans_per_fragment_ * FlacEncoder::kBlockSize;
   }
   const std::size_t quarter = std::max<std::size_t>(spans_per_fragment_ / kQuarter, 1);
-  return (starting() ? quarter : std::min(spans_per_fragment_, quarter * 2)) * blocks_per_span_;
+  return (starting() ? quarter : std::min(spans_per_fragment_, quarter * 2)) * FlacEncoder::kBlockSize;
 }
 
 // The stream's first seconds: what the device holds before it plays, and a little more.
@@ -276,6 +276,7 @@ void AvMuxer::write_fragment(std::chrono::milliseconds patience, std::vector<std
   }
   fragment_starts_ = audio_frames_;
   blocks_.clear();
+  fragment_frames_ = 0;
   sound_.clear();
   moved::add(moved::Stage::Fragment, out.size() - out_before);
 }

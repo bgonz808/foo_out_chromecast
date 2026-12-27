@@ -1,4 +1,4 @@
-// Sound shedding that adapts: each 512-frame block of each channel loses as many low bits as its
+// Audio rate shedding that adapts: each 512-frame block of each channel loses as many low bits as its
 // own sound hides. Our own implementation of the method David Robinson published as lossyFLAC
 // (Hydrogenaudio, 2007), as Nick Currie developed it in lossyWAV, with noise shaping after Sebastian
 // Gesemann's. No lossyWAV code was used; its levels were fitted from outside, to lossyWAV 1.4.2's
@@ -10,7 +10,8 @@
 //    block, the long one ending with it. No look-ahead, so a block is shed as it comes;
 //  - low frequencies read lower, by 36 dB at 20 Hz easing to none at 3.45 kHz, so that they keep
 //    more, and neighboring bins averaged in pairs;
-//  - from 20 Hz to 16 kHz, the quietest pair plus a margin or the average less another, the lower,
+//  - from 20 Hz to 16 kHz (the top: Tuning::top_hz), the quietest pair plus a margin or the average less
+//  another, the lower,
 //    is the most rounding noise allowed: the bits removed are the most whose rounding noise stays
 //    under it in every analysis;
 //  - and at most: the block's RMS in bits less a few, all but 6, one more than the block before -
@@ -40,17 +41,39 @@
 
 namespace foc::sound {
 
+// How the adaptive shed reads and rounds, beside its level (AdaptiveShed::Tuning).
+inline constexpr std::uint32_t kShedTopHz = 16000;
+struct ShedTuning {
+  // The analyses' top: the quietest band under it limits the bits. The levels were fitted at 16 kHz;
+  // lower sheds more of sound with little over it (a master cut at 13 kHz keeps 21-22 bits at 16,
+  // sheds to 341-374 kbit/s at 12: 2026-12-26), and exposes the treble's worst moments.
+  std::uint32_t top_hz = kShedTopHz;
+  // The rounding noise shaped to follow the sound (else flat, under its quietest point): the same
+  // bits either way, the noise further under the music.
+  bool shaped = true;
+  friend constexpr bool operator==(const ShedTuning&, const ShedTuning&) = default;
+};
+
 class AdaptiveShed {
  public:
   static constexpr std::size_t kBlock = 512;  // the encoder's short block (FlacEncoder::kShortBlockSize)
   static constexpr unsigned kLevels = 7;      // 1, the finest, to 7
   static constexpr std::size_t kOrder = 32;   // of the noise-shaping filter
 
+  using Tuning = ShedTuning;
+  static constexpr std::uint32_t kTopHz = kShedTopHz;
+
   // For `channels` channels of `bits_per_sample` (16 or 24) at `sample_rate`. `level` 1 to kLevels;
   // 0 (or more) sheds nothing.
-  AdaptiveShed(std::uint32_t sample_rate, std::size_t channels, unsigned bits_per_sample, unsigned level);
+  AdaptiveShed(std::uint32_t sample_rate, std::size_t channels, unsigned bits_per_sample, unsigned level,
+               Tuning tuning = {});
 
   [[nodiscard]] bool on() const noexcept { return level_ != 0; }
+
+  // The level from the next block on (0, or more than kLevels: none). Turned on, it starts afresh:
+  // what it heard before is forgotten (its first block reads less of the sound's masking than there
+  // is, and so keeps more bits). Its tables are made the first time it is on.
+  void set_level(unsigned level);
 
   // One block, in place: the first `frames` samples of each channel (sign-extended to 32 bits). Only
   // whole blocks (kBlock) are shed, and remembered for the next one's analyses; a shorter one - a
@@ -87,6 +110,7 @@ class AdaptiveShed {
     double step = 1.0;
   };
 
+  void build();                                 // the analyses and the tables, for channel_count_
   [[nodiscard]] int allowed_bits() noexcept;    // the analyses' limit for the block in signal_
   void make_target() noexcept;                  // target_, from power_
   void make_filter(Channel& channel) noexcept;  // from target_
@@ -97,7 +121,9 @@ class AdaptiveShed {
 
   std::uint32_t sample_rate_;
   unsigned bits_;
-  unsigned level_;
+  std::size_t channel_count_;  // 0: a format it does not shed
+  Tuning tuning_;
+  unsigned level_ = 0;
   std::size_t history_ = 0;  // frames kept before each block: the long analysis less a block
   std::vector<Analysis> analyses_;
   std::vector<Band> bands_;

@@ -892,24 +892,26 @@ unsigned sample_rate_code(std::uint32_t sample_rate) {
   return found != kCodes.end() ? found->second : 0;  // 0: "see the stream header"
 }
 
-// The frame number, in the UTF-8-like variable-length form the format uses.
-void write_frame_number(BitWriter& bits, std::uint32_t number) {
+// The frame's number (fixed block size) or its first sample's (variable), in the UTF-8-like
+// variable-length form the format uses: up to 31 bits in 6 bytes, or 36 in 7.
+void write_coded_number(BitWriter& bits, std::uint64_t number) {
   constexpr unsigned kContinuationBits = 6;
   constexpr unsigned kContinuationMark = 0x80;
   constexpr unsigned kContinuationMask = 0x3F;
-  constexpr std::uint32_t kOneByteLimit = 0x80;
+  constexpr std::uint64_t kOneByteLimit = 0x80;
   if (number < kOneByteLimit) {
     bits.put(number, kBitsPerByte);
     return;
   }
-  // Number of continuation bytes: 1 for up to 11 bits, then one more per 5 bits.
+  // Number of continuation bytes: 1 for up to 11 bits, then one more per 5 bits, to 6 (36 bits).
   constexpr unsigned kFirstPayload = 11;
   constexpr unsigned kPayloadStep = 5;
+  constexpr unsigned kMostExtra = 6;
   unsigned extra = 1;
-  while (extra < kPayloadStep && (number >> (kFirstPayload + ((extra - 1) * kPayloadStep))) != 0) {
+  while (extra < kMostExtra && (number >> (kFirstPayload + ((extra - 1) * kPayloadStep))) != 0) {
     ++extra;
   }
-  const unsigned lead_mark = (0xFF00U >> (extra + 1)) & 0xFFU;  // extra + 1 one-bits, then a zero
+  const std::uint64_t lead_mark = (0xFF00U >> (extra + 1)) & 0xFFU;  // extra + 1 one-bits, then a zero
   bits.put(lead_mark | (number >> (extra * kContinuationBits)), kBitsPerByte);
   for (unsigned index = extra; index-- > 0;) {
     bits.put(kContinuationMark | ((number >> (index * kContinuationBits)) & kContinuationMask), kBitsPerByte);
@@ -995,11 +997,42 @@ const char* FlacEncoder::instruction_set_name() noexcept {
   return kernels().name;
 }
 
+namespace {
+
+// The adaptive shed's level for a stream's first block: with the test switch (shed_every), off.
+std::uint8_t first_level(const FlacEncoder::Format& format) noexcept {
+  return format.variable_blocks && format.shed_every != 0 ? 0 : format.shed_level;
+}
+
+// A block in the tally: its frames and bytes, and the bits each channel kept.
+void count_block(FlacEncoder::Tally& tally, std::span<const CandidateChannel> channels,
+                 unsigned bits_per_sample, std::size_t frames, std::size_t bytes) noexcept {
+  tally.frames += frames;
+  tally.bytes += bytes;
+  tally.block = static_cast<std::uint32_t>(frames);
+  for (const CandidateChannel& channel : channels) {
+    // (Its samples as encoded, without the wasted bits: all zero only if the sound was.)
+    if (channel.wasted == 0 &&
+        std::ranges::all_of(channel.samples, [](std::int32_t sample) { return sample == 0; })) {
+      continue;
+    }
+    tally.kept_bit_frames += std::uint64_t{bits_per_sample - channel.wasted} * frames;
+    tally.counted_frames += frames;
+  }
+}
+
+}  // namespace
+
 FlacEncoder::FlacEncoder(const Format& format)
     : format_(format),
+      first_sample_(format.variable_blocks ? format.first_sample : 0),
+      level_now_(first_level(format)),
+      level_wanted_(level_now_),
+      short_now_(short_for(level_now_)),
       workspace_(take_workspace()),
       shed_(format.bits_per_sample, format.shed_level != 0 ? 0 : format.keep_bits),
-      adaptive_(format.sample_rate, format.channels, format.bits_per_sample, format.shed_level) {
+      adaptive_(format.sample_rate, format.channels, format.bits_per_sample, first_level(format),
+                format.shed_tuning) {
   pending_ = std::move(workspace_->pending);
   pending_.resize(format.channels);
   for (std::vector<std::int32_t>& samples : pending_) {
@@ -1062,10 +1095,11 @@ std::vector<std::byte> FlacEncoder::stream_header() const {
   BitWriter bits(out);
   bits.put(kLastBlockOfTypeStreamInfo, kBitsPerByte);
   bits.put(kStreamInfoLength, kLengthBits);
-  bits.put(block_size(), kBlockSizeBits);  // minimum block size
-  bits.put(block_size(), kBlockSizeBits);  // maximum block size
-  bits.put(0, kFrameSizeBits);             // minimum frame size: unknown
-  bits.put(0, kFrameSizeBits);             // maximum frame size: unknown
+  // The least and most block sizes: one size, or with variable blocks both.
+  bits.put(format_.variable_blocks ? kShortBlockSize : block_size(), kBlockSizeBits);
+  bits.put(format_.variable_blocks ? kBlockSize : block_size(), kBlockSizeBits);
+  bits.put(0, kFrameSizeBits);  // minimum frame size: unknown
+  bits.put(0, kFrameSizeBits);  // maximum frame size: unknown
   bits.put(format_.sample_rate, kSampleRateBits);
   bits.put(format_.channels - 1U, kChannelBits);
   bits.put(format_.bits_per_sample - 1U, kSampleSizeBits);
@@ -1078,16 +1112,38 @@ std::vector<std::byte> FlacEncoder::stream_header() const {
   return out;
 }
 
+bool FlacEncoder::short_for(std::uint8_t level) const noexcept {
+  return format_.variable_blocks ? level != 0 || format_.keep_bits != 0 : format_.short_blocks;
+}
+
+void FlacEncoder::set_shed_level(std::uint8_t level) {
+  level_wanted_ = level;
+  if (pending_.front().empty()) {
+    take_shed_level();
+  }
+}
+
+// Between blocks: the level wanted (and with it the block size) taken.
+void FlacEncoder::take_shed_level() {
+  if (format_.variable_blocks && format_.shed_every != 0) {
+    level_wanted_ = (first_sample_ / format_.shed_every) % 2 == 1 ? format_.shed_level : 0;
+  }
+  if (level_wanted_ != level_now_) {
+    level_now_ = level_wanted_;
+    adaptive_.set_level(level_now_);
+    short_now_ = short_for(level_now_);
+  }
+}
+
 void FlacEncoder::write(std::span<const std::int32_t> interleaved, std::vector<std::byte>& out) {
   const std::size_t channels = format_.channels;
-  const std::size_t block = block_size();
   std::size_t position = 0;
   while (position + channels <= interleaved.size()) {
     for (std::size_t channel = 0; channel < channels; ++channel) {
       pending_.at(channel).push_back(interleaved[position + channel]);
     }
     position += channels;
-    if (pending_.front().size() == block) {
+    if (const std::size_t block = block_size(); pending_.front().size() == block) {
       encode_block(block, out);
     }
   }
@@ -1100,11 +1156,11 @@ void FlacEncoder::write_pcm(std::span<const std::byte> pcm, std::vector<std::byt
   const std::size_t width = format_.bits_per_sample / kBitsPerByte;
   const std::size_t channels = format_.channels;
   const std::size_t frame_bytes = width * channels;
-  const std::size_t block = block_size();
   const std::byte* source = pcm.data();
   std::size_t frames = pcm.size() / frame_bytes;
   // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic): `frames` whole frames lie at `source`
   while (frames > 0) {
+    const std::size_t block = block_size();  // (it may change from one block to the next)
     const std::size_t held = pending_.front().size();
     const std::size_t take = std::min(frames, block - held);
     for (std::size_t channel = 0; channel < channels; ++channel) {
@@ -1240,8 +1296,8 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   }
   BitWriter bits(out);
   bits.put(kSync, kSyncBits);
-  bits.put(0, 1);  // reserved
-  bits.put(0, 1);  // fixed block size: frames are numbered
+  bits.put(0, 1);                                // reserved
+  bits.put(format_.variable_blocks ? 1 : 0, 1);  // the blocking strategy: frames numbered, or their samples
   unsigned block_code = block_size_code(block);
   if (frames != block) {
     block_code = frames <= kEightBitLimit ? kBlockSize8Bit : kBlockSize16Bit;
@@ -1251,7 +1307,7 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   bits.put(assignment, 4);
   bits.put(bits_per_sample == kSixteen ? kSampleSize16 : kSampleSize24, 3);
   bits.put(0, 1);  // reserved
-  write_frame_number(bits, frame_number_);
+  write_coded_number(bits, coded_number());
   if (block_code == kBlockSize8Bit) {
     bits.put(frames - 1, kBitsPerByte);
   } else if (block_code == kBlockSize16Bit) {
@@ -1269,10 +1325,21 @@ void FlacEncoder::encode_block(std::size_t frames, std::vector<std::byte>& out) 
   bits.align();
   bits.put(crc16(std::span<const std::byte>(out).subspan(start)), kSixteen);
   bits.flush_bytes();
+  count_block(tally_, std::span(channels).first(format_.channels), bits_per_sample, frames,
+              out.size() - start);
+  tally_.level = level_now_;
+  close_block(frames);
+}
 
+// After a block's frame: its frames taken from pending_, and between blocks the shed level wanted.
+void FlacEncoder::close_block(std::size_t frames) {
   ++frame_number_;
+  first_sample_ += frames;
   for (std::vector<std::int32_t>& samples : pending_) {
     samples.erase(samples.begin(), samples.begin() + static_cast<std::ptrdiff_t>(frames));
+  }
+  if (pending_.front().empty()) {
+    take_shed_level();
   }
 }
 

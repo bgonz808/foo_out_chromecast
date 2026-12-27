@@ -729,7 +729,46 @@ class OutputChromecast : public output_impl {
     report.last_delay_ms = delay_ms.value_or(0);
     report.worst_delay_ms = link_->worst_ms();
     report.delays = link_->counts();
+    report.sound = sound_now();
     StatusBoard::instance().publish(report);
+  }
+
+  // The last second's sound, from the encoder's tally of the stream being written: its rate per
+  // second of sound (not of sending), and the bits its samples kept.
+  [[nodiscard]] SoundNow sound_now() const {
+    SoundNow now = sound_now_;
+    if (segments_.empty() || !flac_in_use_) {
+      return SoundNow{};
+    }
+    const PcmStream* const stream = segments_.back().stream.get();
+    const FlacEncoder::Tally tally = stream->sound_tally();
+    if (stream != tally_stream_) {
+      tally_stream_ = stream;
+      last_tally_ = {};
+    }
+    const std::uint64_t frames = tally.frames - last_tally_.frames;
+    if (frames != 0) {
+      constexpr std::uint64_t kBitsPerByte = 8;
+      constexpr std::uint64_t kBitsPerKilobit = 1000;
+      constexpr std::uint64_t kTenths = 10;
+      const std::uint64_t counted = tally.counted_frames - last_tally_.counted_frames;
+      now.known = true;
+      now.kbps = static_cast<std::uint32_t>(
+          ((tally.bytes - last_tally_.bytes) * kBitsPerByte * format_.sample_rate) /
+          (frames * kBitsPerKilobit));
+      now.kept_tenths =
+          counted == 0 ? 0
+                       : static_cast<std::uint32_t>(
+                             ((tally.kept_bit_frames - last_tally_.kept_bit_frames) * kTenths) / counted);
+      now.bits = format_.bits_per_sample;
+      now.block = tally.block;
+      now.level = tally.level;
+      now.forced = stream->shed().level != 0;
+      now.note = shed_note_;
+      last_tally_ = tally;
+      sound_now_ = now;
+    }
+    return now;
   }
 
   [[nodiscard]] std::uint64_t unplayed_frames(const Segment& segment, const MediaSnapshot& media) const {
@@ -1005,6 +1044,77 @@ class OutputChromecast : public output_impl {
   }
 
   // Opens a new HTTP stream and prepares the request that tells the device about it.
+  // How the stream's sound is shed (audio rate shedding: settings::SoundFormat), told in the log
+  // and kept for the live figures (shed_note_). `continuous`: the stream goes on across tracks (a
+  // picture, or one stream for all), so its length is not known at its start.
+  //
+  // Unlisted test switches: sound_keep_bits N keeps at most N bits a sample (BitShed, 512-frame
+  // blocks); with Changing blocks, sound_shed_toggle_s N turns the shed off and on in turns of N s,
+  // and sound_first_sample_s N numbers the frames from N s short of 2^31 samples, where FFmpeg stops
+  // reading them (to see what a device does there without playing for 12 hours).
+  [[nodiscard]] sound::Shed sound_shed(bool continuous) {
+    const settings::SoundFormat sound = settings::sound_format();
+    shed_note_.clear();
+    if (!flac_in_use_) {
+      return {};
+    }
+    const fb2k::configStore::ptr store = fb2k::configStore::get();
+    static constexpr std::int64_t kMostSeconds = 3600;
+    const auto seconds_of = [&store](const char* key) {
+      return static_cast<std::uint32_t>(
+          std::clamp<std::int64_t>(store->getConfigInt(key, 0), 0, kMostSeconds));
+    };
+    sound::Shed shed{.tuning = {.top_hz = sound.shed_top_hz, .shaped = sound.shed_shaped}};
+    shed.keep_bits = static_cast<std::uint8_t>(std::clamp<std::int64_t>(
+        store->getConfigInt("foo_out_chromecast.sound_keep_bits", 0), 0, format_.bits_per_sample));
+    // Auto sheds nothing yet (its rate controller is to come): lossless in long blocks, as Off.
+    if (sound.rate_shed == settings::RateShed::Force) {
+      shed.level = static_cast<std::uint8_t>(sound.shed_deepest);
+      shed.keep_bits = 0;
+    }
+    if (!shed.on()) {
+      return shed;
+    }
+    // Changing blocks where the stream's frames will stay well under 2^31 (FFmpeg reads no more):
+    // its length known, and under half that.
+    constexpr std::uint64_t kNumberLimit = std::uint64_t{1} << 31U;  // FFmpeg reads sample numbers under it
+    constexpr auto kHalfOfLimit = static_cast<double>(kNumberLimit) / 2.0;
+    const double frames = track_seconds_ * format_.sample_rate;
+    const std::uint32_t first_short = seconds_of("foo_out_chromecast.sound_first_sample_s");
+    if (sound.changing_blocks && shed.level != 0) {
+      if (first_short != 0) {
+        shed.variable_blocks = true;
+        shed.first_sample = kNumberLimit - (std::uint64_t{first_short} * format_.sample_rate);
+        shed_note_ = std::format("numbered from {} s short of 2^31 (sound_first_sample_s)", first_short);
+      } else if (continuous) {
+        shed_note_ = "fixed blocks: the stream runs across tracks";
+      } else if (frames <= 0.0) {
+        shed_note_ = "fixed blocks: its length is not known";
+      } else if (frames >= kHalfOfLimit) {
+        shed_note_ = "fixed blocks: too long for changing ones";
+      } else {
+        shed.variable_blocks = true;
+      }
+    }
+    if (const std::uint32_t toggle = seconds_of("foo_out_chromecast.sound_shed_toggle_s");
+        toggle != 0 && shed.variable_blocks) {
+      shed.shed_every = toggle * format_.sample_rate;
+      shed_note_ = std::format("{}{}off and on in turns of {} s (sound_shed_toggle_s)", shed_note_,
+                               shed_note_.empty() ? "" : "; ", toggle);
+    }
+    if (shed.level != 0) {
+      log(LogLevel::Info, "output: audio rate shedding forced, level {} of {}, top {} Hz{}, {} blocks{}{}",
+          shed.level, sound::AdaptiveShed::kLevels, shed.tuning.top_hz,
+          shed.tuning.shaped ? "" : ", noise flat", shed.variable_blocks ? "changing" : "512-frame",
+          shed_note_.empty() ? "" : "; ", shed_note_);
+    } else {
+      log(LogLevel::Info,
+          "output: the sound kept to at most {} bits a sample, in 512-frame blocks (sound_keep_bits)",
+          std::max<unsigned>(shed.keep_bits, sound::BitShed::kLeastKept));
+    }
+    return shed;
+  }
+
   void start_segment(RequestKind kind) {
     constexpr std::uint64_t kMillisecondsPerSecond = 1000;
     // How much the device must have been handed before it is told to play (see
@@ -1058,40 +1168,19 @@ class OutputChromecast : public output_impl {
         .device_volume = device_volume_,
         .per_track = per_track_};
     flac_in_use_ = settings::stream_flac();
-    // Sound shedding, test switches for now (unlisted; 0, the default, is lossless): sound_shed_level N
-    // sheds as much as the sound hides, level 1 (finest) to 7; else sound_keep_bits N keeps at most N
-    // bits a sample. Either in 512-frame FLAC blocks.
-    const auto shed_level = static_cast<std::uint8_t>(std::clamp<std::int64_t>(
-        fb2k::configStore::get()->getConfigInt("foo_out_chromecast.sound_shed_level", 0), 0,
-        sound::AdaptiveShed::kLevels));
-    const auto keep_bits = static_cast<std::uint8_t>(std::clamp<std::int64_t>(
-        fb2k::configStore::get()->getConfigInt("foo_out_chromecast.sound_keep_bits", 0), 0,
-        format_.bits_per_sample));
-    if (shed_level != 0) {
-      log(LogLevel::Info,
-          "output: the sound shed as much as it hides, level {} of {}, in {}-frame blocks "
-          "(sound_shed_level)",
-          shed_level, sound::AdaptiveShed::kLevels, FlacEncoder::kShortBlockSize);
-    } else if (keep_bits >= format_.bits_per_sample) {
-      log(LogLevel::Info, "output: the sound lossless in {}-frame blocks (sound_keep_bits)",
-          FlacEncoder::kShortBlockSize);
-    } else if (keep_bits != 0) {
-      log(LogLevel::Info,
-          "output: the sound shed to at most {} bits a sample, in {}-frame blocks (sound_keep_bits)",
-          std::max<unsigned>(keep_bits, sound::BitShed::kLeastKept), FlacEncoder::kShortBlockSize);
-    }
+    std::shared_ptr<video::VideoFrames> picture = begin_picture();
+    const sound::Shed shed = sound_shed(picture != nullptr || !per_track_);
     Segment segment;
     segment.stream = std::make_shared<PcmStream>(
         format_,
-        PcmStream::Options{
-            .capacity_frames = capacity_frames(),
-            .lead_frames = static_cast<std::size_t>(lead_frames),
-            .send_interval = std::chrono::milliseconds(send_interval_ms()),
-            .extensible_header = false,
-            .flac = settings::stream_flac(),
-            .picture_bounds_buffering = buffering_with_picture_,
-            .shed = {.keep_bits = shed_level != 0 ? std::uint8_t{0} : keep_bits, .level = shed_level}},
-        begin_picture());
+        PcmStream::Options{.capacity_frames = capacity_frames(),
+                           .lead_frames = static_cast<std::size_t>(lead_frames),
+                           .send_interval = std::chrono::milliseconds(send_interval_ms()),
+                           .extensible_header = false,
+                           .flac = settings::stream_flac(),
+                           .picture_bounds_buffering = buffering_with_picture_,
+                           .shed = shed},
+        std::move(picture));
     if (wake_on_demand_) {
       segment.stream->wake_on_delivery(update_wake_);
     }
@@ -1680,6 +1769,11 @@ class OutputChromecast : public output_impl {
   std::string artist_;
   std::string album_;
   double track_seconds_ = 0.0;
+  std::string shed_note_;  // why the sound's blocks are as they are, if not plain (sound_shed)
+  // The live figures' last tally, and of which stream (sound_now: the once-a-second report's).
+  mutable const PcmStream* tally_stream_ = nullptr;
+  mutable FlacEncoder::Tally last_tally_;
+  mutable SoundNow sound_now_;
   std::shared_ptr<CoverArtRequest> cover_art_;
   // The last stream lost and given again (lost_stream_given_again): which, when, how many before it,
   // and whether the new one could not be made (set on the main thread).

@@ -51,10 +51,10 @@ class AvMuxer {
   // to be left out (they arrived after a hole and before the next keyframe).
   // Short fragments: about a quarter of a second for the stream's first seconds, so that
   // a device starting on this connection has something to play sooner, then about half
-  // for the rest of it (see blocks_wanted()).
+  // for the rest of it (see frames_wanted()).
   void short_fragments() noexcept { short_fragments_ = true; }
   // The stream's first seconds, with short_fragments(): fragments are shortest and wait a
-  // moment for their frames (see blocks_wanted() and write_fragment()).
+  // moment for their frames (see frames_wanted() and write_fragment()).
   [[nodiscard]] bool starting() const noexcept;
 
   [[nodiscard]] std::uint32_t fragments() const noexcept { return sequence_; }
@@ -70,23 +70,26 @@ class AvMuxer {
     std::optional<std::uint64_t> picture;
   };
   [[nodiscard]] SentEnds sent_ends() const noexcept { return sent_ends_; }
+  [[nodiscard]] const FlacEncoder::Tally& sound_tally() const noexcept FOC_LIFETIMEBOUND {
+    return flac_.tally();
+  }
 
  private:
   void write_fragment(std::chrono::milliseconds patience, std::vector<std::byte>& out, bool last = false);
   [[nodiscard]] std::uint64_t start_frames() const noexcept;
   void place(const EncodedFrame& frame, std::uint64_t origin_frame);
-  [[nodiscard]] std::size_t blocks_wanted() const noexcept;
+  [[nodiscard]] std::size_t frames_wanted() const noexcept;
 
   PcmFormat format_;
   VideoFrames* video_;
   FlacEncoder flac_;
-  std::size_t blocks_per_span_;  // a span: FlacEncoder::kBlockSize frames, whatever the block size
   std::size_t spans_per_fragment_;
   bool short_fragments_ = false;
 
   // The sound of the fragment being built: encoded blocks, one after another.
   std::vector<std::byte> sound_;
   std::vector<FragmentSample> blocks_;
+  std::size_t fragment_frames_ = 0;    // of sound, in blocks_
   std::size_t frames_in_block_ = 0;    // PCM frames given to the encoder for the block in progress
   std::uint64_t fragment_starts_ = 0;  // where the fragment being built starts, in audio frames from 0
   std::uint64_t audio_frames_ = 0;     // audio frames encoded into blocks so far, from 0

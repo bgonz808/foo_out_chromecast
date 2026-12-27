@@ -80,6 +80,17 @@ enum class PictureRate : std::uint8_t {
 // Speed against quality: the three levels encoders really have.
 enum class PictureSpeed : std::uint8_t { Faster, Balanced, Better };
 
+// Audio rate shedding (FLAC only): the sound's low bits it hides left out, a stream that would
+// not get through made smaller (core/sound/adaptive_shed.h).
+enum class RateShed : std::uint8_t {
+  Off,    // lossless always, in long blocks
+  Auto,   // lossless until the link falls short, after the picture's own shedding
+  Force,  // shed always, at the deepest level: to try it
+};
+
+// The analyses' tops the Codec page offers, the shed's own first (sound::kShedTopHz).
+inline constexpr std::array<std::uint32_t, 3> kShedTops{16000, 14000, 12000};
+
 // The sound's format (the Codec page's Audio rows - in Advanced until 0.0.88, under the
 // same names, so what was set there is kept).
 struct SoundFormat {
@@ -87,6 +98,14 @@ struct SoundFormat {
   bool sixteen_bits = false;         // 16 bits instead of 24 (a device that cannot play 24)
   unsigned sample_rate = 0;          // every stream converted to this; 0: as the track
   std::uint32_t attenuation_db = 0;  // the sound itself lowered by this (headroom)
+  RateShed rate_shed = RateShed::Auto;
+  std::uint32_t shed_deepest = 4;  // the adaptive shed's level: Auto goes no deeper, Force sheds at it
+  bool shed_shaped = true;         // its noise shaped to follow the sound
+  std::uint32_t shed_top_hz = kShedTops.front();  // the top of what it reads (kShedTops)
+  // FLAC's variable block size: 4096-frame blocks while lossless, 512 while shed (else 512 all
+  // through when it may shed). Only where the stream's length is known and well under the
+  // 2^31 samples FFmpeg reads (FlacEncoder::Format::variable_blocks).
+  bool changing_blocks = false;
   friend bool operator==(const SoundFormat&, const SoundFormat&) = default;
 };
 inline constexpr std::array<unsigned, 5> kSampleRateChoices{0, 44100, 48000, 88200, 96000};

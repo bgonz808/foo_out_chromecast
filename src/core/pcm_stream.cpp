@@ -121,9 +121,13 @@ FlacEncoder::Format flac_format(const PcmFormat& format, sound::Shed shed) noexc
   return {.sample_rate = format.sample_rate,
           .channels = format.channels,
           .bits_per_sample = format.bits_per_sample,
-          .short_blocks = shed.on(),
+          .short_blocks = shed.on() && !shed.variable_blocks,
+          .variable_blocks = shed.variable_blocks,
           .keep_bits = shed.keep_bits,
-          .shed_level = shed.level};
+          .shed_level = shed.level,
+          .shed_every = shed.shed_every,
+          .shed_tuning = shed.tuning,
+          .first_sample = shed.first_sample};
 }
 
 std::vector<std::byte> make_wav_header(const PcmFormat& format, bool extensible) {
@@ -369,6 +373,16 @@ PcmStream::FillerReport PcmStream::filler_report() const {
 bool PcmStream::waiting_to_play() const {
   const MutexLock lock(mutex_);
   return waiting_to_play_;
+}
+
+void PcmStream::note_sound(const FlacEncoder::Tally& tally) {
+  const MutexLock lock(mutex_);
+  sound_tally_ = tally;
+}
+
+FlacEncoder::Tally PcmStream::sound_tally() const {
+  const MutexLock lock(mutex_);
+  return sound_tally_;
 }
 
 void PcmStream::note_sent_ends(std::uint64_t sound, std::uint64_t picture) {

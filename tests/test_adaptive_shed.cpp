@@ -1,4 +1,4 @@
-// Sound shedding that adapts (core/sound/adaptive_shed.h): a shed block keeps whole steps of what
+// Audio rate shedding that adapts (core/sound/adaptive_shed.h): a shed block keeps whole steps of what
 // it lost, near the sound; dense sound loses far more than a pure tone, silence and a stream's last
 // short block nothing; 16-bit sound in a 24-bit stream keeps its zero low bits; the loss grows a bit a
 // block at most, never past all but 6 bits; and the noise follows the sound's outline - louder where
@@ -212,6 +212,29 @@ FOC_TEST(the_same_sound_is_shed_the_same_way) {
   FOC_CHECK(first == second);
 }
 
+FOC_TEST(a_shed_turned_on_starts_afresh) {
+  // Off for a while, then on: the same as one made at that moment - and again after a while off.
+  Channels before = sound(2'000'000.0, 400'000, 8);
+  Channels after = sound(1'500'000.0, 300'000, 24);
+  Channels fresh = after;
+  AdaptiveShed late(kRate, 2, kTwentyFour, 0);
+  FOC_CHECK(!late.on());
+  (void)shed(late, before);
+  FOC_CHECK(before == sound(2'000'000.0, 400'000, 8));  // off: left as it is
+  late.set_level(kStandard);
+  FOC_CHECK(late.on());
+  (void)shed(late, after);
+  AdaptiveShed made(kRate, 2, kTwentyFour, kStandard);
+  (void)shed(made, fresh);
+  FOC_CHECK(after == fresh);
+  late.set_level(0);
+  FOC_CHECK(late.removed(0) == 0);
+  Channels again = sound(1'500'000.0, 300'000, 24);
+  late.set_level(kStandard);
+  (void)shed(late, again);
+  FOC_CHECK(again == fresh);
+}
+
 // Power of `values` from `low` to `high` Hz, over the last 4096 frames (Hann).
 double band_power(const std::vector<double>& values, double low, double high) {
   constexpr std::size_t kLength = 4096;
@@ -290,6 +313,71 @@ FOC_TEST(the_noise_follows_the_sound) {
   const double low = band_power(noise, 1000.0, 2000.0) / 1000.0;
   const double high = band_power(noise, 8000.0, 12000.0) / 4000.0;
   FOC_CHECK(low > 10.0 * high);  // over 10 dB
+}
+
+FOC_TEST(unshaped_the_noise_is_flat_and_the_bits_the_same) {
+  // Shaping moves the noise, not the bits: the same blocks lose the same bits, and the noise lies
+  // as strong at 8-12 kHz as at 1-2 (within 3 dB), not 10 dB under.
+  const Channels was = rumble();
+  Channels shaped = was;
+  Channels flat = was;
+  AdaptiveShed one(kRate, 2, kTwentyFour, kStandard);
+  AdaptiveShed two(kRate, 2, kTwentyFour, kStandard, {.shaped = false});
+  FOC_CHECK(shed(one, shaped) == shed(two, flat));
+  std::vector<double> noise(was.front().size());
+  for (std::size_t frame = 0; frame < noise.size(); ++frame) {
+    noise.at(frame) = static_cast<double>(flat.front().at(frame) - was.front().at(frame));
+  }
+  const double low = band_power(noise, 1000.0, 2000.0) / 1000.0;
+  const double high = band_power(noise, 8000.0, 12000.0) / 4000.0;
+  FOC_CHECK(low < 2.0 * high && high < 2.0 * low);
+}
+
+// Two channels of noise with nothing over `top` Hz (a long windowed-sinc low-pass), as a master
+// cut there.
+Channels dull(double top) {
+  constexpr std::size_t kTaps = 255;
+  constexpr std::size_t kCentre = kTaps / 2;
+  std::array<double, kTaps> taps{};
+  for (std::size_t tap = 0; tap < kTaps; ++tap) {
+    const double from = static_cast<double>(tap) - static_cast<double>(kCentre);
+    const double cut = 2.0 * top / kRate;
+    const double sinc =
+        tap == kCentre ? cut : std::sin(std::numbers::pi * cut * from) / (std::numbers::pi * from);
+    const double hann =
+        0.5 - (0.5 * std::cos(2.0 * std::numbers::pi * static_cast<double>(tap) / (kTaps - 1)));
+    taps.at(tap) = sinc * hann;
+  }
+  Channels channels(2, std::vector<std::int32_t>(kBlocks * kBlock));
+  std::uint32_t state = 99;
+  for (std::vector<std::int32_t>& samples : channels) {
+    std::vector<double> white(samples.size() + kTaps);
+    for (double& value : white) {
+      state = (state * 1664525U) + 1013904223U;
+      value = static_cast<double>(state >> 8U) - static_cast<double>(1U << 23U);
+    }
+    for (std::size_t frame = 0; frame < samples.size(); ++frame) {
+      double sum = 0.0;
+      for (std::size_t tap = 0; tap < kTaps; ++tap) {
+        sum += taps.at(tap) * white.at(frame + tap);
+      }
+      samples.at(frame) = static_cast<std::int32_t>(std::lround(sum * 0.25));
+    }
+  }
+  return channels;
+}
+
+FOC_TEST(a_lower_top_sheds_more_of_sound_cut_under_the_usual_one) {
+  // Cut at 11 kHz: from 16 kHz down the empty band holds the shed to almost nothing; from 12 kHz
+  // only the music's own bands count.
+  const Channels was = dull(11000.0);
+  Channels high = was;
+  Channels low = was;
+  AdaptiveShed usual(kRate, 2, kTwentyFour, kStandard);
+  AdaptiveShed lower(kRate, 2, kTwentyFour, kStandard, {.top_hz = 12000});
+  const double from_usual = mean_of_last(shed(usual, high).at(0), kBlocks / 2);
+  const double from_lower = mean_of_last(shed(lower, low).at(0), kBlocks / 2);
+  FOC_CHECK(from_lower > from_usual + 3.0);
 }
 
 FOC_TEST(the_encoder_sheds_adaptively_in_short_blocks) {

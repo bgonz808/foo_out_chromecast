@@ -22,6 +22,19 @@ namespace foc {
 inline constexpr std::size_t kStatusSeconds = 600;
 using StatusHistory = RollingSeries<std::uint16_t, kStatusSeconds>;
 
+// The sound as the last second sent it (FLAC): its rate, the bits it kept, its blocks.
+struct SoundNow {
+  bool known = false;             // a FLAC stream has sent sound
+  std::uint32_t kbps = 0;         // a second of the sound, as encoded
+  std::uint32_t kept_tenths = 0;  // high bits kept a sample, on average, in tenths; 0: silence
+  std::uint32_t bits = 0;         // of the stream's samples
+  std::uint32_t block = 0;        // frames, the last block
+  std::uint8_t level = 0;         // the adaptive shed's, the last block (0: lossless)
+  bool forced = false;            // shed because the settings say so (Force)
+  std::string note;               // why its blocks are as they are, if not plain
+  friend bool operator==(const SoundNow&, const SoundNow&) = default;
+};
+
 struct StatusSnapshot {
   bool active = false;  // an output exists and has reported
   std::string device;
@@ -48,6 +61,7 @@ struct StatusSnapshot {
   std::vector<std::string> events;
   // What drops threw away since foobar2000 started, and the time played (the board's).
   waste::Totals waste;
+  SoundNow sound;
 };
 
 class StatusBoard {
@@ -71,6 +85,8 @@ class StatusBoard {
   // Whether an output exists and has reported - the one thing the resume tracker asks, four
   // times a second (a whole snapshot copied for it was its every allocation).
   [[nodiscard]] bool active() const FOC_EXCLUDES(mutex_);
+  // The sound's live figures alone, into one kept by the caller (the Codec page, each second).
+  void sound(SoundNow& into) const FOC_EXCLUDES(mutex_);
 
   static constexpr std::size_t kTimelineSeconds = kStatusSeconds;
   static constexpr std::size_t kMaxEvents = 12;

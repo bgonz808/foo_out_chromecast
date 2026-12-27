@@ -17,8 +17,8 @@ namespace foc::sound {
 namespace {
 
 constexpr double kBitDecibels = 6.020599913279624;  // 20 log10(2)
-constexpr double kLowest = 20.0;                    // Hz, the analyses' range ...
-constexpr double kHighest = 16000.0;                // ... to here
+constexpr double kLowest = 20.0;                    // Hz, the analyses' range, to Tuning::top_hz
+constexpr double kHighest = 16000.0;                // the shaping's: more noise over it (make_target)
 constexpr double kHighestShare = 0.4535;            // (or this much of the rate, if less)
 constexpr double kSkewDecibels = 36.0;              // the low frequencies' reading lowered: at 20 Hz ...
 constexpr double kSkewTop = 3450.0;                 // ... easing (a sine's quarter, in log frequency) to here
@@ -415,17 +415,37 @@ unsigned spare_bits(std::span<const std::int32_t> samples) noexcept {
 }  // namespace
 
 AdaptiveShed::AdaptiveShed(std::uint32_t sample_rate, std::size_t channels, unsigned bits_per_sample,
-                           unsigned level)
+                           unsigned level, Tuning tuning)
     : sample_rate_(std::max<std::uint32_t>(sample_rate, 1)),
       bits_(bits_per_sample),
-      level_(level <= kLevels && channels != 0 && (bits_per_sample == 16 || bits_per_sample == 24) ? level
-                                                                                                   : 0) {
-  if (level_ == 0) {
-    return;
+      channel_count_(channels != 0 && (bits_per_sample == 16 || bits_per_sample == 24) ? channels : 0),
+      tuning_(tuning) {
+  set_level(level);
+}
+
+void AdaptiveShed::set_level(unsigned level) {
+  const unsigned wanted = channel_count_ != 0 && level <= kLevels ? level : 0;
+  if (wanted != 0 && level_ == 0) {
+    if (analyses_.empty()) {
+      build();
+    }
+    for (Channel& channel : channels_) {
+      std::ranges::fill(channel.history, 0.0);
+      channel.noise = {};
+      channel.filter = {};
+      channel.step = 1.0;
+    }
   }
+  for (Channel& channel : channels_) {
+    channel.removed = 0;
+  }
+  level_ = wanted;
+}
+
+void AdaptiveShed::build() {
   const std::size_t scale = scale_for(sample_rate_);
   const double rate = sample_rate_;
-  const double highest = std::min(kHighest, kHighestShare * rate);
+  const double highest = std::min(static_cast<double>(tuning_.top_hz), kHighestShare * rate);
   for (const std::size_t base : {kShortest, kShort, kLong}) {
     Analysis analysis(base * scale);
     const auto length = static_cast<double>(analysis.length);
@@ -484,7 +504,7 @@ AdaptiveShed::AdaptiveShed(std::uint32_t sample_rate, std::size_t channels, unsi
     bin_bands_[bin] = static_cast<std::uint32_t>(band);
     bin_offsets_[bin] = band + 1 < bands_.size() ? std::max(frequency - bands_[band].centre, 0.0) : 0.0;
   }
-  channels_.resize(channels);
+  channels_.resize(channel_count_);
   for (Channel& channel : channels_) {
     channel.history.assign(history_, 0.0);
   }
@@ -526,8 +546,8 @@ void AdaptiveShed::apply(std::span<std::vector<std::int32_t>> channels, std::siz
                            [](std::int32_t sample) { return static_cast<double>(sample); });
     const unsigned spare = spare_bits(samples);
     const int bits = std::min({allowed_bits(), under_rms, all_but, static_cast<int>(channel.removed) + 1});
-    if (std::cmp_greater(bits, spare)) {
-      make_filter(channel);
+    if (tuning_.shaped && std::cmp_greater(bits, spare)) {
+      make_filter(channel);  // (not shaped: the filter stays all zero, the noise flat)
     }
     channel.removed = round_block(channel, samples, static_cast<unsigned>(std::max(bits, 0)), spare);
     std::copy(signal_.end() - static_cast<std::ptrdiff_t>(history_), signal_.end(), channel.history.begin());

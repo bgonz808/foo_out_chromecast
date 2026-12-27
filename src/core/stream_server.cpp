@@ -736,6 +736,14 @@ class StreamEncoder {
     muxer_->short_fragments();
   }
 
+  // What the sound's encoder carried so far; none for WAV.
+  [[nodiscard]] const FlacEncoder::Tally* sound_tally() const noexcept FOC_LIFETIMEBOUND {
+    if (muxer_) {
+      return &muxer_->sound_tally();
+    }
+    return flac_ ? &flac_->tally() : nullptr;
+  }
+
   // What the fragments written so far carry (AvMuxer::sent_ends); none without a picture.
   [[nodiscard]] std::optional<video::AvMuxer::SentEnds> sent_ends() const noexcept {
     return muxer_ ? std::optional(muxer_->sent_ends()) : std::nullopt;
@@ -848,6 +856,9 @@ std::optional<std::span<const std::byte>> encode_view(PcmStream& stream, std::ui
   const std::span<const std::byte> encoded = encoder->encode(view.first, view.second);
   if (const std::optional<video::AvMuxer::SentEnds> ends = encoder->sent_ends(); ends && ends->picture) {
     stream.note_sent_ends(ends->sound, *ends->picture);
+  }
+  if (const FlacEncoder::Tally* tally = encoder->sound_tally(); tally != nullptr && !encoded.empty()) {
+    stream.note_sound(*tally);
   }
   stream.consume(token, view.bytes());
   return encoded;

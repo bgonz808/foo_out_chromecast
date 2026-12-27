@@ -108,4 +108,10 @@ bool StatusBoard::active() const {
   return current_.active;
 }
 
+void StatusBoard::sound(SoundNow& into) const {
+  const MutexLock lock(mutex_);
+  into = current_.sound;
+  into.known = into.known && current_.active;
+}
+
 }  // namespace foc

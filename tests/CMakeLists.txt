@@ -12,6 +12,8 @@ add_executable(foc_tests
   test_flac_wasted_bits.cpp
   test_flac_steady.cpp
   test_flac_short_blocks.cpp
+  test_flac_variable_blocks.cpp
+  test_flac_tally.cpp
   test_adaptive_shed.cpp
   test_fourier.cpp
   test_simd.cpp

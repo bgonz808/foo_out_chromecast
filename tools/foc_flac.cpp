@@ -1,12 +1,17 @@
 // foc_flac - encodes a PCM WAV file with the project's FLAC encoder.
 //
-//   foc_flac [--short] [--keep N | --level N] <input.wav> <output.flac>
-//   foc_flac [--short] [--keep N | --level N] bench <input.wav>    times the encoder alone
+//   foc_flac [--short | --variable [--every S]] [--keep N | --level N] <input.wav> <output.flac>
+//   foc_flac [...] bench <input.wav>    times the encoder alone
 //
-//   --short    512-frame blocks, not 4096
-//   --keep N   the sound shed to at most N bits a sample (core/sound/bit_shed.h)
-//   --level N  the sound shed as much as it hides, level 1 (finest) to 7, in 512-frame blocks
-//              (core/sound/adaptive_shed.h)
+//   --short     512-frame blocks, not 4096
+//   --variable  frames numbered by sample (FLAC's variable block size): 4096-frame blocks while
+//               lossless, 512 while shed
+//   --every S   with --variable and --level: the shed off, then on, in turns of S seconds
+//   --keep N    the sound shed to at most N bits a sample (core/sound/bit_shed.h)
+//   --level N   the sound shed as much as it hides, level 1 (finest) to 7, in 512-frame blocks
+//               (core/sound/adaptive_shed.h)
+//   --top HZ    with --level: the top of what the shed reads (16000, the default; 14000, 12000)
+//   --flat      with --level: its rounding noise left flat, not shaped
 //
 // For verification, not for use: the output is decoded with the reference decoder
 // and compared with the input, sample for sample (shed: within the dither's reach).
@@ -99,8 +104,12 @@ constexpr unsigned kTwentyFour = 24;
 
 struct Options {
   bool short_blocks = false;
+  bool variable_blocks = false;
+  unsigned every_seconds = 0;
   unsigned keep_bits = 0;
   unsigned level = 0;
+  unsigned top_hz = foc::sound::kShedTopHz;
+  bool flat = false;
 };
 
 // A whole number from 0 to `most`, else what `error` says.
@@ -114,13 +123,28 @@ unsigned read_number(std::string_view text, unsigned most, const char* error) {
   return value;
 }
 
-// The leading options (--short, --keep N, --level N), taken off the front of the arguments.
+// The leading options (--short, --variable, --every S, --keep N, --level N), taken off the front of
+// the arguments.
 Options read_options(std::span<const std::string_view>& arguments) {
   Options options;
   while (!arguments.empty() && arguments.front().starts_with("--")) {
+    constexpr unsigned kMostSeconds = 3600;
     if (arguments.front() == "--short") {
       options.short_blocks = true;
       arguments = arguments.subspan(1);
+    } else if (arguments.front() == "--flat") {
+      options.flat = true;
+      arguments = arguments.subspan(1);
+    } else if (arguments.front() == "--top" && arguments.size() > 1) {
+      constexpr unsigned kMostTop = 24000;
+      options.top_hz = read_number(arguments[1], kMostTop, "--top takes Hz, up to 24000");
+      arguments = arguments.subspan(2);
+    } else if (arguments.front() == "--variable") {
+      options.variable_blocks = true;
+      arguments = arguments.subspan(1);
+    } else if (arguments.front() == "--every" && arguments.size() > 1) {
+      options.every_seconds = read_number(arguments[1], kMostSeconds, "--every takes seconds, 0 to 3600");
+      arguments = arguments.subspan(2);
     } else if (arguments.front() == "--keep" && arguments.size() > 1) {
       options.keep_bits = read_number(arguments[1], kTwentyFour, "--keep takes a number of bits, 0 to 24");
       arguments = arguments.subspan(2);
@@ -162,7 +186,8 @@ void set_total_frames(std::vector<std::byte>& stream, std::uint64_t frames) {
 
 int run(std::span<const std::string_view> arguments) {
   constexpr unsigned kSixteen = 16;
-  const auto [short_blocks, keep_bits, level] = read_options(arguments);
+  const auto [short_blocks, variable_blocks, every_seconds, keep_bits, level, top_hz, flat] =
+      read_options(arguments);
   // An optional last argument pins the instruction set, to test each build of the
   // arithmetic loops.
   if (!arguments.empty()) {
@@ -178,15 +203,19 @@ int run(std::span<const std::string_view> arguments) {
   const bool benchmark = arguments.size() == 2 && arguments[0] == "bench";
   if (arguments.size() != 2) {
     (void)std::fputs(
-        "usage: foc_flac [--short] [--keep N | --level N] <input.wav> <output.flac>\n"
-        "       foc_flac [--short] [--keep N | --level N] bench <input.wav>\n",
+        "usage: foc_flac [--short | --variable [--every S]] [--keep N | --level N] <input.wav> "
+        "<output.flac>\n"
+        "       foc_flac [...] bench <input.wav>\n",
         stderr);
     return 2;
   }
   std::ifstream in(std::filesystem::path(arguments[benchmark ? 1 : 0]), std::ios::binary);
   const std::vector<char> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   Wave wave = parse_wave(file);
-  wave.format.short_blocks = short_blocks || level != 0;
+  wave.format.variable_blocks = variable_blocks;
+  wave.format.short_blocks = !variable_blocks && (short_blocks || level != 0);
+  wave.format.shed_every = variable_blocks ? every_seconds * wave.format.sample_rate : 0;
+  wave.format.shed_tuning = {.top_hz = top_hz, .shaped = !flat};
   wave.format.keep_bits = static_cast<std::uint8_t>(keep_bits);
   wave.format.shed_level = static_cast<std::uint8_t>(level);
   const unsigned bits = wave.format.bits_per_sample;

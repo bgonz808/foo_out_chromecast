@@ -9,6 +9,7 @@
 #include <limits>
 
 #include "core/cast_session.h"
+#include "core/sound/adaptive_shed.h"
 #include "video/video_settings.h"
 
 namespace foc::settings {
@@ -22,6 +23,11 @@ constexpr const char* kFlac = "foo_out_chromecast.flac";
 constexpr const char* kSixteenBits = "foo_out_chromecast.sixteen_bits";
 constexpr const char* kSampleRate = "foo_out_chromecast.sample_rate";
 constexpr const char* kAttenuation = "foo_out_chromecast.attenuation_db";
+constexpr const char* kRateShed = "foo_out_chromecast.rate_shed";
+constexpr const char* kShedDeepest = "foo_out_chromecast.rate_shed_deepest";
+constexpr const char* kShedShaped = "foo_out_chromecast.rate_shed_shaped";
+constexpr const char* kShedTop = "foo_out_chromecast.rate_shed_top_hz";
+constexpr const char* kChangingBlocks = "foo_out_chromecast.rate_shed_changing_blocks";
 }  // namespace sound_keys
 
 namespace {
@@ -30,6 +36,23 @@ unsigned sample_rate_of(std::int64_t stored) noexcept {
 }
 std::uint32_t attenuation_of(std::int64_t stored) noexcept {
   return static_cast<std::uint32_t>(std::clamp<std::int64_t>(stored, 0, kMostAttenuationDb));
+}
+RateShed rate_shed_of(std::int64_t stored, RateShed shipped) noexcept {
+  switch (stored) {
+    case static_cast<std::int64_t>(RateShed::Off):
+      return RateShed::Off;
+    case static_cast<std::int64_t>(RateShed::Auto):
+      return RateShed::Auto;
+    case static_cast<std::int64_t>(RateShed::Force):
+      return RateShed::Force;
+    default:
+      return shipped;
+  }
+}
+static_assert(kShedTops.front() == sound::kShedTopHz, "the page's first top is the shed's own");
+std::uint32_t shed_top_of(std::int64_t stored, std::uint32_t shipped) noexcept {
+  const auto found = std::ranges::find(kShedTops, stored);
+  return found == kShedTops.end() ? shipped : *found;
 }
 }  // namespace
 namespace {
@@ -280,10 +303,20 @@ SoundFormat sound_format() {
   const SoundFormat shipped = default_sound_format();
   const auto rate = store->getConfigInt(sound_keys::kSampleRate, shipped.sample_rate);
   const auto attenuation = store->getConfigInt(sound_keys::kAttenuation, shipped.attenuation_db);
-  return SoundFormat{.flac = store->getConfigBool(sound_keys::kFlac, shipped.flac),
-                     .sixteen_bits = store->getConfigBool(sound_keys::kSixteenBits, shipped.sixteen_bits),
-                     .sample_rate = sample_rate_of(rate),
-                     .attenuation_db = attenuation_of(attenuation)};
+  const auto deepest = store->getConfigInt(sound_keys::kShedDeepest, shipped.shed_deepest);
+  return SoundFormat{
+      .flac = store->getConfigBool(sound_keys::kFlac, shipped.flac),
+      .sixteen_bits = store->getConfigBool(sound_keys::kSixteenBits, shipped.sixteen_bits),
+      .sample_rate = sample_rate_of(rate),
+      .attenuation_db = attenuation_of(attenuation),
+      .rate_shed = rate_shed_of(
+          store->getConfigInt(sound_keys::kRateShed, static_cast<int>(shipped.rate_shed)), shipped.rate_shed),
+      .shed_deepest =
+          static_cast<std::uint32_t>(std::clamp<std::int64_t>(deepest, 1, sound::AdaptiveShed::kLevels)),
+      .shed_shaped = store->getConfigBool(sound_keys::kShedShaped, shipped.shed_shaped),
+      .shed_top_hz =
+          shed_top_of(store->getConfigInt(sound_keys::kShedTop, shipped.shed_top_hz), shipped.shed_top_hz),
+      .changing_blocks = store->getConfigBool(sound_keys::kChangingBlocks, shipped.changing_blocks)};
 }
 
 void save_sound_format(const SoundFormat& format) {
@@ -292,6 +325,11 @@ void save_sound_format(const SoundFormat& format) {
   store->setConfigBool(sound_keys::kSixteenBits, format.sixteen_bits);
   store->setConfigInt(sound_keys::kSampleRate, format.sample_rate);
   store->setConfigInt(sound_keys::kAttenuation, format.attenuation_db);
+  store->setConfigInt(sound_keys::kRateShed, static_cast<int>(format.rate_shed));
+  store->setConfigInt(sound_keys::kShedDeepest, format.shed_deepest);
+  store->setConfigBool(sound_keys::kShedShaped, format.shed_shaped);
+  store->setConfigInt(sound_keys::kShedTop, format.shed_top_hz);
+  store->setConfigBool(sound_keys::kChangingBlocks, format.changing_blocks);
 }
 
 bool picture_on_demand() {

@@ -4,9 +4,10 @@
 // decorrelations tried, partitioned Rice coding. Lossless unless told to shed bits
 // (core/sound/bit_shed.h, core/sound/adaptive_shed.h): then in short blocks, each shed on its own.
 //
-// Deliberately narrow: 1 or 2 channels, 16 or 24 bits, two block sizes, no seeking,
-// no metadata beyond the mandatory stream header, unknown total length. Whatever it
-// writes is ordinary FLAC and is checked against the reference decoder.
+// Deliberately narrow: 1 or 2 channels, 16 or 24 bits, two block sizes (one a stream, or with
+// variable blocks the short one while the sound is shed), no seeking, no metadata beyond the
+// mandatory stream header, unknown total length. Whatever it writes is ordinary FLAC and is checked
+// against the reference decoder.
 #pragma once
 
 #include <cstddef>
@@ -15,6 +16,7 @@
 #include <span>
 #include <vector>
 
+#include "core/attributes.h"
 #include "core/simd/simd.h"
 #include "core/sound/adaptive_shed.h"
 #include "core/sound/bit_shed.h"
@@ -30,9 +32,33 @@ class FlacEncoder {
     std::uint32_t sample_rate = 0;
     std::uint16_t channels = 0;         // 1 or 2
     std::uint16_t bits_per_sample = 0;  // 16 or 24
-    bool short_blocks = false;          // kShortBlockSize, not kBlockSize
-    std::uint8_t keep_bits = 0;         // 0: lossless; else bits a sample at most (sound::BitShed)
-    std::uint8_t shed_level = 0;        // 0: none; else sound::AdaptiveShed's level (keep_bits then unused)
+    bool short_blocks = false;          // kShortBlockSize, not kBlockSize (every block)
+    // Frames numbered by their first sample (FLAC's variable block size), so that the size may change
+    // within the stream: kShortBlockSize while the sound is shed, kBlockSize while it is not. The
+    // stream must say so from its first frame, so a stream that may ever shed is told from its start.
+    bool variable_blocks = false;
+    std::uint8_t keep_bits = 0;   // 0: lossless; else bits a sample at most (sound::BitShed)
+    std::uint8_t shed_level = 0;  // 0: none; else sound::AdaptiveShed's level (keep_bits then unused)
+    // A test switch (variable_blocks): the adaptive shed off, then at shed_level, in turns of this many
+    // frames of the stream (0: always at shed_level).
+    std::uint32_t shed_every = 0;
+    sound::AdaptiveShed::Tuning shed_tuning{};  // the adaptive shed's top and shaping
+    // A test switch (variable_blocks): the first frame's sample number, so that a stream can be
+    // made to reach a decoder's limit (FFmpeg reads sample numbers to 2^31 only) in seconds.
+    std::uint64_t first_sample = 0;
+  };
+
+  // What the stream carried so far: for a live figure of its rate, and of the bits its sound keeps.
+  struct Tally {
+    std::uint64_t frames = 0;  // encoded
+    std::uint64_t bytes = 0;   // of the frames (not the stream header)
+    // Bits kept a sample (the stream's less the low bits that are zero: shed, or a narrower
+    // source's), times the frames they were kept for, summed over the channels; and the
+    // channel-frames counted. Silence (a channel all zero) is left out: it tells nothing.
+    std::uint64_t kept_bit_frames = 0;
+    std::uint64_t counted_frames = 0;
+    std::uint32_t block = 0;  // the last block's frames
+    std::uint8_t level = 0;   // the adaptive shed's level, the last block
   };
 
   explicit FlacEncoder(const Format& format);
@@ -66,12 +92,26 @@ class FlacEncoder {
   // Encodes whatever is left as a final, shorter block.
   void finish(std::vector<std::byte>& out);
 
-  [[nodiscard]] std::size_t block_size() const noexcept {
-    return format_.short_blocks ? kShortBlockSize : kBlockSize;
-  }
+  // The adaptive shed's level from the next block on (0: none) - at once if no block is begun. With
+  // variable_blocks the blocks are short while it sheds and long while it does not; without, only
+  // the level changes.
+  void set_shed_level(std::uint8_t level);
+  [[nodiscard]] std::uint8_t shed_level() const noexcept { return level_now_; }
+
+  [[nodiscard]] const Tally& tally() const noexcept FOC_LIFETIMEBOUND { return tally_; }
+
+  // The block being filled: its size.
+  [[nodiscard]] std::size_t block_size() const noexcept { return short_now_ ? kShortBlockSize : kBlockSize; }
 
  private:
   void encode_block(std::size_t frames, std::vector<std::byte>& out);
+  void close_block(std::size_t frames);
+  // The frame header's number: the frame's own, or with variable blocks its first sample's.
+  [[nodiscard]] std::uint64_t coded_number() const noexcept {
+    return format_.variable_blocks ? first_sample_ : frame_number_;
+  }
+  [[nodiscard]] bool short_for(std::uint8_t level) const noexcept;
+  void take_shed_level();
 
   // Working memory for a block, kept from one block to the next: a block is encoded
   // ten times a second, and asking for the memory again each time showed in traces. And
@@ -86,6 +126,11 @@ class FlacEncoder {
 
   Format format_;
   std::uint32_t frame_number_ = 0;
+  std::uint64_t first_sample_ = 0;  // of the next block (frames numbered by sample: variable_blocks)
+  Tally tally_;
+  std::uint8_t level_now_ = 0;     // the adaptive shed's, for the block being filled
+  std::uint8_t level_wanted_ = 0;  // from the next block on
+  bool short_now_ = false;
   std::vector<std::vector<std::int32_t>> pending_;  // one vector of samples per channel (the workspace's)
   std::unique_ptr<Workspace> workspace_;
   sound::BitShed shed_;
