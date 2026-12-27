@@ -98,6 +98,8 @@ add_library(foo_out_chromecast SHARED
   status.h
   video/video_board.cpp
   video/video_board.h
+  video/osd/stats_osd.cpp
+  video/osd/stats_osd.h
   video/picture_keeper.cpp
   video/picture_keeper.h
   video/video_pipeline.cpp

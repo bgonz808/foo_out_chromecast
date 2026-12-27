@@ -25,6 +25,7 @@
 #include <wrl/client.h>
 
 #include "component/cover_art.h"
+#include "component/status.h"
 #include "component/video/compose/cast_composer.h"
 #include "component/video/compose/cast_tap.h"
 #include "component/video/compose/layout_painter.h"
@@ -33,6 +34,7 @@
 #include "component/video/layout/layout_choice.h"
 #include "component/video/layout/layout_feed.h"
 #include "component/video/layout/layout_scope.h"
+#include "component/video/osd/stats_osd.h"
 #include "component/video/visualizers/waveform_bar.h"
 #include "copy_graphics.h"
 #include "core/attributes.h"
@@ -2918,9 +2920,13 @@ class VideoPipeline::Worker {
       layout_feed_ = std::make_unique<layout::LayoutFeed>(
           choice, static_cast<float>(setup_.height) / video::layout::kCanvasHeight);
     }
+    // The test aid's figures over the visualizer (made anew with the composer: on its device).
+    osd_ = setup_.stats_osd ? std::make_unique<video::StatsOsd>() : nullptr;
+    composer_->set_overlay(osd_.get());
     // The conversion sets the visualizer's picture into the layout where it can (the 3D
-    // engine converts): Direct2D then draws only the layout's own changes.
-    const bool fold = on_card_->shades(DXGI_FORMAT_B8G8R8A8_UNORM);
+    // engine converts): Direct2D then draws only the layout's own changes. Not under the figures:
+    // Direct2D draws the visualizer, and them over it.
+    const bool fold = on_card_->shades(DXGI_FORMAT_B8G8R8A8_UNORM) && osd_ == nullptr;
     composer_->fold_visualiser(fold);
     if (fold) {
       VideoBoard::instance().add_event("Picture: the conversion sets the visualizer into the layout");
@@ -3472,6 +3478,25 @@ class VideoPipeline::Worker {
   }
 
   // Once a second: the second's figures into the histories, the board and the trace.
+  // The test aid's figures over the picture, once a second: the sound's newest second (the output's, on
+  // the status board) and the picture's.
+  void tell_osd() {
+    if (osd_ == nullptr) {
+      return;
+    }
+    StatusBoard::instance().sound(osd_sound_);
+    osd_->set_figures(osd_sound_, video::StatsOsd::Picture{
+                                      .hevc = status_.hevc,
+                                      .ten_bit = status_.ten_bit,
+                                      .hardware = status_.hardware,
+                                      .height = setup_.height,
+                                      .frames_per_second = setup_.frames_per_second,
+                                      .kbps = status_.stats.kbps_seconds_ago(0),
+                                      .quantiser_tenths = status_.stats.quantiser_tenths_seconds_ago(0),
+                                      .stride = status_.stride,
+                                  });
+  }
+
   void publish_second() {
     constexpr std::chrono::seconds kSitesFrom{10};
     second_started_ = Clock::now();
@@ -3597,6 +3622,7 @@ class VideoPipeline::Worker {
     tend_draw_rate();
     tend_draw_scale();
     watch_answers();
+    tell_osd();
     stage_second_ = {};
     if (++seconds_published_ % kRotateEverySeconds == 0) {
       status_.stats.rotate();
@@ -3695,6 +3721,9 @@ class VideoPipeline::Worker {
   std::optional<video::Nv12Readback> readback_;
   ID3D11Texture2D* card_picture_ = nullptr;
   video::EncoderFeed* feed_ = nullptr;  // the encoder's thread, while there is one (work())
+  // The test aid's figures over the picture (Setup::stats_osd), drawn by the composer: made before it, so
+  // that the composer goes first.
+  std::unique_ptr<video::StatsOsd> osd_;
   // The layout's composer (Setup::layout; beside the other pointers for the x86 layout).
   std::unique_ptr<CastComposer> composer_;
   std::unique_ptr<layout::LayoutFeed> layout_feed_;  // layout C's text and band (with composer_)
@@ -3871,6 +3900,7 @@ class VideoPipeline::Worker {
   video::SendFigures last_sent_;            // the active stream's figures at the last publish
   std::uint64_t last_distinct_ = 0;
   std::uint64_t seconds_published_ = 0;
+  SoundNow osd_sound_;  // (tell_osd: kept, its words reused)
   // (Below: the pools, kept apart from the members above for the x86 layout.)
   // The pieces' sound buffers, kept between them: one or two in use, the rest of a burst
   // (the thread held up) let go when they are not taken again.
@@ -3975,6 +4005,7 @@ VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings:
       .reference_every = static_cast<std::uint8_t>(std::clamp<std::int64_t>(
           fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.reference_every", 0), 0,
           UINT8_MAX)),
+      .stats_osd = fb2k::configStore::get()->getConfigInt("foo_out_chromecast.video.stats_osd", 0) != 0,
       .quality = format.quality,
       .effort = settings::effort_of(format.speed),
       .keyframe_seconds = format.keyframe_seconds,
