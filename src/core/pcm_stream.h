@@ -120,7 +120,15 @@ class PcmStream {
   // FLAC when the stream was created so, else WAV. The audio is the same either
   // way; FLAC is encoded as the stream is sent.
   [[nodiscard]] bool flac() const noexcept { return flac_; }
-  [[nodiscard]] sound::Shed shed() const noexcept { return shed_; }  // (Options)
+  // The shed it began with (Options), at the level and tuning of the latest retune_shed.
+  [[nodiscard]] sound::Shed shed() const FOC_EXCLUDES(mutex_);
+  // The adaptive shed's level and tuning from the encoder's next block on (a running stream's Apply:
+  // component/settings_scope.h); the blocks stay as they began (FlacEncoder::retune_shed).
+  void retune_shed(std::uint8_t level, sound::ShedTuning tuning) FOC_EXCLUDES(mutex_);
+  // How many times it was retuned: an encoder that saw fewer takes shed() again.
+  [[nodiscard]] std::uint32_t shed_retunes() const noexcept {
+    return shed_retunes_.load(std::memory_order_acquire);
+  }
   [[nodiscard]] std::string_view content_type() const noexcept {
     if (video_ != nullptr) {
       return "video/mp4";
@@ -382,8 +390,9 @@ class PcmStream {
   const bool extensible_header_;
   const bool flac_;
   const bool picture_bounds_buffering_;
-  const sound::Shed shed_;
+  const sound::Shed shed_;  // as it began (its header: the blocks)
   const std::shared_ptr<video::VideoFrames> video_;
+  std::atomic<std::uint32_t> shed_retunes_{0};  // (shed_retunes)
   std::atomic<std::uint32_t> max_late_wake_ms_{0};
   std::atomic<std::uint32_t> waits_for_audio_{0};
   static constexpr std::uint32_t kNoDeliverySample = 0xFFFFFFFF;
@@ -422,6 +431,7 @@ class PcmStream {
     }
   }
   std::uint64_t reader_token_ FOC_GUARDED_BY(mutex_) = 0;
+  sound::Shed shed_now_ FOC_GUARDED_BY(mutex_);  // (shed)
   bool finished_ FOC_GUARDED_BY(mutex_) = false;
   bool aborted_ FOC_GUARDED_BY(mutex_) = false;
 

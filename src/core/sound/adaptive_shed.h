@@ -82,6 +82,10 @@ class AdaptiveShed {
   // is, and so keeps more bits). From one level to another it goes on from where it was. Its tables
   // are made the first time it is on.
   void set_level(unsigned level);
+  // Another tuning from the next block on, the level kept and what it heard before with it (a running
+  // stream's Apply): the analyses read to a new top, a following top starts again at it, and noise no
+  // longer shaped is flat from there. Only the rounding changed: the top goes on as it was.
+  void retune(Tuning tuning);
 
   // One block, in place: the first `frames` samples of each channel (sign-extended to 32 bits). Only
   // whole blocks (kBlock) are shed, and remembered for the next one's analyses; a shorter one - a
@@ -141,7 +145,8 @@ class AdaptiveShed {
     std::array<std::uint16_t, kMostGroups> under_for{};
   };
 
-  void build();  // the analyses and the tables, for channel_count_
+  void build();    // the analyses and the tables, for channel_count_
+  void fit_top();  // the analyses' last bins and skews, the ceiling and the following top's groups: tuning_'s
   // The analyses' limit for the block in signal_, the channel's (`spare` its low bits zero already).
   [[nodiscard]] int allowed_bits(Channel& channel, unsigned spare) noexcept;
   void read_long() noexcept;                               // the long analysis's transform of it, and power_

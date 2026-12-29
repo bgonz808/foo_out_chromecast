@@ -500,21 +500,39 @@ void AdaptiveShed::set_level(unsigned level) {
   level_ = wanted;
 }
 
-void AdaptiveShed::build() {
-  const std::size_t scale = scale_for(sample_rate_);
+void AdaptiveShed::retune(Tuning tuning) {
+  if (tuning == tuning_) {
+    return;
+  }
+  const bool refit = tuning.top_hz != tuning_.top_hz || tuning.follows != tuning_.follows;
+  const bool reshaped = tuning.shaped != tuning_.shaped;
+  tuning_ = tuning;
+  if (analyses_.empty()) {
+    return;  // (built with it the first time it is on)
+  }
+  if (refit) {
+    fit_top();
+  }
+  for (Channel& channel : channels_) {
+    if (refit) {  // (a following top starts again at the new one: down after its hold)
+      channel.top_hz = ceiling_hz_;
+      channel.empty_for = {};
+      channel.under_for = {};
+    }
+    if (reshaped) {
+      channel.filter = {};  // (unshaped, it is never made: all zero, the noise flat)
+    }
+  }
+}
+
+void AdaptiveShed::fit_top() {
   const double rate = sample_rate_;
   const double highest = std::min(static_cast<double>(tuning_.top_hz), kHighestShare * rate);
-  for (const std::size_t base : {kShortest, kShort, kLong}) {
-    Analysis analysis(base * scale);
+  for (Analysis& analysis : analyses_) {
     const auto length = static_cast<double>(analysis.length);
-    analysis.first_bin = static_cast<std::size_t>(std::ceil(kLowest * length / rate));
-    analysis.first_bin = std::max<std::size_t>(analysis.first_bin, 1);
     analysis.last_bin = static_cast<std::size_t>(std::floor(highest * length / rate));
     analysis.last_bin = std::min(analysis.last_bin, (analysis.length / 2) - 1);
-    analysis.window.resize(analysis.length);
-    for (std::size_t index = 0; index < analysis.length; ++index) {
-      analysis.window.at(index) = kHalf - (kHalf * std::cos(kTurn * static_cast<double>(index) / length));
-    }
+    analysis.skew.clear();  // (its room made for the whole half in build: none made here)
     for (std::size_t bin = analysis.first_bin; bin <= analysis.last_bin; ++bin) {
       const double frequency = static_cast<double>(bin) * rate / length;
       const double reach = std::clamp(
@@ -522,6 +540,30 @@ void AdaptiveShed::build() {
       const double lowered = -kSkewDecibels * (1.0 - std::sin(kHalf * std::numbers::pi * reach));
       analysis.skew.push_back(power_of(lowered));
     }
+  }
+  const Analysis& long_analysis = analyses_.back();
+  ceiling_hz_ = static_cast<std::uint32_t>(std::lround(highest));
+  groups_ = tuning_.follows && long_analysis.last_bin > lowest_bin_
+                ? std::min(kMostGroups, ((long_analysis.last_bin - group_first_) / kLanes) + 1)
+                : 0;
+  for (std::size_t index = 0; index < analyses_.size(); ++index) {
+    reading_.at(index) = analyses_[index].skew.size();
+  }
+}
+
+void AdaptiveShed::build() {
+  const std::size_t scale = scale_for(sample_rate_);
+  const double rate = sample_rate_;
+  for (const std::size_t base : {kShortest, kShort, kLong}) {
+    Analysis analysis(base * scale);
+    const auto length = static_cast<double>(analysis.length);
+    analysis.first_bin = static_cast<std::size_t>(std::ceil(kLowest * length / rate));
+    analysis.first_bin = std::max<std::size_t>(analysis.first_bin, 1);
+    analysis.window.resize(analysis.length);
+    for (std::size_t index = 0; index < analysis.length; ++index) {
+      analysis.window.at(index) = kHalf - (kHalf * std::cos(kTurn * static_cast<double>(index) / length));
+    }
+    analysis.skew.reserve(analysis.length / 2);  // (fit_top: any top)
     // Rounding to a step of 1 leaves noise of 1/12 a sample; a Hann window of N reads it, in each
     // bin, times the sum of its squares, 3N/8: N/32 in all.
     analysis.rounding_decibels = decibels(length / static_cast<double>(kShortest));
@@ -567,20 +609,13 @@ void AdaptiveShed::build() {
     channel.history.assign(history_, 0.0);
   }
   // The following top's groups and its reference, on multiples of kLanes bins (follow()).
-  const Analysis& long_analysis = analyses_.back();
-  ceiling_hz_ = static_cast<std::uint32_t>(std::lround(highest));
   lowest_bin_ = static_cast<std::size_t>(std::floor(kFollowLowest / bin_width));
   group_first_ = ((lowest_bin_ + 1) / kLanes) * kLanes;
   reference_first_ = (static_cast<std::size_t>(std::ceil(kFollowReference / bin_width)) / kLanes) * kLanes;
-  groups_ = tuning_.follows && long_analysis.last_bin > lowest_bin_
-                ? std::min(kMostGroups, ((long_analysis.last_bin - group_first_) / kLanes) + 1)
-                : 0;
   constexpr long kMostHold = UINT16_MAX;
   hold_ = static_cast<std::uint16_t>(
       std::clamp(std::lround(kHoldSeconds * rate / static_cast<double>(kBlock)), 1L, kMostHold));
-  for (std::size_t index = 0; index < analyses_.size(); ++index) {
-    reading_.at(index) = analyses_[index].skew.size();
-  }
+  fit_top();
   signal_.resize(history_ + kBlock);
   windowed_.resize(longest);
   bins_.resize((longest / 2) + 1);

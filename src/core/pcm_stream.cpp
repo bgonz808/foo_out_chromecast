@@ -199,7 +199,22 @@ PcmStream::PcmStream(const PcmFormat& format, const Options& options,
       picture_bounds_buffering_(options.picture_bounds_buffering),
       shed_(options.shed),
       video_(std::move(video)),
-      ring_(capacity_bytes_) {}
+      ring_(capacity_bytes_),
+      shed_now_(options.shed) {}
+
+sound::Shed PcmStream::shed() const {
+  const MutexLock lock(mutex_);
+  return shed_now_;
+}
+
+void PcmStream::retune_shed(std::uint8_t level, sound::ShedTuning tuning) {
+  {
+    const MutexLock lock(mutex_);
+    shed_now_.level = level;
+    shed_now_.tuning = tuning;
+  }
+  shed_retunes_.fetch_add(1, std::memory_order_release);
+}
 
 std::vector<std::byte> PcmStream::header() const {
   if (flac_) {

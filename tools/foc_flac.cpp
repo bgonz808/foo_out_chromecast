@@ -12,6 +12,7 @@
 //               (core/sound/adaptive_shed.h)
 //   --top HZ    with --level: the top of what the shed reads (16000, the default; 14000, 12000)
 //   --flat      with --level: its rounding noise left flat, not shaped
+//   --then S N  with --level: from S seconds on, level N (a running stream's Apply: retune_shed)
 //
 // For verification, not for use: the output is decoded with the reference decoder
 // and compared with the input, sample for sample (shed: within the dither's reach).
@@ -111,6 +112,8 @@ struct Options {
   unsigned top_hz = foc::sound::kShedTopHz;
   bool flat = false;
   bool follow = false;
+  unsigned then_seconds = 0;  // (--then)
+  unsigned then_level = 0;
 };
 
 // A whole number from 0 to `most`, else what `error` says.
@@ -152,6 +155,11 @@ Options read_options(std::span<const std::string_view>& arguments) {
     } else if (arguments.front() == "--keep" && arguments.size() > 1) {
       options.keep_bits = read_number(arguments[1], kTwentyFour, "--keep takes a number of bits, 0 to 24");
       arguments = arguments.subspan(2);
+    } else if (arguments.front() == "--then" && arguments.size() > 2) {
+      options.then_seconds = read_number(arguments[1], kMostSeconds, "--then takes seconds, 0 to 3600");
+      options.then_level = read_number(arguments[2], foc::sound::AdaptiveShed::kLevels,
+                                       "--then takes an adaptive shed's level, 0 (none) to 7");
+      arguments = arguments.subspan(3);
     } else if (arguments.front() == "--level" && arguments.size() > 1) {
       options.level = read_number(arguments[1], foc::sound::AdaptiveShed::kLevels,
                                   "--level takes an adaptive shed's level, 0 (none) to 7");
@@ -190,8 +198,8 @@ void set_total_frames(std::vector<std::byte>& stream, std::uint64_t frames) {
 
 int run(std::span<const std::string_view> arguments) {
   constexpr unsigned kSixteen = 16;
-  const auto [short_blocks, variable_blocks, every_seconds, keep_bits, level, top_hz, flat, follow] =
-      read_options(arguments);
+  const auto [short_blocks, variable_blocks, every_seconds, keep_bits, level, top_hz, flat, follow,
+              then_seconds, then_level] = read_options(arguments);
   // An optional last argument pins the instruction set, to test each build of the
   // arithmetic loops.
   if (!arguments.empty()) {
@@ -208,7 +216,7 @@ int run(std::span<const std::string_view> arguments) {
   if (arguments.size() != 2) {
     (void)std::fputs(
         "usage: foc_flac [--short | --variable [--every S]] [--keep N | --level N [--top HZ] [--flat] "
-        "[--follow]] <input.wav> <output.flac>\n"
+        "[--follow] [--then S N]] <input.wav> <output.flac>\n"
         "       foc_flac [...] bench <input.wav>\n",
         stderr);
     return 2;
@@ -233,10 +241,16 @@ int run(std::span<const std::string_view> arguments) {
   const std::span<const std::byte> samples(reinterpret_cast<const std::byte*>(wave.data.data()),
                                            (wave.data.size() / frame_bytes) * frame_bytes);
 
-  const auto encode = [&wave, &samples] {
+  const std::size_t then_bytes =
+      std::min(std::size_t{then_seconds} * wave.format.sample_rate * frame_bytes, samples.size());
+  const auto encode = [&wave, &samples, then_bytes, then_level] {
     foc::FlacEncoder encoder(wave.format);
     std::vector<std::byte> stream = encoder.stream_header();
-    encoder.write_pcm(samples, stream);
+    if (then_bytes != 0) {
+      encoder.write_pcm(samples.first(then_bytes), stream);
+      encoder.retune_shed(static_cast<std::uint8_t>(then_level), wave.format.shed_tuning);
+    }
+    encoder.write_pcm(samples.subspan(then_bytes), stream);
     encoder.finish(stream);
     return stream;
   };

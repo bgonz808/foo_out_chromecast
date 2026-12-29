@@ -130,6 +130,10 @@ class FlacEncoder {
   // the level changes.
   void set_shed_level(std::uint8_t level);
   [[nodiscard]] std::uint8_t shed_level() const noexcept { return level_now_; }
+  // The adaptive shed's level and tuning from the next block on (a running stream's Apply). The
+  // blocks stay as the stream began: a level only where they may be short (short_blocks,
+  // variable_blocks); in long fixed blocks the sound stays lossless.
+  void retune_shed(std::uint8_t level, sound::AdaptiveShed::Tuning tuning);
 
   [[nodiscard]] const Tally& tally() const noexcept FOC_LIFETIMEBOUND { return tally_; }
 

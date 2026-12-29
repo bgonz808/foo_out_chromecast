@@ -736,6 +736,21 @@ class StreamEncoder {
     muxer_->short_fragments();
   }
 
+  // The stream's shed as retuned since the last look (PcmStream::retune_shed), from the next block.
+  void follow_shed(const PcmStream& stream) {
+    const std::uint32_t retunes = stream.shed_retunes();
+    if (retunes == shed_retunes_) {
+      return;
+    }
+    shed_retunes_ = retunes;
+    const sound::Shed shed = stream.shed();
+    if (muxer_) {
+      muxer_->retune_shed(shed.level, shed.tuning);
+    } else if (flac_) {
+      flac_->retune_shed(shed.level, shed.tuning);
+    }
+  }
+
   // What the sound's encoder carried so far; none for WAV.
   [[nodiscard]] const FlacEncoder::Tally* sound_tally() const noexcept FOC_LIFETIMEBOUND {
     if (muxer_) {
@@ -814,6 +829,7 @@ class StreamEncoder {
   std::optional<video::AvMuxer> muxer_;
   std::vector<std::byte> encoded_;
   std::uint64_t seconds_told_ = 0;  // (new_second)
+  std::uint32_t shed_retunes_ = 0;  // (follow_shed)
 };
 
 // The server's fragment buffer (StreamServer::take_spare) lent to a connection's encoder
@@ -865,6 +881,7 @@ std::optional<std::span<const std::byte>> encode_view(PcmStream& stream, std::ui
   if (!encoder) {
     return std::nullopt;
   }
+  encoder->follow_shed(stream);
   const std::span<const std::byte> encoded = encoder->encode(view.first, view.second);
   if (const std::optional<video::AvMuxer::SentEnds> ends = encoder->sent_ends(); ends && ends->picture) {
     stream.note_sent_ends(ends->sound, *ends->picture);

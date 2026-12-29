@@ -1226,6 +1226,16 @@ void FlacEncoder::set_shed_level(std::uint8_t level) {
   }
 }
 
+void FlacEncoder::retune_shed(std::uint8_t level, sound::AdaptiveShed::Tuning tuning) {
+  format_.shed_tuning = tuning;
+  adaptive_.retune(tuning);
+  if (!format_.short_blocks && !format_.variable_blocks) {
+    return;
+  }
+  format_.shed_level = level;  // (a test switch's turns and steps go to it)
+  set_shed_level(level);
+}
+
 // Between blocks: the level wanted (and with it the block size) taken.
 void FlacEncoder::take_shed_level() {
   if (format_.step_every != 0) {

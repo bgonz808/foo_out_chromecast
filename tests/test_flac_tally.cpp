@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <span>
 #include <vector>
 
 #include "core/flac/encoder.h"
@@ -161,6 +162,46 @@ FOC_TEST(flac_tally_shows_the_shed_top_following_a_cut) {
   const FlacEncoder::Tally fixed = tally_following(false);
   FOC_CHECK(fixed.top_hz == 16000 && fixed.ceiling_hz == 16000 && fixed.lowered_frames == 0);
   FOC_CHECK(fixed.seconds.at(2).top_hundreds == 160);
+}
+
+FOC_TEST(flac_shed_retuned_in_a_running_stream) {
+  // A running stream's Apply (FlacEncoder::retune_shed): the level from the next block, a new top at
+  // once, a following top from there; in long fixed blocks the sound stays lossless.
+  std::vector<std::int32_t> tone;
+  constexpr std::size_t kTone = (std::size_t{kRate} * 7) / 2;
+  for (std::size_t frame = 0; frame < kTone; ++frame) {
+    const double time = static_cast<double>(frame) / kRate;
+    const auto value =
+        static_cast<std::int32_t>(std::lround(2'000'000.0 * std::sin(2.0 * std::numbers::pi * 440.0 * time)));
+    tone.insert(tone.end(), {value, value});
+  }
+  const std::span<const std::int32_t> all(tone);
+  constexpr std::size_t kSecond = std::size_t{kRate} * 2;  // (interleaved values a second)
+  FlacEncoder encoder(FlacEncoder::Format{.sample_rate = kRate,
+                                          .channels = 2,
+                                          .bits_per_sample = kTwentyFour,
+                                          .short_blocks = true,
+                                          .shed_level = 4});
+  std::vector<std::byte> out;
+  encoder.write(all.first(kSecond + 200), out);  // a block begun
+  FOC_CHECK(encoder.shed_level() == 4 && encoder.tally().ceiling_hz == 16000);
+  encoder.retune_shed(6, {.top_hz = 14000});
+  FOC_CHECK(encoder.shed_level() == 4);  // (its block finished at its own)
+  encoder.write(all.subspan(kSecond + 200, kSecond - 200), out);
+  FOC_CHECK(encoder.shed_level() == 6);
+  FOC_CHECK(encoder.tally().ceiling_hz == 14000 && encoder.tally().top_hz == 14000);
+  encoder.retune_shed(6, {.follows = true});  // back to 16k, following: down after its 2 s hold
+  encoder.write(all.subspan(2 * kSecond), out);
+  FOC_CHECK(encoder.tally().ceiling_hz == 16000);
+  FOC_CHECK(encoder.tally().top_hz == 16000);  // (1.5 s: under its hold)
+  FOC_CHECK(encoder.tally().seconds_closed == 3);
+
+  FlacEncoder lossless(
+      FlacEncoder::Format{.sample_rate = kRate, .channels = 2, .bits_per_sample = kTwentyFour});
+  lossless.retune_shed(4, {});
+  lossless.write(all.first(kSecond), out);
+  FOC_CHECK(lossless.shed_level() == 0 && lossless.block_size() == FlacEncoder::kBlockSize);
+  FOC_CHECK(lossless.tally().top_hz == 0);
 }
 
 }  // namespace

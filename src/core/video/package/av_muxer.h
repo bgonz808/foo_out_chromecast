@@ -47,6 +47,11 @@ class AvMuxer {
   // The sound still held, as a last fragment, which may wait `patience` for its video.
   void finish(std::chrono::milliseconds patience, std::vector<std::byte>& out);
 
+  // The sound's shed retuned from its next block (FlacEncoder::retune_shed).
+  void retune_shed(std::uint8_t level, sound::AdaptiveShed::Tuning tuning) {
+    flac_.retune_shed(level, tuning);
+  }
+
   // For figures: fragments written, video frames written, and video frames that had
   // to be left out (they arrived after a hole and before the next keyframe).
   // Short fragments: about a quarter of a second for the stream's first seconds, so that
