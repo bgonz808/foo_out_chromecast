@@ -489,8 +489,13 @@ void AdaptiveShed::set_level(unsigned level) {
       channel.under_for = {};
     }
   }
-  for (Channel& channel : channels_) {
-    channel.removed = 0;
+  if (wanted == 0 || level_ == 0) {
+    // (On to another level, the bits it removed are kept: from there they grow by one a block, so a
+    // fresh start would send near-lossless blocks for a moment - 681 kbit/s for the quarter second
+    // after a step from level 4 to 7, where level 7 takes 267: measured 2026-12-29.)
+    for (Channel& channel : channels_) {
+      channel.removed = 0;
+    }
   }
   level_ = wanted;
 }

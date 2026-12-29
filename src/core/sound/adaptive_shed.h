@@ -79,7 +79,8 @@ class AdaptiveShed {
 
   // The level from the next block on (0, or more than kLevels: none). Turned on, it starts afresh:
   // what it heard before is forgotten (its first block reads less of the sound's masking than there
-  // is, and so keeps more bits). Its tables are made the first time it is on.
+  // is, and so keeps more bits). From one level to another it goes on from where it was. Its tables
+  // are made the first time it is on.
   void set_level(unsigned level);
 
   // One block, in place: the first `frames` samples of each channel (sign-extended to 32 bits). Only
