@@ -87,7 +87,7 @@ void follow_ui_font() {
   choice.set_family(now);
   save_layout_choice(choice);
   if (video_settings::send_picture()) {
-    picture_settings_changed();
+    cast_settings_changed();
   }
 }
 

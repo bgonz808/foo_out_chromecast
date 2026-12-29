@@ -656,7 +656,7 @@ Preview* preview_of(HWND window) {
 // (settings_scope.h) - another visualizer swapped in, the layout made again in place.
 void switch_cast_visualiser(bool affects_cast) {
   if (affects_cast) {
-    picture_settings_changed();
+    cast_settings_changed();
   }
 }
 

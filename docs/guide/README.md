@@ -132,6 +132,10 @@ clip 1,600-1,900 against 1,100); shed, it lands where the CD does.
 - *Blocks:* **Fixed** sends 512-frame blocks whenever shedding can happen. **Variable** sends 4096 while
   lossless and 512 while shedding, for sound alone only; not every device plays it.
 
+While shedding, *Deepest*, *Analysis* and *Rounding* change in the playing stream, from its next block,
+and so does *Attenuation*. Turning shedding on or off, *Blocks*, and the format, bits and rate start the
+stream again where it is: a moment of silence.
+
 While a cast plays, the *Audio* heading shows the sound now: lossless or its level, the rate, the bits it
 uses, how far under the music the added noise stays, and how high the analysis reads when a cut has
 lowered it. Under it, the bits and the rate of the last 30 seconds.

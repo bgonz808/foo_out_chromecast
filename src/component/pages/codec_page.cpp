@@ -94,7 +94,7 @@ class CodecContent final : public PageContent {
     bits(canvas);
     encoder(canvas);
     rows_on_ = true;
-    canvas.text("Apply restarts a playing cast where it is: a moment of silence.", true);
+    canvas.text("Some changes restart a playing cast where it is: a moment of silence.", true);
     taken(canvas);
     SelectObject(dc, old_font);
     return canvas.height(area);
@@ -142,13 +142,13 @@ class CodecContent final : public PageContent {
     kept_ = edited_;
     sound_kept_ = sound_edited_;
     send_kept_ = send_edited_;
-    // The sound's format and the send switch come with a stream: it is started again where it is.
-    // The picture's settings: a playing cast does the least that works (settings_scope.h; most of
-    // this page's need a new stream, as the encoder is set up once).
-    if (sound_changed || send_changed) {
+    // The send switch comes with a stream: it is started again where it is. The sound's and the
+    // picture's settings: a playing cast does the least that works (settings_scope.h: the sound's
+    // format and blocks, and most of the picture's, need a new stream; the shed and the gain not).
+    if (send_changed) {
       restart_stream_in_place();
-    } else if (picture_changed && send_edited_) {
-      picture_settings_changed();
+    } else if (sound_changed || (picture_changed && send_edited_)) {
+      cast_settings_changed();
     }
   }
 

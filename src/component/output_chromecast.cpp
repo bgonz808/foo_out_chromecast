@@ -177,7 +177,7 @@ class LinkProfile {
   std::chrono::steady_clock::time_point rotated_ FOC_GUARDED_BY(mutex_) = std::chrono::steady_clock::now();
 };
 
-// Asks made through picture_settings_changed (each output looks at the count on its own thread).
+// Asks made through cast_settings_changed (each output looks at the count on its own thread).
 std::atomic<std::uint64_t> g_changes{0};
 
 class OutputChromecast : public output_impl {
@@ -1101,8 +1101,7 @@ class OutputChromecast : public output_impl {
     }
   }
 
-  [[nodiscard]] sound::Shed sound_shed(bool continuous) {
-    const settings::SoundFormat sound = settings::sound_format();
+  [[nodiscard]] sound::Shed sound_shed(const settings::SoundFormat& sound, bool continuous) {
     shed_note_.clear();
     if (!flac_in_use_) {
       return {};
@@ -1208,8 +1207,9 @@ class OutputChromecast : public output_impl {
         .device_volume = device_volume_,
         .per_track = per_track_};
     flac_in_use_ = settings::stream_flac();
+    sound_in_use_ = settings::sound_format();
     std::shared_ptr<video::VideoFrames> picture = begin_picture();
-    const sound::Shed shed = sound_shed(picture != nullptr || !per_track_);
+    const sound::Shed shed = sound_shed(sound_in_use_, picture != nullptr || !per_track_);
     Segment segment;
     segment.stream = std::make_shared<PcmStream>(
         format_,
@@ -1793,7 +1793,8 @@ class OutputChromecast : public output_impl {
 
   bool paused_ = false;
   settings::PictureFormat picture_format_;  // the running pipeline's (see Advanced)
-  std::uint64_t changes_seen_ = 0;          // picture_settings_changed's count when last looked at
+  settings::SoundFormat sound_in_use_;      // as the newest stream began, and as followed since
+  std::uint64_t changes_seen_ = 0;          // cast_settings_changed's count when last looked at
   std::uint64_t frames_total_ = 0;          // sample frames written, all streams
   std::uint64_t track_from_frame_ = 0;  // frames_total_ where the playing track began (from a seek's place)
   bool picture_on_demand_ = false;      // and whether its frames are made on demand
@@ -1847,7 +1848,34 @@ class OutputChromecast : public output_impl {
     return format;
   }
 
-  // The picture's settings changed (picture_settings_changed): what it runs compared with what
+  // The sound's settings changed (cast_settings_changed): a new stream where its format or its
+  // blocks change, else the gain and the shed's level and tuning taken by the running streams from
+  // their next block (settings_scope.h), or nothing where nothing in use changed. False when a new
+  // stream was asked for.
+  bool follow_sound() {
+    const settings::SoundFormat sound = settings::sound_format();
+    const settings::Scope scope = settings::sound_scope(sound_in_use_, sound);
+    if (scope == settings::Scope::Stream && !segments_.empty()) {
+      fb2k::inMainThread([] { restart_stream_in_place(); });
+      return false;
+    }
+    if (scope == settings::Scope::Retune) {
+      apply_volume();
+      in_use_.attenuation_db = sound.attenuation_db;
+      if (settings::sheds(sound)) {
+        const sound::ShedTuning tuning{
+            .top_hz = sound.shed_top_hz, .shaped = sound.shed_shaped, .follows = sound.shed_follows};
+        for (const Segment& segment : segments_) {
+          segment.stream->retune_shed(static_cast<std::uint8_t>(sound.shed_deepest), tuning);
+        }
+      }
+      log(LogLevel::Info, "output: the sound's settings taken in place, the stream going on");
+    }
+    sound_in_use_ = sound;
+    return true;
+  }
+
+  // The picture's settings changed (cast_settings_changed): what it runs compared with what
   // is kept, and the least that works done (settings_scope.h) - how the visualizer draws retuned,
   // another visualizer swapped in, the layout made again in place - the stream going on. A new
   // stream instead (asked of foobar2000's main thread) when the change needs one (the encoder's
@@ -1859,6 +1887,9 @@ class OutputChromecast : public output_impl {
       return;
     }
     changes_seen_ = asked;
+    if (!follow_sound()) {
+      return;  // (a new stream: the picture's settings go with it)
+    }
     if (picture_ == nullptr || !picture_sent_) {
       return;  // no picture running: the next stream takes what is kept
     }
@@ -1903,7 +1934,7 @@ bool chromecast_output_selected() {
   return config.m_output == kOutputGuid;
 }
 
-void picture_settings_changed() {
+void cast_settings_changed() {
   g_changes.fetch_add(1);
 }
 

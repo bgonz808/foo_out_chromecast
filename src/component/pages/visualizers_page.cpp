@@ -343,7 +343,7 @@ class VisualizersContent final : public PageContent {
     read_crashes();
     ++revision_;
     if (video_settings::send_picture()) {
-      picture_settings_changed();
+      cast_settings_changed();
     }
   }
 

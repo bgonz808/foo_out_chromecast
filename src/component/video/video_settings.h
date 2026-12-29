@@ -51,11 +51,11 @@ namespace foc {
 // through it, or the track cannot seek). Main thread only.
 std::string_view restart_stream_in_place();
 
-// Settings of the cast picture changed (the Codec, Layout and Visualizers pages, the preview's
-// menu): a playing cast compares what it runs with what is kept and does the least that works -
-// the visualizer retuned or swapped, the layout made again in place, or a new stream
-// (settings_scope.h; output_chromecast.cpp: follow_settings). Any thread.
-void picture_settings_changed();
+// Settings of the cast's sound or picture changed (the Codec, Layout and Visualizers pages, the
+// preview's menu): a playing cast compares what it runs with what is kept and does the least that
+// works - the sound's gain or shed retuned, the visualizer retuned or swapped, the layout made again
+// in place, or a new stream (settings_scope.h; output_chromecast.cpp: follow_settings). Any thread.
+void cast_settings_changed();
 }  // namespace foc
 
 namespace foc::video_settings {

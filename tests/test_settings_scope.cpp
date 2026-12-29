@@ -1,5 +1,5 @@
-// What a change of the cast picture's settings needs (component/settings_scope.h), and the field
-// count that makes the build fail when a setting has no scope (core/meta/field_count.h).
+// What a change of the cast's settings needs (component/settings_scope.h), and the field count that
+// makes the build fail when a setting has no scope (core/meta/field_count.h).
 #include "component/settings_scope.h"
 
 #include <cstdint>
@@ -11,7 +11,10 @@ namespace {
 
 using foc::settings::picture_scope;
 using foc::settings::PictureFormat;
+using foc::settings::RateShed;
 using foc::settings::Scope;
+using foc::settings::sound_scope;
+using foc::settings::SoundFormat;
 
 struct ThreeFields {
   int one = 0;
@@ -27,6 +30,45 @@ FOC_TEST(scope_fields_are_counted_at_the_top_only) {
   static_assert(foc::meta::field_count<ThreeFields>() == 3);
   static_assert(foc::meta::field_count<Nested>() == 2);
   FOC_CHECK(foc::meta::field_count<PictureFormat>() == foc::settings::scope_table::kPicture.size());
+  FOC_CHECK(foc::meta::field_count<SoundFormat>() == foc::settings::scope_table::kSound.size());
+}
+
+FOC_TEST(scope_sound_the_least_a_change_needs) {
+  const SoundFormat kept{};  // (Auto: lossless in long blocks, as Off, until its controller comes)
+  FOC_CHECK(sound_scope(kept, kept) == Scope::None);
+  SoundFormat changed = kept;
+  changed.shed_deepest = 6;  // nothing sheds: nothing uses it
+  changed.shed_shaped = false;
+  changed.shed_top_hz = 14000;
+  changed.variable_blocks = true;
+  FOC_CHECK(sound_scope(kept, changed) == Scope::None);
+  changed = kept;
+  changed.rate_shed = RateShed::Off;
+  FOC_CHECK(sound_scope(kept, changed) == Scope::None);
+  changed.attenuation_db = 6;  // a gain
+  FOC_CHECK(sound_scope(kept, changed) == Scope::Retune);
+
+  SoundFormat forced = kept;
+  forced.rate_shed = RateShed::Force;
+  FOC_CHECK(sound_scope(kept, forced) == Scope::Stream);  // into short blocks
+  FOC_CHECK(sound_scope(forced, kept) == Scope::Stream);
+  changed = forced;
+  changed.shed_deepest = 6;
+  FOC_CHECK(sound_scope(forced, changed) == Scope::Retune);
+  changed.shed_shaped = false;
+  changed.shed_follows = false;
+  changed.shed_top_hz = 12000;
+  FOC_CHECK(sound_scope(forced, changed) == Scope::Retune);
+  changed.variable_blocks = true;
+  FOC_CHECK(sound_scope(forced, changed) == Scope::Stream);
+
+  for (const auto& change : {+[](SoundFormat& format) { format.flac = false; },
+                             +[](SoundFormat& format) { format.sixteen_bits = true; },
+                             +[](SoundFormat& format) { format.sample_rate = 48000; }}) {
+    changed = forced;
+    change(changed);
+    FOC_CHECK(sound_scope(forced, changed) == Scope::Stream);
+  }
 }
 
 FOC_TEST(scope_the_least_a_change_needs) {

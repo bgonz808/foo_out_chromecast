@@ -251,7 +251,7 @@ class LayoutContent final : public PageContent {
     kept_ = edited_;
     // A playing cast makes its layout again in place, the stream going on (settings_scope.h).
     if (changed && video_settings::send_picture()) {
-      picture_settings_changed();
+      cast_settings_changed();
     }
   }
 
