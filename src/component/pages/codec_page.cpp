@@ -283,7 +283,8 @@ class CodecContent final : public PageContent {
                   std::clamp<std::int64_t>(moved, 1, sound::AdaptiveShed::kLevels));
             });
     // Each level beside the lossyWAV preset it was fitted to and that one's verdict on Hydrogenaudio, with
-    // its median rate on 12 test clips (512-frame blocks, 2026-12-27; lossless 1018 kbit/s).
+    // its median rate on 12 test clips (512-frame blocks, 2026-12-27; lossless 1018 kbit/s). 8 and 9 past
+    // lossyWAV's last, audible on purpose (PEAQ ODG medians -0.43 and -2.92, 2026-12-29).
     constexpr std::array<std::string_view, sound::AdaptiveShed::kLevels> kLevelNotes{
         "finest, about 590 kbit/s",
         "transparent, about 540 kbit/s",
@@ -291,7 +292,9 @@ class CodecContent final : public PageContent {
         "the default: transparent, about 470 kbit/s",
         "likely transparent, about 440 kbit/s",
         "portable: may be audible, about 400 kbit/s",
-        "the lowest: may be audible, about 390 kbit/s"};
+        "may be audible, about 390 kbit/s",
+        "audible on some music, about 250 kbit/s",
+        "clearly audible, about 180 kbit/s"};
     const std::uint32_t deepest =
         std::clamp<std::uint32_t>(sound_edited_.shed_deepest, 1, sound::AdaptiveShed::kLevels);
     controls::note(canvas, say("Level {}: {}", deepest, kLevelNotes.at(deepest - 1)));

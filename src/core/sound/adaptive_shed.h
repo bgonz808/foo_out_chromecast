@@ -64,7 +64,7 @@ struct ShedTuning {
 class AdaptiveShed {
  public:
   static constexpr std::size_t kBlock = 512;  // the encoder's short block (FlacEncoder::kShortBlockSize)
-  static constexpr unsigned kLevels = 7;      // 1, the finest, to 7
+  static constexpr unsigned kLevels = 9;      // 1, the finest, to 9 (8 and 9 audible on purpose)
   static constexpr std::size_t kOrder = 32;   // of the noise-shaping filter
 
   using Tuning = ShedTuning;

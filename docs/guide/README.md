@@ -123,8 +123,9 @@ clip 1,600-1,900 against 1,100); shed, it lands where the CD does.
 
 - *Rate shedding:* **Auto** (the default) stays lossless for now; its rate control is still to come.
   **Force** sheds all the time, to try it. **Off** is lossless always.
-- *Deepest:* how far it may go, from level 1 (finest, about 590 kbit/s) to 7 (portable, may be audible,
-  about 390). The page says what each level gives.
+- *Deepest:* how far it may go, from level 1 (finest, about 590 kbit/s) to 7 (may be audible, about 390).
+  Levels 8 and 9 go further on purpose, to hear what shedding takes away: about 250 kbit/s, audible on
+  some music, and 180, clearly audible. The page says what each level gives.
 - *Analysis:* how high in the sound it looks for what hides the noise. **Follow** (the default) reads to
   16 kHz, and lower, down to 12, under a master that is cut off below that; 16k, 14k and 12k are fixed.
   Lower sheds more, and bright tracks can suffer.

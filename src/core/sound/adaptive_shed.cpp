@@ -24,21 +24,25 @@ constexpr double kMeasuredFrom = 100.0;             // Hz: noise_under's lowest 
 constexpr double kHighestShare = 0.4535;            // (or this much of the rate, if less)
 constexpr double kSkewDecibels = 36.0;              // the low frequencies' reading lowered: at 20 Hz ...
 constexpr double kSkewTop = 3450.0;                 // ... easing (a sine's quarter, in log frequency) to here
-constexpr unsigned kKeptAlways = 6;
 constexpr double kTiny = 1e-30;
 constexpr double kHalf = 0.5;
 constexpr double kPowerDecibels = 10.0;           // dB per tenfold power
 constexpr double kTurn = 2.0 * std::numbers::pi;  // a full turn, in radians
 
-// What sets each level apart. Fitted to lossyWAV 1.4.2's choices from outside (its levels I, E, H,
-// S, C, P, X; S its default, "considered to be transparent"): the most noise at the quietest pair
-// of bins plus `quietest`, or the average less `average`, dB; `under_rms` bits kept under the
-// block's RMS at least; `clips` rounded samples a block may clip.
+// What sets each level apart: the most noise at the quietest pair of bins plus `quietest`, or the
+// average less `average`, dB; `under_rms` bits kept under the block's RMS at least; `clips` rounded
+// samples a block may clip; `kept` bits a sample keeps at least, whatever the analyses allow (loud,
+// dense music reaches 6 at level 7: 18 of 24 bits gone). Levels 1 to 7 fitted to lossyWAV 1.4.2's
+// choices from outside (its levels I, E, H, S, C, P, X; S its default, "considered to be
+// transparent"). 8 and 9 go past them on purpose, to hear what the shed takes and how far it goes:
+// medians on 12 clips 247 and 180 kbit/s (level 7: 385), PEAQ ODG -0.43 and -2.92 (worst -1.05 and
+// -3.83; level 7 +0.13), 2026-12-29.
 struct Level {
-  double quietest;
-  double average;
-  double under_rms;
-  unsigned clips;
+  double quietest = 0.0;
+  double average = 0.0;
+  double under_rms = 0.0;
+  unsigned clips = 0;
+  unsigned kept = 6;
 };
 constexpr std::array<Level, AdaptiveShed::kLevels> kLevelRules{
     {{.quietest = -9.0, .average = 32.0, .under_rms = 5.0, .clips = 0},
@@ -47,7 +51,9 @@ constexpr std::array<Level, AdaptiveShed::kLevels> kLevelRules{
      {.quietest = 6.0, .average = 23.5, .under_rms = 3.5, .clips = 2},
      {.quietest = 9.0, .average = 22.0, .under_rms = 3.25, .clips = 2},
      {.quietest = 12.0, .average = 18.0, .under_rms = 3.0, .clips = 3},
-     {.quietest = 12.0, .average = 14.0, .under_rms = 2.71, .clips = 3}}};
+     {.quietest = 12.0, .average = 14.0, .under_rms = 2.71, .clips = 3},
+     {.quietest = 30.0, .average = -2.0, .under_rms = 1.0, .clips = 8, .kept = 4},
+     {.quietest = 48.0, .average = -12.0, .under_rms = 0.0, .clips = 16, .kept = 2}}};
 
 // The shaping target: bands 100 Hz wide, then a fifth of their frequency, at most 1 kHz; 10 dB
 // more room under 500 Hz than over 4 kHz; over 16 kHz, 15 dB more noise than at it; neighbors at
@@ -666,7 +672,7 @@ bool AdaptiveShed::apply(std::span<std::vector<std::int32_t>> channels, std::siz
     least = std::min(least, std::sqrt(squares / static_cast<double>(kBlock)));
   }
   const int under_rms = static_cast<int>(std::floor(std::log2(std::max(least, 1.0)) - rules.under_rms));
-  const int all_but = static_cast<int>(bits_) - static_cast<int>(kKeptAlways);
+  const int all_but = static_cast<int>(bits_) - static_cast<int>(rules.kept);
   for (std::size_t index = 0; index < channels.size(); ++index) {
     Channel& channel = channels_[index];
     const std::span<std::int32_t> samples = std::span(channels[index]).first(kBlock);
