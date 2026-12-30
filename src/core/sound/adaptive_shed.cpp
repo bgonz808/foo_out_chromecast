@@ -411,8 +411,11 @@ FOC_SIMD_KERNEL double groups_kernel(const Groups& job) noexcept {
 // The following top (Tuning::follows; 12 clips and 4 copies cut at 13 kHz, 2026-12-27): groups of
 // kLanes bins from 12 kHz up, against the mean from 8 kHz to them. A group 30 dB under it (full-band
 // music's top bands were 2-21 dB under in the median block, 42 in its quietest 1%; a cut's 70-114) or
-// within 10 dB of one source step's rounding is empty; one empty for 2 s in a row stops counting, one
-// with sound counts again at once. Under the highest that counts (if not the top's own), the top
+// within 10 dB of one source step's rounding is empty - and so is one over that in a block but not the
+// one before: a blip (a loud master's clipped peaks splash over its own cut, mostly for one block; read
+// as sound, each held the top up 2 s: low-pass copies of 7 clips kept up to 46% more at level 5, for
+// no better PEAQ at the same rate; 2026-12-30). One empty for 2 s in a row stops counting, one with
+// sound counts again at once. Under the highest that counts (if not the top's own), the top
 // comes down past the cut's slope too: the groups 10 dB under the mean, at most 3 (a 13 kHz cut read
 // to 13.25 kHz still kept 655-700 kbit/s, to 13.1: 342-376) - and no lower than 12 kHz (under it the
 // average limits, not the quietest). Over it, to 16 kHz, the noise stays 20 dB under the last band of
@@ -497,6 +500,7 @@ void AdaptiveShed::set_level(unsigned level) {
       channel.top_hz = ceiling_hz_;
       channel.empty_for = {};
       channel.under_for = {};
+      channel.heard = 0;
     }
   }
   if (wanted == 0 || level_ == 0) {
@@ -528,6 +532,7 @@ void AdaptiveShed::retune(Tuning tuning) {
       channel.top_hz = ceiling_hz_;
       channel.empty_for = {};
       channel.under_for = {};
+      channel.heard = 0;
     }
     if (reshaped) {
       channel.filter = {};  // (unshaped, it is never made: all zero, the noise flat)
@@ -794,11 +799,19 @@ void AdaptiveShed::follow(Channel& channel, unsigned spare) noexcept {
   const double slope_under = reference * kSlopeShare * static_cast<double>(kLanes);
   std::ptrdiff_t music = -1;  // the highest group that counts
   std::ptrdiff_t near = -1;   // the highest not under the slope's mark
+  static_assert(kMostGroups <= std::numeric_limits<std::uint32_t>::digits);
+  std::uint32_t heard = 0;  // the groups over the empty mark, a bit each
   for (std::size_t group = 0; group < groups_; ++group) {
     const double power = group_power_.at(group);
     std::uint16_t& empty = channel.empty_for.at(group);
     std::uint16_t& under = channel.under_for.at(group);
-    empty = power < empty_under ? static_cast<std::uint16_t>(std::min<unsigned>(empty + 1U, hold_)) : 0;
+    const std::uint32_t bit = std::uint32_t{1} << group;
+    if (power >= empty_under) {
+      heard |= bit;
+    }
+    const bool sound =
+        (heard & channel.heard & bit) != 0;  // (over the mark in this block and the one before)
+    empty = sound ? 0 : static_cast<std::uint16_t>(std::min<unsigned>(empty + 1U, hold_));
     under = power < slope_under ? static_cast<std::uint16_t>(std::min<unsigned>(under + 1U, hold_)) : 0;
     if (empty < hold_) {
       music = static_cast<std::ptrdiff_t>(group);
@@ -807,6 +820,7 @@ void AdaptiveShed::follow(Channel& channel, unsigned spare) noexcept {
       near = static_cast<std::ptrdiff_t>(group);
     }
   }
+  channel.heard = heard;
   if (music + 1 == static_cast<std::ptrdiff_t>(groups_)) {
     // Sound to the top: every analysis to its own, as without following.
     channel.top_hz = ceiling_hz_;

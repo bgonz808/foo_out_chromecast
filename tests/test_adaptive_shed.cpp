@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "core/dsp/fourier.h"
@@ -473,7 +474,7 @@ FOC_TEST(following_a_cut_brings_the_top_down_after_two_seconds_and_sheds_more) {
   FOC_CHECK(mean_of_last(from_following, kLast) > mean_of_last(from_usual, kLast) + 3.0);
 }
 
-FOC_TEST(following_goes_back_up_with_the_first_block_of_sound_over_the_cut) {
+FOC_TEST(following_goes_back_up_with_the_second_block_of_sound_over_the_cut) {
   constexpr std::size_t kCut = kHold + 12;
   Channels music = dull(11000.0, kCut);
   const Channels bright = sound(2'000'000.0, 400'000, 8);
@@ -483,8 +484,32 @@ FOC_TEST(following_goes_back_up_with_the_first_block_of_sound_over_the_cut) {
   AdaptiveShed following(kRate, 2, kTwentyFour, kStandard, kFollowing);
   std::vector<std::uint32_t> tops;
   (void)shed(following, music, &tops);
-  FOC_CHECK(tops.at(kCut - 1) == kLowestTop);
-  FOC_CHECK(tops.at(kCut) == AdaptiveShed::kTopHz);
+  FOC_CHECK(tops.at(kCut) == kLowestTop);  // (one block over the cut could be a blip)
+  FOC_CHECK(tops.at(kCut + 1) == AdaptiveShed::kTopHz);
+}
+
+FOC_TEST(following_lets_a_blip_over_the_cut_go_by) {
+  // A click at 14 kHz every second, 64 frames centered where a block starts: over the empty mark in
+  // the long analysis centered on it (ending with that block), far under it in the ones beside. Read
+  // as sound, each would hold the groups around 14 kHz for 2 s, and the top over them.
+  Channels music = dull(11000.0, kPastHold);
+  constexpr std::size_t kEvery = 48;
+  constexpr std::size_t kClick = 64;
+  for (std::size_t block = kEvery; block < kPastHold; block += kEvery) {
+    for (std::size_t index = 0; index < kClick; ++index) {
+      const double from = static_cast<double>(index) - 32.0;
+      const double envelope = 0.5 + (0.5 * std::cos(2.0 * std::numbers::pi * from / 64.0));
+      const double value = 300'000.0 * envelope * std::sin(2.0 * std::numbers::pi * 14000.0 * from / kRate);
+      for (std::vector<std::int32_t>& samples : music) {
+        samples.at((block * kBlock) - (kClick / 2) + index) += static_cast<std::int32_t>(std::lround(value));
+      }
+    }
+  }
+  AdaptiveShed following(kRate, 2, kTwentyFour, kStandard, kFollowing);
+  std::vector<std::uint32_t> tops;
+  (void)shed(following, music, &tops);
+  FOC_CHECK(std::ranges::all_of(std::span(tops).subspan(kHold + 1),
+                                [](std::uint32_t top) { return top == kLowestTop; }));
 }
 
 FOC_TEST(the_encoder_sheds_adaptively_in_short_blocks) {

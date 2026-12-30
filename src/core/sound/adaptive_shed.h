@@ -15,7 +15,8 @@
 //    is the most rounding noise allowed: the bits removed are the most whose rounding noise stays
 //    under it in every analysis;
 //  - following the music (Tuning::follows), the top comes down under a cut the sound has had for
-//    2 s, past its slope, to 12 kHz at the lowest; the noise over it stays under the music below;
+//    2 s (a blip over it for one block not counting), past its slope, to 12 kHz at the lowest; the
+//    noise over it stays under the music below;
 //  - and at most: the block's RMS in bits less a few, all but 6 (5 to 2 at the deepest levels), one
 //    more than the block before -
 //    and one fewer for each try at which the rounding clips more samples than the level allows;
@@ -141,9 +142,10 @@ class AdaptiveShed {
     std::uint32_t top_hz = 0;  // (top_hz())
     double step = 1.0;
     // The following top's groups, each one's blocks in a row empty and in a row under its knee
-    // (follow()), up to hold_.
+    // (follow()), up to hold_; and a bit each, the groups over the empty mark the block before.
     std::array<std::uint16_t, kMostGroups> empty_for{};
     std::array<std::uint16_t, kMostGroups> under_for{};
+    std::uint32_t heard = 0;
   };
 
   void build();    // the analyses and the tables, for channel_count_
