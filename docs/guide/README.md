@@ -194,7 +194,7 @@ picture, the link and the PC's load over the visualizer, on one panel or behind 
 
 | Page | What it is for |
 |---|---|
-| *Chromecast* | Live: what the device is doing, how steady the network is, recent events |
+| *Chromecast* | Live: what the device is doing, its buffer by stage, how steady the network is, recent events |
 | *Codec* | Sound and picture formats, size, frames a second, bitrate, rate shedding; live: the sound and picture now |
 | *Render* | Live: how each picture is made, how long each step takes, suggestions |
 | *Render > Layout* | What the TV shows around the visualizer |
@@ -208,7 +208,7 @@ The rest are in *Preferences > Advanced > Playback > Chromecast output*:
 |---|---|---|
 | Extra devices | empty | Devices not found by themselves: `Name=address; Name=address` |
 | HTTP port | 0 (automatic) | The port devices fetch from. Fix it if you write your own firewall rules |
-| Device buffer lead | 20000 ms | How much the device holds ahead. Held to 3 seconds while the slider lowers the sound itself |
+| Device buffer | 20000 ms | How far ahead of playback sound and picture are sent. Capped at 3 seconds while the slider lowers the sound before it is sent |
 | Deepen the device buffer when the network stalls | on | Holds more after long stalls, up to 60 seconds |
 | Send interval | 250 ms | How much music goes out at a time |
 | Volume slider sets device volume | on | See [Volume](#volume) |

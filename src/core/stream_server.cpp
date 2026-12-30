@@ -20,6 +20,7 @@
 #include "diagnostics/moved_bytes.h"
 #include "log.h"
 #include "thread_name.h"
+#include "timing/buffer_stages.h"
 #include "timing/start_timeline.h"
 #include "trace.h"
 
@@ -929,7 +930,11 @@ class AckedSends {
   void sent(PcmStream::Delivered completes) noexcept { push(completes, false); }
   // The filler: no frames of its own, its bytes counted all the same.
   void sent_filler(std::uint64_t bytes) noexcept {
-    push({.sound_frames = last_.sound_frames, .picture_frames = last_.picture_frames, .bytes = bytes}, true);
+    push({.sound_frames = last_.sound_frames,
+          .picture_frames = last_.picture_frames,
+          .bytes = bytes,
+          .reach = last_.reach},
+         true);
   }
 
   // What the connection says the device has acknowledged: the sends it covers are told. (Bytes sent
@@ -972,7 +977,8 @@ class AckedSends {
       newest.end = handed_;
       newest.completes = {.sound_frames = completes.sound_frames,
                           .picture_frames = completes.picture_frames,
-                          .bytes = newest.completes.bytes + completes.bytes};
+                          .bytes = newest.completes.bytes + completes.bytes,
+                          .reach = completes.reach};
       newest.filler = newest.filler || filler;
       return;
     }
@@ -1067,13 +1073,24 @@ class SentCopy {
 };
 
 // What the device will hold of the stream once the send about to be made is through:
-// its sound (already counted as read when it was encoded; else with this view) and
-// its picture's frames.
-PcmStream::Delivered completed_by(const PcmStream& stream, const PcmStream::View& view, bool encoded) {
-  return {
-      .sound_frames = stream.frames_read() + (encoded ? 0 : view.bytes() / stream.format().bytes_per_frame()),
-      .picture_frames = stream.video() != nullptr ? stream.video()->send_figures().frames_written : 0,
-      .bytes = 0};
+// its sound (already counted as read when it was encoded; else with this view), its
+// picture's frames, and how far it can play with them (with a picture: what the
+// fragments written so far carry, `ends`).
+PcmStream::Delivered completed_by(const PcmStream& stream, const PcmStream::View& view, bool encoded,
+                                  const std::optional<video::AvMuxer::SentEnds>& ends) {
+  const std::uint64_t sound =
+      stream.frames_read() + (encoded ? 0 : view.bytes() / stream.format().bytes_per_frame());
+  const bool picture = stream.video() != nullptr;
+  buffer_stages::Carried carried{.sound = sound, .with_picture = picture, .picture = std::nullopt};
+  if (picture) {
+    carried = {.sound = ends ? ends->sound : 0,
+               .with_picture = true,
+               .picture = ends ? ends->picture : std::nullopt};
+  }
+  return {.sound_frames = sound,
+          .picture_frames = picture ? stream.video()->send_figures().frames_written : 0,
+          .bytes = 0,
+          .reach = buffer_stages::reach(carried)};
 }
 
 // The start's notes (start_timeline.h): how long a send took, and how much of that the
@@ -1103,12 +1120,12 @@ bool send_view(SOCKET client, PcmStream& stream, std::uint64_t token, const PcmS
   // that space back before the (possibly slow) send. It happens before the send
   // is timed: with a picture it can wait for frames, and that is not the network.
   const std::optional<std::span<const std::byte>> encoded = encode_view(stream, token, view, encoder);
-  // What this send completes, once it is through (see PcmStream::note_delivered).
-  const PcmStream::Delivered completes = completed_by(stream, view, encoded.has_value());
   // The sound the fragments written so far carry: the bytes' own time (the sound read runs ahead of
   // it while the muxer waits for pictures - by up to a second, half of a 3 s measure).
   const std::optional<video::AvMuxer::SentEnds> ends =
       encoder.has_value() ? encoder->sent_ends() : std::optional<video::AvMuxer::SentEnds>{};
+  // What this send completes, once it is through (see PcmStream::note_delivered).
+  const PcmStream::Delivered completes = completed_by(stream, view, encoded.has_value(), ends);
   const std::optional<TcpSendInfo> before = query_tcp_send_info(client);
   const auto send_started = std::chrono::steady_clock::now();
   const std::size_t sent_bytes = encoded ? encoded->size() : view.bytes();
@@ -1140,7 +1157,8 @@ bool send_view(SOCKET client, PcmStream& stream, std::uint64_t token, const PcmS
       std::min<std::uint64_t>(static_cast<std::uint64_t>(send_time.count()), device_full_ms));
   acked.sent({.sound_frames = completes.sound_frames,
               .picture_frames = completes.picture_frames,
-              .bytes = sent_bytes});
+              .bytes = sent_bytes,
+              .reach = completes.reach});
   if (stream.video() != nullptr && ends.has_value()) {
     stream.video()->note_sent(ends->sound, sent_bytes);  // (link_steps.h)
   }

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -60,13 +61,13 @@ struct SoundNow {
   friend bool operator==(const SoundNow&, const SoundNow&) = default;
 };
 
-// The sound's delivery, live (the figures over the picture): its sample rate, the lead in use, what
-// the device holds and what waits in the plugin, and the last second's worst delivery delay.
+// The sound's delivery, live (the figures over the picture): its sample rate, the device buffer in use,
+// what the device holds and what waits in the plugin, and the last second's worst delivery delay.
 struct DeliveryNow {
   std::uint32_t sample_rate = 0;
-  std::uint32_t lead_ms = 0;
-  std::uint32_t device_ms = 0;
-  std::uint32_t queued_ms = 0;
+  std::uint32_t buffer_ms = 0;     // the device buffer in use (StatusSnapshot::lead_ms)
+  std::uint32_t on_device_ms = 0;  // acknowledged by the device, not played
+  std::uint32_t waiting_ms = 0;    // in the plugin, not sent
   std::uint32_t last_delay_ms = 0;
   bool delay_observed = false;
 };
@@ -77,22 +78,44 @@ struct StatusSnapshot {
   std::string state;  // what the device says it is doing
   std::uint32_t sample_rate = 0;
   std::uint32_t bits_per_sample = 0;
-  std::uint32_t buffer_ms = 0;           // foobar2000's buffer length, as given to the output
-  std::uint32_t lead_configured_ms = 0;  // the setting
-  std::uint32_t lead_ms = 0;             // in use (the adaptive lead may have deepened it)
+  std::uint32_t buffer_ms = 0;  // foobar2000's buffer length, as given to the output
+  // The device buffer: as set; as set and held short while the volume slider acts on the samples; where
+  // this link has it going (Deepen may raise it); and in use (a start begins shallow and grows to it).
+  std::uint32_t lead_configured_ms = 0;
+  std::uint32_t lead_base_ms = 0;
+  std::uint32_t lead_target_ms = 0;
+  std::uint32_t lead_ms = 0;
   std::uint32_t send_interval_ms = 0;
-  bool flac = false;                 // the stream goes out as FLAC, not WAV
-  std::uint32_t queued_ms = 0;       // audio waiting in the plugin
-  std::uint32_t device_ms = 0;       // audio sent and not yet played, by the device's reported position
+  bool flac = false;            // the stream goes out as FLAC, not WAV
+  std::uint32_t queued_ms = 0;  // audio waiting in the plugin
+  std::uint32_t device_ms = 0;  // audio sent and not yet played, by the device's reported position
+  // The stream's stages, the second's last look (core/timing/buffer_stages.h): acknowledged by the device
+  // and not played, on its way to it, in the plugin not yet sent (with a picture: sound and picture
+  // together, as far as both reach). And the second's lowest and highest on the device, looked at
+  // several times a second (the sender works in sends of the send interval, acknowledged as they come).
+  std::uint32_t on_device_ms = 0;
+  std::uint32_t in_flight_ms = 0;
+  std::uint32_t waiting_ms = 0;
+  std::uint32_t on_device_low_ms = 0;
+  std::uint32_t on_device_high_ms = 0;
+  bool stopped = false;  // the device stopped to buffer in this second (or between its reports)
+  // How far past the device's position the picture is made, as the picture's pipeline last told it
+  // (once a second while the device plays it), and when (none: not told, or not playing).
+  std::int32_t picture_ahead_ms = 0;
+  std::chrono::steady_clock::time_point picture_told;
   bool delay_observed = false;       // whether the last second measured anything
   std::uint32_t last_delay_ms = 0;   // worst delivery delay in the last second
   std::uint32_t worst_delay_ms = 0;  // worst in the rolling window
   DelayHistogram::Counts delays{};   // seconds observed per bucket, rolling window
   // Worst delivery delay of each recent second.
   StatusHistory timeline;
-  // The two buffer levels of each recent second.
-  StatusHistory device_history;
-  StatusHistory queued_history;
+  // Each recent second's lowest and highest on the device, in flight and waiting at its end, and
+  // whether it stopped (1).
+  StatusHistory device_low_history;
+  StatusHistory device_high_history;
+  StatusHistory flight_history;
+  StatusHistory waiting_history;
+  RollingSeries<std::uint8_t, kStatusSeconds> stop_history;
   // Lead changes and stalls, oldest first, each with its clock time.
   std::vector<std::string> events;
   // What drops threw away since foobar2000 started, and the time played (the board's).
@@ -125,6 +148,9 @@ class StatusBoard {
   void sound(SoundNow& into) const FOC_EXCLUDES(mutex_);
   // The sound's delivery alone (nothing allocated: the figures over the picture, each second).
   [[nodiscard]] DeliveryNow delivery() const FOC_EXCLUDES(mutex_);
+  // The picture's pipeline, once a second: how far past the device's position the picture is made
+  // (trace::kNotPlaying: the device does not play it).
+  void note_picture_ahead(std::int32_t ahead_ms) FOC_EXCLUDES(mutex_);
 
   static constexpr std::size_t kTimelineSeconds = kStatusSeconds;
   static constexpr std::size_t kMaxEvents = 12;

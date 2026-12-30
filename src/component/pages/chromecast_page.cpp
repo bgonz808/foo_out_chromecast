@@ -9,10 +9,12 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -27,6 +29,63 @@
 
 namespace foc {
 namespace {
+
+// The stream from what the device plays out to what the plugin holds (core/timing/buffer_stages.h): a
+// strip of where it is now, against the device buffer setting, and how far ahead the picture is made;
+// then each second's lowest to highest on the device over ten minutes, the stops to buffer ticked
+// under them. The sender goes in sends of the send interval and the device acknowledges as they come,
+// so the device's share ebbs and flows within a second: its lowest is how near it came to running dry.
+void buffers(Canvas& canvas, const StatusSnapshot& status) {
+  constexpr double kMillisPerSecond = 1000.0;
+  constexpr auto kPictureFresh = std::chrono::seconds(3);
+  const auto seconds = [](std::uint32_t ms) { return static_cast<double>(ms) / kMillisPerSecond; };
+  canvas.heading("Buffers");
+  if (status.lead_ms == 0) {
+    canvas.text("Device buffer: unlimited");
+  } else if (status.lead_ms < status.lead_target_ms) {
+    canvas.text(say("Device buffer: {:.1f} s, growing to {:.1f} s", seconds(status.lead_ms),
+                    seconds(status.lead_target_ms)));
+  } else if (status.lead_target_ms > status.lead_base_ms) {
+    canvas.text(say("Device buffer: {:.1f} s, deepened from {:.1f} s (longest delay {:.1f} s)",
+                    seconds(status.lead_ms), seconds(status.lead_base_ms), seconds(status.worst_delay_ms)));
+  } else if (status.lead_base_ms < status.lead_configured_ms) {
+    canvas.text(say("Device buffer: {:.1f} s ({:.1f} s set; capped at {:.1f} s for the volume slider)",
+                    seconds(status.lead_ms), seconds(status.lead_configured_ms),
+                    seconds(status.lead_base_ms)));
+  } else {
+    canvas.text(say("Device buffer: {:.1f} s", seconds(status.lead_ms)));
+  }
+  const std::array<Canvas::Stage, 3> stages{{{.name = "On the device", .ms = status.on_device_ms},
+                                             {.name = "In flight", .ms = status.in_flight_ms},
+                                             {.name = "In the plugin", .ms = status.waiting_ms}}};
+  const bool picture = status.picture_told != std::chrono::steady_clock::time_point{} &&
+                       std::chrono::steady_clock::now() - status.picture_told < kPictureFresh;
+  std::optional<std::uint32_t> ahead;
+  if (picture) {
+    ahead = static_cast<std::uint32_t>(std::max(status.picture_ahead_ms, 0));
+  }
+  const Line marker = ahead ? say("Picture made to {:.1f} s", seconds(*ahead)) : Line();
+  canvas.stages(stages, status.lead_ms, ahead, marker);
+  canvas.heading("On the device, each second's lowest to highest, last 10 minutes");
+  const std::size_t count = status.device_low_history.size();
+  canvas.ranges(
+      count, std::max<std::uint64_t>(status.lead_ms, 1),
+      [&](std::size_t ago) { return std::uint64_t{status.device_low_history.ago(ago)}; },
+      [&](std::size_t ago) { return std::uint64_t{status.device_high_history.ago(ago)}; },
+      [&](std::size_t ago) { return status.stop_history.ago(ago) != 0; });
+  std::uint32_t lowest = UINT32_MAX;
+  std::size_t stops = 0;
+  bool in_stop = false;
+  for (std::size_t ago = count; ago-- > 0;) {
+    lowest = std::min<std::uint32_t>(lowest, status.device_low_history.ago(ago));
+    const bool stopped = status.stop_history.ago(ago) != 0;
+    stops += stopped && !in_stop ? 1 : 0;
+    in_stop = stopped;
+  }
+  if (count != 0) {
+    canvas.text(say("lowest {:.1f} s · stops to buffer {} (marked below)", seconds(lowest), stops), true);
+  }
+}
 
 int draw(HDC dc, const RECT& client, const StatusSnapshot& status) {
   const Theme theme = current_theme();
@@ -44,15 +103,7 @@ int draw(HDC dc, const RECT& client, const StatusSnapshot& status) {
       say("{} Hz, {}-bit, as {}    send interval {} ms    foobar2000 buffer {} ms", status.sample_rate,
           status.bits_per_sample, status.flac ? "FLAC" : "WAV", status.send_interval_ms, status.buffer_ms),
       true);
-  canvas.heading("Buffers");
-  canvas.text(status.lead_ms == status.lead_configured_ms
-                  ? say("Device buffer lead: {} ms", status.lead_ms)
-                  : say("Device buffer lead: {} ms (configured {} ms, deepened for this link)",
-                        status.lead_ms, status.lead_configured_ms));
-  canvas.level("On the device, not yet played", status.device_ms, std::max(status.lead_ms, status.device_ms),
-               status.device_history);
-  canvas.level("Waiting in the plugin", status.queued_ms, std::max(status.buffer_ms, status.queued_ms),
-               status.queued_history);
+  buffers(canvas, status);
   constexpr std::uint64_t kSecondsPerMinute = 60;
   constexpr std::uint64_t kSecondsPerHour = 3600;
   const waste::Totals& waste = status.waste;

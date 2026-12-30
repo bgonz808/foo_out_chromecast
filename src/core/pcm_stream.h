@@ -214,6 +214,9 @@ class PcmStream {
   [[nodiscard]] std::uint64_t frames_written() const FOC_EXCLUDES(mutex_);
   // Frames handed to a reader so far (i.e. sent towards the device).
   [[nodiscard]] std::uint64_t frames_read() const FOC_EXCLUDES(mutex_);
+  // How far the device could play what was handed to the connection: frames_read(); with a picture, what
+  // the fragments carry (note_sent_ends - the muxer holds sound read until its pictures come).
+  [[nodiscard]] std::uint64_t frames_sent() const FOC_EXCLUDES(mutex_);
   // What the device has in full: the sender says so once the device has acknowledged a send's
   // last byte (stream_server.cpp: AckedSends) - this many of the stream's sound frames and, with a
   // picture, of its picture's frames, in all. (frames_read() runs ahead of it by what is on its way.)
@@ -221,10 +224,12 @@ class PcmStream {
     std::uint64_t sound_frames = 0;
     std::uint64_t picture_frames = 0;
     std::uint64_t bytes = 0;  // of this send; in delivered(): of all of them
+    std::uint64_t reach = 0;  // how far the device can play with it (buffer_stages::reach), stream frames
   };
   void note_delivered(Delivered so_far) noexcept {
     delivered_sound_.store(so_far.sound_frames, std::memory_order_relaxed);
     delivered_picture_.store(so_far.picture_frames, std::memory_order_relaxed);
+    delivered_reach_.store(so_far.reach, std::memory_order_relaxed);
     delivered_bytes_.fetch_add(so_far.bytes, std::memory_order_relaxed);
     wake_owner();
   }
@@ -273,7 +278,12 @@ class PcmStream {
   [[nodiscard]] Delivered delivered() const noexcept {
     return {.sound_frames = delivered_sound_.load(std::memory_order_relaxed),
             .picture_frames = delivered_picture_.load(std::memory_order_relaxed),
-            .bytes = delivered_bytes_.load(std::memory_order_relaxed)};
+            .bytes = delivered_bytes_.load(std::memory_order_relaxed),
+            .reach = delivered_reach_.load(std::memory_order_relaxed)};
+  }
+  // How far the device can play what it has acknowledged (core/timing/buffer_stages.h).
+  [[nodiscard]] std::uint64_t frames_delivered() const noexcept {
+    return delivered_reach_.load(std::memory_order_relaxed);
   }
   // Playing time of one paced send.
   [[nodiscard]] std::chrono::milliseconds batch_duration() const noexcept {
@@ -416,6 +426,7 @@ class PcmStream {
   std::atomic<std::uint64_t> delivered_sound_{0};
   std::atomic<std::uint64_t> delivered_picture_{0};
   std::atomic<std::uint64_t> delivered_bytes_{0};
+  std::atomic<std::uint64_t> delivered_reach_{0};
   std::optional<FillerPlan> filler_plan_ FOC_GUARDED_BY(mutex_);
   FillerReport filler_report_ FOC_GUARDED_BY(mutex_);
   std::atomic<bool> filler_planned_{false};  // filler_plan_ set: the sender's quick look

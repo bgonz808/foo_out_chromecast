@@ -707,6 +707,80 @@ class Canvas {
     y_ += line_ / kRowGapDivisor;
   }
 
+  // A stream's stages end to end on one scale, from what the device plays now at the left (Chromecast
+  // page): each in a shade of its own, a tick across the bar at `setting_ms` (0: none) and a notch under
+  // it at `marker_ms` (none: not shown) - then each name with its figure in seconds after its shade, and
+  // the notch's `marker_words`, wrapped as the width needs. The scale reaches a quarter past the setting,
+  // or a little past the stages or the marker: a stream short of its setting and one past it both show.
+  struct Stage {
+    std::string_view name;
+    std::uint32_t ms = 0;
+  };
+  void stages(std::span<const Stage> stages, std::uint32_t setting_ms, std::optional<std::uint32_t> marker_ms,
+              std::string_view marker_words) {
+    constexpr std::uint64_t kScalePercent = 125;
+    constexpr std::uint64_t kPercent = 100;
+    std::uint64_t total = 0;
+    for (const Stage& stage : stages) {
+      total += stage.ms;
+    }
+    constexpr std::uint64_t kRoomPercent = 105;  // (a notch at the stages' end stays clear of the edge)
+    const std::uint64_t furthest = std::max(total, std::uint64_t{marker_ms.value_or(0)});
+    const std::uint64_t full = std::max({(std::uint64_t{setting_ms} * kScalePercent) / kPercent,
+                                         (furthest * kRoomPercent) / kPercent, std::uint64_t{1}});
+    const int bar = line_ - (line_ / kRowGapDivisor);
+    const int notch = std::max(line_ / 3, 3);
+    const auto width = static_cast<std::uint64_t>(right_ - left_);
+    const auto x_of = [&](std::uint64_t ms) {
+      return left_ + static_cast<int>((std::min(ms, full) * width) / full);
+    };
+    if (shown(bar + notch)) {
+      fill(dc_, RECT{left_, y_, right_, y_ + bar}, theme_.track);
+      std::uint64_t reached = 0;
+      for (std::size_t index = 0; index < stages.size(); ++index) {
+        const int from = x_of(reached);
+        reached += stages[index].ms;
+        const int to = std::max(x_of(reached), stages[index].ms != 0 ? from + 1 : from);
+        fill(dc_, RECT{from, y_, std::min(to, right_), y_ + bar}, shade(index));
+      }
+      if (setting_ms != 0) {
+        const int at = x_of(setting_ms);
+        fill(dc_, RECT{at - 1, y_ - (notch / 2), at + 1, y_ + bar + (notch / 2)}, theme_.text);
+      }
+      if (marker_ms) {
+        notch_at(x_of(*marker_ms), y_ + bar, notch);
+      }
+    }
+    y_ += bar + notch;
+    const std::optional<std::string_view> marker =
+        marker_ms ? std::optional<std::string_view>(marker_words) : std::nullopt;
+    const int height = stage_legend(stages, marker, notch, false);
+    if (shown(height)) {
+      SetTextColor(dc_, theme_.text);
+      (void)stage_legend(stages, marker, notch, true);
+    }
+    y_ += height + (line_ / kRowGapDivisor);
+  }
+
+  // A second a column, newest at the right: each second's lowest in the accent up to its highest in a
+  // quieter shade, on a scale to `floor` at least - and under it a tick for each second `marked`.
+  template <typename Low, typename High, typename Marked>
+  void ranges(std::size_t count, std::uint64_t floor, const Low& low, const High& high,
+              const Marked& marked) {
+    stacked(count, floor, low, [&](std::size_t ago) { return high(ago) - std::min(high(ago), low(ago)); });
+    const int height = std::max(line_ / kStripDivisor, 2);
+    if (shown(height)) {
+      const Columns columns = columns_for(count);
+      for (std::size_t ago = 0; ago < columns.shown; ++ago) {
+        if (marked(ago)) {
+          const int column = right_ - (columns.width * static_cast<int>(ago + 1));
+          fill(dc_, RECT{column, y_, column + std::max(columns.width, 2), y_ + height}, theme_.text);
+        }
+      }
+    }
+    y_ += height + (line_ / 4);
+  }
+
   // A row of a table: a name at the left, then the cells in columns of equal width,
   // each set against its column's right edge (figures line up).
   void row(std::string_view name, std::span<const std::string_view> cells, bool dim = false) {
@@ -764,12 +838,9 @@ class Canvas {
     }
     const RECT area{left_, y_, right_, y_ + height};
     fill(dc_, area, theme_.track);
-    const int width = right_ - left_;
-    // Columns as wide as the space allows, at least a pixel each.
-    const int column_width =
-        std::max(1, count == 0 ? 1 : width / static_cast<int>(std::max<std::size_t>(count, 1)));
-    const std::size_t shown_columns =
-        std::min(count, static_cast<std::size_t>(std::max(width / column_width, 0)));
+    const Columns columns = columns_for(count);
+    const int column_width = columns.width;
+    const std::size_t shown_columns = columns.shown;
     std::uint64_t highest = std::max<std::uint64_t>(floor, 1);
     for (std::size_t ago = 0; ago < shown_columns; ++ago) {
       highest = std::max(highest, lower(ago) + upper(ago));
@@ -880,6 +951,67 @@ class Canvas {
     const int tick = std::max(line_ / kStripDivisor, 3);
     const int lead = std::max(line_ / 2, tick);
     return tick + lead + (small_line() * 2) + (line_ / 4);
+  }
+
+  // A timeline's columns (stacked, ranges): as wide as the space allows, at least a pixel each.
+  struct Columns {
+    int width = 1;
+    std::size_t shown = 0;
+  };
+  [[nodiscard]] Columns columns_for(std::size_t count) const noexcept {
+    const int width = right_ - left_;
+    const int column_width =
+        std::max(1, count == 0 ? 1 : width / static_cast<int>(std::max<std::size_t>(count, 1)));
+    return {.width = column_width,
+            .shown = std::min(count, static_cast<std::size_t>(std::max(width / column_width, 0)))};
+  }
+
+  // stages()' legend from where the next row goes: each name after its shade, the marker's words after a
+  // notch `notch` tall, wrapped where the next would run past the edge. Laid out once to count the lines
+  // (`draw` false), again to draw them. Its height.
+  int stage_legend(std::span<const Stage> stages, std::optional<std::string_view> marker, int notch,
+                   bool draw) {
+    constexpr double kMillisPerSecond = 1000.0;
+    const int swatch = line_ / 2;
+    int across = left_;
+    int down = y_;
+    // One name: after the shade of the stage `of`, or with none after the notch.
+    const auto place = [&](const WideLine& words, std::optional<std::size_t> of) {
+      SIZE extent{};
+      GetTextExtentPoint32W(dc_, words.data(), words.size(), &extent);
+      const int item_width = swatch + (swatch / 2) + static_cast<int>(extent.cx);
+      if (across > left_ && across + item_width > right_) {
+        across = left_;
+        down += line_;
+      }
+      if (draw) {
+        const int top = down + (line_ / 4);
+        if (of) {
+          fill(dc_, RECT{across, top, across + swatch, top + swatch}, shade(*of));
+        } else {
+          notch_at(across + (swatch / 2), top, notch);
+        }
+        const RECT row{across + swatch + (swatch / 2), down, right_, down + line_};
+        draw_line(dc_, words.data(), words.size(), row, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+      }
+      across += item_width + line_;
+    };
+    for (std::size_t index = 0; index < stages.size(); ++index) {
+      place(WideLine(say("{} {:.1f} s", stages[index].name,
+                         static_cast<double>(stages[index].ms) / kMillisPerSecond)),
+            index);
+    }
+    if (marker) {
+      place(WideLine(*marker), std::nullopt);
+    }
+    return down + line_ - y_;
+  }
+
+  // A notch pointing up to (`at`, `top`), `rows` tall: a pixel wide at its point, a pixel wider each row.
+  void notch_at(int at, int top, int rows) {
+    for (int row = 0; row < rows; ++row) {
+      fill(dc_, RECT{at - row, top + row, at + row + 1, top + row + 1}, theme_.text);
+    }
   }
 
   // The shade of the nth part of a bar: the accent, weaker in turn, then round again.

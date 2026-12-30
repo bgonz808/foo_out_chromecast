@@ -1,6 +1,7 @@
 #include "pcm_stream.h"
 
 #include "flac/encoder.h"
+#include "timing/buffer_stages.h"
 #include "video/stream/video_frames.h"
 
 #include <algorithm>
@@ -452,6 +453,14 @@ std::uint64_t PcmStream::frames_written() const {
 std::uint64_t PcmStream::frames_read() const {
   const MutexLock lock(mutex_);
   return frames_read_;
+}
+
+std::uint64_t PcmStream::frames_sent() const {
+  const MutexLock lock(mutex_);
+  if (video_ == nullptr) {
+    return frames_read_;
+  }
+  return buffer_stages::reach({.sound = sent_sound_end_, .with_picture = true, .picture = sent_picture_end_});
 }
 
 bool PcmStream::has_had_reader() const {

@@ -129,7 +129,7 @@ advconfig_string_factory g_manual("Extra devices ([Name=]host[:port]; ...)",
                                   kPriorityManual, "");
 advconfig_integer_factory g_http_port("HTTP port (0 = automatic)", "foo_out_chromecast.http_port",
                                       kHttpPortGuid, kBranchGuid, kPriorityHttpPort, 0, 0, kMaxPort);
-advconfig_integer_factory g_lead("Device buffer lead (ms, up to 60000; 0 = unlimited)",
+advconfig_integer_factory g_lead("Device buffer (ms, up to 60000; 0 = unlimited)",
                                  "foo_out_chromecast.lead_ms", kLeadGuid, kBranchGuid, kPriorityLead,
                                  kDefaultLeadMs, 0, kMaxLeadMs);
 advconfig_integer_factory g_send_interval("Send interval (ms, 10-1000)",

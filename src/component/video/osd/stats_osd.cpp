@@ -112,8 +112,8 @@ enum class Slot : std::uint8_t {
   Encode,
   Held,
   Waits,
-  DeviceHeld,
-  Lead,
+  OnDevice,
+  Buffer,
   Ahead,
   Delivery,
   Queued,
@@ -642,10 +642,10 @@ void StatsOsd::take_delivery(const DeliveryNow& delivery, const Picture& picture
   if (delivery.sample_rate == 0) {
     plain(tv, L"no sound");
   } else {
-    plain(tv, L"sound ");
-    tenths(tv, at(slots_, Slot::DeviceHeld), delivery.device_ms, kThousand, true);
-    plain(tv, L" s held · lead ");
-    tenths(tv, at(slots_, Slot::Lead), delivery.lead_ms, kThousand, false);
+    plain(tv, L"on device ");
+    tenths(tv, at(slots_, Slot::OnDevice), delivery.on_device_ms, kThousand, true);
+    plain(tv, L" s · buffer ");
+    tenths(tv, at(slots_, Slot::Buffer), delivery.buffer_ms, kThousand, false);
     plain(tv, L" s");
   }
   if (picture.playing) {
@@ -666,7 +666,7 @@ void StatsOsd::take_delivery(const DeliveryNow& delivery, const Picture& picture
     plain(link, L"–");
   }
   plain(link, L" · plugin holds ");
-  tenths(link, at(slots_, Slot::Queued), delivery.queued_ms, kThousand, true);
+  tenths(link, at(slots_, Slot::Queued), delivery.waiting_ms, kThousand, true);
   plain(link, L" s");
   if (picture.link_percent != 0) {
     plain(link, L" · carries ");

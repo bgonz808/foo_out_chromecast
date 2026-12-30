@@ -1684,6 +1684,12 @@ class VideoPipeline::Worker {
     }
     status_.ahead_ms = second_.ahead_ms;
     status_.encoder_pace = second_.encoder_pace;
+    // The Chromecast page's buffer strip: how far ahead of what plays the picture is made (its need is
+    // the picture margin further on).
+    StatusBoard::instance().note_picture_ahead(
+        second_.ahead_ms == trace::kNotPlaying
+            ? trace::kNotPlaying
+            : second_.ahead_ms + static_cast<std::int32_t>(start_rules::kPictureMarginMs));
   }
 
   // A stream's start, frames on demand, the device not playing it yet: one frame in this

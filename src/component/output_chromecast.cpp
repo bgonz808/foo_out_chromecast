@@ -37,6 +37,7 @@
 #include "core/pcm_stream.h"
 #include "core/stream_server.h"
 #include "core/sync.h"
+#include "core/timing/buffer_stages.h"
 #include "core/timing/stall_rules.h"
 #include "core/timing/start_rules.h"
 #include "core/timing/start_timeline.h"
@@ -545,13 +546,14 @@ class OutputChromecast : public output_impl {
     settings_logged_ = true;
     apply_volume();
     log(LogLevel::Info,
-        "settings: {}, lead {} ms, send interval {} ms, {} volume, attenuation {} dB, protocol log {}",
+        "settings: {}, device buffer {} ms, send interval {} ms, {} volume, "
+        "attenuation {} dB, protocol log {}",
         per_track_ ? "one stream per track" : "continuous gapless stream", settings::lead_ms(),
         settings::send_interval_ms(), device_volume_ ? "device" : "digital",
         settings::stream_attenuation_db(), debug ? "on" : "off");
     if (send_interval_ms() < settings::send_interval_ms()) {
       log(LogLevel::Info,
-          "send interval limited to {} ms (at most a quarter of the device buffer lead and half of "
+          "send interval limited to {} ms (at most a quarter of the device buffer and half of "
           "foobar2000's "
           "buffer length)",
           send_interval_ms());
@@ -588,32 +590,72 @@ class OutputChromecast : public output_impl {
   // Frames of the stream the device is on that it has not played yet.
   // For the trace, about once a second while playing: how much audio is waiting in
   // our buffer and how much the device holds. Answers "how close to running dry?"
-  // with a measurement.
+  // with a measurement. Between the seconds the stream's stages are looked at too
+  // (kStageLook): the second's lowest and highest on the device, for the Chromecast
+  // page. A second the device spends stopped to buffer goes to the page alone.
   void trace_levels(const Segment* current, const MediaSnapshot& media) {
     constexpr auto kLevelTraceInterval = 1s;
-    constexpr std::uint64_t kMillisecondsPerSecond = 1000;
+    constexpr auto kStageLook = 100ms;
     const auto now = std::chrono::steady_clock::now();
-    if (current == nullptr || media.player_state != PlayerState::Playing ||
-        now - last_level_trace_ < kLevelTraceInterval) {
+    const bool stopped = stall_started_.has_value() && media.player_state == PlayerState::Buffering;
+    if (current == nullptr || (media.player_state != PlayerState::Playing && !stopped)) {
+      return;
+    }
+    if (now - stage_looked_ >= kStageLook) {
+      stage_looked_ = now;
+      const buffer_stages::Stages stages = stages_now(*current, media);
+      stage_low_ = std::min(stage_low_, stages.on_device);
+      stage_high_ = std::max(stage_high_, stages.on_device);
+    }
+    if (now - last_level_trace_ < kLevelTraceInterval) {
       return;
     }
     last_level_trace_ = now;
+    const std::uint64_t written = current->stream->frames_written();
+    const std::uint64_t read = current->stream->frames_read();
+    const std::uint64_t played = written - unplayed_frames(*current, media);
+    const std::uint32_t queued_ms = to_ms(written - std::min(written, read));
+    const std::uint32_t device_ms = to_ms(read - std::min(read, played));
+    const buffer_stages::Stages stages = stages_now(*current, media);
+    const Levels levels{.queued_ms = queued_ms,
+                        .device_ms = device_ms,
+                        .on_device_ms = to_ms(stages.on_device),
+                        .in_flight_ms = to_ms(stages.in_flight),
+                        .waiting_ms = to_ms(stages.waiting),
+                        .on_device_low_ms = to_ms(std::min(stage_low_, stages.on_device)),
+                        .on_device_high_ms = to_ms(std::max(stage_high_, stages.on_device)),
+                        .stopped = stopped || stopped_unseen_};
+    stage_low_ = UINT64_MAX;
+    stage_high_ = 0;
+    stopped_unseen_ = false;
+    if (stopped) {
+      publish_status("stopped to buffer", levels, std::nullopt);
+      return;
+    }
     constexpr unsigned kConfigEvery = 10;
     if (level_traces_++ % kConfigEvery == 0) {
       trace::stream_config(in_use_);
     }
-    const std::uint64_t written = current->stream->frames_written();
-    const std::uint64_t read = current->stream->frames_read();
-    const std::uint64_t played = written - unplayed_frames(*current, media);
-    const auto to_ms = [this](std::uint64_t frames) {
-      return static_cast<std::uint32_t>((frames * kMillisecondsPerSecond) / format_.sample_rate);
-    };
-    const std::uint32_t queued_ms = to_ms(written - std::min(written, read));
-    const std::uint32_t device_ms = to_ms(read - std::min(read, played));
     trace::buffer_level(queued_ms, device_ms);
     const std::optional<std::uint32_t> delay = adapt_lead(*current);
-    publish_status("playing", queued_ms, device_ms, delay);
+    publish_status("playing", levels, delay);
     note_second(delay, queued_ms, device_ms);
+  }
+
+  // The stream's stages now (core/timing/buffer_stages.h), in frames of its sound.
+  [[nodiscard]] buffer_stages::Stages stages_now(const Segment& current, const MediaSnapshot& media) const {
+    const PcmStream& stream = *current.stream;
+    const std::uint64_t written = stream.frames_written();
+    const std::uint64_t played = written - unplayed_frames(current, media);
+    return buffer_stages::stages_of({.played = played,
+                                     .delivered = stream.frames_delivered(),
+                                     .sent = stream.frames_sent(),
+                                     .written = written});
+  }
+
+  [[nodiscard]] std::uint32_t to_ms(std::uint64_t frames) const {
+    constexpr std::uint64_t kMillisecondsPerSecond = 1000;
+    return static_cast<std::uint32_t>((frames * kMillisecondsPerSecond) / format_.sample_rate);
   }
 
   // On teardown: what delivery to this device looked like. Must not throw.
@@ -635,21 +677,23 @@ class OutputChromecast : public output_impl {
     constexpr std::uint32_t kMarginMs = 1000;
     constexpr std::uint32_t kMaxLeadMs = 60000;
     constexpr std::uint32_t kMaxDigitalVolumeLeadMs = 5000;
-    constexpr std::uint32_t kDigitalVolumeLeadMs = 3000;
-    std::uint32_t base = settings::lead_ms();
+    const std::uint32_t base = base_lead();
     if (base == 0) {
       return 0;
-    }
-    if (!device_volume_) {
-      // The volume slider acts on the samples here, so everything already sent is
-      // heard at the old volume: keep that short, whatever the setting says.
-      base = std::min(base, kDigitalVolumeLeadMs);
     }
     if (!settings::adaptive_lead()) {
       return base;
     }
     const std::uint32_t ceiling = std::max(base, device_volume_ ? kMaxLeadMs : kMaxDigitalVolumeLeadMs);
     return std::clamp((std::min(worst_ms, kMaxLeadMs) * kOutageFactor) + kMarginMs, base, ceiling);
+  }
+
+  // The device buffer as set; where the volume slider acts on the samples, everything already sent
+  // is heard at the old volume: kept short, whatever the setting says.
+  [[nodiscard]] std::uint32_t base_lead() const {
+    constexpr std::uint32_t kDigitalVolumeLeadMs = 3000;
+    const std::uint32_t base = settings::lead_ms();
+    return device_volume_ ? base : std::min(base, kDigitalVolumeLeadMs);
   }
 
   // The lead a stream runs with on its way to `target` (core/timing/start_rules.h): a
@@ -681,10 +725,11 @@ class OutputChromecast : public output_impl {
     const std::uint32_t worst = delay ? link_->record(*delay) : link_->worst_ms();
     const std::uint32_t wanted = lead_for(worst);
     if (wanted != 0 && (wanted > lead_target_ms_ || wanted + kLowerStepMs <= lead_target_ms_)) {
-      StatusBoard::instance().add_event(std::format("buffer lead {:.1f} s -> {:.1f} s (worst delay {} ms)",
-                                                    lead_target_ms_ / kMillisecondsPerSecondReal,
-                                                    wanted / kMillisecondsPerSecondReal, worst));
-      log(LogLevel::Info, "\"{}\": device buffer lead {} -> {} ms (longest delivery delay recently: {} ms)",
+      StatusBoard::instance().add_event(
+          std::format("device buffer {:.1f} s -> {:.1f} s (longest delay {:.1f} s)",
+                      lead_target_ms_ / kMillisecondsPerSecondReal, wanted / kMillisecondsPerSecondReal,
+                      worst / kMillisecondsPerSecondReal));
+      log(LogLevel::Info, "\"{}\": device buffer {} -> {} ms (longest delivery delay recently: {} ms)",
           device_name_, lead_target_ms_, wanted, worst);
       lead_target_ms_ = wanted;
       if (picture_ != nullptr) {
@@ -712,7 +757,19 @@ class OutputChromecast : public output_impl {
   }
 
   // The once-a-second report for the preferences page.
-  void publish_status(std::string_view state, std::uint32_t queued_ms, std::uint32_t device_ms,
+  // A second's buffer figures (trace_levels).
+  struct Levels {
+    std::uint32_t queued_ms = 0;
+    std::uint32_t device_ms = 0;
+    std::uint32_t on_device_ms = 0;
+    std::uint32_t in_flight_ms = 0;
+    std::uint32_t waiting_ms = 0;
+    std::uint32_t on_device_low_ms = 0;
+    std::uint32_t on_device_high_ms = 0;
+    bool stopped = false;
+  };
+
+  void publish_status(std::string_view state, const Levels& levels,
                       std::optional<std::uint32_t> delay_ms) const {
     StatusSnapshot report;
     report.device = device_name_;
@@ -721,11 +778,19 @@ class OutputChromecast : public output_impl {
     report.bits_per_sample = in_use_.bits_per_sample;
     report.buffer_ms = in_use_.buffer_ms;
     report.lead_configured_ms = settings::lead_ms();
+    report.lead_base_ms = base_lead();
+    report.lead_target_ms = lead_target_ms_;
     report.lead_ms = lead_ms_;
     report.send_interval_ms = in_use_.send_interval_ms;
     report.flac = flac_in_use_;
-    report.queued_ms = queued_ms;
-    report.device_ms = device_ms;
+    report.queued_ms = levels.queued_ms;
+    report.device_ms = levels.device_ms;
+    report.on_device_ms = levels.on_device_ms;
+    report.in_flight_ms = levels.in_flight_ms;
+    report.waiting_ms = levels.waiting_ms;
+    report.on_device_low_ms = levels.on_device_low_ms;
+    report.on_device_high_ms = levels.on_device_high_ms;
+    report.stopped = levels.stopped;
     report.delay_observed = delay_ms.has_value();
     report.last_delay_ms = delay_ms.value_or(0);
     report.worst_delay_ms = link_->worst_ms();
@@ -892,6 +957,7 @@ class OutputChromecast : public output_impl {
       return;  // none, or one that lasts still (told once it is over)
     }
     stalls_told_ = media.stalls.count;
+    stopped_unseen_ = true;  // (the Chromecast page's stops: trace_levels)
     const std::string more = untold->missed > 1
                                  ? std::format(" ({} more before it, as short)", untold->missed - 1)
                                  : std::string{};
@@ -1716,6 +1782,12 @@ class OutputChromecast : public output_impl {
 
   const double buffer_seconds_;
   std::chrono::steady_clock::time_point last_level_trace_;
+  // Between the seconds (trace_levels): when the stages were last looked at, the lowest and highest on
+  // the device since the last second, and whether a stop too short for the device's reports was told.
+  std::chrono::steady_clock::time_point stage_looked_;
+  std::uint64_t stage_low_ = UINT64_MAX;
+  std::uint64_t stage_high_ = 0;
+  bool stopped_unseen_ = false;
   std::optional<std::chrono::steady_clock::time_point> stall_started_;
   std::uint64_t stalls_load_ = 0;  // the load whose stalls are counted (tell_untold_stalls)
   std::uint16_t stalls_told_ = 0;  // of them, told
