@@ -1503,7 +1503,7 @@ class CastSession::Worker {
       }
     }
     if (media.player_state == PlayerState::Playing) {
-      start_timeline::reached(start_timeline::Stage::Playing);
+      start_timeline::playing(position);
     } else if (media.player_state == PlayerState::Buffering && previous_state == PlayerState::Playing) {
       start_timeline::stalled();
     }

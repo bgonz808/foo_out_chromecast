@@ -9,9 +9,11 @@
 // started afterwards - if it is the same track, soon enough - it moves playback
 // forward by what the device has played since.
 //
-// It needs foobar2000's own "resume playback after restart" behaviour to start
-// playback; it only corrects the position. If the device's buffer ran into the next
-// track, nothing is corrected and foobar2000's own position stands.
+// It starts playback itself only while the device still plays what it was left with
+// (start_if_handing_over); later, foobar2000's own "resume playback after restart"
+// starts it, and this only corrects the position. If the device's buffer ran into the
+// next track, nothing is corrected and foobar2000's own position stands. How long the
+// restart took is told on the Console (restart_report.h).
 #include <SDK/foobar2000.h>
 
 #include <SDK/configStore.h>
@@ -28,15 +30,18 @@
 #include <string_view>
 #include <utility>
 
+#include "../settings.h"
+#include "../status.h"
 #include "core/log.h"
-#include "settings.h"
-#include "status.h"
+#include "restart_report.h"
 
 namespace foc {
 namespace {
 
 constexpr const char* kResumeKey = "foo_out_chromecast.resume";
-constexpr std::string_view kFormatTag = "v1";
+// v2 adds what was sent and not played; a v1 note (from an earlier build) is still read.
+constexpr std::string_view kFormatTag = "v2";
+constexpr std::string_view kFirstFormatTag = "v1";
 // A note older than this is ignored: the device will have long stopped.
 constexpr std::int64_t kMaxAgeMs = std::int64_t{10} * 60 * 1000;
 // Do not seek into the last moments of a track.
@@ -52,14 +57,17 @@ std::int64_t wall_clock_ms() {
 struct ResumeNote {
   std::int64_t saved_at_ms = 0;
   double position_seconds = 0.0;  // what was being heard at shutdown
-  std::uint32_t device_ms = 0;    // audio the device still held
+  std::uint32_t device_ms = 0;    // audio read and not played: sent, and waiting to be sent
   std::uint32_t subsong = 0;
+  // Sent to the device and not played: what it can still play once foobar2000 has closed
+  // (what waits in the plugin is dropped). None in a v1 note.
+  std::optional<std::uint32_t> sent_ms;
   std::string path;
 };
 
 std::string encode(const ResumeNote& note) {
-  return std::format("{}|{}|{:.3f}|{}|{}|{}", kFormatTag, note.saved_at_ms, note.position_seconds,
-                     note.device_ms, note.subsong, note.path);
+  return std::format("{}|{}|{:.3f}|{}|{}|{}|{}", kFormatTag, note.saved_at_ms, note.position_seconds,
+                     note.device_ms, note.subsong, note.sent_ms.value_or(0), note.path);
 }
 
 template <typename Number>
@@ -68,24 +76,45 @@ bool parse_number(std::string_view text, Number& out) {
 }
 
 std::optional<ResumeNote> decode(std::string_view text) {
-  constexpr std::size_t kFields = 5;  // before the path, which may itself contain '|'
-  std::array<std::string_view, kFields> fields{};
-  for (std::string_view& field : fields) {
+  constexpr std::size_t kMostFields = 6;  // before the path, which may itself contain '|'
+  std::array<std::string_view, kMostFields> fields{};
+  const std::string_view tag = text.substr(0, text.find('|'));
+  const bool first_format = tag == kFirstFormatTag;
+  if (tag != kFormatTag && !first_format) {
+    return std::nullopt;
+  }
+  const std::size_t count = first_format ? kMostFields - 1 : kMostFields;
+  for (std::size_t field = 0; field < count; ++field) {
     const std::size_t bar = text.find('|');
     if (bar == std::string_view::npos) {
       return std::nullopt;
     }
-    field = text.substr(0, bar);
+    fields.at(field) = text.substr(0, bar);
     text.remove_prefix(bar + 1);
   }
   ResumeNote note;
-  if (fields.at(0) != kFormatTag || !parse_number(fields.at(1), note.saved_at_ms) ||
-      !parse_number(fields.at(2), note.position_seconds) || !parse_number(fields.at(3), note.device_ms) ||
-      !parse_number(fields.at(4), note.subsong) || text.empty()) {
+  if (!parse_number(fields.at(1), note.saved_at_ms) || !parse_number(fields.at(2), note.position_seconds) ||
+      !parse_number(fields.at(3), note.device_ms) || !parse_number(fields.at(4), note.subsong) ||
+      text.empty()) {
     return std::nullopt;
+  }
+  if (!first_format) {
+    std::uint32_t sent = 0;
+    if (!parse_number(fields.at(5), sent)) {
+      return std::nullopt;
+    }
+    note.sent_ms = sent;
   }
   note.path = std::string(text);
   return note;
+}
+
+// A note fresh enough to tell the restart it was left for (restart_report.h).
+void watch_restart(const ResumeNote& note) {
+  const std::int64_t age_ms = wall_clock_ms() - note.saved_at_ms;
+  if (age_ms >= 0 && age_ms <= kMaxAgeMs) {
+    restart_report::begin(note.saved_at_ms, note.sent_ms);
+  }
 }
 
 class ResumeTracker : public play_callback_static {
@@ -101,6 +130,7 @@ class ResumeTracker : public play_callback_static {
     tick(0.0);
     if (!std::exchange(checked_, true)) {
       resume(track);
+      restart_report::playback_began();
     }
   }
   void on_playback_time(double position) override { tick(position); }
@@ -118,11 +148,16 @@ class ResumeTracker : public play_callback_static {
                           .position_seconds = position_ + since_tick,
                           .device_ms = status.device_ms,
                           .subsong = subsong_,
+                          .sent_ms = status.on_device_ms + status.in_flight_ms,
                           .path = path_};
     fb2k::configStore::get()->setConfigString(kResumeKey, encode(note).c_str());
+    const std::uint32_t sent = note.sent_ms.value_or(0);
     log(LogLevel::Info,
-        "shutting down at {:.1f} s with {} ms of audio on the device; noted for the next start",
-        note.position_seconds, note.device_ms);
+        "shutting down at {:.1f} s into the track: the device holds {:.2f} s, {:.2f} s more was not yet "
+        "sent; "
+        "noted for the next start",
+        note.position_seconds, static_cast<double>(sent) / kMillisecondsPerSecond,
+        static_cast<double>(note.device_ms - std::min(note.device_ms, sent)) / kMillisecondsPerSecond);
   }
 
   void on_playback_starting(play_control::t_track_command /*command*/, bool /*paused*/) override {}
@@ -149,6 +184,7 @@ class ResumeTracker : public play_callback_static {
     if (!note) {
       return;
     }
+    watch_restart(*note);
     const std::int64_t age_ms = wall_clock_ms() - note->saved_at_ms;
     if (age_ms < 0 || age_ms > kMaxAgeMs || note->path != track->get_path() ||
         note->subsong != track->get_subsong_index()) {
@@ -194,6 +230,7 @@ void start_if_handing_over() {
   if (!note) {
     return;
   }
+  watch_restart(*note);
   const std::int64_t age_ms = wall_clock_ms() - note->saved_at_ms;
   if (age_ms < 0 || age_ms > static_cast<std::int64_t>(note->device_ms) + kGraceMs) {
     return;
@@ -203,6 +240,7 @@ void start_if_handing_over() {
     return;  // foobar2000's own resume got there first
   }
   log(LogLevel::Info, "the device is still playing from before the restart; resuming playback");
+  restart_report::starting_playback();
   playback->start();
 }
 

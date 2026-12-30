@@ -89,7 +89,9 @@ add_library(foo_out_chromecast SHARED
   pages/script_dialog.cpp
   pages/script_dialog.h
   pages/video_page.cpp
-  resume.cpp
+  restart/restart_report.cpp
+  restart/restart_report.h
+  restart/resume.cpp
   session/session_keeper.cpp
   session/session_keeper.h
   settings.cpp

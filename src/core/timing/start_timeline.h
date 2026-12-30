@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,10 @@ void loaded() noexcept;
 // `stage` was reached; only the first time after a LOAD counts.
 void reached(Stage stage) noexcept;
 
+// The device said it plays (Stage::Playing), at `position_seconds` into the stream (none:
+// it did not say). Said a little after it began: the position tells how long before.
+void playing(std::optional<double> position_seconds) noexcept;
+
 struct Snapshot {
   bool started = false;  // a LOAD has been sent
   // Milliseconds after the LOAD for each stage; -1 if not reached (yet).
@@ -33,6 +38,12 @@ struct Snapshot {
   std::uint32_t stalls = 0;      // times the device stopped to wait for data after it played
   std::int32_t last_stall = -1;  // ms after the LOAD
   std::int32_t resumed = -1;     // ms after the LOAD at which it played again after that stall; -1: not yet
+  // Where in the stream the device was when it first said it plays, ms; -1: not said.
+  std::int32_t playing_position_ms = -1;
+  // LOADs sent in this run of the plugin, and how long before this one the first of them
+  // was, ms (0: this is the first). The first is what stopped whatever the device played.
+  std::uint32_t loads = 0;
+  std::int32_t first_load_before_ms = 0;
 };
 
 // The device was playing and now waits for data.

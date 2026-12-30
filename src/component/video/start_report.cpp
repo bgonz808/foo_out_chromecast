@@ -11,6 +11,7 @@
 #include <fstream>
 #include <string>
 
+#include "../restart/restart_report.h"
 #include "core/stream_server.h"
 #include "core/timing/start_timeline.h"
 #include "video_board.h"
@@ -34,6 +35,7 @@ std::string text_of(std::int32_t ms) {
 }
 
 void report(const start_timeline::Snapshot& start) {
+  restart_report::cast_playing(start);
   if (start.resumed >= 0) {
     VideoBoard::instance().add_event(
         std::format("Device played again {} ms after the start (stalled for {} ms)", start.resumed,

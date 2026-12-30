@@ -155,7 +155,8 @@ constant bitrate, so the sound keeps playing. Every frame comes back once the li
 *Video* page says what the link carries against what the stream needs, and the bitrate that would fit.
 
 You can close foobar2000 and open it again while music plays, to install a component for example: the
-device plays on from what it holds, and playback picks up where it got to. To have the device stop
+device plays on from what it holds, and playback picks up where it got to. The Console (*View >
+Console*) then says how long the restart took and how long the device was silent. To have the device stop
 when foobar2000 closes instead, turn off *Keep the device playing when foobar2000 closes* in
 *Advanced*.
 
