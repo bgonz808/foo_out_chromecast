@@ -117,15 +117,17 @@ More than two channels are mixed down to stereo.
 
 **Rate shedding** (with FLAC) is for a link that cannot carry lossless sound beside a picture. It
 rounds away the low bits the music hides, as lossyWAV does, so FLAC packs what is left in fewer bytes:
-about 470 kbit/s at level 4, where the same music lossless takes about 1,000 (median of 12 test clips).
+about 470 kbit/s at level 5 (the default), where lossless takes about 1,000 (median of 12 test clips).
 A decoded MP3, AAC or Opus file fills all 24 bits, so lossless it takes more than its CD did (on a test
 clip 1,600-1,900 against 1,100); shed, it lands where the CD does.
 
 - *Rate shedding:* **Auto** (the default) stays lossless for now; its rate control is still to come.
   **Force** sheds all the time, to try it. **Off** is lossless always.
-- *Deepest:* how far it may go, from level 1 (finest, about 590 kbit/s) to 7 (may be audible, about 390).
-  Levels 8 and 9 go further on purpose, to hear what shedding takes away: about 250 kbit/s, audible on
-  some music, and 180, clearly audible. The page says what each level gives.
+- *Deepest:* how far it may go, from level 1 (finest, ~720 kbit/s) to 11 (~180). The page gives each
+  level's noise margin: how far the added noise stays under what the music hides, in dB (MNR, the
+  mask-to-noise ratio), about 5 dB less each level. It is an average: noise shows where it dips under 0
+  for a moment, which on the test clips began around 20 dB. So levels 8 to 11 are audible on purpose, to
+  hear what shedding takes away.
 - *Analysis:* how high in the sound it looks for what hides the noise. **Follow** (the default) reads to
   16 kHz, and lower, down to 12, under a master that is cut off below that; 16k, 14k and 12k are fixed.
   Lower sheds more, and bright tracks can suffer.

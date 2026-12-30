@@ -282,22 +282,24 @@ class CodecContent final : public PageContent {
               page.sound_edited_.shed_deepest = static_cast<std::uint32_t>(
                   std::clamp<std::int64_t>(moved, 1, sound::AdaptiveShed::kLevels));
             });
-    // Each level beside the lossyWAV preset it was fitted to and that one's verdict on Hydrogenaudio, with
-    // its median rate on 12 test clips (512-frame blocks, 2026-12-27; lossless 1018 kbit/s). 8 and 9 past
-    // lossyWAV's last, audible on purpose (PEAQ ODG medians -0.43 and -2.92, 2026-12-29).
+    // Each level's noise margin (how far the noise stays under what the music masks) and rate: medians on
+    // 12 test clips (512-frame blocks, 2026-12-29; lossless about 1000 kbit/s), the margin rounded to the
+    // 5 dB the levels stand apart. From 8 on, audible on purpose (PEAQ ODG medians -0.12 to -2.92).
     constexpr std::array<std::string_view, sound::AdaptiveShed::kLevels> kLevelNotes{
-        "finest, about 590 kbit/s",
-        "transparent, about 540 kbit/s",
-        "transparent, about 490 kbit/s",
-        "the default: transparent, about 470 kbit/s",
-        "likely transparent, about 440 kbit/s",
-        "portable: may be audible, about 400 kbit/s",
-        "may be audible, about 390 kbit/s",
-        "audible on some music, about 250 kbit/s",
-        "clearly audible, about 180 kbit/s"};
+        "55 dB margin · ~720 kbit/s",
+        "50 dB margin · ~650 kbit/s",
+        "45 dB margin · ~590 kbit/s",
+        "40 dB margin · ~540 kbit/s",
+        "35 dB margin · ~470 kbit/s · default",
+        "30 dB margin · ~410 kbit/s",
+        "25 dB margin · ~350 kbit/s",
+        "20 dB margin · ~290 kbit/s · faint noise",
+        "15 dB margin · ~250 kbit/s · audible noise",
+        "10 dB margin · ~210 kbit/s · audible noise",
+        "5 dB margin · ~180 kbit/s · annoying noise"};
     const std::uint32_t deepest =
         std::clamp<std::uint32_t>(sound_edited_.shed_deepest, 1, sound::AdaptiveShed::kLevels);
-    controls::note(canvas, say("Level {}: {}", deepest, kLevelNotes.at(deepest - 1)));
+    controls::note(canvas, kLevelNotes.at(deepest - 1));
     const std::size_t top =
         sound_edited_.shed_follows ? 0 : 1 + index_of(settings::kShedTops, sound_edited_.shed_top_hz);
     choice(canvas, "Analysis", kTops, top, [](CodecContent& page, std::size_t index) {
@@ -358,7 +360,7 @@ class CodecContent final : public PageContent {
     const Line how = sound_now_.level == 0 ? Line("Lossless") : Line("Level {}", sound_now_.level);
     Line now("{} · {} kbit/s · {}", how, sound_now_.kbps, kept);
     if (sound_now_.level != 0 && sound_now_.noise_under != kNoNoise) {
-      now.append(" · {} dB margin", sound_now_.noise_under);
+      now.append(" · noise {} dB under", sound_now_.noise_under);
     }
     const bool lowered = sound_now_.level != 0 && sound_now_.top_hz < sound_now_.ceiling_hz;
     if (lowered) {

@@ -16,16 +16,17 @@
 //    under it in every analysis;
 //  - following the music (Tuning::follows), the top comes down under a cut the sound has had for
 //    2 s, past its slope, to 12 kHz at the lowest; the noise over it stays under the music below;
-//  - and at most: the block's RMS in bits less a few, all but 6, one more than the block before -
+//  - and at most: the block's RMS in bits less a few, all but 6 (5 to 2 at the deepest levels), one
+//    more than the block before -
 //    and one fewer for each try at which the rounding clips more samples than the level allows;
 //  - a block whose low bits are zero already as far as that (16-bit sound in a 24-bit stream) is left
 //    exact, counted as having lost them: rounding there added noise and no saving (eight 16-bit clips
-//    at level 4, 2026-12-26: up to 16% of blocks did, and cost 0.3-6% more, than now).
+//    at the default level, 2026-12-26: up to 16% of blocks did, and cost 0.3-6% more, than now).
 // Rounded, not dithered: the noise stays well under the sound. And shaped: the rounding error is fed
 // back through a filter made from the long spectrum, so that the noise follows the sound (with
 // 10 dB more room under 500 Hz than over 4 kHz, and more of it over 16 kHz) instead of lying flat
 // under its quietest point. The bits are the same either way: shaping moves the noise under the
-// music. At the level like lossyWAV's default (4), on four 30 s clips: 437-503 kbit/s, 1.2-2.5%
+// music. At the level like lossyWAV's default (5), on four 30 s clips: 437-503 kbit/s, 1.2-2.5%
 // over lossyWAV's, down from 1108-2021 lossless; the noise in a block's most exposed third of an
 // octave (the median block) 2.0-3.3 dB further under the music than lossyWAV's. About 0.4% of a
 // core at 44.1 kHz stereo, beside the encoder's 0.2 (2026-12-26).
@@ -64,7 +65,7 @@ struct ShedTuning {
 class AdaptiveShed {
  public:
   static constexpr std::size_t kBlock = 512;  // the encoder's short block (FlacEncoder::kShortBlockSize)
-  static constexpr unsigned kLevels = 9;      // 1, the finest, to 9 (8 and 9 audible on purpose)
+  static constexpr unsigned kLevels = 11;     // 1, the finest, to 11: about 5 dB of noise margin apart
   static constexpr std::size_t kOrder = 32;   // of the noise-shaping filter
 
   using Tuning = ShedTuning;

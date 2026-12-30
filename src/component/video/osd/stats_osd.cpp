@@ -536,12 +536,11 @@ StatsOsd::StatsOsd(bool per_line) : per_line_(per_line) {
   // The graphs' keys, as they stay.
   OsdWords key{};
   coloured(key, kLossless, L"■");
-  plain(key, L" lossless");
-  for (unsigned level = 1; level <= kLevels; ++level) {
-    coloured(key, level_colour(static_cast<std::uint8_t>(level)), L"  ■");
-    plain(key, L" {}", level);
+  plain(key, L" lossless  ");
+  for (unsigned level = 1; level <= kLevels; ++level) {  // (one strip: numbered each, it overran the column)
+    coloured(key, level_colour(static_cast<std::uint8_t>(level)), L"■");
   }
-  plain(key, L" · kbit/s, 30 s");
+  plain(key, L" 1–{} · kbit/s, 30 s", kLevels);
   audio_key_.words = key;
   key = {};
   coloured(key, kVideoBar, L"■");

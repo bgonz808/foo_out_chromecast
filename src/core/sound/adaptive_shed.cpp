@@ -32,11 +32,13 @@ constexpr double kTurn = 2.0 * std::numbers::pi;  // a full turn, in radians
 // What sets each level apart: the most noise at the quietest pair of bins plus `quietest`, or the
 // average less `average`, dB; `under_rms` bits kept under the block's RMS at least; `clips` rounded
 // samples a block may clip; `kept` bits a sample keeps at least, whatever the analyses allow (loud,
-// dense music reaches 6 at level 7: 18 of 24 bits gone). Levels 1 to 7 fitted to lossyWAV 1.4.2's
-// choices from outside (its levels I, E, H, S, C, P, X; S its default, "considered to be
-// transparent"). 8 and 9 go past them on purpose, to hear what the shed takes and how far it goes:
-// medians on 12 clips 247 and 180 kbit/s (level 7: 385), PEAQ ODG -0.43 and -2.92 (worst -1.05 and
-// -3.83; level 7 +0.13), 2026-12-29.
+// dense music reaches it at the deeper levels: 18 of 24 bits gone with 6 kept). The levels stand
+// about 5 dB of noise margin apart (PEAQ's total NMR, negated: how far the noise stays under what the
+// music masks). Medians on 12 clips, 2026-12-29: 55, 50, 45, 40, 34, 30, 24, 19, 14, 9 and 6 dB, at
+// 716, 650, 592, 540, 465, 405, 347, 293, 247, 211 and 180 kbit/s (lossless about 1000). Levels 3 to
+// 6 are those fitted to lossyWAV 1.4.2's choices from outside (its levels I, E, S and P; S its
+// default, "considered to be transparent"). 8 to 11 go past them on purpose, to hear what the shed
+// takes and how far it goes: PEAQ ODG medians -0.12, -0.43, -1.20 and -2.92 (level 7: +0.14).
 struct Level {
   double quietest = 0.0;
   double average = 0.0;
@@ -45,14 +47,16 @@ struct Level {
   unsigned kept = 6;
 };
 constexpr std::array<Level, AdaptiveShed::kLevels> kLevelRules{
-    {{.quietest = -9.0, .average = 32.0, .under_rms = 5.0, .clips = 0},
+    {{.quietest = -21.0, .average = 40.0, .under_rms = 6.0, .clips = 0},
+     {.quietest = -15.0, .average = 36.0, .under_rms = 5.5, .clips = 0},
+     {.quietest = -9.0, .average = 32.0, .under_rms = 5.0, .clips = 0},
      {.quietest = -3.0, .average = 28.0, .under_rms = 4.5, .clips = 0},
-     {.quietest = 3.0, .average = 25.0, .under_rms = 3.75, .clips = 1},
      {.quietest = 6.0, .average = 23.5, .under_rms = 3.5, .clips = 2},
-     {.quietest = 9.0, .average = 22.0, .under_rms = 3.25, .clips = 2},
      {.quietest = 12.0, .average = 18.0, .under_rms = 3.0, .clips = 3},
-     {.quietest = 12.0, .average = 14.0, .under_rms = 2.71, .clips = 3},
+     {.quietest = 15.0, .average = 10.0, .under_rms = 2.3, .clips = 4, .kept = 5},
+     {.quietest = 24.0, .average = 2.0, .under_rms = 1.5, .clips = 6, .kept = 5},
      {.quietest = 30.0, .average = -2.0, .under_rms = 1.0, .clips = 8, .kept = 4},
+     {.quietest = 36.0, .average = -6.0, .under_rms = 0.5, .clips = 12, .kept = 3},
      {.quietest = 48.0, .average = -12.0, .under_rms = 0.0, .clips = 16, .kept = 2}}};
 
 // The shaping target: bands 100 Hz wide, then a fifth of their frequency, at most 1 kHz; 10 dB
@@ -498,7 +502,7 @@ void AdaptiveShed::set_level(unsigned level) {
   if (wanted == 0 || level_ == 0) {
     // (On to another level, the bits it removed are kept: from there they grow by one a block, so a
     // fresh start would send near-lossless blocks for a moment - 681 kbit/s for the quarter second
-    // after a step from level 4 to 7, where level 7 takes 267: measured 2026-12-29.)
+    // after a step from level 4 to 7 of the 9 then, where 7 takes 267: measured 2026-12-29.)
     for (Channel& channel : channels_) {
       channel.removed = 0;
     }

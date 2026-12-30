@@ -8,7 +8,7 @@
 //               lossless, 512 while shed
 //   --every S   with --variable and --level: the shed off, then on, in turns of S seconds
 //   --keep N    the sound shed to at most N bits a sample (core/sound/bit_shed.h)
-//   --level N   the sound shed as much as it hides, level 1 (finest) to 9, in 512-frame blocks
+//   --level N   the sound shed as much as it hides, level 1 (finest) to 11, in 512-frame blocks
 //               (core/sound/adaptive_shed.h)
 //   --top HZ    with --level: the top of what the shed reads (16000, the default; 14000, 12000)
 //   --flat      with --level: its rounding noise left flat, not shaped
@@ -158,11 +158,11 @@ Options read_options(std::span<const std::string_view>& arguments) {
     } else if (arguments.front() == "--then" && arguments.size() > 2) {
       options.then_seconds = read_number(arguments[1], kMostSeconds, "--then takes seconds, 0 to 3600");
       options.then_level = read_number(arguments[2], foc::sound::AdaptiveShed::kLevels,
-                                       "--then takes an adaptive shed's level, 0 (none) to 9");
+                                       "--then takes an adaptive shed's level, 0 (none) to 11");
       arguments = arguments.subspan(3);
     } else if (arguments.front() == "--level" && arguments.size() > 1) {
       options.level = read_number(arguments[1], foc::sound::AdaptiveShed::kLevels,
-                                  "--level takes an adaptive shed's level, 0 (none) to 9");
+                                  "--level takes an adaptive shed's level, 0 (none) to 11");
       arguments = arguments.subspan(2);
     } else {
       break;

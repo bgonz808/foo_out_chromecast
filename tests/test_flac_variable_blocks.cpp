@@ -21,7 +21,7 @@ using foc::FlacEncoder;
 
 constexpr std::uint32_t kRate = 48000;
 constexpr std::uint16_t kTwentyFour = 24;
-constexpr std::uint8_t kStandard = 4;
+constexpr std::uint8_t kStandard = 5;
 constexpr std::size_t kLong = FlacEncoder::kBlockSize;
 constexpr std::size_t kShort = FlacEncoder::kShortBlockSize;
 

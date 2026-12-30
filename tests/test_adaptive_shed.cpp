@@ -1,8 +1,8 @@
 // Audio rate shedding that adapts (core/sound/adaptive_shed.h): a shed block keeps whole steps of what
 // it lost, near the sound; dense sound loses far more than a pure tone, silence and a stream's last
 // short block nothing; 16-bit sound in a 24-bit stream keeps its zero low bits; the loss grows a bit a
-// block at most, never past all but 6 bits (4 at level 8, 2 at 9, audible on purpose); and the noise
-// follows the sound's outline - louder where the sound is, not flat.
+// block at most, never past all but 6 bits (5 at levels 7 and 8, then 4, 3 and 2 to level 11); and
+// the noise follows the sound's outline - louder where the sound is, not flat.
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -28,7 +28,7 @@ constexpr std::uint32_t kRate = 48000;
 constexpr unsigned kTwentyFour = 24;
 constexpr std::size_t kBlock = AdaptiveShed::kBlock;
 constexpr std::size_t kBlocks = 64;
-constexpr unsigned kStandard = 4;
+constexpr unsigned kStandard = 5;
 
 using Channels = std::vector<std::vector<std::int32_t>>;
 
@@ -154,7 +154,7 @@ FOC_TEST(dense_sound_loses_far_more_than_a_pure_tone) {
 
 FOC_TEST(the_loss_grows_a_bit_a_block_at_most_and_keeps_six) {
   Channels samples = sound(2'000'000.0, 400'000);
-  AdaptiveShed shedder(kRate, 2, kTwentyFour, 7);
+  AdaptiveShed shedder(kRate, 2, kTwentyFour, 6);
   const std::vector<std::vector<unsigned>> removed = shed(shedder, samples);
   bool gentle = removed.at(0).front() <= 1;
   for (std::size_t block = 1; block < kBlocks; ++block) {
@@ -168,7 +168,7 @@ FOC_TEST(the_loss_grows_a_bit_a_block_at_most_and_keeps_six) {
     state = (state * 1664525U) + 1013904223U;
     sample = static_cast<std::int32_t>(state >> 16U) - 32768;
   }
-  AdaptiveShed sixteen(kRate, 1, kSixteen, 7);
+  AdaptiveShed sixteen(kRate, 1, kSixteen, 6);
   bool kept = true;
   const std::vector<std::vector<unsigned>> sixteen_removed = shed(sixteen, loud);
   for (const unsigned bits : sixteen_removed.front()) {
@@ -177,7 +177,7 @@ FOC_TEST(the_loss_grows_a_bit_a_block_at_most_and_keeps_six) {
   FOC_CHECK(kept);
 }
 
-FOC_TEST(levels_8_and_9_go_past_7_and_keep_4_and_2) {
+FOC_TEST(the_deepest_levels_keep_5_4_3_and_2_bits) {
   // Loud 16-bit noise hides as much as any sound: each level goes to its floor, and no further.
   constexpr unsigned kSixteen = 16;
   Channels loud(1, std::vector<std::int32_t>(kBlocks * kBlock));
@@ -192,9 +192,11 @@ FOC_TEST(levels_8_and_9_go_past_7_and_keep_4_and_2) {
     const std::vector<std::vector<unsigned>> removed = shed(shedder, samples);
     return std::ranges::max(removed.front());
   };
-  FOC_CHECK(most(7) == kSixteen - 6);
-  FOC_CHECK(most(8) == kSixteen - 4);
-  FOC_CHECK(most(9) == kSixteen - 2);
+  FOC_CHECK(most(6) == kSixteen - 6);
+  FOC_CHECK(most(7) == kSixteen - 5 && most(8) == kSixteen - 5);
+  FOC_CHECK(most(9) == kSixteen - 4);
+  FOC_CHECK(most(10) == kSixteen - 3);
+  FOC_CHECK(most(11) == kSixteen - 2);
 }
 
 FOC_TEST(silence_and_a_streams_last_short_block_are_left_as_they_are) {
@@ -220,7 +222,7 @@ FOC_TEST(sixteen_bit_sound_in_a_24_bit_stream_keeps_its_zero_bits) {
   // 16-bit sound, its 8 low bits zero in the stream: loud blocks, then quiet ones at one of a range
   // of levels, in turn - so that some blocks' rules land at or under those 8 bits, right after a
   // loud block's noise. A block the shed changes must come out with more low bits zero than it had:
-  // else it gained noise, and cost more (measured on music before the guard: 1-6% more at level 4).
+  // else it gained noise, and cost more (measured on music before the guard: 1-6% more at level 5).
   constexpr std::int32_t kStep = 256;
   constexpr unsigned kSpare = 8;
   constexpr std::size_t kEach = 4;  // blocks loud, then as many quiet
@@ -506,7 +508,7 @@ FOC_TEST(the_encoder_sheds_adaptively_in_short_blocks) {
   const std::size_t lossless = size(0);
   FOC_CHECK(size(kStandard) < lossless / 2);
   FOC_CHECK(size(7) < size(1));
-  FOC_CHECK(size(8) < size(7) && size(9) < size(8));
+  FOC_CHECK(size(8) < size(7) && size(9) < size(8) && size(10) < size(9) && size(11) < size(10));
 }
 
 }  // namespace

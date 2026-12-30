@@ -103,7 +103,7 @@ struct SoundFormat {
   unsigned sample_rate = 0;          // every stream converted to this; 0: as the track
   std::uint32_t attenuation_db = 0;  // the sound itself lowered by this (headroom)
   RateShed rate_shed = RateShed::Auto;
-  std::uint32_t shed_deepest = 4;  // the adaptive shed's level: Auto goes no deeper, Force sheds at it
+  std::uint32_t shed_deepest = 5;  // the adaptive shed's level: Auto goes no deeper, Force sheds at it
   bool shed_shaped = true;         // its noise shaped to follow the sound
   // Its top follows the music: lower under a master's cut (to 12 kHz). Only with the first top.
   bool shed_follows = true;
