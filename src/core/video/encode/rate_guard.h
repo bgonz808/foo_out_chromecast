@@ -29,6 +29,15 @@
 // new picture is held - not encoded; the frame before stays on the screen a frame longer
 // - until the bucket has been empty for three seconds. That is a sign the picture is too
 // heavy for the stream as set, not a way to run: it is counted, and said.
+//
+// It can also keep a quality under a bitrate (follow()): the same model, steering from the
+// first frame - at the quality's quantiser while a second weighs less than the bitrate (a
+// light picture stays light: the content decides), coarser where it would weigh more. A
+// running encoder takes a changed bitrate or quality and ignores it (tests/
+// test_encoder_retune.cpp), but it takes a quantiser a frame: so both can be moved while
+// the stream runs. What was spent over the bitrate is kept as a balance (a second's worth
+// at most) and paid back over two seconds; a second under it earns little. The ceiling
+// still holds, above it.
 #pragma once
 
 #include <algorithm>
@@ -56,9 +65,10 @@ struct WeightFigures {
 
 class RateGuard {
  public:
-  static constexpr std::uint32_t kCoarsest = 51;      // H.264's and HEVC's largest quantiser
-  static constexpr std::uint32_t kFallbackBase = 26;  // when the encoder does not say its QP
-  static constexpr std::uint32_t kKeyFiner = 2;       // keyframes this many steps finer
+  static constexpr std::uint32_t kCoarsest = 51;        // H.264's and HEVC's largest quantiser
+  static constexpr std::uint32_t kFallbackBase = 26;    // when the encoder does not say its QP
+  static constexpr std::uint32_t kKeyFiner = 2;         // keyframes this many steps finer
+  static constexpr std::uint32_t kFinestFollowed = 12;  // following a bitrate: never finer
 
   struct Figures {
     std::uint64_t frames_raised = 0;  // frames encoded with the quantiser raised above where it was taken
@@ -90,11 +100,36 @@ class RateGuard {
     if (used != 0) {
       learn(key ? kKey : kOther, bits, used);
     }
-    if (qp_ > base_ && qp_ != 0) {
+    if (qp_ > base_ && qp_ != 0 && !following()) {
       ++figures_.frames_raised;
     }
     fill(bits);
   }
+
+  // Keeps to `kbps` a second from the next frame on (see the top), until told another, at
+  // the quantiser `finest` where the picture allows. The quantisers are ours from then.
+  void follow(std::uint32_t kbps, std::uint32_t finest = kFinestFollowed) noexcept {
+    target_ = static_cast<double>(kbps) * kBitsPerKilobit;
+    if (target_ <= 0.0) {
+      return;
+    }
+    base_ = std::clamp(finest, kFinestFollowed, kCoarsest);
+    // (From the middle at first, a heavy first picture in mind; finer is come to step by step.)
+    const std::uint32_t from = qp_ != 0 ? qp_ : kFallbackBase;
+    qp_ = std::max(from, base_);
+    key_qp_ = std::max(key_qp_ != 0 ? key_qp_ : kFallbackBase, base_);
+  }
+  // The quantiser a quality (1-100, the Codec page's) stands for: 16 at 100, three steps
+  // coarser every ten under it (as this PC's encoders do in quality mode - tests/
+  // test_encoder_retune.cpp: 100 gave 16, 70 gave 25, 40 gave 33).
+  [[nodiscard]] static constexpr std::uint32_t quantiser_of(std::uint32_t quality) noexcept {
+    constexpr std::uint32_t kAtBest = 16;
+    constexpr std::uint32_t kBest = 100;
+    constexpr std::uint32_t kStepsPerTen = 3;
+    constexpr std::uint32_t kTen = 10;
+    return std::min(kAtBest + (((kBest - std::min(quality, kBest)) * kStepsPerTen) / kTen), kCoarsest);
+  }
+  [[nodiscard]] bool following() const noexcept { return target_ > 0.0; }
 
   // A picture's slot passed without a frame (held: unchanged, or held for weight).
   void held() noexcept { fill(0.0); }
@@ -196,7 +231,7 @@ class RateGuard {
     const double others = static_cast<double>(frames_per_second_) - keys_per_second_;
     for (std::uint32_t other = least; other <= kCoarsest; ++other) {
       std::uint32_t key = std::max(other > kKeyFiner ? other - kKeyFiner : 0U, least);
-      while (key < kCoarsest && predict(kKey, key) > capacity_ * kKeyShare) {
+      while (key < kCoarsest && predict(kKey, key) > key_room() * kKeyShare) {
         ++key;
       }
       const double second = (keys_per_second_ * predict(kKey, key)) + (others * predict(kOther, other));
@@ -207,12 +242,30 @@ class RateGuard {
     return Pair{};
   }
 
+  // The second a keyframe's share is reckoned of: the ceiling's, or the bitrate followed.
+  [[nodiscard]] double key_room() const noexcept {
+    return following() ? std::min(target_, capacity_) : capacity_;
+  }
+
+  // What the next second may spend, kept to a bitrate: it, less half of what was spent
+  // over it (paid back over two seconds), and never under a quarter of it.
+  [[nodiscard]] double followed_budget() const noexcept {
+    constexpr double kLeastShare = 0.25;
+    return std::max(target_ - (balance_ / 2), target_ * kLeastShare);
+  }
+
   void fill(double bits) noexcept {
     constexpr double kRecentFrames = 8.0;
-    constexpr double kAim = 0.9;  // of the ceiling, for the next second
     level_ = std::clamp(level_ + bits - per_frame_, 0.0, capacity_);
     recent_ += (bits - recent_) / kRecentFrames;  // the last few slots' bits, smoothed
     ++frame_;
+    if (following()) {
+      // (Under it earns a quarter second's worth at most: enough that the steps of quantiser
+      // even out at the bitrate, not enough for a second to weigh much more than it.)
+      constexpr double kMostCredit = 0.25;
+      balance_ = std::clamp(balance_ + bits - (target_ / static_cast<double>(frames_per_second_)),
+                            -target_ * kMostCredit, target_);
+    }
     const bool full = level_ * 2 > capacity_;        // past half full
     const bool fuller = level_ * 4 > capacity_ * 3;  // past three quarters
     const bool over_rate = recent_ > per_frame_;     // and still filling
@@ -226,24 +279,37 @@ class RateGuard {
       key_qp_ = base_;
       ++figures_.episodes;
     }
-    if (qp_ != 0) {
-      // What the next second may spend: the ceiling's share, less half of what the bucket
-      // holds beyond a quarter (paid back over two seconds).
-      const double budget = (capacity_ * kAim) - (std::max(level_ - (capacity_ / 4), 0.0) / 2);
-      const Pair wanted = choose(base_, budget);
-      const std::uint32_t step_every = std::max<std::uint32_t>(frames_per_second_ / 4, 1);
-      if (wanted.other > qp_ || wanted.key > key_qp_) {
-        qp_ = std::max(qp_, wanted.other);  // coarser at once
-        key_qp_ = std::max(key_qp_, wanted.key);
-      } else if (level_ * 4 < capacity_ && frame_ % step_every == 0) {
-        // Finer, a step at a time, the bucket low.
-        qp_ = std::max(qp_ - (wanted.other < qp_ ? 1U : 0U), base_);
-        key_qp_ = std::max(key_qp_ - (wanted.key < key_qp_ ? 1U : 0U), std::min(base_, wanted.key));
-      }
-    }
+    steer();
     figures_.highest = std::max({figures_.highest, qp_, key_qp_});
+    watch_help(fuller && over_rate);
+  }
+
+  // The quantisers, while they are ours: for what the next second may spend.
+  void steer() noexcept {
+    constexpr double kAim = 0.9;  // of the ceiling, for the next second
+    if (qp_ == 0) {
+      return;
+    }
+    // What the next second may spend: the ceiling's share, less half of what the bucket
+    // holds beyond a quarter (paid back over two seconds).
+    const double under_ceiling = (capacity_ * kAim) - (std::max(level_ - (capacity_ / 4), 0.0) / 2);
+    const double budget = following() ? std::min(under_ceiling, followed_budget()) : under_ceiling;
+    const Pair wanted = choose(base_, budget);
+    // (Following a bitrate, finer comes twice as fast: it is the way back up to it.)
+    const std::uint32_t step_every = std::max<std::uint32_t>(frames_per_second_ / (following() ? 8 : 4), 1);
+    if (wanted.other > qp_ || wanted.key > key_qp_) {
+      qp_ = std::max(qp_, wanted.other);  // coarser at once
+      key_qp_ = std::max(key_qp_, wanted.key);
+    } else if (level_ * 4 < capacity_ && (!following() || balance_ <= 0.0) && frame_ % step_every == 0) {
+      // Finer, a step at a time, the bucket low.
+      qp_ = std::max(qp_ - (wanted.other < qp_ ? 1U : 0U), base_);
+      key_qp_ = std::max(key_qp_ - (wanted.key < key_qp_ ? 1U : 0U), std::min(base_, wanted.key));
+    }
+  }
+
+  void watch_help(bool still_filling) noexcept {
     // The call for help: at the coarsest quantiser and still filling, for a second.
-    over_at_coarsest_ = qp_ == kCoarsest && fuller && over_rate ? over_at_coarsest_ + 1 : 0;
+    over_at_coarsest_ = qp_ == kCoarsest && still_filling ? over_at_coarsest_ + 1 : 0;
     if (!helping_ && over_at_coarsest_ >= frames_per_second_) {
       helping_ = true;
       ++figures_.help_episodes;
@@ -257,7 +323,9 @@ class RateGuard {
   double per_frame_;
   double capacity_;
   double level_ = 0.0;
-  double recent_ = 0.0;  // bits a slot, over the last few
+  double recent_ = 0.0;   // bits a slot, over the last few
+  double target_ = 0.0;   // bits a second to follow; 0: only the ceiling is kept
+  double balance_ = 0.0;  // bits spent over the bitrate kept to
   std::array<Model, 2> models_{};
   std::uint64_t frame_ = 0;
   Figures figures_;

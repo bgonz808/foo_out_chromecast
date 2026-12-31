@@ -294,4 +294,116 @@ FOC_TEST(rate_guard_does_not_call_for_help_when_the_quantiser_is_enough) {
   FOC_CHECK(ten.tail_rate <= 1.0);
 }
 
+// Following a bitrate (RateGuard::follow): a model encoder whose predicted frame weighs
+// `at_26` bytes at QP 26 and halves every 4 steps (doubling the other way), a keyframe
+// fifteen of them, every two seconds. One new picture in `stride` slots; the rest held.
+struct Followed {
+  double kbps = 0.0;        // made, over the seconds measured
+  std::uint32_t turns = 0;  // changes of direction of the predicted frames' quantiser
+  std::uint32_t last_qp = 0;
+};
+Followed follow_for(RateGuard& guard, double at_26, std::uint32_t seconds, std::uint32_t measured_last,
+                    std::uint32_t stride = 1) {
+  constexpr double kHalves = 4.0;
+  constexpr double kBase = 26.0;
+  Followed out;
+  double bytes = 0.0;
+  std::uint32_t before = guard.next_quantiser();
+  int direction = 0;
+  for (std::uint32_t slot = 0; slot < seconds * kRate; ++slot) {
+    if (slot % stride != 0) {
+      guard.held();
+      continue;
+    }
+    const bool key = slot % kKeyEvery == 0;
+    const std::uint32_t qp = guard.next_quantiser(key);
+    const double frame = at_26 * (key ? kKeyWeight : 1.0) * std::exp2((kBase - qp) / kHalves);
+    guard.came_out(static_cast<std::uint64_t>(frame), qp, key);
+    if (slot >= (seconds - measured_last) * kRate) {
+      bytes += frame;
+      const std::uint32_t now = guard.next_quantiser();
+      const int moved = now > before ? 1 : -1;
+      if (now != before && direction != 0 && moved != direction) {
+        ++out.turns;
+      }
+      direction = now != before ? moved : direction;
+      before = now;
+    }
+  }
+  out.kbps = bytes * 8.0 / 1000.0 / measured_last;
+  out.last_qp = guard.next_quantiser();
+  return out;
+}
+
+FOC_TEST(rate_guard_follows_a_bitrate_from_either_side) {
+  constexpr std::uint32_t kTarget = 8000;
+  // A picture that at QP 26 makes 4 times the bitrate, and one that makes a fifth of it.
+  for (const double times : {4.0, 0.2}) {
+    RateGuard guard(kCeilingKbps, kRate, kKeyEvery / kRate);
+    guard.follow(kTarget);
+    const double at_26 = times * kTarget * 1000.0 / 8.0 / kRate * kKeyEvery / (kKeyEvery - 1 + kKeyWeight);
+    const Followed made = follow_for(guard, at_26, 20, 10);
+    std::cout << "  following " << kTarget << " kbit/s, a picture " << times
+              << " times it at QP 26: " << made.kbps << " kbit/s over the last ten seconds, QP "
+              << made.last_qp << ", " << made.turns << " turns\n";
+    FOC_CHECK(made.kbps > kTarget * 0.85 && made.kbps < kTarget * 1.1);
+    FOC_CHECK(guard.figures().held == 0 && guard.figures().help_episodes == 0);
+  }
+}
+
+FOC_TEST(rate_guard_follows_a_bitrate_that_is_moved) {
+  constexpr std::uint32_t kTarget = 8000;
+  RateGuard guard(kCeilingKbps, kRate, kKeyEvery / kRate);
+  guard.follow(kTarget);
+  const double at_26 = kTarget * 1000.0 / 8.0 / kRate * kKeyEvery / (kKeyEvery - 1 + kKeyWeight);
+  (void)follow_for(guard, at_26, 10, 5);
+  guard.follow(kTarget / 4);
+  const Followed low = follow_for(guard, at_26, 4, 2);
+  guard.follow(kTarget);
+  const Followed back = follow_for(guard, at_26, 10, 4);
+  std::cout << "  moved to a quarter: " << low.kbps << " kbit/s in seconds 3-4; moved back: " << back.kbps
+            << " kbit/s in seconds 7-10\n";
+  FOC_CHECK(low.kbps < kTarget * 1.15 / 4);
+  FOC_CHECK(back.kbps > kTarget * 0.85 && back.kbps < kTarget * 1.15);
+}
+
+FOC_TEST(rate_guard_keeps_a_quality_while_the_picture_fits_under_the_bitrate) {
+  FOC_CHECK(RateGuard::quantiser_of(100) == 16 && RateGuard::quantiser_of(70) == 25 &&
+            RateGuard::quantiser_of(40) == 34 && RateGuard::quantiser_of(0) == 46);
+  // A picture that at quality 70's quantiser makes a third of the bitrate: left at it, a third made.
+  constexpr std::uint32_t kTarget = 8000;
+  const std::uint32_t at = RateGuard::quantiser_of(70);
+  RateGuard guard(kCeilingKbps, kRate, kKeyEvery / kRate);
+  guard.follow(kTarget, at);
+  const double third = kTarget * 1000.0 / 8.0 / kRate * kKeyEvery / (kKeyEvery - 1 + kKeyWeight) / 3.0;
+  const double at_26 = third * std::exp2((static_cast<double>(at) - 26.0) / 4.0);
+  const Followed light = follow_for(guard, at_26, 10, 5);
+  std::cout << "  quality 70 (QP " << at << "), a light picture: " << light.kbps << " kbit/s of " << kTarget
+            << ", QP " << light.last_qp << "\n";
+  FOC_CHECK(light.last_qp == at);
+  FOC_CHECK(light.kbps > kTarget * 0.3 && light.kbps < kTarget * 0.37);
+  // The quality raised while it runs: finer, step by step, still under the bitrate.
+  guard.follow(kTarget, RateGuard::quantiser_of(100));
+  const Followed finer = follow_for(guard, at_26, 10, 5);
+  FOC_CHECK(finer.last_qp < at && finer.kbps <= kTarget * 1.02);
+  // And lowered: coarser at once.
+  guard.follow(kTarget, RateGuard::quantiser_of(40));
+  FOC_CHECK(guard.next_quantiser() == RateGuard::quantiser_of(40));
+}
+
+FOC_TEST(rate_guard_following_stops_at_its_finest_and_at_the_ceiling) {
+  // A picture too light to reach the bitrate: the finest quantiser, not finer.
+  RateGuard light(kCeilingKbps, kRate, kKeyEvery / kRate);
+  light.follow(8000);
+  const Followed still = follow_for(light, 20.0, 10, 5);
+  FOC_CHECK(still.last_qp == RateGuard::kFinestFollowed);
+  // A bitrate above the ceiling: the ceiling holds.
+  RateGuard over(kCeilingKbps, kRate, kKeyEvery / kRate);
+  over.follow(kCeilingKbps * 2);
+  const double at_26 = kCeilingKbps * 1000.0 / 8.0 / kRate;
+  const Followed capped = follow_for(over, at_26, 20, 10);
+  std::cout << "  asked twice the ceiling: " << capped.kbps << " kbit/s of " << kCeilingKbps << "\n";
+  FOC_CHECK(capped.kbps <= kCeilingKbps);
+}
+
 }  // namespace

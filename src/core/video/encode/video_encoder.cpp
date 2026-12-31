@@ -485,14 +485,14 @@ class VideoEncoder::Impl {
       apply("rate control (constant 0, variable 1, quality 3)", kAVEncCommonRateControlMode,
             mode_of(settings.rate_control));
     }
-    if (settings.rate_control != RateControl::Quality &&
+    if (!by_quality(settings.rate_control) &&
         (settings.kbps != now.kbps || settings.rate_control != now.rate_control)) {
       apply("bitrate", kAVEncCommonMeanBitRate, bits);
       if (settings.rate_control == RateControl::VariableBitrate) {
         apply("peak bitrate", kAVEncCommonMaxBitRate, std::min(bits * kPeakTimes, most));
       }
     }
-    if (settings.rate_control == RateControl::Quality &&
+    if (by_quality(settings.rate_control) &&
         (settings.quality != now.quality || settings.rate_control != now.rate_control)) {
       apply("quality", kAVEncCommonQuality, settings.quality);
       apply("peak bitrate (the level's ceiling)", kAVEncCommonMaxBitRate, most);
@@ -828,6 +828,10 @@ class VideoEncoder::Impl {
 
   // How the bits are spent: a constant bitrate; a variable one (the bitrate on average,
   // up to twice it); or a quality (0-100) with the bitrate following.
+  // Whether the encoder itself runs in quality mode (CappedQuality: the cap is the rate guard's).
+  [[nodiscard]] static bool by_quality(RateControl rate) noexcept {
+    return rate == RateControl::Quality || rate == RateControl::CappedQuality;
+  }
   [[nodiscard]] static std::uint32_t mode_of(RateControl rate) noexcept {
     switch (rate) {
       case RateControl::ConstantBitrate:
@@ -835,6 +839,7 @@ class VideoEncoder::Impl {
       case RateControl::VariableBitrate:
         return eAVEncCommonRateControlMode_PeakConstrainedVBR;
       case RateControl::Quality:
+      case RateControl::CappedQuality:
         return eAVEncCommonRateControlMode_Quality;
     }
     return eAVEncCommonRateControlMode_CBR;
@@ -870,6 +875,7 @@ class VideoEncoder::Impl {
         apply("peak bitrate", kAVEncCommonMaxBitRate, std::min(bits * kPeakTimes, most));
         break;
       case RateControl::Quality:
+      case RateControl::CappedQuality:
         apply("rate control (quality 3)", kAVEncCommonRateControlMode, eAVEncCommonRateControlMode_Quality);
         apply("quality", kAVEncCommonQuality, setup_.settings.quality);
         apply("peak bitrate (the ceiling)", kAVEncCommonMaxBitRate, most);

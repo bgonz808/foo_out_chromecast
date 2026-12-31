@@ -22,7 +22,11 @@ namespace foc::video {
 enum class RateControl : std::uint8_t {
   ConstantBitrate,  // aim for a bitrate
   VariableBitrate,  // a bitrate on average, up to twice it where the picture needs it
-  Quality           // aim for a picture quality and let the bitrate follow
+  Quality,          // aim for a picture quality and let the bitrate follow
+  // A quality, and a bitrate no second is to weigh more than - kept by our own hand
+  // (rate_guard.h): the encoder in quality mode, given a quantiser a frame, so both can be
+  // moved while the stream runs.
+  CappedQuality
 };
 
 struct EncoderInfo {

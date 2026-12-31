@@ -19,7 +19,8 @@ namespace foc::settings {
 
 enum class Scope : std::uint8_t {
   None,  // nothing to do
-  // Taken as it goes: how the visualizer draws (VideoPipeline::retune); the sound's gain, and its
+  // Taken as it goes: how the visualizer draws, and a capped quality's bitrate and quality
+  // (VideoPipeline::retune); the sound's gain, and its
   // shed's level and tuning (PcmStream::retune_shed).
   Retune,
   Composer,  // the layout: made again inside the running picture (VideoPipeline::recompose)
@@ -59,12 +60,23 @@ template <auto Member>
   return !(was.*Member == now.*Member);
 }
 
+// The bitrate and the quality: the encoder's - a new stream - unless the quality is kept under
+// the bitrate by our own hand before and after (PictureRate::CappedQuality: a quantiser a frame),
+// where both are taken as the stream goes (picture_scope).
+[[nodiscard]] inline bool by_our_hand(const PictureFormat& was, const PictureFormat& now) noexcept {
+  return was.rate == PictureRate::CappedQuality && now.rate == PictureRate::CappedQuality;
+}
+template <auto Member>
+[[nodiscard]] bool differs_encoder(const PictureFormat& was, const PictureFormat& now) noexcept {
+  return !by_our_hand(was, now) && differs<Member>(was, now);
+}
+
 // One line a field, in PictureFormat's order.
 inline constexpr std::array<Entry<PictureFormat>, 23> kPicture{{
     {.scope = Scope::Stream, .changed = &differs<&PictureFormat::width>},
     {.scope = Scope::Stream, .changed = &differs<&PictureFormat::height>},
     {.scope = Scope::Stream, .changed = &differs<&PictureFormat::frames_per_second>},
-    {.scope = Scope::Encoder, .changed = &differs<&PictureFormat::kbps>},
+    {.scope = Scope::Encoder, .changed = &differs_encoder<&PictureFormat::kbps>},
     {.scope = Scope::Stream, .changed = &differs<&PictureFormat::zero_copy>},  // its route
     {.scope = Scope::Stream, .changed = &differs<&PictureFormat::layout>},     // a composer at all
     {.scope = Scope::Stream, .changed = &differs<&PictureFormat::hevc>},
@@ -76,7 +88,7 @@ inline constexpr std::array<Entry<PictureFormat>, 23> kPicture{{
     {.scope = Scope::Encoder, .changed = &differs<&PictureFormat::rate>},
     {.scope = Scope::Encoder, .changed = &differs<&PictureFormat::speed>},
     {.scope = Scope::Retune, .changed = &differs<&PictureFormat::prefer_fps>},
-    {.scope = Scope::Encoder, .changed = &differs<&PictureFormat::quality>},
+    {.scope = Scope::Encoder, .changed = &differs_encoder<&PictureFormat::quality>},
     {.scope = Scope::Encoder, .changed = &differs<&PictureFormat::keyframe_seconds>},
     {.scope = Scope::Encoder, .changed = &differs<&PictureFormat::references>},
     {.scope = Scope::Stream, .changed = &differs<&PictureFormat::level>},  // the TV's decoder is set up by it
@@ -128,7 +140,10 @@ static_assert(meta::field_count<SoundFormat>() == scope_table::kSound.size(),
 
 // The most a change from `before` to `after` needs (None: they are the same).
 [[nodiscard]] inline Scope picture_scope(const PictureFormat& before, const PictureFormat& after) noexcept {
-  return scope_table::scope_by(scope_table::kPicture, before, after);
+  const bool rate_moved = scope_table::by_our_hand(before, after) &&
+                          (before.kbps != after.kbps || before.quality != after.quality);
+  return std::max(scope_table::scope_by(scope_table::kPicture, before, after),
+                  rate_moved ? Scope::Retune : Scope::None);
 }
 // The same for the sound: a new stream, or taken in place (Retune), or None.
 [[nodiscard]] inline Scope sound_scope(const SoundFormat& before, const SoundFormat& after) noexcept {

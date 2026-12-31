@@ -143,6 +143,25 @@ FOC_TEST(scope_the_least_a_change_needs) {
   FOC_CHECK(picture_scope(kept, size) == Scope::Stream);
 }
 
+FOC_TEST(scope_a_capped_quality_takes_its_bitrate_and_quality_as_it_goes) {
+  PictureFormat kept{};
+  kept.rate = foc::settings::PictureRate::CappedQuality;
+  PictureFormat changed = kept;
+  changed.kbps = kept.kbps + 1000;
+  FOC_CHECK(picture_scope(kept, changed) == Scope::Retune);
+  changed = kept;
+  changed.quality = kept.quality + 10;
+  FOC_CHECK(picture_scope(kept, changed) == Scope::Retune);
+  // Into or out of it, or in any other mode: the encoder's, a new stream.
+  changed.rate = foc::settings::PictureRate::Quality;
+  FOC_CHECK(picture_scope(kept, changed) == Scope::Encoder);
+  PictureFormat constant{};
+  constant.rate = foc::settings::PictureRate::Constant;
+  changed = constant;
+  changed.kbps = constant.kbps + 1000;
+  FOC_CHECK(picture_scope(constant, changed) == Scope::Encoder);
+}
+
 FOC_TEST(scope_the_most_of_several_changes) {
   const PictureFormat kept{};
   PictureFormat several = kept;

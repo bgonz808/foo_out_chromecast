@@ -305,6 +305,11 @@ class VideoPipeline::Worker {
   void bridge(std::uint32_t cover_ms, std::uint32_t within_ms) noexcept {
     bridge_ask_.store(kBridgeAsked | (std::uint64_t{cover_ms} << kBridgeCoverShift) | within_ms);
   }
+  // A capped quality's bitrate and quality (VideoPipeline::retune), for take_rate on the
+  // worker's thread.
+  void rate(std::uint32_t kbps, std::uint32_t quality) noexcept {
+    rate_ask_.store(kRetuneAsked | (std::uint64_t{kbps} << kRateKbpsShift) | quality);
+  }
   // A new size limit (0: whole), FPS target (0: the cast's) and way of adapting, for
   // take_retune on the worker's thread.
   void retune(std::uint32_t budget_kpx, std::uint8_t fps, DrawAdapt adapt) noexcept {
@@ -485,6 +490,30 @@ class VideoPipeline::Worker {
     }
     layout_changed_ = true;
     return false;
+  }
+
+  void make_guard() {
+    // In quality mode the encoder spends what a picture asks: kept under the ceiling by
+    // our own hand (rate_guard.h) - and, for a target bitrate, at it. The other modes
+    // keep to their bitrate themselves.
+    guard_.reset();
+    if (setup_.rate_control == video::RateControl::Quality || capped()) {
+      guard_.emplace(ceiling(), setup_.frames_per_second,
+                     std::max<std::uint32_t>(setup_.keyframe_seconds, 1));
+      follow_set();
+    }
+  }
+
+  // A capped quality: the guard keeps to the quality and the bitrate as set.
+  void follow_set() noexcept {
+    if (capped() && guard_.has_value()) {
+      guard_->follow(setup_.kbps, video::RateGuard::quantiser_of(setup_.quality));
+    }
+  }
+
+  // Whether a quality is kept under the bitrate by our own hand (the Codec page's Quality VBR).
+  [[nodiscard]] bool capped() const noexcept {
+    return setup_.rate_control == video::RateControl::CappedQuality;
   }
 
   // The most kbit/s this picture's stream may carry: as set, or its level's ceiling.
@@ -1076,13 +1105,7 @@ class VideoPipeline::Worker {
       const life_stages::Timed timed(Part::EncoderThread, Way::SetUp);
       feed.emplace(encoder, timing().frame_duration(), [this] { encoder_spoke(); });
       feed_ = &*feed;
-      // In quality mode the encoder spends what a picture asks: kept under the ceiling by
-      // our own hand (rate_guard.h). The other modes keep to their bitrate themselves.
-      guard_.reset();
-      if (setup_.rate_control == video::RateControl::Quality) {
-        guard_.emplace(ceiling(), setup_.frames_per_second,
-                       std::max<std::uint32_t>(setup_.keyframe_seconds, 1));
-      }
+      make_guard();
     }
     life_stages::took(Part::All, Way::SetUp, time_since(began_));
 
@@ -1299,6 +1322,7 @@ class VideoPipeline::Worker {
       link_steps_.new_stream();
       start_most_ = 0;  // (start_stride: a new start)
       bridge_target_ = 0;
+      bridge_rate(false);
       start_paced_ = 0;
       ahead_frame_ = kNoFrame;  // (a picture asked for ahead was for the stream before)
       origin_frame_ = 0;
@@ -1736,6 +1760,7 @@ class VideoPipeline::Worker {
       bridge_target_ = cover_ms == 0 ? 0 : frames_made_ + static_cast<std::uint64_t>(frames_in_ms(cover_ms));
       bridge_began_ = Clock::now();
       bridge_until_ = bridge_began_ + std::chrono::milliseconds(within_ms);
+      bridge_rate(bridge_target_ != 0);
     }
     if (bridge_target_ == 0) {
       return 1;
@@ -1755,13 +1780,39 @@ class VideoPipeline::Worker {
     if (bridge_target_ != 0) {
       constexpr double kMicrosPerSecond = 1e6;
       VideoBoard::instance().add_event(std::format(
-          "Picture: restart: up to 1 frame in {} new for {:.2f} s, made to {:.2f} s; ~{}/s made",
+          "Picture: restart: up to 1 frame in {} new for {:.2f} s, made to {:.2f} s; ~{}/s made{}",
           std::max(bridge_most_, 1U), std::chrono::duration<double>(Clock::now() - bridge_began_).count(),
           timing().seconds_of(frames_made_),
-          picture_cost_us_ == 0 ? 0 : static_cast<std::uint32_t>(kMicrosPerSecond / picture_cost_us_)));
+          picture_cost_us_ == 0 ? 0 : static_cast<std::uint32_t>(kMicrosPerSecond / picture_cost_us_),
+          bridge_kbps_ != 0 ? std::format(" at {} kbit/s", bridge_kbps_) : std::string()));
     }
     bridge_target_ = 0;
     bridge_most_ = 0;
+    bridge_rate(false);
+  }
+
+  // The bitrate while sound is sent ahead for a restart: a quarter of what the picture has
+  // been making (the most of the last seconds; a light picture stays under the bitrate set),
+  // since the device is to take seconds of picture ahead of its playing, fast. Not under
+  // kLeastBridgeKbps nor over the one set.
+  [[nodiscard]] std::uint32_t bridge_kbps() const noexcept {
+    constexpr std::uint32_t kLeastBridgeKbps = 1000;
+    constexpr std::size_t kSecondsBack = 3;
+    std::uint32_t made = 0;
+    for (std::size_t ago = 0; ago < std::min<std::uint64_t>(status_.stats.seconds(), kSecondsBack); ++ago) {
+      made = std::max(made, status_.stats.kbps_seconds_ago(ago));
+    }
+    const std::uint32_t from = made != 0 ? std::min(made, setup_.kbps) : setup_.kbps;
+    return std::max(from / 4, std::min(setup_.kbps, kLeastBridgeKbps));
+  }
+
+  // A target bitrate (the only one that can move while the stream runs) follows the bridge:
+  // lower while it lasts, as set after.
+  void bridge_rate(bool bridging) noexcept {
+    if (capped() && guard_.has_value()) {
+      bridge_kbps_ = bridging ? bridge_kbps() : 0;
+      guard_->follow(bridging ? bridge_kbps_ : setup_.kbps, video::RateGuard::quantiser_of(setup_.quality));
+    }
   }
 
   [[nodiscard]] std::uint64_t start_target() const noexcept {
@@ -2633,6 +2684,7 @@ class VideoPipeline::Worker {
     constexpr std::uint32_t kWarmSeconds = 5;
     constexpr std::uint32_t kTestSeconds = 15;
     take_retune();
+    take_rate();
     streaming_seconds_ = active_.frames != nullptr ? streaming_seconds_ + 1 : 0;
     const std::uint32_t shared = std::exchange(shared_taken_, 0);
     // (A test aid: from its time on, half each way and whole in turn, 15 s each - so a
@@ -2842,6 +2894,24 @@ class VideoPipeline::Worker {
     VideoBoard::instance().add_event(std::format(
         "Picture: {} in place of {} in {:.0f} ms - the stream, encoder and layout kept", status_.visualiser,
         before, std::chrono::duration<double, std::milli>(Clock::now() - began).count()));
+  }
+
+  // A capped quality's bitrate or quality changed (the Codec page's Apply): the guard's from
+  // the next picture - the stream and the encoder go on.
+  void take_rate() {
+    constexpr std::uint64_t kLow = 0xFFFFFFFF;
+    const std::uint64_t asked = rate_ask_.exchange(0);
+    const auto kbps = static_cast<std::uint32_t>((asked >> kRateKbpsShift) & (kLow >> 1U));
+    const auto quality = static_cast<std::uint32_t>(asked & kLow);
+    if ((asked & kRetuneAsked) == 0 || !capped() || (kbps == setup_.kbps && quality == setup_.quality)) {
+      return;
+    }
+    setup_.kbps = kbps;
+    setup_.quality = quality;
+    status_.kbps = kbps;
+    bridge_rate(bridge_target_ != 0);
+    VideoBoard::instance().add_event(
+        std::format("Picture: retuned in place: quality {}, max {} kbit/s", quality, kbps));
   }
 
   // A new size limit, FPS target or way of adapting, taken while it draws (the Visualizers
@@ -3949,6 +4019,7 @@ class VideoPipeline::Worker {
   std::uint32_t start_most_ = 0;       // the start's stride at its most, this stream (start_stride; 0: none)
   std::uint32_t start_paced_ = 0;      // frames held for it
   std::uint32_t bridge_most_ = 0;      // the bridge's stride at its most (bridge_stride)
+  std::uint32_t bridge_kbps_ = 0;      // the bitrate followed while it lasts (bridge_rate; 0: as set)
   std::uint32_t picture_cost_us_ = 0;  // a picture's cost at the encoder's pace (learn_pace; 0: not yet)
   int gpu_priority_ = 0;               // (the test switch gpu_priority)
   static constexpr std::uint64_t kNoFrame = UINT64_MAX;
@@ -3961,7 +4032,9 @@ class VideoPipeline::Worker {
   static constexpr unsigned kRetuneFpsShift = 32;
   static constexpr unsigned kRetuneAdaptShift = 40;
   std::atomic<std::uint64_t> retune_{0};
-  std::uint64_t ahead_before_ = 0;  // the newest picture's number as it was asked
+  static constexpr unsigned kRateKbpsShift = 32;
+  std::atomic<std::uint64_t> rate_ask_{0};  // a capped quality's bitrate and quality asked for (rate)
+  std::uint64_t ahead_before_ = 0;          // the newest picture's number as it was asked
   bool host_failure_told_ = false;
   bool recording_sites_ = false;  // our allocations by call stack (record_sites)
   bool catching_up_ = false;
@@ -4093,6 +4166,8 @@ VideoPipeline::Setup VideoPipeline::from(const GUID& visualiser, const settings:
     rate = video::RateControl::VariableBitrate;
   } else if (format.rate == settings::PictureRate::Quality) {
     rate = video::RateControl::Quality;
+  } else if (format.rate == settings::PictureRate::CappedQuality) {
+    rate = video::RateControl::CappedQuality;
   }
   return Setup{
       .visualiser = visualiser,
@@ -4159,6 +4234,7 @@ void VideoPipeline::bridge(std::uint32_t cover_ms, std::uint32_t within_ms) {
 }
 void VideoPipeline::retune(const settings::PictureFormat& format) {
   worker_->retune(format.draw_budget_kpx, static_cast<std::uint8_t>(format.draw_fps), draw_adapt_of(format));
+  worker_->rate(format.kbps, format.quality);
 }
 
 void VideoPipeline::recompose(const settings::PictureFormat& format) {

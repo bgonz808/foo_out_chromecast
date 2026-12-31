@@ -454,7 +454,7 @@ PictureFormat picture_format() {
   format.draw_smaller = store.getConfigBool(picture_keys::kDrawSmaller, shipped.draw_smaller);
   format.rate =
       static_cast<PictureRate>(number(picture_keys::kRateControl, static_cast<std::uint32_t>(shipped.rate), 0,
-                                      static_cast<std::int64_t>(PictureRate::Quality)));
+                                      static_cast<std::int64_t>(PictureRate::CappedQuality)));
   format.speed =
       static_cast<PictureSpeed>(number(picture_keys::kSpeed, static_cast<std::uint32_t>(shipped.speed), 0,
                                        static_cast<std::int64_t>(PictureSpeed::Better)));

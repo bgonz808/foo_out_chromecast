@@ -149,8 +149,8 @@ class VideoPipeline {
   // gets there in that time too - one frame in k new, the fewest k its measured pace needs
   // (frames on demand). 0, 0: no longer.
   void bridge(std::uint32_t cover_ms, std::uint32_t within_ms);
-  // How the visualizer draws, from `format` (its size limit or Auto, FPS target, Prefer):
-  // taken as it goes, within a second - the stream goes on.
+  // How the visualizer draws, from `format` (its size limit or Auto, FPS target, Prefer), and
+  // a capped quality's bitrate and quality: taken as it goes, within a second - the stream goes on.
   void retune(const settings::PictureFormat& format);
   // Another visualizer in this picture: its host swapped on the picture's thread (with `format`'s
   // drawing settings), the stream, encoder, card and layout going on. The caller decides it may

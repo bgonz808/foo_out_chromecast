@@ -396,12 +396,20 @@ void video_header(OsdWords& words, const StatsOsd::Picture& picture) {
   figure(words, L"{}p{}", picture.height, picture.frames_per_second);
 }
 
+const wchar_t* mode_word(RateControl rate) noexcept {
+  if (rate == RateControl::CappedQuality) {
+    return L"max";
+  }
+  return rate == RateControl::ConstantBitrate ? L"constant" : L"variable";
+}
+
 void video_mode(OsdWords& words, OsdSlots& slots, const StatsOsd::Picture& picture) {
   section(words, {});
   switch (picture.rate_control) {
     case RateControl::ConstantBitrate:
     case RateControl::VariableBitrate:
-      plain(words, L"{} ", picture.rate_control == RateControl::ConstantBitrate ? L"constant" : L"variable");
+    case RateControl::CappedQuality:
+      plain(words, L"{} ", mode_word(picture.rate_control));
       tenths(words, at(slots, Slot::Target), picture.target_kbps, kThousand, true);
       plain(words, L" Mbit/s");
       break;

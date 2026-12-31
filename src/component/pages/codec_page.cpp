@@ -796,19 +796,25 @@ class CodecContent final : public PageContent {
   }
 
   void bits(Canvas& canvas) {
-    constexpr std::array<std::string_view, 3> kRateControls{"Constant bitrate", "Variable bitrate",
-                                                            "Quality"};
+    // Listed with the one to prefer first: the reverse of PictureRate's order (the kept values).
+    constexpr std::array<std::string_view, 4> kRateControls{"Quality VBR", "Quality", "Variable", "Constant"};
+    constexpr std::size_t kLast = kRateControls.size() - 1;
     canvas.heading("Bits");
-    choice(
-        canvas, "Rate control", kRateControls, static_cast<std::size_t>(edited_.rate),
-        [](CodecContent& page, std::size_t index) { page.edited_.rate = static_cast<PictureRate>(index); });
-    const bool by_quality = edited_.rate == PictureRate::Quality;
-    stepper(canvas, "Bitrate", say("{} kbit/s", edited_.kbps), !by_quality,
+    choice(canvas, "Rate control", kRateControls, kLast - static_cast<std::size_t>(edited_.rate),
+           [](CodecContent& page, std::size_t index) {
+             page.edited_.rate = static_cast<PictureRate>(kLast - index);
+           });
+    const bool capped = edited_.rate == PictureRate::CappedQuality;
+    const bool by_quality = edited_.rate == PictureRate::Quality || capped;
+    stepper(canvas, "Bitrate", say("{} kbit/s", edited_.kbps), !by_quality || capped,
             [](CodecContent& page, int direction) {
               page.edited_.kbps = step_along(kBitrates, page.edited_.kbps, direction);
             });
     if (edited_.rate == PictureRate::Variable) {
       controls::note(canvas, say("on average; up to {} kbit/s", edited_.kbps * 2));
+    }
+    if (capped) {
+      controls::note(canvas, "max, per ~1 s");
     }
     stepper(canvas, "Quality", say("{}", edited_.quality), by_quality, [](CodecContent& page, int direction) {
       const auto moved =
@@ -817,7 +823,8 @@ class CodecContent final : public PageContent {
           std::clamp<std::int64_t>(moved, settings::kLeastQuality, settings::kMostQuality));
     });
     if (by_quality) {
-      controls::note(canvas, "1-100, higher is better; the bitrate follows the picture");
+      controls::note(canvas, capped ? "1-100, higher is better; bitrate varies, up to the max"
+                                    : "1-100, higher is better; the bitrate follows the picture");
     }
   }
 

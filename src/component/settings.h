@@ -75,7 +75,10 @@ void save_delay(delays::Delay delay, std::chrono::milliseconds value);
 enum class PictureRate : std::uint8_t {
   Constant,  // the bitrate, steadily
   Variable,  // the bitrate on average, up to twice it where the picture needs it
-  Quality    // a quality (quality), the bitrate following
+  Quality,   // a quality (quality), the bitrate following
+  // A quality, never over the bitrate (a second): kept by the component a frame at a time, so
+  // both can be changed while casting. (Listed first on the Codec page: "Quality VBR".)
+  CappedQuality
 };
 // The cast's own figures over its picture (component/video/osd/stats_osd.h), for testing: on one
 // panel, or a ground under each line.
