@@ -301,6 +301,10 @@ class VideoPipeline::Worker {
   // The lead the device's buffer is to have (the output's target): no frame is made
   // further ahead than that.
   void set_lead(std::uint32_t lead_ms) noexcept { lead_ms_.store(lead_ms); }
+  // VideoPipeline::bridge, for bridge_stride on the worker's thread.
+  void bridge(std::uint32_t cover_ms, std::uint32_t within_ms) noexcept {
+    bridge_ask_.store(kBridgeAsked | (std::uint64_t{cover_ms} << kBridgeCoverShift) | within_ms);
+  }
   // A new size limit (0: whole), FPS target (0: the cast's) and way of adapting, for
   // take_retune on the worker's thread.
   void retune(std::uint32_t budget_kpx, std::uint8_t fps, DrawAdapt adapt) noexcept {
@@ -1294,6 +1298,7 @@ class VideoPipeline::Worker {
       frames_made_ = 0;
       link_steps_.new_stream();
       start_most_ = 0;  // (start_stride: a new start)
+      bridge_target_ = 0;
       start_paced_ = 0;
       ahead_frame_ = kNoFrame;  // (a picture asked for ahead was for the stream before)
       origin_frame_ = 0;
@@ -1717,6 +1722,48 @@ class VideoPipeline::Worker {
     return stride;
   }
 
+  // Sound sent ahead for a restart (VideoPipeline::bridge): the stride that brings the picture
+  // as far ahead as the sound, in the time the sound takes - by the same reckoning as a
+  // start's, at the pace learned (picture_cost_us_). Further than a start's goes: a few
+  // seconds played with fewer new pictures, against the sound waiting for every one of them.
+  [[nodiscard]] std::uint32_t bridge_stride() {
+    constexpr std::uint32_t kMostBridgeStride = 12;
+    constexpr std::uint32_t kLow = 0xFFFFFFFF;
+    if (const std::uint64_t asked = bridge_ask_.exchange(0); asked != 0) {
+      const auto cover_ms = static_cast<std::uint32_t>((asked >> kBridgeCoverShift) & (kLow >> 1U));
+      const auto within_ms = static_cast<std::uint32_t>(asked & kLow);
+      tell_bridge();  // (one before it, if any)
+      bridge_target_ = cover_ms == 0 ? 0 : frames_made_ + static_cast<std::uint64_t>(frames_in_ms(cover_ms));
+      bridge_began_ = Clock::now();
+      bridge_until_ = bridge_began_ + std::chrono::milliseconds(within_ms);
+    }
+    if (bridge_target_ == 0) {
+      return 1;
+    }
+    if (frames_made_ >= bridge_target_) {
+      tell_bridge();
+      return 1;
+    }
+    const auto left = std::chrono::duration_cast<std::chrono::microseconds>(bridge_until_ - Clock::now());
+    const std::uint32_t stride =
+        video::start_stride(frames_made_, bridge_target_, picture_cost_us_, left, kMostBridgeStride);
+    bridge_most_ = std::max(bridge_most_, stride);
+    return stride;
+  }
+
+  void tell_bridge() {
+    if (bridge_target_ != 0) {
+      constexpr double kMicrosPerSecond = 1e6;
+      VideoBoard::instance().add_event(std::format(
+          "Picture: restart: up to 1 frame in {} new for {:.2f} s, made to {:.2f} s; ~{}/s made",
+          std::max(bridge_most_, 1U), std::chrono::duration<double>(Clock::now() - bridge_began_).count(),
+          timing().seconds_of(frames_made_),
+          picture_cost_us_ == 0 ? 0 : static_cast<std::uint32_t>(kMicrosPerSecond / picture_cost_us_)));
+    }
+    bridge_target_ = 0;
+    bridge_most_ = 0;
+  }
+
   [[nodiscard]] std::uint64_t start_target() const noexcept {
     return static_cast<std::uint64_t>(frames_in_ms(start_rules::kPictureStartAheadMs));
   }
@@ -1825,7 +1872,7 @@ class VideoPipeline::Worker {
 
   void choose_stride() {
     stride_now_ = std::max({stride_steps_.stride(), link_stride_on_ ? link_steps_.stride() : 1U,
-                            start_stride(), forced_stride(), draw_rate_.step()});
+                            start_stride(), bridge_stride(), forced_stride(), draw_rate_.step()});
     if (start_most_ > 1 && !start_on()) {
       constexpr double kMicrosPerSecond = 1e6;
       VideoBoard::instance().add_event(std::format(
@@ -3747,6 +3794,13 @@ class VideoPipeline::Worker {
   // encoder's thread runs, read only by it.
   video::Depth depth_ = video::Depth::Eight;
   std::atomic<std::uint32_t> lead_ms_{0};  // see set_lead (here: in the hole after the four above)
+  // VideoPipeline::bridge as asked: kBridgeAsked, cover_ms above kBridgeCoverShift, within_ms below.
+  static constexpr std::uint64_t kBridgeAsked = std::uint64_t{1} << 63U;
+  static constexpr unsigned kBridgeCoverShift = 32;
+  std::atomic<std::uint64_t> bridge_ask_{0};
+  std::uint64_t bridge_target_ = 0;  // the frame the bridge's stride ends at (bridge_stride; 0: none)
+  Clock::time_point bridge_began_;
+  Clock::time_point bridge_until_;
   Clock::time_point streamless_since_ = Clock::now();  // this thread only
   // Its output closed then, and the keeper has it (picture_keeper.h); none: an output has.
   std::optional<Clock::time_point> orphaned_ FOC_GUARDED_BY(mutex_);
@@ -3894,6 +3948,7 @@ class VideoPipeline::Worker {
   std::uint32_t stride_now_ = 1;       // in use: the start's or pace_stride's (choose_stride)
   std::uint32_t start_most_ = 0;       // the start's stride at its most, this stream (start_stride; 0: none)
   std::uint32_t start_paced_ = 0;      // frames held for it
+  std::uint32_t bridge_most_ = 0;      // the bridge's stride at its most (bridge_stride)
   std::uint32_t picture_cost_us_ = 0;  // a picture's cost at the encoder's pace (learn_pace; 0: not yet)
   int gpu_priority_ = 0;               // (the test switch gpu_priority)
   static constexpr std::uint64_t kNoFrame = UINT64_MAX;
@@ -4098,6 +4153,9 @@ void VideoPipeline::set_track(const metadb_handle_ptr& track) {
 }
 void VideoPipeline::set_lead(std::uint32_t lead_ms) {
   worker_->set_lead(lead_ms);
+}
+void VideoPipeline::bridge(std::uint32_t cover_ms, std::uint32_t within_ms) {
+  worker_->bridge(cover_ms, within_ms);
 }
 void VideoPipeline::retune(const settings::PictureFormat& format) {
   worker_->retune(format.draw_budget_kpx, static_cast<std::uint8_t>(format.draw_fps), draw_adapt_of(format));

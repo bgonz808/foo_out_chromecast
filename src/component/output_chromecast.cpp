@@ -746,6 +746,7 @@ class OutputChromecast : public output_impl {
       bridge_ms_ = wanted;
       current.stream->set_bridging(wanted != 0);
       if (const std::uint32_t target = lead_to_run(); target != 0 && target != lead_ms_) {
+        bridge_picture(wanted != 0 && target > lead_ms_ ? target - lead_ms_ : 0);
         log(LogLevel::Info, "\"{}\": device buffer {:.2f} s -> {:.2f} s {}", device_name_,
             lead_ms_ / kMillisecondsPerSecondReal, target / kMillisecondsPerSecondReal,
             wanted != 0 ? "for the restart" : "(foobar2000 did not restart)");
@@ -757,6 +758,16 @@ class OutputChromecast : public output_impl {
     }
     if (wanted != 0) {
       bridge::progress(held_ms(current, media));
+    }
+  }
+
+  // The picture goes as far ahead as the sound, in the time the sound takes: foobar2000 hands
+  // sound over at about four times its playing speed (measured: 7 s more in 1.3-1.9 s).
+  void bridge_picture(std::uint32_t more_ms) {
+    constexpr std::uint32_t kSoundSpeed = 4;
+    constexpr std::uint32_t kLeastMs = 1000;
+    if (picture_ != nullptr) {
+      picture_->bridge(more_ms, more_ms == 0 ? 0 : std::max(more_ms / kSoundSpeed, kLeastMs));
     }
   }
 

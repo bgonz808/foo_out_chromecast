@@ -144,6 +144,11 @@ class VideoPipeline {
   // The lead the device's buffer is to have, in ms (its target): sizes what the encoded
   // frames are kept in - none is made further ahead.
   void set_lead(std::uint32_t lead_ms);
+  // The device's buffer is being deepened at once by `cover_ms` (sound sent ahead for a
+  // restart of foobar2000), which the sound takes about `within_ms` to do: the picture
+  // gets there in that time too - one frame in k new, the fewest k its measured pace needs
+  // (frames on demand). 0, 0: no longer.
+  void bridge(std::uint32_t cover_ms, std::uint32_t within_ms);
   // How the visualizer draws, from `format` (its size limit or Auto, FPS target, Prefer):
   // taken as it goes, within a second - the stream goes on.
   void retune(const settings::PictureFormat& format);
