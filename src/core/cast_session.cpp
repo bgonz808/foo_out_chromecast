@@ -61,6 +61,9 @@ constexpr auto kCloseFlushBudget = 500ms;
 // A seek arrives as "stop" immediately followed by "load". Holding the stop back
 // this long lets the load replace it, so the device does one thing instead of two.
 constexpr auto kStopGrace = 250ms;
+// After a restart of foobar2000: how long the receiver's answer on what it plays is waited for
+// before the first stream is loaded instead of queued.
+constexpr auto kAdoptWait = 1500ms;
 // Longest a new load waits for the device to answer the previous one. While a
 // user scrubs, only the newest position matters; sending every intermediate load
 // makes the device work through all of them one after another.
@@ -791,7 +794,8 @@ class CastSession::Worker {
     local_.phase = SessionPhase::Launching;
     deadline_ = Clock::now() + kLaunchTimeout;
     send_simple(kNamespaceConnection, kPlatformReceiverId, "CONNECT");
-    if (rejoining_) {
+    foreign_ = options_.take_over && !ever_ready_ ? Foreign::Asking : Foreign::None;
+    if (rejoining_ || foreign_ == Foreign::Asking) {
       // Ask what is running before launching anything: if our receiver application
       // is still there, it is still playing, and must only be rejoined.
       send_request(kNamespaceReceiver, kPlatformReceiverId, "GET_STATUS");
@@ -892,6 +896,28 @@ class CastSession::Worker {
                                     std::make_move_iterator(enqueue.end()));
   }
 
+  // A load marked after_playing (the first stream after a restart of foobar2000): queued
+  // behind what the device still plays, or left a plain load if it plays nothing of ours.
+  // False while that is not known yet: the requests were put back.
+  [[nodiscard]] bool queue_behind_foreign(Desired& desired) {
+    if (!desired.load || !desired.load->after_playing) {
+      return true;
+    }
+    if (foreign_ == Foreign::Adopting && Clock::now() < adopt_deadline_) {
+      put_back(std::move(desired.load), std::move(desired.enqueue));
+      return false;
+    }
+    if (foreign_ == Foreign::Adopting) {
+      foreign_ = Foreign::None;  // (no answer in time)
+    }
+    desired.load->after_playing = false;
+    if (foreign_ == Foreign::Playing && media_session_id_) {
+      waiting_.push_back(std::move(*desired.load));
+      desired.load.reset();
+    }
+    return true;
+  }
+
   void apply_desired() {
     if (tls_.state() != TlsClient::State::Established || local_.phase == SessionPhase::Failed) {
       return;
@@ -932,7 +958,11 @@ class CastSession::Worker {
       }
       return;
     }
+    if (!queue_behind_foreign(desired)) {
+      return;
+    }
     if (desired.load) {
+      foreign_ = Foreign::None;
       queued_metadata_.reset();  // a load carries its own metadata
       forget_queue();
       stop_at_.reset();  // the load replaces whatever is playing; no separate stop
@@ -1007,6 +1037,9 @@ class CastSession::Worker {
                     .add("items", json::Value(std::move(items)))
                     .build());
       log(LogLevel::Info, "{}: queued {}", endpoint_.host, request.path);
+      if (foreign_ == Foreign::Playing) {
+        start_timeline::queued();  // this run's first stream: its start is told from here
+      }
       upcoming_.push_back(Upcoming{.request = std::move(request), .item_id = std::nullopt});
     }
     waiting_.clear();
@@ -1042,6 +1075,7 @@ class CastSession::Worker {
       next = upcoming_.begin();  // ids not learned yet: items play in queue order
     }
     log(LogLevel::Info, "{}: now playing queued stream {}", endpoint_.host, next->request.path);
+    foreign_ = Foreign::None;
     trace::load(endpoint_.host, next->request.path);
     watch_closely();
     local_.media = MediaSnapshot{};
@@ -1283,6 +1317,11 @@ class CastSession::Worker {
       if (local_.phase == SessionPhase::Ready) {
         return fail(SessionFailure::Interrupted, "another application took over the device");
       }
+      if (foreign_ == Foreign::Asking) {
+        foreign_ = Foreign::None;
+        log(LogLevel::Info, "{}: the receiver application is no longer running; starting it", endpoint_.host);
+        launch();
+      }
       if (rejoining_) {
         // The receiver application went away while we were disconnected. Start it
         // again and load the stream again.
@@ -1315,6 +1354,12 @@ class CastSession::Worker {
       adopt_on_status_ = true;
       log(LogLevel::Info, "{}: reconnected after {} s; rejoining playback", endpoint_.host,
           lost_at_ ? std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - *lost_at_).count() : 0);
+      send_request(kNamespaceMedia, transport_id_, "GET_STATUS");
+    } else if (foreign_ == Foreign::Asking) {
+      foreign_ = Foreign::Adopting;
+      adopt_deadline_ = Clock::now() + kAdoptWait;
+      log(LogLevel::Info, "{}: the receiver application is still running; checking what it is playing",
+          endpoint_.host);
       send_request(kNamespaceMedia, transport_id_, "GET_STATUS");
     } else {
       log(LogLevel::Info, "{}: receiver application ready", endpoint_.host);
@@ -1354,6 +1399,10 @@ class CastSession::Worker {
     const json::View entries = payload["status"];
     if (entries.kind() != json::View::Kind::Array) {
       return;
+    }
+    if (foreign_ == Foreign::Adopting && !awaiting_ack_) {
+      adopt_foreign(entries);
+      return;  // (what it plays is not a stream of this run: its state is not told)
     }
     const bool reply_to_load = awaiting_ack_ && payload["requestId"].integer() == load_request_id_;
     for (const json::View entry : entries.items()) {
@@ -1401,6 +1450,53 @@ class CastSession::Worker {
     }
   }
 
+  // After a restart of foobar2000 (Options::take_over): the media session the receiver
+  // application still plays, if any, is taken as the one to queue behind.
+  void adopt_foreign(json::View entries) {
+    foreign_ = Foreign::None;
+    for (const json::View entry : entries.items()) {
+      const std::optional<std::int64_t> id = entry["mediaSessionId"].integer();
+      if (!id || entry["playerState"].is("IDLE")) {
+        continue;
+      }
+      media_session_id_ = id;
+      current_item_id_ = entry["currentItemId"].integer();
+      foreign_ = Foreign::Playing;
+      log(LogLevel::Info, "{}: the device is still playing the stream from before the restart",
+          endpoint_.host);
+      return;
+    }
+    log(LogLevel::Info, "{}: the device is no longer playing the stream from before the restart",
+        endpoint_.host);
+  }
+
+  // Still the stream from before the restart: not this run's, and nothing of it is told -
+  // but its end without moving on means the queued stream must be loaded.
+  void foreign_status(json::View entry) {
+    if (entry["playerState"].is("IDLE")) {
+      media_session_id_.reset();
+      load_instead_of_queue();
+    }
+  }
+
+  // What the device played from before the restart ended without moving on to the stream
+  // queued behind it (an error, or the queue was dropped): that stream is loaded instead.
+  void load_instead_of_queue() {
+    if (foreign_ != Foreign::Playing) {
+      return;
+    }
+    foreign_ = Foreign::None;
+    if (upcoming_.empty()) {
+      return;
+    }
+    LoadRequest next = std::move(upcoming_.front().request);
+    forget_queue();
+    log(LogLevel::Info, "{}: the device did not move on to the queued stream; loading {}", endpoint_.host,
+        next.path);
+    local_.media = MediaSnapshot{};
+    deferred_load_ = std::move(next);
+  }
+
   [[nodiscard]] bool is_loaded_stream(json::View entry) const {
     json::Unescaped room;
     const std::optional<std::string_view> content = entry["media"]["contentId"].text(room);
@@ -1446,6 +1542,10 @@ class CastSession::Worker {
     }
     if (item) {
       current_item_id_ = item;
+    }
+    if (foreign_ == Foreign::Playing) {
+      foreign_status(entry);
+      return;
     }
 
     MediaSnapshot& media = local_.media;
@@ -1515,6 +1615,7 @@ class CastSession::Worker {
     if (media.player_state == PlayerState::Idle && media.idle_reason != IdleReason::None) {
       // Terminal: the device has discarded this media session.
       media_session_id_.reset();
+      load_instead_of_queue();
     }
   }
 
@@ -1625,6 +1726,10 @@ class CastSession::Worker {
   bool ever_ready_ = false;
   bool rejoining_ = false;
   bool adopt_on_status_ = false;
+  // After a restart of foobar2000 (Options::take_over): asking the receiver first; then
+  // waiting for what it plays (until adopt_deadline_); then, if it plays, queueing behind it.
+  enum class Foreign : std::uint8_t { None, Asking, Adopting, Playing };
+  Foreign foreign_ = Foreign::None;
   bool played_current_ = false;               // the loaded stream has played
   std::optional<bool> active_input_;          // the device is what its TV shows, as it last said
   std::optional<bool> standing_by_;           // the device is standing by (its TV off), as it last said
@@ -1636,6 +1741,7 @@ class CastSession::Worker {
   std::optional<double> applied_volume_;
 
   Clock::time_point deadline_;  // handshake, then launch
+  Clock::time_point adopt_deadline_;
   Clock::time_point last_receive_;
   Clock::time_point last_ping_;
   Clock::time_point last_status_poll_;

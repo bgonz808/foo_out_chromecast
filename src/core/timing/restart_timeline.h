@@ -27,6 +27,9 @@ struct Times {
   // line counts from it. The same as load_ms unless that stream was not the first loaded.
   std::optional<std::int64_t> first_load_ms;
   std::uint32_t loads = 0;  // LOADs sent in this run, by the time the line is told
+  // No LOAD: the stream was queued behind what the device still played, at load_ms, and
+  // the device moved on to it by itself at playing_ms.
+  bool queued = false;
   // The device played it: when it said so, less how far into the stream it said it was.
   std::optional<std::int64_t> playing_ms;
   std::optional<std::int64_t> said_ms;   // when it said so

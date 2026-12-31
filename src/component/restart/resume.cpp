@@ -131,6 +131,22 @@ bool apply_held(ResumeNote& note) {
   return true;
 }
 
+// This run takes over from the one before (resume::handing_over), and its seek is still due
+// (resume::seek_due); armed as foobar2000 starts, each for a limited time.
+std::atomic<bool> g_handing_over{false};
+std::atomic<bool> g_seek_due{false};
+std::atomic<std::int64_t> g_armed_at_ms{0};
+
+bool armed_lately() {
+  constexpr std::int64_t kArmedForMs = 15000;
+  return wall_clock_ms() - g_armed_at_ms.load() < kArmedForMs;
+}
+
+void disarm() {
+  g_handing_over.store(false);
+  g_seek_due.store(false);
+}
+
 // A note fresh enough to tell the restart it was left for (restart_report.h).
 void watch_restart(const ResumeNote& note) {
   const std::int64_t age_ms = wall_clock_ms() - note.saved_at_ms;
@@ -205,21 +221,27 @@ class ResumeTracker : public play_callback_static {
     store->setConfigString(kResumeKey, "");  // single use, whatever happens next
     const std::optional<ResumeNote> note = decode(stored->c_str());
     if (!note) {
+      disarm();
       return;
     }
     watch_restart(*note);
     const std::int64_t age_ms = wall_clock_ms() - note->saved_at_ms;
     if (age_ms < 0 || age_ms > kMaxAgeMs || note->path != track->get_path() ||
         note->subsong != track->get_subsong_index()) {
+      disarm();
       return;
     }
-    // The device went on playing until it ran out of what it held.
-    const double advanced =
-        static_cast<double>(std::min<std::int64_t>(age_ms, note->device_ms)) / kMillisecondsPerSecond;
+    // The device went on playing until it ran out of what it held. Handing over, the new
+    // stream is queued behind the old one: it continues where that one ends.
+    const std::int64_t played_ms = g_handing_over.load() && armed_lately()
+                                       ? std::int64_t{note->device_ms}
+                                       : std::min<std::int64_t>(age_ms, note->device_ms);
+    const double advanced = static_cast<double>(played_ms) / kMillisecondsPerSecond;
     const double target = note->position_seconds + advanced;
     if (target + kEndGuardSeconds >= track->get_length()) {
       log(LogLevel::Info,
           "the device played past the end of the track while foobar2000 was closed; not adjusting");
+      disarm();
       return;
     }
     log(LogLevel::Info,
@@ -267,10 +289,32 @@ void start_if_handing_over() {
   playback->start();
 }
 
+// As foobar2000 starts, before anything plays: is the device still playing what it was left
+// with? Then the first stream continues it (resume.h).
+void arm_if_handing_over() {
+  constexpr std::int64_t kGraceMs = 5000;
+  if (!settings::resume_on_restart()) {
+    return;
+  }
+  const std::optional<ResumeNote> note =
+      decode(fb2k::configStore::get()->getConfigString(kResumeKey)->c_str());
+  if (!note) {
+    return;
+  }
+  const std::int64_t age_ms = wall_clock_ms() - note->saved_at_ms;
+  if (age_ms < 0 || age_ms > static_cast<std::int64_t>(note->device_ms) + kGraceMs) {
+    return;
+  }
+  g_armed_at_ms.store(wall_clock_ms());
+  g_handing_over.store(true);
+  g_seek_due.store(true);
+}
+
 class ResumeStartup : public initquit {
  public:
   // After start-up has finished, not during it.
   void on_init() override {
+    arm_if_handing_over();
     fb2k::inMainThread([] { start_if_handing_over(); });
   }
   void on_quit() override {}
@@ -281,6 +325,22 @@ initquit_factory_t<ResumeStartup> g_resume_startup;
 }  // namespace
 
 namespace resume {
+
+bool handing_over() noexcept {
+  return g_handing_over.load() && armed_lately();
+}
+
+bool take_first_stream() noexcept {
+  return g_handing_over.exchange(false) && armed_lately();
+}
+
+bool seek_due() noexcept {
+  return g_seek_due.load() && armed_lately();
+}
+
+void seek_landed() noexcept {
+  g_seek_due.store(false);
+}
 
 void held_at_close(std::uint32_t held_ms) {
   g_held_ms.store(held_ms);

@@ -55,9 +55,12 @@ void tell() {
   if (!g_times.playing_ms) {
     g_times.loads = start_timeline::snapshot().loads;
   }
-  if (g_times.playing_ms) {
-    bridge::restart_took(static_cast<std::uint32_t>(
-        std::clamp<std::int64_t>(*g_times.playing_ms - g_times.closed_ms, 0, UINT32_MAX)));
+  // What the next restart's sound must last for: until the device plays again - or, queued
+  // behind what it played, until the new stream was queued (it then played out what it
+  // held, however much that was: not a time the restart took).
+  if (const std::optional<std::int64_t> back = g_times.queued ? g_times.load_ms : g_times.playing_ms; back) {
+    bridge::restart_took(
+        static_cast<std::uint32_t>(std::clamp<std::int64_t>(*back - g_times.closed_ms, 0, UINT32_MAX)));
   }
   g_line = restart_timeline::describe(g_times);
   g_told.store(true, std::memory_order_release);
@@ -80,6 +83,7 @@ void begin(std::int64_t closed_ms, std::optional<std::uint32_t> sent_ms) {
                                     .load_ms = std::nullopt,
                                     .first_load_ms = std::nullopt,
                                     .loads = 0,
+                                    .queued = false,
                                     .playing_ms = std::nullopt,
                                     .said_ms = std::nullopt,
                                     .sent_ms = sent_ms,
@@ -112,7 +116,8 @@ void cast_playing(const start_timeline::Snapshot& start) {
   const std::int64_t load = said - after_load;
   const std::int64_t first_load = load - std::max(start.first_load_before_ms, 0);
   const std::uint32_t loads = start.loads;
-  fb2k::inMainThread([said, playing, load, first_load, loads] {
+  const bool queued = start.queued;
+  fb2k::inMainThread([said, playing, load, first_load, loads, queued] {
     if (!g_watching.load() || g_times.playing_ms) {
       return;
     }
@@ -121,6 +126,7 @@ void cast_playing(const start_timeline::Snapshot& start) {
     g_times.load_ms = load;
     g_times.first_load_ms = first_load;
     g_times.loads = loads;
+    g_times.queued = queued;
     if (startup_stages::times().library_ms) {
       tell();
     }  // else told as the library is ready (library_ready()), or as the wait ends

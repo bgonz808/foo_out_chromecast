@@ -109,6 +109,10 @@ struct LoadRequest {
   // While a media session is open, play this as a new item of its queue, at once,
   // instead of loading it afresh (the device keeps its player: a quicker start).
   bool in_queue = false;
+  // In a session that takes over (Options::take_over): queued behind what the device still
+  // plays from before the restart, so that it plays that out and moves on to this by
+  // itself; loaded, to play at once, if it plays nothing of ours any more.
+  bool after_playing = false;
   // Told to the device as a live stream, not a buffered one (streamType). To find out
   // what its player does with each - how much it wants in hand before it plays, when
   // it stops to buffer; buffered is what every stream has been so far.
@@ -139,6 +143,11 @@ class CastSession {
     // Stop the receiver application when the session ends, returning the device to
     // its idle screen instead of leaving an idle player on it.
     bool stop_app_on_close = true;
+    // This session follows a restart of foobar2000 in the middle of a cast: the receiver
+    // application may still be running and playing what it was left with. It is asked first
+    // (not launched anew, which takes as long as a launch), and a load marked after_playing
+    // is queued behind what it plays.
+    bool take_over = false;
     // Receiver application to launch. The default is Google's stock Default Media
     // Receiver; a registered Styled or Custom Media Receiver id replaces it (and
     // with it the application name the device shows).

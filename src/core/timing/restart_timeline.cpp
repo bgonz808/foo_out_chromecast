@@ -96,6 +96,35 @@ std::string without_cast(const Times& times) {
   return line;
 }
 
+// Queued behind what the device still played: it played that out and moved on by itself.
+std::string queued_line(const Times& times, const Cast& cast) {
+  std::string line = std::format("restart: playing the new stream {:.2f} s after foobar2000 was closed",
+                                 seconds_between(times.closed_ms, cast.playing));
+  if (times.sent_ms) {
+    const std::int64_t ran_out = times.closed_ms + *times.sent_ms;
+    line += std::format(", {:.2f} s silent", seconds_between(std::min(ran_out, cast.playing), cast.playing));
+  }
+  line +=
+      std::format(" - closing and reopening {:.2f} s", seconds_between(times.closed_ms, times.started_ms));
+  if (times.playback_ms) {
+    line += std::format(", reopened to playback {:.2f} s ({}; {}), playback to queued {:.2f} s",
+                        seconds_between(times.started_ms, *times.playback_ms), figures_text(times),
+                        by_text(times), seconds_between(*times.playback_ms, cast.load));
+  } else {
+    line += std::format(", reopened to queued {:.2f} s ({})", seconds_between(times.started_ms, cast.load),
+                        figures_text(times));
+  }
+  line += std::format(", queued to playing {:.2f} s", seconds_between(cast.load, cast.playing));
+  if (times.sent_ms) {
+    const std::int64_t ran_out = times.closed_ms + *times.sent_ms;
+    line += std::format("; the device held {:.2f} s", held_seconds(times));
+    if (cast.playing < ran_out) {
+      line += std::format(", moved on with {:.2f} s left", seconds_between(cast.playing, ran_out));
+    }
+  }
+  return line;
+}
+
 }  // namespace
 
 std::string describe(const Times& times) {
@@ -106,6 +135,9 @@ std::string describe(const Times& times) {
                   .load = *times.load_ms,
                   .playing = *times.playing_ms,
                   .said = times.said_ms};
+  if (times.queued) {
+    return queued_line(times, cast);
+  }
   std::string line = std::format("restart: playing again {:.2f} s after foobar2000 was closed",
                                  seconds_between(times.closed_ms, cast.playing));
   if (times.sent_ms) {

@@ -117,6 +117,13 @@ class RestartCommand : public mainmenu_commands {
         "back.";
     return true;
   }
+  // Shown with Shift held (and to keyboard shortcuts and the command line): foobar2000's own
+  // restarts are what the bridge is for; this one is for trying it.
+  bool get_display(t_uint32 index, pfc::string_base& text, t_uint32& flags) override {
+    get_name(index, text);
+    flags = flag_defaulthidden;
+    return true;
+  }
   GUID get_parent() override { return mainmenu_groups::file_etc_exit; }
   void execute(t_uint32, service_ptr_t<service_base>) override { bridge_and_restart(); }
 };

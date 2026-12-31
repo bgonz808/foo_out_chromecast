@@ -23,6 +23,9 @@ inline constexpr std::size_t kStages = 6;
 
 // A LOAD was sent: a new timeline begins.
 void loaded() noexcept;
+// The same for a stream queued behind what the device still plays (after a restart of
+// foobar2000): the timeline begins as it is queued, and its "playing" is the device moving on to it.
+void queued() noexcept;
 
 // `stage` was reached; only the first time after a LOAD counts.
 void reached(Stage stage) noexcept;
@@ -33,6 +36,7 @@ void playing(std::optional<double> position_seconds) noexcept;
 
 struct Snapshot {
   bool started = false;  // a LOAD has been sent
+  bool queued = false;   // ... no: the stream was queued behind what the device played (queued())
   // Milliseconds after the LOAD for each stage; -1 if not reached (yet).
   std::array<std::int32_t, kStages> ms{-1, -1, -1, -1, -1, -1};
   std::uint32_t stalls = 0;      // times the device stopped to wait for data after it played

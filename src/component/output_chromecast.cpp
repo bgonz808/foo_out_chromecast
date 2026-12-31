@@ -205,6 +205,7 @@ class OutputChromecast : public output_impl {
     server_ = acquire_stream_server();
     position_check_seconds_ = settings::position_check_seconds();
     const CastSession::Options options{.stop_app_on_close = settings::stop_app_on_close(),
+                                       .take_over = resume::handing_over(),
                                        .app_id = settings::receiver_app_id(),
                                        .steady_status_poll_seconds = position_check_seconds_};
     session_key_ = {.host = info->host,
@@ -423,6 +424,9 @@ class OutputChromecast : public output_impl {
 
   t_size can_write_samples() override {
     // At a track boundary the next write opens a fresh, empty stream.
+    if (segments_.empty() && resume::seek_due()) {
+      return 0;  // after a restart: no stream before the position is where the device's old one ends
+    }
     if (segments_.empty() || boundary_pending_) {
       return capacity_frames();
     }
@@ -440,7 +444,7 @@ class OutputChromecast : public output_impl {
       }
       trace::first_audio();
       refresh_settings();
-      start_segment(RequestKind::Load);
+      start_segment(resume::take_first_stream() ? RequestKind::TakeOver : RequestKind::Load);
     } else if (std::exchange(boundary_pending_, false)) {
       // A new track begins with these samples: close the previous track's stream and
       // queue a new one. The device finishes the old one, then moves on by itself,
@@ -500,6 +504,9 @@ class OutputChromecast : public output_impl {
 
   void on_flush() override {
     trace::flush();
+    if (segments_.empty()) {
+      resume::seek_landed();
+    }
     drop_streams();
     skipped_ = true;  // what comes next replaces what was playing: a skip or a seek
   }
@@ -525,8 +532,11 @@ class OutputChromecast : public output_impl {
   };
 
   enum class RequestKind : std::uint8_t {
-    Load,    // replace whatever the device is playing
-    Enqueue  // play after the stream before it
+    Load,     // replace whatever the device is playing
+    Enqueue,  // play after the stream before it
+    // The first stream after a restart of foobar2000: after what the device still plays from
+    // before it, if it does (LoadRequest::after_playing).
+    TakeOver
   };
 
   // Re-reads the settings that shape a stream. foobar2000 keeps one output object
@@ -752,9 +762,10 @@ class OutputChromecast : public output_impl {
 
   // What the device has been sent of `segment` and not played, ms.
   [[nodiscard]] std::uint32_t held_ms(const Segment& segment, const MediaSnapshot& media) const {
-    const std::uint64_t read = segment.stream->frames_read();
+    // (With a picture: what its fragments carried, not what the muxer still held for pictures to come.)
+    const std::uint64_t sent = segment.stream->frames_sent();
     const std::uint64_t played = segment.stream->frames_written() - unplayed_frames(segment, media);
-    return to_ms(read - std::min(read, played));
+    return to_ms(sent - std::min(sent, played));
   }
 
   // foobar2000 is closing in the middle of a cast: the playing stream sends what it has and
@@ -1368,7 +1379,7 @@ class OutputChromecast : public output_impl {
       segment.stream->wake_on_delivery(update_wake_);
     }
     segment.stream->set_paused(paused_);
-    if (kind == RequestKind::Enqueue) {
+    if (kind != RequestKind::Load) {
       segment.stream->wait_to_play();  // fetched ahead of its turn; paced once it plays
     }
     segment.path = server_->publish(segment.stream);
@@ -1398,6 +1409,12 @@ class OutputChromecast : public output_impl {
     const bool skip = std::exchange(skipped_, false);
     if (kind == RequestKind::Enqueue) {
       session_->enqueue(std::move(request));
+    } else if (kind == RequestKind::TakeOver) {
+      // After a restart of foobar2000: behind what the device still plays, if it does (the
+      // session finds out); it plays that out and moves on to this by itself.
+      request.after_playing = true;
+      session_->set_paused(paused_);
+      session_->load(std::move(request));
     } else if (skip && settings::skip_in_queue()) {
       // A skip: played as an item of the device's playing queue, at once (the
       // session falls back to a load if no media session is open).

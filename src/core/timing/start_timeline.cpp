@@ -28,8 +28,9 @@ class Timeline {
     return timeline;
   }
 
-  void loaded() FOC_EXCLUDES(mutex_) {
+  void loaded(bool queued) FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
+    queued_ = queued;
     load_ = Clock::now();
     if (loads_++ == 0) {
       first_load_ = load_;
@@ -68,7 +69,12 @@ class Timeline {
         done = taken(-1);
       }
     }
-    if (!again) {
+    if (!again && done.queued) {
+      log(LogLevel::Info,
+          "start: queued behind the stream from before the restart; after queuing: request {} ms, header {} "
+          "ms, sound {} ms, picture {} ms, playing {} ms",
+          done.ms.at(0), done.ms.at(1), done.ms.at(2), done.ms.at(3), done.ms.at(5));
+    } else if (!again) {
       const std::string into = done.playing_position_ms >= 0
                                    ? std::format(", {} ms into the stream", done.playing_position_ms)
                                    : "";
@@ -132,6 +138,7 @@ class Timeline {
  private:
   [[nodiscard]] Snapshot taken(std::int32_t resumed) const FOC_REQUIRES(mutex_) {
     return Snapshot{.started = started_,
+                    .queued = queued_,
                     .ms = reached_,
                     .stalls = stalls_,
                     .last_stall = last_stall_,
@@ -146,6 +153,7 @@ class Timeline {
   Mutex mutex_;
   Clock::time_point load_ FOC_GUARDED_BY(mutex_);
   bool started_ FOC_GUARDED_BY(mutex_) = false;
+  bool queued_ FOC_GUARDED_BY(mutex_) = false;
   std::uint32_t stalls_ FOC_GUARDED_BY(mutex_) = 0;
   bool stalled_now_ FOC_GUARDED_BY(mutex_) = false;  // the device waits for data since the last stall
   std::int32_t last_stall_ FOC_GUARDED_BY(mutex_) = -1;
@@ -160,7 +168,14 @@ class Timeline {
 
 void loaded() noexcept {
   try {
-    Timeline::instance().loaded();
+    Timeline::instance().loaded(false);
+  } catch (...) {  // NOLINT(bugprone-empty-catch): figures only; never at the cost of a cast
+  }
+}
+
+void queued() noexcept {
+  try {
+    Timeline::instance().loaded(true);
   } catch (...) {  // NOLINT(bugprone-empty-catch): figures only; never at the cost of a cast
   }
 }

@@ -874,6 +874,16 @@ std::vector<std::byte> begin_stream(const PcmStream& stream, std::optional<Strea
   return stream.header();
 }
 
+// With a picture: how far the fragments sent so far carry the sound and the picture.
+void note_sent_ends(PcmStream& stream, const std::optional<StreamEncoder>& encoder) {
+  if (!encoder) {
+    return;
+  }
+  if (const std::optional<video::AvMuxer::SentEnds> ends = encoder->sent_ends(); ends && ends->picture) {
+    stream.note_sent_ends(ends->sound, *ends->picture);
+  }
+}
+
 // Encodes what peek() showed, if the stream is encoded, and releases it: the stream
 // gets that space back before the (possibly slow) send. Nothing if it is sent as is.
 std::optional<std::span<const std::byte>> encode_view(PcmStream& stream, std::uint64_t token,
@@ -884,9 +894,7 @@ std::optional<std::span<const std::byte>> encode_view(PcmStream& stream, std::ui
   }
   encoder->follow_shed(stream);
   const std::span<const std::byte> encoded = encoder->encode(view.first, view.second);
-  if (const std::optional<video::AvMuxer::SentEnds> ends = encoder->sent_ends(); ends && ends->picture) {
-    stream.note_sent_ends(ends->sound, *ends->picture);
-  }
+  note_sent_ends(stream, encoder);
   if (const FlacEncoder::Tally* tally = encoder->new_second(); tally != nullptr) {
     stream.note_sound(*tally);
   }
@@ -1278,6 +1286,7 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream, std::size_t he
       case PcmStream::ReadStatus::End:
         // Orderly end of stream: the device plays out what it has buffered.
         send_encoder_tail(client, encoder, keep_going);
+        note_sent_ends(stream, encoder);  // (the tail's fragment counts too)
         shutdown(client, SD_SEND);
         tell_last_acknowledged(stats, acked, stream);
         stream.note_ended();
