@@ -655,6 +655,7 @@ class OutputChromecast : public output_impl {
     }
     trace::buffer_level(queued_ms, device_ms);
     const std::optional<std::uint32_t> delay = adapt_lead(*current);
+    round_trips_ = current->stream->take_round_trips().value_or(PcmStream::RoundTrips{});
     publish_status("playing", levels, delay);
     note_second(delay, queued_ms, device_ms);
   }
@@ -892,6 +893,8 @@ class OutputChromecast : public output_impl {
     report.stopped = levels.stopped;
     report.delay_observed = delay_ms.has_value();
     report.last_delay_ms = delay_ms.value_or(0);
+    report.round_trip_us = delay_ms.has_value() ? round_trips_.mean_us : 0;
+    report.round_trip_spread_us = round_trips_.spread_us;
     report.worst_delay_ms = link_->worst_ms();
     report.delays = link_->counts();
     report.sound = sound_now();
@@ -2005,6 +2008,7 @@ class OutputChromecast : public output_impl {
     std::shared_ptr<std::atomic<bool>> failed;
   };
   std::optional<LostTry> lost_try_;
+  PcmStream::RoundTrips round_trips_;  // the last second's, as told with the status
 
   // The picture's format for `visualiser` on this device: as kept, with the visualizer's own
   // choices (the Visualizers page: its encoder speed and size) and the device's level and ceiling.

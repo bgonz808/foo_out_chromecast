@@ -69,7 +69,7 @@ struct OsdSlot {
   std::uint8_t width = 0;
   std::uint8_t narrower_for = 0;  // seconds (the figures come once a second)
 };
-inline constexpr std::size_t kOsdSlots = 40;
+inline constexpr std::size_t kOsdSlots = 44;
 using OsdSlots = std::array<OsdSlot, kOsdSlots>;
 
 class StatsOsd final : public CastComposer::Overlay {
@@ -121,6 +121,7 @@ class StatsOsd final : public CastComposer::Overlay {
     bool ten_bit = false;
     bool hardware = false;
     bool playing = false;        // the device plays (ahead_ms is known)
+    bool visual_whole = false;   // the visualizer fills the picture, the layout over it
     bool link_stride = false;    // the link set the stride, not the encoder
     bool guard_holding = false;  // the rate guard holds every other picture
   };

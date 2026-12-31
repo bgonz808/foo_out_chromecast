@@ -319,6 +319,37 @@ class PcmStream {
     return worst == kNoDeliverySample ? std::nullopt : std::optional<std::uint32_t>(worst);
   }
 
+  // The connection's round trips since last asked (Windows' smoothed figure, read at each look):
+  // their mean, and half the way from the shortest to the longest.
+  struct RoundTrips {
+    std::uint32_t mean_us = 0;
+    std::uint32_t spread_us = 0;
+  };
+  void note_round_trip(std::uint32_t micros) noexcept {
+    round_trip_sum_us_.fetch_add(micros, std::memory_order_relaxed);
+    round_trip_count_.fetch_add(1, std::memory_order_relaxed);
+    std::uint32_t seen = round_trip_least_us_.load(std::memory_order_relaxed);
+    while (micros < seen &&
+           !round_trip_least_us_.compare_exchange_weak(seen, micros, std::memory_order_relaxed)) {
+    }
+    seen = round_trip_most_us_.load(std::memory_order_relaxed);
+    while (micros > seen &&
+           !round_trip_most_us_.compare_exchange_weak(seen, micros, std::memory_order_relaxed)) {
+    }
+  }
+  // Empty when none was read. (A reading noted while this takes them may count on either side.)
+  [[nodiscard]] std::optional<RoundTrips> take_round_trips() noexcept {
+    const std::uint32_t count = round_trip_count_.exchange(0, std::memory_order_relaxed);
+    const std::uint64_t sum = round_trip_sum_us_.exchange(0, std::memory_order_relaxed);
+    const std::uint32_t least = round_trip_least_us_.exchange(kNoDeliverySample, std::memory_order_relaxed);
+    const std::uint32_t most = round_trip_most_us_.exchange(0, std::memory_order_relaxed);
+    if (count == 0) {
+      return std::nullopt;
+    }
+    return RoundTrips{.mean_us = static_cast<std::uint32_t>(sum / count),
+                      .spread_us = most > least ? (most - least) / 2 : 0};
+  }
+
   // For diagnostics, reset by reading: the longest a paced sleep overran (a busy or
   // throttled machine), and how often the reader found no audio to send (a slow
   // source or decoder upstream).
@@ -416,6 +447,10 @@ class PcmStream {
   std::atomic<std::uint32_t> waits_for_audio_{0};
   static constexpr std::uint32_t kNoDeliverySample = 0xFFFFFFFF;
   std::atomic<std::uint32_t> worst_delivery_delay_ms_{kNoDeliverySample};
+  std::atomic<std::uint64_t> round_trip_sum_us_{0};  // (take_round_trips)
+  std::atomic<std::uint32_t> round_trip_count_{0};
+  std::atomic<std::uint32_t> round_trip_least_us_{kNoDeliverySample};
+  std::atomic<std::uint32_t> round_trip_most_us_{0};
 
   mutable Mutex mutex_;
   // Signalled when audio is written. A reader waits here only when it has nothing

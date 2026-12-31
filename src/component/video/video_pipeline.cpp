@@ -3675,6 +3675,7 @@ class VideoPipeline::Worker {
             .ten_bit = status_.ten_bit,
             .hardware = status_.hardware,
             .playing = playing,
+            .visual_whole = setup_.layout_choice.visual_whole(),
             .link_stride = link_stride_on_ && link_steps_.stride() > stride_steps_.stride(),
             .guard_holding = status_.weight.helping},
         status_.stats);

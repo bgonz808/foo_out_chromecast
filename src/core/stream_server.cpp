@@ -615,6 +615,7 @@ class StreamTraceStats {
     const auto held_up = std::chrono::duration_cast<std::chrono::milliseconds>(now - progress_).count();
     stream_.note_delivery_delay(
         std::max(static_cast<std::uint32_t>(held_up), info->rtt_us / kMicrosPerMilli));
+    stream_.note_round_trip(info->rtt_us);
     return info;
   }
 

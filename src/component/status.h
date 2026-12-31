@@ -39,23 +39,24 @@ struct SoundSecond {
 struct SoundNow {
   static constexpr std::size_t kSeconds = 30;  // the strips' length
 
-  bool known = false;                           // a FLAC stream has sent sound
-  std::uint32_t kbps = 0;                       // a second of the sound, as encoded
-  std::uint32_t kept_tenths = 0;                // high bits kept a sample, on average, in tenths; 0: silence
-  std::uint32_t source_tenths = 0;              // the same before the shed (a 16-bit source's 16 of 24)
-  std::uint32_t headroom_tenths = 0;            // the top bits unused (under full scale): the sound
-                                                // uses those from under them down to the kept ones
-  std::uint32_t bits = 0;                       // of the stream's samples
-  std::uint32_t pcm_kbps = 0;                   // the stream's rate uncompressed: the rate strip's top
-  std::uint32_t block = 0;                      // frames, the last block
-  std::uint32_t top_hz = 0;                     // the shed's analysis top, the last block (0: lossless)
-  std::uint32_t ceiling_hz = 0;                 // its top without a cut
-  std::uint32_t lowered_seconds = 0;            // how long the top has been under it (a master's cut)
-  std::uint8_t level = 0;                       // the adaptive shed's, the last block (0: lossless)
-  std::uint8_t noise_under = 0xFF;              // the last second's (SoundSecond::noise_under)
-  bool follows = false;                         // the shed's top follows the music
-  bool variable_blocks = false;                 // FLAC's variable block size (the block's frames change)
-  std::string note;                             // why its blocks are as they are, if not plain
+  bool known = false;                 // a FLAC stream has sent sound
+  std::uint8_t source_bits = 0;       // the playing track's own, as foobar2000 tells (0: it does not)
+  std::uint32_t kbps = 0;             // a second of the sound, as encoded
+  std::uint32_t kept_tenths = 0;      // high bits kept a sample, on average, in tenths; 0: silence
+  std::uint32_t source_tenths = 0;    // the same before the shed (a 16-bit source's 16 of 24)
+  std::uint32_t headroom_tenths = 0;  // the top bits unused (under full scale): the sound
+                                      // uses those from under them down to the kept ones
+  std::uint32_t bits = 0;             // of the stream's samples
+  std::uint32_t pcm_kbps = 0;         // the stream's rate uncompressed: the rate strip's top
+  std::uint32_t block = 0;            // frames, the last block
+  std::uint32_t top_hz = 0;           // the shed's analysis top, the last block (0: lossless)
+  std::uint32_t ceiling_hz = 0;       // its top without a cut
+  std::uint32_t lowered_seconds = 0;  // how long the top has been under it (a master's cut)
+  std::uint8_t level = 0;             // the adaptive shed's, the last block (0: lossless)
+  std::uint8_t noise_under = 0xFF;    // the last second's (SoundSecond::noise_under)
+  bool follows = false;               // the shed's top follows the music
+  bool variable_blocks = false;       // FLAC's variable block size (the block's frames change)
+  std::string note;                   // why its blocks are as they are, if not plain
   std::array<SoundSecond, kSeconds> seconds{};  // the last ones, the newest last
   std::uint32_t seconds_known = 0;              // how many of them are (the last ones)
   friend bool operator==(const SoundNow&, const SoundNow&) = default;
@@ -69,6 +70,9 @@ struct DeliveryNow {
   std::uint32_t on_device_ms = 0;  // acknowledged by the device, not played
   std::uint32_t waiting_ms = 0;    // in the plugin, not sent
   std::uint32_t last_delay_ms = 0;
+  // The connection's round trip in the last second (PcmStream::RoundTrips; mean 0: none read).
+  std::uint32_t round_trip_us = 0;
+  std::uint32_t round_trip_spread_us = 0;
   bool delay_observed = false;
 };
 
@@ -103,8 +107,10 @@ struct StatusSnapshot {
   // (once a second while the device plays it), and when (none: not told, or not playing).
   std::int32_t picture_ahead_ms = 0;
   std::chrono::steady_clock::time_point picture_told;
-  bool delay_observed = false;       // whether the last second measured anything
-  std::uint32_t last_delay_ms = 0;   // worst delivery delay in the last second
+  bool delay_observed = false;      // whether the last second measured anything
+  std::uint32_t last_delay_ms = 0;  // worst delivery delay in the last second
+  std::uint32_t round_trip_us = 0;  // the last second's round trips: mean (0: none read), spread
+  std::uint32_t round_trip_spread_us = 0;
   std::uint32_t worst_delay_ms = 0;  // worst in the rolling window
   DelayHistogram::Counts delays{};   // seconds observed per bucket, rolling window
   // Worst delivery delay of each recent second.

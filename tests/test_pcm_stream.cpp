@@ -508,4 +508,19 @@ FOC_TEST(stream_queued_behind_another_is_paced_from_its_turn) {
   FOC_CHECK(stream.frames_read() <= 100 + static_cast<std::uint64_t>(played_ms) + 1);
 }
 
+FOC_TEST(stream_round_trips_are_told_as_a_mean_and_a_spread) {
+  PcmStream stream(kCd, {.capacity_frames = 8, .lead_frames = 0});
+  FOC_CHECK(!stream.take_round_trips().has_value());  // none read: nothing to tell
+  for (const std::uint32_t micros : {12'000U, 9'000U, 15'000U}) {
+    stream.note_round_trip(micros);
+  }
+  const std::optional<PcmStream::RoundTrips> told = stream.take_round_trips();
+  FOC_CHECK(told.has_value());
+  FOC_CHECK(told.value_or(PcmStream::RoundTrips{}).mean_us == 12'000);
+  FOC_CHECK(told.value_or(PcmStream::RoundTrips{}).spread_us == 3'000);  // half of 9 to 15 ms
+  FOC_CHECK(!stream.take_round_trips().has_value());  // taken: the next second starts afresh
+  stream.note_round_trip(700);
+  FOC_CHECK(stream.take_round_trips().value_or(PcmStream::RoundTrips{}).spread_us == 0);
+}
+
 }  // namespace

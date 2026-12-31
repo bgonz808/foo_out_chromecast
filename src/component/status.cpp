@@ -3,6 +3,7 @@
 #include <SDK/foobar2000.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -124,10 +125,43 @@ bool StatusBoard::active() const {
   return current_.active;
 }
 
+namespace {
+
+std::atomic<std::uint32_t> g_source_bits{
+    0};  // the track foobar2000 decodes: its bits a sample (0: none told)
+
+// On foobar2000's main thread, as playback callbacks are: the new track's bits a sample (a lossy
+// format tells none).
+class SourceWatch : public play_callback_static {
+ public:
+  unsigned get_flags() override { return static_cast<unsigned>(flag_on_playback_new_track); }
+  void on_playback_starting(play_control::t_track_command /*command*/, bool /*paused*/) override {}
+  void on_playback_new_track(metadb_handle_ptr track) override {
+    constexpr t_int64 kMostBits = 64;
+    const t_int64 bits = track->get_info_ref()->info().info_get_int("bitspersample");
+    g_source_bits.store(bits > 0 && bits <= kMostBits ? static_cast<std::uint32_t>(bits) : 0);
+  }
+  void on_playback_stop(play_control::t_stop_reason /*reason*/) override {}
+  void on_playback_seek(double /*position*/) override {}
+  void on_playback_pause(bool /*state*/) override {}
+  void on_playback_edited(metadb_handle_ptr /*track*/) override {}
+  void on_playback_dynamic_info(const file_info& /*info*/) override {}
+  void on_playback_dynamic_info_track(const file_info& /*info*/) override {}
+  void on_playback_time(double /*position*/) override {}
+  void on_volume_change(float /*volume*/) override {}
+};
+// The SDK's registration macros expand to code this project's lint rules would reject.
+// NOLINTBEGIN
+play_callback_static_factory_t<SourceWatch> g_source_watch;
+// NOLINTEND
+
+}  // namespace
+
 void StatusBoard::sound(SoundNow& into) const {
   const MutexLock lock(mutex_);
   into = current_.sound;
   into.known = into.known && current_.active;
+  into.source_bits = static_cast<std::uint8_t>(g_source_bits.load());
 }
 
 DeliveryNow StatusBoard::delivery() const {
@@ -140,6 +174,8 @@ DeliveryNow StatusBoard::delivery() const {
                      .on_device_ms = current_.on_device_ms,
                      .waiting_ms = current_.waiting_ms,
                      .last_delay_ms = current_.last_delay_ms,
+                     .round_trip_us = current_.round_trip_us,
+                     .round_trip_spread_us = current_.round_trip_spread_us,
                      .delay_observed = current_.delay_observed};
 }
 

@@ -28,7 +28,7 @@ namespace {
 // overlay's figures are, and crisp at 1080p.
 constexpr float kMargin = 16.0F;  // from the place's corner
 constexpr float kPad = 10.0F;
-constexpr std::array<float, 3> kColumnWidths{400.0F, 410.0F, 470.0F};
+constexpr std::array<float, 3> kColumnWidths{360.0F, 410.0F, 510.0F};
 constexpr float kColumnGap = 18.0F;
 constexpr float kRow = 20.0F;
 constexpr float kTextSize = 16.0F;
@@ -116,6 +116,10 @@ enum class Slot : std::uint8_t {
   Buffer,
   Ahead,
   Delivery,
+  Spread,
+  SpreadShare,
+  HeldUp,
+  Total,
   Queued,
   Link,
   Processor,
@@ -298,6 +302,17 @@ std::wstring_view widen(std::string_view name, std::span<wchar_t> room) {
   return {room.data(), static_cast<std::size_t>(std::max(made, 0))};
 }
 
+// The sound's rate uncompressed at the track's own bits (a 16-bit track in a 24-bit stream: 16); the
+// stream's where foobar2000 tells none (a lossy format).
+std::uint32_t source_kbps(const SoundNow& sound) noexcept {
+  const std::uint32_t source = sound.source_bits;
+  if (source == 0 || source >= sound.bits) {
+    return sound.pcm_kbps;
+  }
+  return static_cast<std::uint32_t>(((std::uint64_t{sound.pcm_kbps} * source) + (sound.bits / 2)) /
+                                    sound.bits);
+}
+
 void audio_format(OsdWords& words, OsdSlots& slots, const SoundNow& sound, const DeliveryNow& delivery) {
   section(words, L"AUDIO");
   if (!sound.known) {
@@ -309,7 +324,9 @@ void audio_format(OsdWords& words, OsdSlots& slots, const SoundNow& sound, const
     tenths(words, at(slots, Slot::SampleRate), delivery.sample_rate, kThousand, true);
     plain(words, L" kHz · ");
   }
-  const std::uint32_t source = (sound.source_tenths + (kTenths / 2)) / kTenths;
+  // (The track's own bits where foobar2000 tells them; else those the samples fill.)
+  const std::uint32_t source =
+      sound.source_bits != 0 ? sound.source_bits : (sound.source_tenths + (kTenths / 2)) / kTenths;
   if (source != 0 && source < sound.bits) {
     number(words, at(slots, Slot::Bits), L"{}", source);
     plain(words, L" of {}-bit", sound.bits);
@@ -347,11 +364,10 @@ void audio_rate(OsdWords& words, OsdSlots& slots, const SoundNow& sound) {
   }
   number(words, at(slots, Slot::Rate), L"{}", sound.kbps);
   plain(words, L" kbit/s");
-  if (sound.pcm_kbps != 0) {
+  if (const std::uint32_t whole = source_kbps(sound); whole != 0) {
     plain(words, L" · ");
-    number(words, at(slots, Slot::Share), L"{}%",
-           ((sound.kbps * kPercent) + (sound.pcm_kbps / 2)) / sound.pcm_kbps);
-    plain(words, L" of {} uncompressed", sound.pcm_kbps);
+    number(words, at(slots, Slot::Share), L"{}%", ((sound.kbps * kPercent) + (whole / 2)) / whole);
+    plain(words, L" of {} uncompressed", whole);
   }
 }
 
@@ -403,12 +419,23 @@ const wchar_t* mode_word(RateControl rate) noexcept {
   return rate == RateControl::ConstantBitrate ? L"constant" : L"variable";
 }
 
+void references_said(OsdWords& words, const StatsOsd::Picture& picture) {
+  const std::uint32_t references = picture.references_now != 0 ? picture.references_now : picture.references;
+  if (references == 0) {
+    plain(words, L"refs auto");
+  } else {
+    plain(words, L"{} refs", references);
+  }
+}
+
 void video_mode(OsdWords& words, OsdSlots& slots, const StatsOsd::Picture& picture) {
   section(words, {});
   switch (picture.rate_control) {
+    case RateControl::CappedQuality:
+      plain(words, L"quality {} · ", picture.quality);
+      [[fallthrough]];
     case RateControl::ConstantBitrate:
     case RateControl::VariableBitrate:
-    case RateControl::CappedQuality:
       plain(words, L"{} ", mode_word(picture.rate_control));
       tenths(words, at(slots, Slot::Target), picture.target_kbps, kThousand, true);
       plain(words, L" Mbit/s");
@@ -419,13 +446,7 @@ void video_mode(OsdWords& words, OsdSlots& slots, const StatsOsd::Picture& pictu
       break;
   }
   plain(words, L" · {} · ", effort_word(picture.effort));
-  const std::uint32_t references = picture.references_now != 0 ? picture.references_now : picture.references;
-  if (references == 0) {
-    plain(words, L"refs auto");
-  } else {
-    plain(words, L"{} refs", references);
-  }
-  plain(words, L" · key {} s", picture.keyframe_seconds);
+  references_said(words, picture);
 }
 
 void video_rate(OsdWords& words, OsdSlots& slots, const StatsOsd::Picture& picture, std::uint32_t kbps,
@@ -459,12 +480,13 @@ void video_quantiser(OsdWords& words, OsdSlots& slots, const StatsOsd::Picture& 
       plain(words, L")");
     }
   }
-  plain(words, L" · key ");
+  plain(words, L" · key every {} s, ", picture.keyframe_seconds);
   number(words, at(slots, Slot::SinceKey), L"{}", picture.since_keyframe);
   plain(words, L" frames ago");
   if (picture.guard_holding) {
     coloured(words, kWarn, L" · guard holding");
-  } else if (picture.guard_quantiser != 0) {
+  } else if (picture.guard_quantiser != 0 && picture.rate_control != RateControl::CappedQuality) {
+    // (Quality VBR: the guard's quantizer is the mode itself, the QP at the line's start.)
     coloured(words, kWarn, L" · guard QP {}", picture.guard_quantiser);
   }
 }
@@ -476,10 +498,12 @@ void visual_line(OsdWords& words, OsdSlots& slots, const StatsOsd::Picture& pict
   if (!name.empty()) {
     plain(words, L"{} · ", name.substr(0, kNameShown));
   }
+  plain(words, L"{}", picture.visual_whole ? L"whole" : L"own");
   if (picture.drawn_width != 0) {
+    plain(words, L" ");
     number(words, at(slots, Slot::Drawn), L"{}×{}", picture.drawn_width, picture.drawn_height);
-    plain(words, L" · ");
   }
+  plain(words, L" · ");
   number(words, at(slots, Slot::NewPictures), L"{}/{}", picture.new_pictures, picture.wanted);
   plain(words, L" new · still ");
   number(words, at(slots, Slot::Still), L"{} ms", picture.still_ms);
@@ -488,8 +512,8 @@ void visual_line(OsdWords& words, OsdSlots& slots, const StatsOsd::Picture& pict
 // Each stage's mean a frame.
 void stage_line(OsdWords& words, OsdSlots& slots, const StatsOsd::Picture& picture) {
   section(words, L"FRAME");
-  constexpr std::array<std::wstring_view, 5> kStages{L"draw ", L" · take ", L" · layout ", L" · convert ",
-                                                     L" · encode "};
+  constexpr std::array<std::wstring_view, 5> kStages{L"draw ", L" · take ", L" · layout ", L" · conv ",
+                                                     L" · enc "};
   const std::array<std::uint32_t, kStages.size()> micros{picture.draw_us, picture.take_us, picture.layout_us,
                                                          picture.convert_us, picture.encode_us};
   constexpr std::array<Slot, kStages.size()> kRooms{Slot::Draw, Slot::Take, Slot::Layout, Slot::Convert,
@@ -497,6 +521,17 @@ void stage_line(OsdWords& words, OsdSlots& slots, const StatsOsd::Picture& pictu
   for (std::size_t stage = 0; stage < kStages.size(); ++stage) {
     plain(words, L"{}", kStages.at(stage));
     tenths(words, at(slots, kRooms.at(stage)), micros.at(stage), kThousand, true);
+  }
+  // (Their sum of the time a frame has.)
+  plain(words, L" · ");
+  tenths(words, at(slots, Slot::Total),
+         std::uint64_t{picture.draw_us} + picture.take_us + picture.layout_us + picture.convert_us +
+             picture.encode_us,
+         kThousand, true);
+  if (picture.frames_per_second != 0) {
+    constexpr std::uint32_t kMicrosPerSecond = 1'000'000;
+    plain(words, L" of ");
+    tenths(words, kMicrosPerSecond / picture.frames_per_second, kThousand, false);
   }
   plain(words, L" ms");
 }
@@ -531,6 +566,37 @@ void memory_line(OsdWords& words, OsdSlots& slots, std::uint64_t private_bytes, 
          static_cast<std::uint64_t>(std::max<std::int64_t>(heap.bytes, 0)) / kMegabyte);
   plain(words, L" · allocs ");
   number(words, at(slots, Slot::Allocations), L"{}/s", allocations);
+}
+
+// The connection's round trip in the last second: its mean, how far the readings lay to either side
+// (of the mean too), and a delivery held up well past it.
+void link_round_trip(OsdWords& words, OsdSlots& slots, const DeliveryNow& delivery) {
+  plain(words, L"RTT ");
+  if (delivery.round_trip_us == 0) {
+    plain(words, L"–");
+    return;
+  }
+  if (delivery.round_trip_us < kThousand) {  // (a wired or local link: under a millisecond)
+    number(words, at(slots, Slot::Delivery), L"{}", delivery.round_trip_us);
+    plain(words, L" ±");
+    number(words, at(slots, Slot::Spread), L"{}", delivery.round_trip_spread_us);
+    plain(words, L" µs (");
+  } else {
+    tenths(words, at(slots, Slot::Delivery), delivery.round_trip_us, kThousand, true);
+    plain(words, L" ±");
+    tenths(words, at(slots, Slot::Spread), delivery.round_trip_spread_us, kThousand, true);
+    plain(words, L" ms (");
+  }
+  number(words, at(slots, Slot::SpreadShare), L"{}%",
+         ((std::uint64_t{delivery.round_trip_spread_us} * kPercent) + (delivery.round_trip_us / 2)) /
+             delivery.round_trip_us);
+  plain(words, L")");
+  constexpr std::uint32_t kHeldUpFromMs = 100;  // a send held up this long past the round trip is told
+  const std::uint32_t round_trip_ms = (delivery.round_trip_us + delivery.round_trip_spread_us) / kThousand;
+  if (delivery.delay_observed && delivery.last_delay_ms >= round_trip_ms + kHeldUpFromMs) {
+    coloured(words, kWarn, L" · stalled ");
+    number(words, at(slots, Slot::HeldUp), L"{} ms", delivery.last_delay_ms);
+  }
 }
 
 std::uint64_t ticks(const FILETIME& time) noexcept {
@@ -604,17 +670,18 @@ void StatsOsd::take_picture(const Picture& picture, const VideoStats& stats) {
 
 void StatsOsd::take_graphs(const SoundNow& sound, const Picture& picture, const VideoStats& stats) {
   OsdWords top{};
-  if (sound.pcm_kbps != 0) {
-    plain(top, L"{}", sound.pcm_kbps);
+  const std::uint32_t whole = source_kbps(sound);
+  if (whole != 0) {
+    plain(top, L"{}", whole);
   }
   take(audio_top_, top);
   constexpr std::uint32_t kHundred = 100;
   const std::uint32_t ceiling = (sound.ceiling_hz + (kHundred / 2)) / kHundred;
-  if (sound.seconds != seconds_ || sound.seconds_known != seconds_known_ || sound.pcm_kbps != pcm_kbps_ ||
+  if (sound.seconds != seconds_ || sound.seconds_known != seconds_known_ || whole != pcm_kbps_ ||
       ceiling != ceiling_hundreds_) {
     seconds_ = sound.seconds;
     seconds_known_ = sound.seconds_known;
-    pcm_kbps_ = sound.pcm_kbps;
+    pcm_kbps_ = whole;
     ceiling_hundreds_ = ceiling;
     changed_ = true;
   }
@@ -652,7 +719,7 @@ void StatsOsd::take_delivery(const DeliveryNow& delivery, const Picture& picture
   } else {
     plain(tv, L"on device ");
     tenths(tv, at(slots_, Slot::OnDevice), delivery.on_device_ms, kThousand, true);
-    plain(tv, L" s · buffer ");
+    plain(tv, L" of ");
     tenths(tv, at(slots_, Slot::Buffer), delivery.buffer_ms, kThousand, false);
     plain(tv, L" s");
   }
@@ -667,19 +734,13 @@ void StatsOsd::take_delivery(const DeliveryNow& delivery, const Picture& picture
 
   OsdWords link{};
   section(link, L"LINK");
-  plain(link, L"delivery ");
-  if (delivery.delay_observed) {
-    number(link, at(slots_, Slot::Delivery), L"{} ms", delivery.last_delay_ms);
-  } else {
-    plain(link, L"–");
-  }
+  link_round_trip(link, slots_, delivery);
   plain(link, L" · plugin holds ");
   tenths(link, at(slots_, Slot::Queued), delivery.waiting_ms, kThousand, true);
   plain(link, L" s");
   if (picture.link_percent != 0) {
     plain(link, L" · carries ");
     number(link, at(slots_, Slot::Link), L"{}%", picture.link_percent);
-    plain(link, L" of need");
   }
   take(rest_.at(1), link);
 }
