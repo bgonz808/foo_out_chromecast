@@ -12,6 +12,8 @@
 #include "cover_art.h"
 #include "device_directory.h"
 #include "foc_version.h"
+#include "restart/restart_report.h"
+#include "restart/startup_stages.h"
 #include "session/session_keeper.h"
 #include "settings.h"
 #include "video/picture_keeper.h"
@@ -64,6 +66,11 @@ class Lifetime : public initquit {
     });
     // The Resources event, while a trace asks for it (resource_sampler.h).
     trace::set_enable_listener(&resource_sampler::follow);
+    // What is written once a run, again for a trace that begins later.
+    trace::set_rundown([]() noexcept {
+      startup_stages::trace_again();
+      restart_report::trace_again();
+    });
     trace::start();
     settings::load_delays();
     // Every change of what exists (holdings.h) is an ETW event already; with the events'

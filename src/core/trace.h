@@ -33,6 +33,12 @@ void stop() noexcept;
 using EnableListener = void (*)(bool on, std::chrono::milliseconds period) noexcept;
 void set_enable_listener(EnableListener listener) noexcept;
 
+// Told when a session turns the provider on or asks for its state (ETW's capture-state
+// request): events written once, earlier in the run, are written again, so a trace begun
+// later still has them (Startup, Restart). From ETW's enable callback. Set before start().
+using Rundown = void (*)() noexcept;
+void set_rundown(Rundown write_again) noexcept;
+
 // A session that enables the provider with this keyword - and not with every keyword -
 // gets Resources ten times a second instead of once (xperf: -on <guid>:0x20). Every other
 // event has no keyword: a session gets them all at its level.
@@ -61,6 +67,21 @@ struct ResourcesSample {
   std::array<std::uint64_t, moved::kStages> copied{};  // total: our copies by stage (moved_bytes.h's order)
 };
 void resources(const ResourcesSample& sample) noexcept;
+
+// foobar2000's start in this run (component/restart/startup_stages.h): ms from its process's
+// creation to each stage; -1: not reached yet. Written as the user interface comes up, as
+// the library is ready, and again for each session that turns the provider on.
+struct Startup {
+  std::int32_t components_ms = -1;  // components loaded
+  std::int32_t config_ms = -1;      // configuration read
+  std::int32_t ui_ms = -1;          // user interface up
+  std::int32_t library_ms = -1;     // library ready
+};
+void startup(const Startup& startup) noexcept;
+// foobar2000 restarted in the middle of a cast (component/restart/restart_report.h): the
+// Console line that tells it. Written once a run, and again for each session that turns
+// the provider on.
+void restart(std::string_view line) noexcept;
 
 // The control connection to `device` changed phase ("connecting", "ready", ...).
 void session_phase(std::string_view device, std::string_view phase) noexcept;

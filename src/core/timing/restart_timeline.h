@@ -1,31 +1,25 @@
 // foobar2000 restarted in the middle of a cast, in the order it happens: playback stops
 // for the shutdown (the device plays on from what it was sent), foobar2000 starts again
-// and finishes starting (its own figures, from its Console), playback begins, the cast's
-// first stream is loaded and the device plays again. Told as one line per restart;
-// component/restart/restart_report.cpp gathers the times.
+// and finishes starting (its stages: component/restart/startup_stages.h), playback begins,
+// the cast's first stream is loaded and the device plays again. Told as one line per
+// restart; component/restart/restart_report.cpp gathers the times.
 #pragma once
 
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <string_view>
 
 namespace foc::restart_timeline {
 
-// One of foobar2000's own figures, in seconds, from a line of its Console: `label`, then
-// the time as foobar2000 writes it, [h:]m:ss.fraction ("Startup time : 0:00.185836",
-// "Library initialized after 0:00.185962").
-[[nodiscard]] std::optional<double> figure(std::string_view line, std::string_view label) noexcept;
-
-inline constexpr std::string_view kStartupLabel = "Startup time";
-inline constexpr std::string_view kLibraryLabel = "Library initialized after";
-
 struct Times {
   // Wall clock, ms since 1970.
-  std::int64_t closed_ms = 0;       // playback stopped for the shutdown
-  std::int64_t started_ms = 0;      // this run of foobar2000 began: its process was created (Windows' figure)
-  std::optional<double> startup_s;  // foobar2000's "Startup time"
-  std::optional<double> library_s;  // its "Library initialized after"; none yet: still loading
+  std::int64_t closed_ms = 0;   // playback stopped for the shutdown
+  std::int64_t started_ms = 0;  // this run of foobar2000 began: its process was created (Windows' figure)
+  // Seconds after started_ms: foobar2000's user interface was up (its startup; its own
+  // "Startup time" figure, from a moment a little later than the process's creation,
+  // reads ~0.01 s less), and its library was ready (none: still loading).
+  std::optional<double> startup_s;
+  std::optional<double> library_s;
   std::optional<std::int64_t> playback_ms;  // the first track began
   bool by_plugin = false;                   // ... because the plugin started playback
   std::optional<std::int64_t> load_ms;      // the stream the device then played was loaded

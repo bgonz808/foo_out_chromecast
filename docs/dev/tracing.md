@@ -17,8 +17,11 @@ trace, FbTrace, the rules. This page answers its contract (section 0b) for this 
    alone) and more (`--help`). The picture's own test: Playback > "Chromecast picture test".
 4. **Budgets:** `docs/measurements/perf-baseline.tsv`, checked by `foc_perf.py gate`.
 5. **Events:** our ETW provider `8dc9c1ef-3e87-4413-abb3-718295454a3a` (in fb2k-trace's recording
-   profile); its Resources event, once a second, is what `FbTrace --resources` reads; StreamConfig
-   every 10 s while playing carries the settings in use.
+   profile); its Resources event, once a second, is what `FbTrace --resources` reads (it lists our
+   other events too); StreamConfig every 10 s while playing carries the settings in use. Startup
+   (ms from the process's creation to each of foobar2000's stages, the library's included) and
+   Restart (the Console's line after a restart in the middle of a cast) are written again
+   whenever a session turns the provider on, so a trace begun any time later still has them.
 6. **Pitfalls already paid for:**
    - **The observer:** our Resources sampler is a thread-pool timer started by the provider's enable
      callback: it runs only while a trace listens, ~1 wake a second (a pool thread waiting in

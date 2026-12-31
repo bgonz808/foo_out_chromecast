@@ -92,6 +92,8 @@ add_library(foo_out_chromecast SHARED
   restart/restart_report.cpp
   restart/restart_report.h
   restart/resume.cpp
+  restart/startup_stages.cpp
+  restart/startup_stages.h
   session/session_keeper.cpp
   session/session_keeper.h
   settings.cpp

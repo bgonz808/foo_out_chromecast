@@ -2,7 +2,6 @@
 
 #include <SDK/foobar2000.h>
 
-#include <SDK/console_manager.h>
 #include <SDK/timer.h>
 
 #include <algorithm>
@@ -11,12 +10,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <string_view>
+#include <string>
 #include <utility>
 
 #include "core/log.h"
 #include "core/timing/restart_timeline.h"
 #include "core/timing/start_timeline.h"
+#include "core/trace.h"
+#include "startup_stages.h"
 
 namespace foc::restart_report {
 namespace {
@@ -30,54 +31,33 @@ std::int64_t wall_clock_ms() {
       .count();
 }
 
-// When this process was created, by Windows' clock: the start of this run, before
-// anything of foobar2000's own (and before its own startup figure begins).
-std::int64_t process_created_ms() {
-  FILETIME created{};
-  FILETIME exited{};
-  FILETIME kernel{};
-  FILETIME user{};
-  if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user) == 0) {
-    return wall_clock_ms();
-  }
-  constexpr std::uint64_t kUnixEpoch = 116'444'736'000'000'000;  // in 100 ns since 1601
-  constexpr std::uint64_t kTicksPerMs = 10'000;
-  const std::uint64_t ticks = (std::uint64_t{created.dwHighDateTime} << 32U) | created.dwLowDateTime;
-  return static_cast<std::int64_t>((ticks - kUnixEpoch) / kTicksPerMs);
+std::optional<double> seconds(std::optional<std::int32_t> ms) {
+  constexpr double kMsPerSecond = 1000.0;
+  return ms ? std::optional<double>(static_cast<double>(*ms) / kMsPerSecond) : std::nullopt;
 }
 
-// foobar2000's own figures from its Console, as it wrote them while starting.
-void read_figures(restart_timeline::Times& times) {
-  fb2k::console_manager::ptr console;
-  if (!fb2k::console_manager::tryGet(console)) {
-    return;
-  }
-  const fb2k::arrayRef lines = console->getLines();
-  for (const fb2k::stringRef& line : lines->softTyped<fb2k::string>()) {
-    const std::string_view text = line->c_str();
-    if (!times.startup_s) {
-      times.startup_s = restart_timeline::figure(text, restart_timeline::kStartupLabel);
-    }
-    if (!times.library_s) {
-      times.library_s = restart_timeline::figure(text, restart_timeline::kLibraryLabel);
-    }
-  }
-}
-
-// All on the main thread but `g_watching`, which cast_playing() reads first.
+// All on the main thread but `g_watching`, which cast_playing() reads first, and the line
+// told, which trace_again() reads once `g_told` says it is there (and it changes no more).
 std::atomic<bool> g_watching{false};
 bool g_begun = false;
 restart_timeline::Times g_times;
+std::string g_line;
+std::atomic<bool> g_told{false};
 
 void tell() {
   if (!g_watching.exchange(false)) {
     return;  // told already
   }
-  read_figures(g_times);
+  const startup_stages::Times stages = startup_stages::times();
+  g_times.startup_s = seconds(stages.ui_ms);
+  g_times.library_s = seconds(stages.library_ms);
   if (!g_times.playing_ms) {
     g_times.loads = start_timeline::snapshot().loads;
   }
-  log(LogLevel::Info, "{}", restart_timeline::describe(g_times));
+  g_line = restart_timeline::describe(g_times);
+  g_told.store(true, std::memory_order_release);
+  log(LogLevel::Info, "{}", g_line);
+  trace::restart(g_line);
 }
 
 }  // namespace
@@ -87,7 +67,7 @@ void begin(std::int64_t closed_ms, std::optional<std::uint32_t> sent_ms) {
     return;
   }
   g_times = restart_timeline::Times{.closed_ms = closed_ms,
-                                    .started_ms = process_created_ms(),
+                                    .started_ms = startup_stages::times().created_ms,
                                     .startup_s = std::nullopt,
                                     .library_s = std::nullopt,
                                     .playback_ms = std::nullopt,
@@ -136,8 +116,22 @@ void cast_playing(const start_timeline::Snapshot& start) {
     g_times.load_ms = load;
     g_times.first_load_ms = first_load;
     g_times.loads = loads;
-    tell();
+    if (startup_stages::times().library_ms) {
+      tell();
+    }  // else told as the library is ready (library_ready()), or as the wait ends
   });
+}
+
+void library_ready() {
+  if (g_watching.load() && g_times.playing_ms) {
+    tell();
+  }
+}
+
+void trace_again() noexcept {
+  if (g_told.load(std::memory_order_acquire)) {
+    trace::restart(g_line);
+  }
 }
 
 }  // namespace foc::restart_report

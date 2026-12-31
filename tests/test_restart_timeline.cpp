@@ -1,7 +1,5 @@
-// foobar2000 restarted in the middle of a cast (core/timing/restart_timeline.h): its own
-// figures read from its Console lines, and the line that tells the restart.
-#include <cmath>
-#include <optional>
+// foobar2000 restarted in the middle of a cast (core/timing/restart_timeline.h): the line
+// that tells the restart.
 #include <string>
 
 #include "core/timing/restart_timeline.h"
@@ -10,37 +8,10 @@
 namespace {
 
 using foc::restart_timeline::describe;
-using foc::restart_timeline::figure;
-using foc::restart_timeline::kLibraryLabel;
-using foc::restart_timeline::kStartupLabel;
 using foc::restart_timeline::Times;
-
-bool near(std::optional<double> value, double expected) {
-  constexpr double kWithin = 1e-9;
-  return value.has_value() && std::abs(*value - expected) < kWithin;
-}
 
 bool has(const std::string& text, const char* part) {
   return text.find(part) != std::string::npos;
-}
-
-FOC_TEST(restart_timeline_reads_foobar2000s_own_figures_as_it_writes_them) {
-  // As foobar2000 v2.26 writes them (copied from its Console log).
-  FOC_CHECK(near(figure("Startup time : 0:00.185836", kStartupLabel), 0.185836));
-  FOC_CHECK(near(figure("Library initialized after 0:00.185962", kLibraryLabel), 0.185962));
-  FOC_CHECK(
-      near(figure("[2026-12-30 13:17:23.273] Startup time : 0:00.185836\r\n", kStartupLabel), 0.185836));
-  FOC_CHECK(near(figure("Startup time : 2:05.5", kStartupLabel), 125.5));
-  FOC_CHECK(near(figure("Startup time : 1:02:03.25", kStartupLabel), 3723.25));
-}
-
-FOC_TEST(restart_timeline_takes_no_figure_from_other_lines) {
-  FOC_CHECK(!figure("User Interface initialized in: 0:00.147895", kStartupLabel).has_value());
-  FOC_CHECK(!figure("Startup time : soon", kStartupLabel).has_value());
-  FOC_CHECK(!figure("Startup time : 12.5", kStartupLabel).has_value());  // no minutes: not its form
-  FOC_CHECK(!figure("Startup time : 0:00.1x", kStartupLabel).has_value());
-  FOC_CHECK(!figure("Startup time : 1:2:3:4.5", kStartupLabel).has_value());
-  FOC_CHECK(!figure("Startup time : ", kStartupLabel).has_value());
 }
 
 // The sandbox restart on the mock receiver with a picture, 2026-12-30: closed, started

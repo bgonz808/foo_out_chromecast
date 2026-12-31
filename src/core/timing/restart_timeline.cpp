@@ -1,21 +1,16 @@
 #include "restart_timeline.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cstdint>
 #include <format>
-#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 
 namespace foc::restart_timeline {
 namespace {
 
-constexpr double kSecondsPerMinute = 60.0;
 constexpr double kMsPerSecond = 1000.0;
-constexpr int kMostFields = 3;  // h:m:ss
 
 double seconds_between(std::int64_t from_ms, std::int64_t to_ms) {
   return static_cast<double>(to_ms - from_ms) / kMsPerSecond;
@@ -25,7 +20,7 @@ double held_seconds(const Times& times) {
   return static_cast<double>(times.sent_ms.value_or(0)) / kMsPerSecond;
 }
 
-// foobar2000's own figures, each from its start, and who started playback.
+// foobar2000's stages, each from its start.
 std::string figures_text(const Times& times) {
   const std::string startup = times.startup_s ? std::format("foobar2000's startup {:.2f} s", *times.startup_s)
                                               : std::string("foobar2000's startup not reported");
@@ -102,43 +97,6 @@ std::string without_cast(const Times& times) {
 }
 
 }  // namespace
-
-std::optional<double> figure(std::string_view line, std::string_view label) noexcept {
-  const std::size_t at = line.find(label);
-  if (at == std::string_view::npos) {
-    return std::nullopt;
-  }
-  line.remove_prefix(at + label.size());
-  while (!line.empty() && (line.front() == ' ' || line.front() == ':')) {
-    line.remove_prefix(1);
-  }
-  while (!line.empty() && (line.back() == ' ' || line.back() == '\r' || line.back() == '\n')) {
-    line.remove_suffix(1);
-  }
-  double whole = 0.0;  // hours and minutes so far, in minutes
-  for (int fields = 1; fields <= kMostFields; ++fields) {
-    const std::size_t colon = line.find(':');
-    const std::string_view part = line.substr(0, colon);
-    const char* const first = std::to_address(part.begin());
-    const char* const last = std::to_address(part.end());
-    if (colon == std::string_view::npos) {
-      double seconds = 0.0;
-      const auto [end, error] = std::from_chars(first, last, seconds);
-      if (fields == 1 || error != std::errc{} || end != last || part.empty()) {
-        return std::nullopt;  // foobar2000 always writes minutes
-      }
-      return (whole * kSecondsPerMinute) + seconds;
-    }
-    unsigned number = 0;
-    const auto [end, error] = std::from_chars(first, last, number);
-    if (error != std::errc{} || end != last || part.empty()) {
-      return std::nullopt;
-    }
-    whole = (whole * kSecondsPerMinute) + static_cast<double>(number);
-    line.remove_prefix(colon + 1);
-  }
-  return std::nullopt;
-}
 
 std::string describe(const Times& times) {
   if (!times.load_ms || !times.playing_ms) {

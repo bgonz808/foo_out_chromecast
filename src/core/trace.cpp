@@ -24,14 +24,23 @@ TRACELOGGING_DEFINE_PROVIDER(g_provider, "foo_out_chromecast",
 
 std::atomic<int> g_registrations{0};
 std::atomic<foc::trace::EnableListener> g_listener{nullptr};
+std::atomic<foc::trace::Rundown> g_rundown{nullptr};
+
+void rundown() noexcept {
+  if (const foc::trace::Rundown write_again = g_rundown.load(); write_again != nullptr) {
+    write_again();
+  }
+}
 
 // A session turned the provider on or off (or changed what it asks): the sampler of
 // Resources follows - on while any session has it on, ten times a second if the one that
-// turned it on asked for kKeywordResourcesFast alone.
+// turned it on asked for kKeywordResourcesFast alone. Turned on, or asked for its state:
+// the events written once are written again (set_rundown).
 void NTAPI on_enable(LPCGUID /*source*/, ULONG is_enabled, UCHAR /*level*/, ULONGLONG any_keyword,
                      ULONGLONG /*all_keywords*/, PEVENT_FILTER_DESCRIPTOR /*filter*/, PVOID /*context*/) {
   constexpr ULONG kCaptureState = 2;  // (EVENT_CONTROL_CODE_CAPTURE_STATE: nothing changes)
   if (is_enabled == kCaptureState) {
+    rundown();
     return;
   }
   constexpr std::chrono::milliseconds kSecond{1000};
@@ -40,6 +49,9 @@ void NTAPI on_enable(LPCGUID /*source*/, ULONG is_enabled, UCHAR /*level*/, ULON
                     any_keyword != ~ULONGLONG{0};
   if (const foc::trace::EnableListener listener = g_listener.load(); listener != nullptr) {
     listener(TraceLoggingProviderEnabled(g_provider, 0, 0) != FALSE, fast ? kFast : kSecond);
+  }
+  if (is_enabled != 0) {
+    rundown();
   }
 }
 
@@ -68,6 +80,23 @@ void stop() noexcept {
 
 void set_enable_listener(EnableListener listener) noexcept {
   g_listener.store(listener);
+}
+
+void set_rundown(Rundown write_again) noexcept {
+  g_rundown.store(write_again);
+}
+
+void startup(const Startup& startup) noexcept {
+  TraceLoggingWrite(g_provider, "Startup", TraceLoggingLevel(WINEVENT_LEVEL_INFO),
+                    TraceLoggingInt32(startup.components_ms, "ComponentsMs"),
+                    TraceLoggingInt32(startup.config_ms, "ConfigMs"),
+                    TraceLoggingInt32(startup.ui_ms, "UiMs"),
+                    TraceLoggingInt32(startup.library_ms, "LibraryMs"));
+}
+
+void restart(std::string_view line) noexcept {
+  TraceLoggingWrite(g_provider, "Restart", TraceLoggingLevel(WINEVENT_LEVEL_INFO),
+                    TraceLoggingCountedUtf8String(line.data(), length_of(line), "Line"));
 }
 
 void resources(const ResourcesSample& sample) noexcept {

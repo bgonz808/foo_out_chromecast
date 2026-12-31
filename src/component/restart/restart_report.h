@@ -1,7 +1,9 @@
 // How long foobar2000 took to come back after closing in the middle of a cast, and how
 // long the device was silent: one Console line per such restart (the times and the line:
-// core/timing/restart_timeline.h). resume.cpp begins it with the note left at shutdown;
-// the first track and the cast's first start fill it in.
+// core/timing/restart_timeline.h), and a Restart trace event. resume.cpp begins it with the
+// note left at shutdown; the first track, the cast's first start and foobar2000's stages
+// (startup_stages.h) fill it in. Told once the device plays and the library is ready, or
+// when the wait ends without them.
 #pragma once
 
 #include <cstdint>
@@ -24,5 +26,12 @@ void playback_began();
 
 // A cast start is complete: the device plays (video/start_report.cpp). Any thread.
 void cast_playing(const start_timeline::Snapshot& start);
+
+// foobar2000's library is ready (startup_stages.cpp). Main thread.
+void library_ready();
+
+// The Restart trace event once more, if the restart was told, for a trace that began
+// after it. Any thread.
+void trace_again() noexcept;
 
 }  // namespace foc::restart_report
