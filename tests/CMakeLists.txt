@@ -8,6 +8,7 @@ add_executable(foc_tests
   test_start_timeline.cpp
   test_start_rules.cpp
   test_buffer_stages.cpp
+  test_restart_bridge.cpp
   test_restart_timeline.cpp
   test_stall_rules.cpp
   test_fixed_text.cpp

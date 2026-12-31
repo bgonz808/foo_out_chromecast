@@ -278,6 +278,14 @@ void PcmStream::finish() {
   signal_state_change();
 }
 
+void PcmStream::finish_at_once() {
+  const MutexLock lock(mutex_);
+  finished_ = true;
+  pacing_suspended_ = true;
+  data_available_.notify_all();
+  signal_state_change();
+}
+
 void PcmStream::abort() {
   const MutexLock lock(mutex_);
   aborted_ = true;

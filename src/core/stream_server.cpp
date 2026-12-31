@@ -1280,6 +1280,7 @@ void StreamServer::serve_stream(SOCKET client, PcmStream& stream, std::size_t he
         send_encoder_tail(client, encoder, keep_going);
         shutdown(client, SD_SEND);
         tell_last_acknowledged(stats, acked, stream);
+        stream.note_ended();
         return;
       case PcmStream::ReadStatus::Aborted:
       case PcmStream::ReadStatus::Superseded:

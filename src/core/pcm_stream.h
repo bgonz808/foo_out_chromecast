@@ -155,6 +155,15 @@ class PcmStream {
   void finish() FOC_EXCLUDES(mutex_);
   // Discards buffered data and makes every reader stop immediately.
   void abort() FOC_EXCLUDES(mutex_);
+  // No more data will be written, and what is buffered goes out at once, whatever the lead:
+  // the stream's orderly end as its owner goes away (foobar2000 closing in the middle of a
+  // cast). The connection says when it has ended it (ended()).
+  void finish_at_once() FOC_EXCLUDES(mutex_);
+  void note_ended() noexcept { ended_.store(true, std::memory_order_release); }
+  [[nodiscard]] bool ended() const noexcept { return ended_.load(std::memory_order_acquire); }
+  // A bridge over a restart is being filled (core/timing/restart_bridge.h): every delivery
+  // wakes the owner, as while a start is held, so the ring is refilled as fast as it drains.
+  void set_bridging(bool on) noexcept { bridging_.store(on, std::memory_order_relaxed); }
   // Pausing freezes the pacing clock so a paused device does not earn read-ahead.
   void set_paused(bool paused) FOC_EXCLUDES(mutex_);
   // A device that stopped mid-stream to buffer (a stall) earns no read-ahead either: the
@@ -436,8 +445,11 @@ class PcmStream {
   std::atomic<std::uint32_t> pause_from_kb_{0};
   std::atomic<bool> held_for_start_{false};  // keep_with_picture until restart_clock
   std::shared_ptr<const Event> owner_wake_;  // (wake_on_delivery)
+  std::atomic<bool> bridging_{false};        // set_bridging
+  std::atomic<bool> ended_{false};           // note_ended
   void wake_owner() const noexcept {
-    if (owner_wake_ != nullptr && held_for_start_.load(std::memory_order_relaxed)) {
+    if (owner_wake_ != nullptr &&
+        (held_for_start_.load(std::memory_order_relaxed) || bridging_.load(std::memory_order_relaxed))) {
       owner_wake_->set();
     }
   }

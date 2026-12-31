@@ -13,6 +13,7 @@
 #include <string>
 #include <utility>
 
+#include "bridge.h"
 #include "core/log.h"
 #include "core/timing/restart_timeline.h"
 #include "core/timing/start_timeline.h"
@@ -53,6 +54,10 @@ void tell() {
   g_times.library_s = seconds(stages.library_ms);
   if (!g_times.playing_ms) {
     g_times.loads = start_timeline::snapshot().loads;
+  }
+  if (g_times.playing_ms) {
+    bridge::restart_took(static_cast<std::uint32_t>(
+        std::clamp<std::int64_t>(*g_times.playing_ms - g_times.closed_ms, 0, UINT32_MAX)));
   }
   g_line = restart_timeline::describe(g_times);
   g_told.store(true, std::memory_order_release);

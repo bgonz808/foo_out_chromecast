@@ -76,6 +76,7 @@ add_library(foc_core STATIC
   timing/let_go_timer.cpp
   timing/life_stages.cpp
   timing/life_stages.h
+  timing/restart_bridge.h
   timing/restart_timeline.cpp
   timing/restart_timeline.h
   timing/start_rules.h

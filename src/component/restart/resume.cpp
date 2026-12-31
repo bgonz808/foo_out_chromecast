@@ -20,9 +20,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <format>
 #include <memory>
 #include <optional>
@@ -34,6 +36,7 @@
 #include "../status.h"
 #include "core/log.h"
 #include "restart_report.h"
+#include "resume.h"
 
 namespace foc {
 namespace {
@@ -109,6 +112,25 @@ std::optional<ResumeNote> decode(std::string_view text) {
   return note;
 }
 
+// What the output said the device held as it went away (resume::held_at_close), and when
+// (wall clock; 0: not said). It and the note come in either order as foobar2000 closes.
+std::atomic<std::uint32_t> g_held_ms{0};
+std::atomic<std::int64_t> g_held_at_ms{0};
+
+// `note` with the output's own last word on what the device holds, as of the note's moment:
+// all of it sent, none waiting.
+bool apply_held(ResumeNote& note) {
+  constexpr std::int64_t kSameClosingMs = 5000;
+  const std::int64_t held_at = g_held_at_ms.load();
+  if (held_at == 0 || std::abs(held_at - note.saved_at_ms) > kSameClosingMs) {
+    return false;  // (a note from an earlier closing is not this one's)
+  }
+  const std::int64_t held = std::int64_t{g_held_ms.load()} + (held_at - note.saved_at_ms);
+  note.device_ms = static_cast<std::uint32_t>(std::max<std::int64_t>(held, 0));
+  note.sent_ms = note.device_ms;
+  return true;
+}
+
 // A note fresh enough to tell the restart it was left for (restart_report.h).
 void watch_restart(const ResumeNote& note) {
   const std::int64_t age_ms = wall_clock_ms() - note.saved_at_ms;
@@ -144,12 +166,13 @@ class ResumeTracker : public play_callback_static {
     const StatusSnapshot status = StatusBoard::instance().snapshot();
     const double since_tick =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - ticked_).count();
-    const ResumeNote note{.saved_at_ms = wall_clock_ms(),
-                          .position_seconds = position_ + since_tick,
-                          .device_ms = status.device_ms,
-                          .subsong = subsong_,
-                          .sent_ms = status.on_device_ms + status.in_flight_ms,
-                          .path = path_};
+    ResumeNote note{.saved_at_ms = wall_clock_ms(),
+                    .position_seconds = position_ + since_tick,
+                    .device_ms = status.device_ms,
+                    .subsong = subsong_,
+                    .sent_ms = status.on_device_ms + status.in_flight_ms,
+                    .path = path_};
+    (void)apply_held(note);
     fb2k::configStore::get()->setConfigString(kResumeKey, encode(note).c_str());
     const std::uint32_t sent = note.sent_ms.value_or(0);
     log(LogLevel::Info,
@@ -256,4 +279,19 @@ class ResumeStartup : public initquit {
 initquit_factory_t<ResumeStartup> g_resume_startup;
 
 }  // namespace
+
+namespace resume {
+
+void held_at_close(std::uint32_t held_ms) {
+  g_held_ms.store(held_ms);
+  g_held_at_ms.store(wall_clock_ms());
+  const fb2k::configStore::ptr store = fb2k::configStore::get();
+  std::optional<ResumeNote> note = decode(store->getConfigString(kResumeKey)->c_str());
+  if (!note || !apply_held(*note)) {
+    return;  // the note comes after: on_playback_stop applies it
+  }
+  store->setConfigString(kResumeKey, encode(*note).c_str());
+}
+
+}  // namespace resume
 }  // namespace foc

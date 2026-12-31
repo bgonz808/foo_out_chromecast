@@ -24,6 +24,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 
@@ -46,6 +47,8 @@
 #include "cover_art.h"
 #include "device_directory.h"
 #include "device_volume.h"
+#include "restart/bridge.h"
+#include "restart/resume.h"
 #include "session/session_keeper.h"
 #include "settings.h"
 #include "settings_scope.h"
@@ -224,6 +227,7 @@ class OutputChromecast : public output_impl {
     if (wake_on_demand_) {
       session_->wake_on_state(update_wake_);
     }
+    bridge::set_wake(update_wake_);
     refresh_settings();
     log(LogLevel::Info, "{} \"{}\" at {}:{}", kept ? "session kept from before the stop:" : "connecting to",
         device_name_, info->host, info->port);
@@ -240,6 +244,7 @@ class OutputChromecast : public output_impl {
   ~OutputChromecast() {
     // First, so no volume request can reach the session while it is being torn down.
     volume_->detach();
+    bridge::forget_wake(update_wake_);
     log_link_summary();
     StatusBoard::instance().set_inactive();
     if (core_api::is_shutting_down() && settings::resume_on_restart() && !segments_.empty()) {
@@ -247,6 +252,7 @@ class OutputChromecast : public output_impl {
       // so that a restart can pick up from there (see resume.cpp): no unload, no
       // stop, and the receiver application stays.
       session_->leave_running();
+      end_streams_in_order();
       for (const Segment& segment : segments_) {
         segment.stream->abort();
         server_->withdraw(segment.path);
@@ -369,6 +375,7 @@ class OutputChromecast : public output_impl {
       current->stream->restart_clock();  // a queued stream's turn has come
     }
     adapt_pacing(*current->stream, media);
+    follow_bridge(*current, media);
     tell_untold_stalls(*current->stream, media);
     watch_start(*current, media);
     watch_stuck(*current, snapshot);
@@ -711,6 +718,76 @@ class OutputChromecast : public output_impl {
     return start_rules::ramped_lead_ms(target, steady);
   }
 
+  // What the stream is to run with now: the target, or on the way to it (ramped_lead); while
+  // a bridge over a restart is wanted (restart/bridge.h), no less than the bridge - whatever
+  // the ramp and the digital volume's short buffer say: foobar2000 is about to go.
+  [[nodiscard]] std::uint32_t lead_to_run() const {
+    const std::uint32_t target = ramped_lead(lead_target_ms_);
+    return target == 0 ? 0 : std::max(target, bridge_ms_);
+  }
+
+  // A bridge over a restart began or ended: the stream's lead follows at once, and while it
+  // fills the device's holding is told (what was read and not played).
+  void follow_bridge(const Segment& current, const MediaSnapshot& media) {
+    constexpr std::uint64_t kMillisecondsPerSecond = 1000;
+    const std::uint32_t wanted = bridge::wanted_ms();
+    if (wanted != bridge_ms_) {
+      constexpr double kMillisecondsPerSecondReal = 1000.0;
+      bridge_ms_ = wanted;
+      current.stream->set_bridging(wanted != 0);
+      if (const std::uint32_t target = lead_to_run(); target != 0 && target != lead_ms_) {
+        log(LogLevel::Info, "\"{}\": device buffer {:.2f} s -> {:.2f} s {}", device_name_,
+            lead_ms_ / kMillisecondsPerSecondReal, target / kMillisecondsPerSecondReal,
+            wanted != 0 ? "for the restart" : "(foobar2000 did not restart)");
+        lead_ms_ = target;
+        in_use_.lead_ms = target;
+        current.stream->set_lead_frames(
+            static_cast<std::size_t>((std::uint64_t{target} * format_.sample_rate) / kMillisecondsPerSecond));
+      }
+    }
+    if (wanted != 0) {
+      bridge::progress(held_ms(current, media));
+    }
+  }
+
+  // What the device has been sent of `segment` and not played, ms.
+  [[nodiscard]] std::uint32_t held_ms(const Segment& segment, const MediaSnapshot& media) const {
+    const std::uint64_t read = segment.stream->frames_read();
+    const std::uint64_t played = segment.stream->frames_written() - unplayed_frames(segment, media);
+    return to_ms(read - std::min(read, played));
+  }
+
+  // foobar2000 is closing in the middle of a cast: the playing stream sends what it has and
+  // ends at a whole fragment, so the device plays all of it out; the note for the next start
+  // is told what the device then holds. Waits for the connection, briefly. Must not throw.
+  void end_streams_in_order() noexcept {
+    constexpr auto kMostWait = 700ms;
+    constexpr auto kLook = 5ms;
+    try {
+      const MediaSnapshot media = session_->snapshot().media;
+      const Segment* current = find_segment(media.load_id);
+      if (current == nullptr || !current->stream->has_had_reader()) {
+        return;
+      }
+      const auto began = std::chrono::steady_clock::now();
+      current->stream->finish_at_once();
+      while (!current->stream->ended() && std::chrono::steady_clock::now() - began < kMostWait) {
+        std::this_thread::sleep_for(kLook);
+      }
+      const auto took =
+          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began);
+      if (current->stream->ended()) {
+        log(LogLevel::Info, "\"{}\": stream ended cleanly as foobar2000 closed, in {} ms", device_name_,
+            took.count());
+      } else {
+        log(LogLevel::Info, "\"{}\": stream cut off as foobar2000 closed: its end was not sent within {} ms",
+            device_name_, took.count());
+      }
+      resume::held_at_close(held_ms(*current, session_->snapshot().media));
+    } catch (...) {  // NOLINT(bugprone-empty-catch): closing goes on without the orderly end
+    }
+  }
+
   // Once a second while playing: feed the link's record with the longest delivery
   // delay just measured, and deepen the device's buffer if the record now calls for
   // it. Raising is immediate and needs no new stream; lowering waits until the
@@ -740,11 +817,11 @@ class OutputChromecast : public output_impl {
     if (!steady_since_) {
       steady_since_ = std::chrono::steady_clock::now();
     }
-    const std::uint32_t target = ramped_lead(lead_target_ms_);
+    const std::uint32_t target = lead_to_run();
     if (target == 0 || target == lead_ms_) {
       return delay;
     }
-    if (ramping_ && target == lead_target_ms_) {
+    if (bridge_ms_ == 0 && ramping_ && target == lead_target_ms_) {
       ramping_ = false;
       VideoBoard::instance().add_event(std::format(
           "Buffer on the device: grown to {:.0f} s (playback steady)", target / kMillisecondsPerSecondReal));
@@ -1866,6 +1943,7 @@ class OutputChromecast : public output_impl {
   bool paused_ = false;
   settings::PictureFormat picture_format_;  // the running pipeline's (see Advanced)
   settings::SoundFormat sound_in_use_;      // as the newest stream began, and as followed since
+  std::uint32_t bridge_ms_ = 0;             // the restart bridge being run (follow_bridge); 0: none
   std::uint64_t changes_seen_ = 0;          // cast_settings_changed's count when last looked at
   std::uint64_t frames_total_ = 0;          // sample frames written, all streams
   std::uint64_t track_from_frame_ = 0;  // frames_total_ where the playing track began (from a seek's place)
