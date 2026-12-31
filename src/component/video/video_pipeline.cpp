@@ -2449,9 +2449,14 @@ class VideoPipeline::Worker {
         // The visualizer's picture set into the layout by the conversion, when the
         // composer left it out.
         ID3D11Texture2D* visual = composer_->folded_visual();
-        converted = visual != nullptr ? on_card_->convert(*composed, *visual, composer_->visualiser_origin(),
-                                                          composer_->visualiser_place())
-                                      : on_card_->convert(*composed);
+        if (visual == nullptr) {
+          converted = on_card_->convert(*composed);
+        } else if (composer_->visual_under()) {
+          converted = on_card_->convert_under(*composed, *visual);  // (the layout a layer over it)
+        } else {
+          converted = on_card_->convert(*composed, *visual, composer_->visualiser_origin(),
+                                        composer_->visualiser_place());
+        }
       }
       const std::uint32_t vp = micros_since(converting);
       const CastComposer::Timing timing = composer_->timing();
@@ -2580,7 +2585,9 @@ class VideoPipeline::Worker {
                                    kMostWide / wanted->width, kMostHigh / wanted->height});
     const auto width = std::max<UINT>(static_cast<UINT>(wanted->width * scale), 1);
     const auto height = std::max<UINT>(static_cast<UINT>(wanted->height * scale), 1);
-    ID3D11Texture2D* shrunk = on_card_->shrink(area, width, height);
+    // (The whole picture, the layout a layer over it: the visualizer's alone - the preview lays its
+    // own layout over it.)
+    ID3D11Texture2D* shrunk = on_card_->shrink(area, width, height, composer_->visual_under());
     if (shrunk == nullptr) {
       return;
     }
@@ -2783,7 +2790,7 @@ class VideoPipeline::Worker {
     const bool in_place = composer_->retune(was, choice);
     if (in_place) {
       const float scale = static_cast<float>(setup_.height) / video::layout::kCanvasHeight;
-      hosted_ = CastComposer::visualiser_size(setup_.width, setup_.height, choice.shape());
+      hosted_ = CastComposer::visualiser_size(setup_.width, setup_.height, choice);
       if (layout_feed_ != nullptr) {
         layout_feed_->retune(choice, scale, *composer_);
       }
@@ -3041,7 +3048,7 @@ class VideoPipeline::Worker {
     }
     constexpr std::uint32_t kMicrosPerSecond = 1'000'000;
     composer_->set_frame_interval(kMicrosPerSecond / std::max<std::uint32_t>(setup_.frames_per_second, 1));
-    hosted_ = CastComposer::visualiser_size(setup_.width, setup_.height, choice.shape());
+    hosted_ = CastComposer::visualiser_size(setup_.width, setup_.height, choice);
     {
       const MutexLock lock(cover_->mutex);
       cover_->ground = choice.layout_c();
@@ -3060,11 +3067,15 @@ class VideoPipeline::Worker {
     composer_->set_overlay(osd_.get());
     // The conversion sets the visualizer's picture into the layout where it can (the 3D
     // engine converts): Direct2D then draws only the layout's own changes. Not under the figures:
-    // Direct2D draws the visualizer, and them over it.
-    const bool fold = on_card_->shades(DXGI_FORMAT_B8G8R8A8_UNORM) && osd_ == nullptr;
+    // Direct2D draws the visualizer, and them over it - unless the visualizer is the whole picture
+    // and the layout a layer over it: the figures are the layer's.
+    const bool fold =
+        on_card_->shades(DXGI_FORMAT_B8G8R8A8_UNORM) && (osd_ == nullptr || choice.visual_whole());
     composer_->fold_visualiser(fold);
     if (fold) {
-      VideoBoard::instance().add_event("Picture: the conversion sets the visualizer into the layout");
+      VideoBoard::instance().add_event(choice.visual_whole()
+                                           ? "Picture: the conversion lays the layout over the visualizer"
+                                           : "Picture: the conversion sets the visualizer into the layout");
     }
     for (std::size_t index = 0; index < layout::kScripts.size(); ++index) {
       titleformat_compiler::get()->compile_safe(scripts_.at(index), layout::kScripts.at(index));

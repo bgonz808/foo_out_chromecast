@@ -6,6 +6,9 @@
 // where it is at `origin` (not drawn into the layout first) - as it is when it is the
 // place's size, scaled up into the place when the visualizer draws smaller (draw_scale.h:
 // one that fell behind). An empty place (extent 0) is a plain conversion.
+// Or the visualizer's picture is the whole picture and the layout a layer over it (`under`): the place
+// is all of it, and each pixel the layout's (premultiplied) over the visualizer's by how much the
+// layout covers there.
 // Compiled when the component is built (the Windows SDK's fxc; see src/core/CMakeLists.txt).
 
 Texture2D<float4> picture : register(t0);
@@ -17,7 +20,8 @@ cbuffer Place : register(b0) {
   int2 origin;
   int2 extent;  // the place, in the picture's pixels
   int2 source;  // the visualizer's picture: the place's size, or smaller
-  int2 unused;
+  int under;    // not 0: the picture is a layer over the visualizer's, which fills the place
+  int unused;
 };
 
 // The visualizer's picture at `inside` its place, scaled up: Catmull-Rom (sharper than
@@ -60,7 +64,12 @@ static const float3 kLuma = float3(0.2126, 0.7152, 0.0722);
 float3 pixel(int2 at, bool sharp) {
   int2 inside = at - origin;
   float3 colour = float3(0, 0, 0);
-  [branch] if (any(inside < 0) || any(inside >= extent)) {
+  float4 over = float4(0, 0, 0, 0);
+  [branch] if (under != 0) {
+    over = picture.Load(int3(at, 0));
+  }
+  // (Where the layer covers the visualizer wholly, its picture is not read at all.)
+  [branch] if (over.a >= 1.0 || any(inside < 0) || any(inside >= extent)) {
     colour = picture.Load(int3(at, 0)).rgb;
   } else if (all(source == extent)) {
     colour = visual.Load(int3(inside, 0)).rgb;
@@ -68,6 +77,9 @@ float3 pixel(int2 at, bool sharp) {
     colour = scaled(inside);
   } else {
     colour = visual.SampleLevel(smooth, (float2(inside) + 0.5) / float2(extent), 0).rgb;
+  }
+  [flatten] if (under != 0 && over.a < 1.0) {
+    colour = saturate(over.rgb + colour * (1.0 - over.a));
   }
   return colour;
 }
@@ -82,7 +94,13 @@ float3 texel(int2 at) {
 float3 block(int2 at) {
   int2 inside = at - origin;
   float3 average = float3(0, 0, 0);
-  [branch] if (any(source != extent) && all(inside >= 0) && all(inside + 1 < extent)) {
+  [branch] if (under != 0 && any(source != extent)) {
+    // The layer's four over the scaled picture's one read: as the place alone is averaged below.
+    float4 over = (picture.Load(int3(at, 0)) + picture.Load(int3(at + int2(1, 0), 0)) +
+                   picture.Load(int3(at + int2(0, 1), 0)) + picture.Load(int3(at + int2(1, 1), 0))) * 0.25;
+    float3 below = visual.SampleLevel(smooth, (float2(inside) + 1.0) / float2(extent), 0).rgb;
+    average = saturate(over.rgb + below * (1.0 - over.a));
+  } else if (any(source != extent) && all(inside >= 0) && all(inside + 1 < extent)) {
     average = visual.SampleLevel(smooth, (float2(inside) + 1.0) / float2(extent), 0).rgb;
   } else {
     average = (texel(at) + texel(at + int2(1, 0)) + texel(at + int2(0, 1)) + texel(at + int2(1, 1))) * 0.25;

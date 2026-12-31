@@ -483,8 +483,8 @@ void PreviewPicture::Work::relayout() {
   if (setup_.place == Place::Copy && setup_.copy != nullptr && !empty_ && !whole_) {
     const auto width = static_cast<std::uint32_t>(composed_.cx);
     const auto height = static_cast<std::uint32_t>(composed_.cy);
-    const SIZE before = CastComposer::visualiser_size(width, height, was.shape());
-    const SIZE after = CastComposer::visualiser_size(width, height, choice_.shape());
+    const SIZE before = CastComposer::visualiser_size(width, height, was);
+    const SIZE after = CastComposer::visualiser_size(width, height, choice_);
     if (after.cx != before.cx || after.cy != before.cy) {
       setup_.copy->resize(after.cx, after.cy);
     }
@@ -721,7 +721,7 @@ void PreviewPicture::Work::give_back_copies() {
 // And taken again when the cast's pictures stop: at the sizes they were started at.
 void PreviewPicture::Work::take_copies() {
   const SIZE place = CastComposer::visualiser_size(static_cast<std::uint32_t>(wanted_.cx),
-                                                   static_cast<std::uint32_t>(wanted_.cy), choice_.shape());
+                                                   static_cast<std::uint32_t>(wanted_.cy), choice_);
   setup_.copy->start(setup_.visualizer, place.cx, place.cy);
   if (setup_.wave != nullptr && setup_.wave_size.cx > 0 && setup_.wave_size.cy > 0) {
     setup_.wave->start(setup_.wave_element, setup_.wave_size.cx, setup_.wave_size.cy,
@@ -748,7 +748,7 @@ void PreviewPicture::Work::tell_track() {
 // window's), and the device a whole one is handed over on.
 void PreviewPicture::Work::want_cast() {
   const SIZE place = CastComposer::visualiser_size(static_cast<std::uint32_t>(wanted_.cx),
-                                                   static_cast<std::uint32_t>(wanted_.cy), choice_.shape());
+                                                   static_cast<std::uint32_t>(wanted_.cy), choice_);
   if (place.cx <= 0 || place.cy <= 0) {
     return;
   }

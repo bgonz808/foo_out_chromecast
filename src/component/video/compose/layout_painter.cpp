@@ -252,6 +252,20 @@ void Painter::fill(ID2D1RenderTarget& canvas, D2D1_RECT_F area, std::uint32_t co
   canvas.FillRectangle(area, brush_.Get());
 }
 
+void Painter::ground(ID2D1RenderTarget& canvas, D2D1_RECT_F area, std::uint32_t colour) {
+  if (!over_visual_) {
+    fill(canvas, area, colour);
+    return;
+  }
+  canvas.PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_ALIASED);
+  canvas.Clear(D2D1::ColorF(0, 0.0F));
+  canvas.PopAxisAlignedClip();
+  if (colour != kBackground && ground_share_ > 0.0F && brush(canvas)) {
+    brush_->SetColor(D2D1::ColorF(colour, ground_share_));
+    canvas.FillRectangle(area, brush_.Get());
+  }
+}
+
 void Painter::label(ID2D1RenderTarget& canvas, std::size_t place, std::size_t format,
                     const std::wstring& what, D2D1_RECT_F area, std::uint32_t colour,
                     DWRITE_TEXT_ALIGNMENT alignment) {
@@ -295,11 +309,11 @@ void Painter::paint(ID2D1RenderTarget& canvas, const NowPlaying& now,
   const std::uint32_t accent = as_rgb(layout_accent());
   // Line heights: title, artist, album, the small lines.
   constexpr std::array<float, 4> kRowHeights{66.0F, 48.0F, 40.0F, 34.0F};
-  fill(canvas, D2D1::RectF(0, 0, kCanvasWidth, kBandTop), kBackground);
+  ground(canvas, D2D1::RectF(0, 0, kCanvasWidth, kBandTop), kBackground);
   visualiser(kVisualiserArea);
 
   // The band along the bottom: cover, text, progress.
-  fill(canvas, D2D1::RectF(0, kBandTop, kCanvasWidth, kCanvasHeight), kPanel);
+  ground(canvas, D2D1::RectF(0, kBandTop, kCanvasWidth, kCanvasHeight), kPanel);
   draw_cover(canvas, D2D1::RectF(kMargin, kCoverTop, kMargin + kCoverSize, kCoverTop + kCoverSize), kTrack);
 
   float line = kBandTop + kFirstLineDown;
@@ -361,13 +375,13 @@ void Painter::paint_part(ID2D1RenderTarget& canvas, float scale, Part part, cons
     return;  // (layout C's)
   }
   D2D1_RECT_F place = kVisualiserArea;
-  std::uint32_t ground = kBackground;
+  std::uint32_t under = kBackground;
   if (part == Part::Times) {
     place = kTimesArea;
-    ground = kPanel;
+    under = kPanel;
   } else if (part == Part::Bar) {
     place = kPlainBar;
-    ground = kPanel;
+    under = kPanel;
   }
   // Widened to whole pixels: inside, everything is drawn again from the ground up (edges
   // blended as a whole paint blends them); outside, nothing is touched.
@@ -375,7 +389,7 @@ void Painter::paint_part(ID2D1RenderTarget& canvas, float scale, Part part, cons
   const auto in = [scale](float units) { return std::ceil(units * scale) / scale; };
   const D2D1_RECT_F whole = D2D1::RectF(out(place.left), out(place.top), in(place.right), in(place.bottom));
   canvas.PushAxisAlignedClip(whole, D2D1_ANTIALIAS_MODE_ALIASED);
-  fill(canvas, whole, ground);
+  ground(canvas, whole, under);
   switch (part) {
     case Part::Visualiser:
       visualiser(kVisualiserArea);

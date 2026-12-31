@@ -596,6 +596,96 @@ FOC_TEST(gpu_layout_with_the_visualizer_set_in_matches_memory) {
   }
 }
 
+// The layout as a layer over the visualizer's picture, which is the whole picture: each pixel the
+// layer's (premultiplied) over the visualizer's by how much the layer covers - none of it, half, all.
+FOC_TEST(gpu_a_layer_over_the_visualizer_matches_memory) {
+  ComPtr<ID3D11Device> device;
+  if (D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                        static_cast<UINT>(D3D11_CREATE_DEVICE_VIDEO_SUPPORT) |
+                            static_cast<UINT>(D3D11_CREATE_DEVICE_BGRA_SUPPORT),
+                        nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr) < 0) {
+    std::cout << "  (no graphics card here: skipped)\n";
+    return;
+  }
+  GpuNv12 converter(*device.Get(), kWidth, kHeight);
+  if (!converter.shades(DXGI_FORMAT_B8G8R8A8_UNORM)) {
+    std::cout << "  (the 3D engine does not convert here: skipped)\n";
+    return;
+  }
+  constexpr std::uint32_t kByte = 0xFFU;
+  constexpr std::uint32_t kHalf = 0x80U;
+  constexpr unsigned kBits = 8;
+  constexpr unsigned kAlphaShift = 24;
+  constexpr std::uint32_t kBands = 3;
+  const std::vector<std::uint32_t> visual = test_picture();
+  // Three bands down the picture: nothing, a half-covering wash, an opaque picture.
+  const std::vector<std::uint32_t> opaque = visual_picture(kWidth, kHeight);
+  std::vector<std::uint32_t> layer(static_cast<std::size_t>(kWidth) * kHeight);
+  std::vector<std::uint32_t> composite(layer.size());
+  for (std::uint32_t row = 0; row < kHeight; ++row) {
+    const std::uint32_t alpha =
+        std::array<std::uint32_t, kBands>{0U, kHalf, kByte}.at(row * kBands / kHeight);
+    for (std::uint32_t column = 0; column < kWidth; ++column) {
+      const std::size_t at = (static_cast<std::size_t>(row) * kWidth) + column;
+      std::uint32_t over = alpha << kAlphaShift;
+      std::uint32_t seen = kByte << kAlphaShift;
+      for (unsigned shift = 0; shift < 3 * kBits; shift += kBits) {
+        // (Premultiplied: a channel never over its alpha.)
+        const std::uint32_t channel = ((opaque.at(at) >> shift) & kByte) * alpha / kByte;
+        const std::uint32_t under = (visual.at(at) >> shift) & kByte;
+        over |= channel << shift;
+        seen |= std::min(kByte, channel + (((under * (kByte - alpha)) + (kByte / 2)) / kByte)) << shift;
+      }
+      layer.at(at) = over;
+      composite.at(at) = seen;
+    }
+  }
+  D3D11_TEXTURE2D_DESC description = picture_description(DXGI_FORMAT_B8G8R8A8_UNORM);
+  description.BindFlags =
+      static_cast<UINT>(D3D11_BIND_RENDER_TARGET) | static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE);
+  const D3D11_SUBRESOURCE_DATA layer_data{
+      .pSysMem = layer.data(), .SysMemPitch = kWidth * sizeof(std::uint32_t), .SysMemSlicePitch = 0};
+  const D3D11_SUBRESOURCE_DATA visual_data{
+      .pSysMem = visual.data(), .SysMemPitch = kWidth * sizeof(std::uint32_t), .SysMemSlicePitch = 0};
+  ComPtr<ID3D11Texture2D> layer_texture;
+  ComPtr<ID3D11Texture2D> visual_texture;
+  FOC_CHECK(device->CreateTexture2D(&description, &layer_data, layer_texture.GetAddressOf()) >= 0);
+  FOC_CHECK(device->CreateTexture2D(&description, &visual_data, visual_texture.GetAddressOf()) >= 0);
+  if (layer_texture == nullptr || visual_texture == nullptr) {
+    return;
+  }
+  ID3D11Texture2D* nv12 = converter.convert_under(*layer_texture.Get(), *visual_texture.Get());
+  FOC_CHECK(nv12 != nullptr);
+  if (nv12 == nullptr) {
+    std::cout << "  " << converter.problem() << '\n';
+    return;
+  }
+  const std::vector<std::byte> on_card = read_back(*device.Get(), *nv12);
+  std::vector<std::byte> in_memory(foc::video::nv12_bytes(kWidth, kHeight));
+  foc::video::bgra_to_nv12(composite, kWidth, kHeight, in_memory);
+  FOC_CHECK(on_card.size() == in_memory.size());
+  if (on_card.size() != in_memory.size()) {
+    return;
+  }
+  const std::size_t plane = static_cast<std::size_t>(kWidth) * kHeight;
+  const Difference brightness = differ(on_card, in_memory, 0, plane);
+  const Difference colour = differ(on_card, in_memory, plane, in_memory.size());
+  std::cout << "  a layer over the whole picture: brightness largest " << brightness.largest
+            << ", colour largest " << colour.largest << '\n';
+  FOC_CHECK(brightness.largest <= 1);
+  FOC_CHECK(colour.largest <= 1);
+  // A plain conversion after it reads the layer alone again.
+  ID3D11Texture2D* plain = converter.convert(*visual_texture.Get());
+  FOC_CHECK(plain != nullptr);
+  if (plain != nullptr) {
+    std::vector<std::byte> expected(foc::video::nv12_bytes(kWidth, kHeight));
+    foc::video::bgra_to_nv12(visual, kWidth, kHeight, expected);
+    const std::vector<std::byte> converted = read_back(*device.Get(), *plain);
+    FOC_CHECK(converted.size() == expected.size() &&
+              differ(converted, expected, 0, converted.size()).largest <= 1);
+  }
+}
+
 // The brightness of the NV12 picture `nv12` (the test's size) at (column, row).
 int luma_at(const std::vector<std::byte>& nv12, std::uint32_t column, std::uint32_t row) {
   return static_cast<int>(nv12.at((static_cast<std::size_t>(row) * kWidth) + column));

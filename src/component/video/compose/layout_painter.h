@@ -121,6 +121,12 @@ class Painter {
   // The cover to draw from now on, made on `target`'s device; empty pixels: none.
   void set_cover(ID2D1RenderTarget& target, const CoverPixels& cover);
   [[nodiscard]] bool has_cover() const noexcept { return cover_ != nullptr; }
+  // Laid over the visualizer (it is the whole picture): the background left out, the band's panel
+  // covering it by `ground` (a share, 0 to 1).
+  void lay_over_visual(float ground) noexcept {
+    over_visual_ = true;
+    ground_share_ = ground;
+  }
 
   // Draws the whole picture on the canvas (1920x1080 units). `visualiser` draws what
   // goes in kVisualiserArea; `own_bar`: the plain progress bar is drawn (no hosted bar).
@@ -143,6 +149,9 @@ class Painter {
              D2D1_RECT_F area, std::uint32_t colour,
              DWRITE_TEXT_ALIGNMENT alignment = DWRITE_TEXT_ALIGNMENT_LEADING);
   void fill(ID2D1RenderTarget& canvas, D2D1_RECT_F area, std::uint32_t colour);
+  // What lies under everything in `area`: `colour` - or, laid over the visualizer, nothing under the
+  // background and the panel's share of it under the band.
+  void ground(ID2D1RenderTarget& canvas, D2D1_RECT_F area, std::uint32_t colour);
 
  private:
   struct Label {
@@ -160,6 +169,8 @@ class Painter {
   std::array<Label, kPlaces> labels_;
   Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
   Microsoft::WRL::ComPtr<ID2D1Bitmap> cover_;
+  bool over_visual_ = false;  // see lay_over_visual
+  float ground_share_ = 1.0F;
 };
 
 }  // namespace foc::layout

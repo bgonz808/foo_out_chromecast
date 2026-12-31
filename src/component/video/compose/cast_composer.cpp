@@ -38,16 +38,21 @@ constexpr UINT kFree = 0;  // shared_pictures.h's keys
 constexpr UINT kFilled = 1;
 constexpr DWORD kNoWait = 0;
 constexpr float kPlainDpi = 96.0F;
+// Drawn into, never drawn from.
+constexpr D2D1_BITMAP_OPTIONS kTargetOnly = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
 // ID2D1Factory1's identifier. Its header offers it only through a compiler extension.
 constexpr GUID kFactory1Id = {0xbb12d362, 0xdaee, 0x4b9a, {0xaa, 0x1d, 0x14, 0xba, 0x40, 0x1c, 0xfa, 0x1f}};
 
 }  // namespace
 
 SIZE CastComposer::visualiser_size(std::uint32_t width, std::uint32_t height,
-                                   const video::layout::BandShape& shape) {
-  static_cast<void>(width);  // 16:9: the height says the scale
+                                   const layout::LayoutChoice& choice) {
+  if (choice.visual_whole()) {
+    return SIZE{.cx = static_cast<LONG>(width), .cy = static_cast<LONG>(height)};
+  }
+  // (16:9: the height says the scale.)
   const float scale = static_cast<float>(height) / layout::kCanvasHeight;
-  const video::layout::Box area = video::layout::visualiser_area(shape);
+  const video::layout::Box area = video::layout::visualiser_area(choice.shape());
   return SIZE{.cx = std::lround(area.width() * scale), .cy = std::lround(area.height() * scale)};
 }
 
@@ -60,14 +65,18 @@ SIZE CastComposer::bar_size(std::uint32_t width, std::uint32_t height,
 }
 
 POINT CastComposer::visualiser_origin() const noexcept {
+  if (under_) {
+    return POINT{.x = 0, .y = 0};
+  }
   return POINT{.x = std::lround(area_.left * scale_), .y = std::lround(area_.top * scale_)};
 }
 
 CastComposer::CastComposer(ID3D11Device& device, std::uint32_t width, std::uint32_t height,
                            const layout::LayoutChoice& choice)
     : device_(&device),
+      under_(choice.visual_whole()),
       scale_(static_cast<float>(height) / layout::kCanvasHeight),
-      place_(visualiser_size(width, height, choice.shape())) {
+      place_(visualiser_size(width, height, choice)) {
   const video::layout::Box area = video::layout::visualiser_area(choice.shape());
   area_ = D2D1::RectF(area.left, area.top, area.right, area.bottom);
   if (choice.layout_c()) {
@@ -86,6 +95,9 @@ CastComposer::CastComposer(ID3D11Device& device, std::uint32_t width, std::uint3
       style = std::make_unique<layout::FlatStyle>(lay);
     }
     layout_c_ = std::make_unique<layout::LayoutC>(choice, std::move(style));
+  } else if (under_) {
+    constexpr float kPercent = 100.0F;
+    painter_.lay_over_visual(static_cast<float>(choice.ground) / kPercent);
   }
   ComPtr<IDXGIDevice> dxgi;
   ComPtr<ID2D1Device> drawing;
@@ -111,11 +123,13 @@ CastComposer::CastComposer(ID3D11Device& device, std::uint32_t width, std::uint3
   description.BindFlags =
       static_cast<UINT>(D3D11_BIND_RENDER_TARGET) | static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE);
   ComPtr<IDXGISurface> surface;
+  // (A layer over the visualizer keeps how much of it each pixel covers, and is drawn from: flattened.)
   const D2D1_BITMAP_PROPERTIES1 as_target{
-      .pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
+      .pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                                       under_ ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE),
       .dpiX = kPlainDpi,
       .dpiY = kPlainDpi,
-      .bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+      .bitmapOptions = under_ ? D2D1_BITMAP_OPTIONS_TARGET : kTargetOnly,
       .colorContext = nullptr};
   if (device.CreateTexture2D(&description, nullptr, output_.GetAddressOf()) < 0 || output_.As(&surface) < 0 ||
       context_->CreateBitmapFromDxgiSurface(surface.Get(), &as_target, &target_) < 0) {
@@ -129,6 +143,10 @@ CastComposer::CastComposer(ID3D11Device& device, std::uint32_t width, std::uint3
   }
   context_->SetTarget(target_.Get());
   context_->SetDpi(kPlainDpi, kPlainDpi);
+  if (under_) {
+    // (Letters shaded per color channel need to know what lies under them: here, nothing yet.)
+    context_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+  }
   if (layout_c_ != nullptr ? !layout_c_->prepare_text() : !painter_.prepare_text()) {
     target_.Reset();
     (void)fail("The cast picture's text could not be set up.");
@@ -166,7 +184,7 @@ bool CastComposer::retune(const layout::LayoutChoice& before, const layout::Layo
   }
   D3D11_TEXTURE2D_DESC description{};
   output_->GetDesc(&description);
-  place_ = visualiser_size(description.Width, description.Height, choice.shape());
+  place_ = visualiser_size(description.Width, description.Height, choice);
   const video::layout::Box area = video::layout::visualiser_area(choice.shape());
   area_ = D2D1::RectF(area.left, area.top, area.right, area.bottom);
   if (!layout_c_->retune(*context_.Get(), choice, scale_)) {
@@ -238,6 +256,20 @@ layout::VisualLight CastComposer::visual_light(const ID2D1Bitmap1* visual, bool 
                                  .top = area_.top * scale_,
                                  .right = area_.right * scale_,
                                  .bottom = area_.bottom * scale_};
+  if (under_) {
+    // The whole picture: its part in the place the layout leaves it, read where it is on the card
+    // or - laid under the layer here - in the picture made last.
+    const std::array<float, 4> within{area_.left / layout::kCanvasWidth, area_.top / layout::kCanvasHeight,
+                                      area_.right / layout::kCanvasWidth,
+                                      area_.bottom / layout::kCanvasHeight};
+    if (fold && held_ != nullptr) {
+      return layout::VisualLight{.view = held_->view.Get(), .within = within, .place = place};
+    }
+    if (visual == nullptr || !flat_drawn_) {
+      return {};
+    }
+    return layout::VisualLight{.view = flat_view_.Get(), .within = within, .place = place};
+  }
   if (fold && held_ != nullptr) {
     return layout::VisualLight{.view = held_->view.Get(), .within = {0.0F, 0.0F, 1.0F, 1.0F}, .place = place};
   }
@@ -427,6 +459,7 @@ bool CastComposer::band_for(const ID2D1Bitmap1* visual, bool fold, bool new_visu
 }
 
 void CastComposer::draw_visual(ID2D1Bitmap1* visual, bool fold, D2D1_RECT_F area) {
+  fold = fold || under_;  // (the whole picture, under the layout: never drawn into it)
   if (visual != nullptr && !fold) {
     // Drawn smaller than its place (draw_scale.h): scaled up as the conversion does.
     const D2D1_SIZE_U pixels = visual->GetPixelSize();
@@ -475,12 +508,15 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
       whole_ || now.lines != drawn_lines_ || now.playing != drawn_playing_ || accent != drawn_accent_;
   const bool times = now.elapsed != drawn_elapsed_ || now.total != drawn_total_;
   const bool bar_moved = bar != drawn_bar_ || wave_number_ != drawn_wave_;
+  // The visualizer's place drawn again: for its new picture - or, the layout a layer over it, for the
+  // overlay's alone.
+  const bool place_changed = under_ ? overlay_changed : new_visual && !fold;
   drawn_visual_ = visual;
   drawn_number_ = taken_number_;
-  if (!whole && !times && !bar_moved && !band && (fold || !new_visual)) {
+  if (!whole && !times && !bar_moved && !band && !place_changed) {
     // Nothing of the layout changed: Direct2D is not asked to do anything.
     timing_ = Timing{.acquire_us = micros(started, acquired), .paint_us = 0, .end_draw_us = 0};
-    return output_.Get();
+    return under_ && !fold ? flattened(visual, new_visual) : output_.Get();
   }
   drew_ = true;
   context_->BeginDraw();
@@ -491,8 +527,7 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
     // (The times drawn again over cases that overhang the band into their box: it again after them.)
     const bool under_times = times && layout_c_ != nullptr && layout_c_->band_reaches_times();
     paint_parts(
-        Changed{
-            .visualiser = new_visual && !fold, .times = times, .bar = bar_moved, .band = band || under_times},
+        Changed{.visualiser = place_changed, .times = times, .bar = bar_moved, .band = band || under_times},
         now, visualiser);
   }
   whole_ = false;
@@ -513,7 +548,74 @@ ID3D11Texture2D* CastComposer::compose(const layout::NowPlaying& now, const Host
     (void)fail("The cast picture could not be drawn.");
     return nullptr;
   }
-  return output_.Get();
+  return under_ && !fold ? flattened(visual, true) : output_.Get();
+}
+
+bool CastComposer::ready_flat() {
+  if (flat_target_ != nullptr) {
+    return true;
+  }
+  D3D11_TEXTURE2D_DESC description{};
+  output_->GetDesc(&description);
+  ComPtr<IDXGISurface> surface;
+  const D2D1_BITMAP_PROPERTIES1 as_target{
+      .pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
+      .dpiX = kPlainDpi,
+      .dpiY = kPlainDpi,
+      .bitmapOptions = kTargetOnly,
+      .colorContext = nullptr};
+  if (device_->CreateTexture2D(&description, nullptr, flat_.GetAddressOf()) < 0 || flat_.As(&surface) < 0 ||
+      context_->CreateBitmapFromDxgiSurface(surface.Get(), &as_target, &flat_target_) < 0) {
+    flat_.Reset();
+    flat_target_.Reset();
+    return fail("The cast picture could not be made on the encoder's graphics card.");
+  }
+  // (Read by shaders too: the visualizer in it lights the band. None: not lit.)
+  if (device_->CreateShaderResourceView(flat_.Get(), nullptr, flat_view_.GetAddressOf()) < 0) {
+    flat_view_.Reset();
+  }
+  return true;
+}
+
+ID3D11Texture2D* CastComposer::flattened(ID2D1Bitmap1* visual, bool changed) {
+  constexpr std::uint32_t kBackground = 0x0E0F13;  // (the layouts' own, with no visualizer to show)
+  if (!ready_flat()) {
+    return nullptr;
+  }
+  if (!changed && flat_drawn_) {
+    return flat_.Get();
+  }
+  using Clock = std::chrono::steady_clock;
+  const Clock::time_point began = Clock::now();
+  const D2D1_SIZE_U size = target_->GetPixelSize();
+  const D2D1_RECT_F whole =
+      D2D1::RectF(0.0F, 0.0F, static_cast<float>(size.width), static_cast<float>(size.height));
+  context_->SetTarget(flat_target_.Get());
+  context_->BeginDraw();
+  context_->SetTransform(D2D1::Matrix3x2F::Identity());
+  if (visual != nullptr) {
+    // Drawn smaller than the picture (draw_scale.h): scaled up as the conversion does.
+    const D2D1_SIZE_U pixels = visual->GetPixelSize();
+    const bool scaled = pixels.width != size.width || pixels.height != size.height;
+    context_->DrawBitmap(visual, whole, 1.0F,
+                         scaled ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC : D2D1_INTERPOLATION_MODE_LINEAR,
+                         nullptr);
+  } else {
+    context_->Clear(D2D1::ColorF(kBackground));
+  }
+  context_->DrawBitmap(target_.Get(), whole, 1.0F, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, nullptr);
+  const HRESULT drawn = context_->EndDraw();
+  context_->SetTarget(target_.Get());
+  timing_.end_draw_us += static_cast<std::uint32_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - began).count());
+  drew_ = true;
+  if (drawn < 0) {
+    flat_drawn_ = false;
+    (void)fail("The cast picture could not be drawn.");
+    return nullptr;
+  }
+  flat_drawn_ = true;
+  return flat_.Get();
 }
 
 CastComposer::BandCard CastComposer::take_band_card() {

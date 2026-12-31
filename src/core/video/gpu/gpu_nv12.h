@@ -47,15 +47,20 @@ class GpuNv12 {
   // (Catmull-Rom). Only where the 3D engine converts (shades()); null otherwise.
   [[nodiscard]] ID3D11Texture2D* convert(ID3D11Texture2D& layout, ID3D11Texture2D& visual, POINT origin,
                                          SIZE place);
-  // Whether pictures of `input`'s format are converted by the 3D engine (what the call
-  // above needs). Sets the converter up for them.
+  // A layer (the size wanted, premultiplied: a layout that leaves the visualizer to be seen) laid over
+  // the visualizer's picture, which is the whole picture - scaled up to it if smaller - as NV12 in
+  // one go. Only where the 3D engine converts (shades()); null otherwise.
+  [[nodiscard]] ID3D11Texture2D* convert_under(ID3D11Texture2D& layer, ID3D11Texture2D& visual);
+  // Whether pictures of `input`'s format are converted by the 3D engine (what the calls
+  // above need). Sets the converter up for them.
   [[nodiscard]] bool shades(DXGI_FORMAT input);
 
   // A shrunk copy - B8G8R8A8, `width` x `height` - of `area` of the picture converted last
   // (the layout with the visualizer in its place, as converted), drawn on the card right
   // after it; null where the 3D engine does not convert, or if it could not be made. The
-  // texture is this object's, drawn into again by the next call.
-  [[nodiscard]] ID3D11Texture2D* shrink(const RECT& area, UINT width, UINT height);
+  // texture is this object's, drawn into again by the next call. `visual_alone`: of a layer laid over
+  // the visualizer's picture (convert_under), that picture without the layer.
+  [[nodiscard]] ID3D11Texture2D* shrink(const RECT& area, UINT width, UINT height, bool visual_alone = false);
 
   // The device it converts on.
   [[nodiscard]] ID3D11Device& device() const noexcept { return *device_.Get(); }
@@ -100,8 +105,8 @@ class GpuNv12 {
     std::int32_t height = 0;
     std::int32_t source_width = 0;
     std::int32_t source_height = 0;
-    std::int32_t unused_x = 0;
-    std::int32_t unused_y = 0;
+    std::int32_t under = 0;  // not 0: the layout is a layer over the visualizer's picture
+    std::int32_t unused = 0;
     bool operator==(const Place&) const = default;
   };
   void place(const Place& wanted);
@@ -114,6 +119,9 @@ class GpuNv12 {
   };
   [[nodiscard]] bool ready_shrink(UINT width, UINT height);
   // `input` into the next output, the way this device converts; null if it failed.
+  // The layout and the visualizer's picture kept for drawing, and drawn with `wanted`.
+  [[nodiscard]] ID3D11Texture2D* draw_placed(ID3D11Texture2D& layout, ID3D11Texture2D& visual,
+                                             const Place& wanted);
   [[nodiscard]] ID3D11Texture2D* blt(const Input& input);
   [[nodiscard]] ID3D11Texture2D* draw(const Input& input, const Input* visual);
   [[nodiscard]] ID3D11Texture2D* process(const Input& input);

@@ -120,6 +120,13 @@ TextLayer::Look look_of(const LayoutChoice& choice) noexcept {
       .colour = choice.colour, .edge = choice.edge, .frost = choice.frost, .contrast = choice.contrast};
 }
 
+// How much of what lies under them the layout's grounds cover: all of it, or - laid over the
+// visualizer - the share chosen.
+float ground_share_of(const LayoutChoice& choice) noexcept {
+  constexpr float kPercent = 100.0F;
+  return choice.visual_whole() ? static_cast<float>(choice.ground) / kPercent : 1.0F;
+}
+
 }  // namespace
 
 LayoutC::LayoutC(const LayoutChoice& choice, std::unique_ptr<CoverStyle> style)
@@ -139,6 +146,8 @@ LayoutC::LayoutC(const LayoutChoice& choice, std::unique_ptr<CoverStyle> style)
       panel_(choice.frost == video::layout::Frost::Panel),
       tight_bar_(choice.bar_fit == video::layout::BarFit::Tight),
       drop_wave_(choice.bar_ground == video::layout::BarGround::Drop),
+      over_visual_(choice.visual_whole()),
+      ground_share_(ground_share_of(choice)),
       shadows_(choice.cases_look.shadow_scale == 0
                    ? video::layout::ShadowScale::from(style_->finest_shadow_scale())
                    : video::layout::ShadowScale::fixed_at(choice.cases_look.shadow_scale)) {
@@ -167,6 +176,8 @@ bool LayoutC::retune(ID2D1DeviceContext& target, const LayoutChoice& choice, flo
   panel_ = choice.frost == video::layout::Frost::Panel;
   tight_bar_ = choice.bar_fit == video::layout::BarFit::Tight;
   drop_wave_ = choice.bar_ground == video::layout::BarGround::Drop;
+  over_visual_ = choice.visual_whole();
+  ground_share_ = ground_share_of(choice);
   // The shadows' scale: the setting's if it changed (a scale found as the band drew is kept).
   const std::uint32_t shadow = choice.cases_look.shadow_scale;
   if (shadow == 0 ? shadows_.fixed() : (!shadows_.fixed() || shadows_.scale() != shadow)) {
@@ -460,25 +471,53 @@ std::uint32_t LayoutC::ground_under(const Box& box) const noexcept {
                       cover_bright_, video::layout::share_of(on_cover, geometry_.cover, cover_crop_)));
     }
   }
+  if (ground_share_ < 1.0F) {
+    // The visualizer shows through the ground, and may be white there: as bright as that would be.
+    constexpr std::uint32_t kChannel = 0xFFU;
+    constexpr std::uint32_t kBits = 8;
+    std::uint32_t seen = 0;
+    for (std::uint32_t shift = 0; shift < 3 * kBits; shift += kBits) {
+      const auto level = static_cast<float>((ground >> shift) & kChannel);
+      const float through = level + ((static_cast<float>(kChannel) - level) * (1.0F - ground_share_));
+      seen |= static_cast<std::uint32_t>(std::lround(through)) << shift;
+    }
+    ground = seen;
+  }
   return ground;
 }
 
-void LayoutC::backdrop(ID2D1DeviceContext& canvas) {
-  if (backdrop_ == nullptr) {
-    fill(canvas, rect(geometry_.ground), kPanel);
+void LayoutC::lowest(ID2D1DeviceContext& canvas, const D2D1_RECT_F& area) {
+  if (!over_visual_) {
+    fill(canvas, area, kBackground);
     return;
   }
+  canvas.PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_ALIASED);
+  canvas.Clear(D2D1::ColorF(0, 0.0F));
+  canvas.PopAxisAlignedClip();
+}
+
+void LayoutC::backdrop(ID2D1DeviceContext& canvas) {
   const D2D1_RECT_F place = rect(geometry_.ground);
+  if (over_visual_) {
+    lowest(canvas, place);  // (what was there would show through a ground that covers only a share)
+    if (ground_share_ <= 0.0F) {
+      return;
+    }
+  }
+  if (backdrop_ == nullptr) {
+    fill(canvas, place, kPanel, ground_share_);
+    return;
+  }
   if (ID2D1Bitmap1* wash = stretched(canvas); wash != nullptr) {
-    canvas.DrawBitmap(wash, &place, 1.0F, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+    canvas.DrawBitmap(wash, &place, ground_share_, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
     return;
   }
   const D2D1_SIZE_F size = backdrop_->GetSize();
   const D2D1_RECT_F source =
       D2D1::RectF(backdrop_crop_.left * size.width, backdrop_crop_.top * size.height,
                   backdrop_crop_.right * size.width, backdrop_crop_.bottom * size.height);
-  canvas.DrawBitmap(backdrop_.Get(), &place, 1.0F, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, &source,
-                    nullptr);
+  canvas.DrawBitmap(backdrop_.Get(), &place, ground_share_, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                    &source, nullptr);
 }
 
 // The backdrop's few dozen pixels stretched over the whole band, smoothly (cubic), cost the card
@@ -598,8 +637,9 @@ void LayoutC::times(ID2D1DeviceContext& canvas, const NowPlaying& now) {
   add(kElapsedPlace, now.elapsed, DWRITE_TEXT_ALIGNMENT_LEADING);
   add(kTotalPlace, now.total, DWRITE_TEXT_ALIGNMENT_TRAILING);
   const std::span<const EdgedText::Text> shown = std::span(texts).first(count);
-  if (geometry_.times_on != video::layout::TimesOn::Strip) {
-    // Tight: over the band's backdrop, the letters edged as the band's text is.
+  if (geometry_.times_on != video::layout::TimesOn::Strip || over_visual_) {
+    // Tight: over the band's backdrop (or with no strip under them: over the visualizer), the letters
+    // edged as the band's text is.
     const video::layout::TextColours& colours =
         times_black_ ? video::layout::kBlackText : video::layout::kWhiteText;
     times_text_.paint(canvas, scale_, shown, times_edge_, times_black_ ? colours.badge : kTimes, colours.edge,
@@ -1057,10 +1097,9 @@ void LayoutC::paint(ID2D1DeviceContext& canvas, const NowPlaying& now,
       transform.TransformPoint(D2D1::Point2F(1.0F, 0.0F)).x - transform.TransformPoint(D2D1::Point2F()).x;
   // (Over the band's ground and under it: the bar and its times may be either side. The times last:
   // tight, they lie over the ground or the visualizer.)
-  fill(canvas, D2D1::RectF(0.0F, 0.0F, video::layout::kCanvasWidth, geometry_.ground.top), kBackground);
-  fill(canvas,
-       D2D1::RectF(0.0F, geometry_.ground.bottom, video::layout::kCanvasWidth, video::layout::kCanvasHeight),
-       kBackground);
+  lowest(canvas, D2D1::RectF(0.0F, 0.0F, video::layout::kCanvasWidth, geometry_.ground.top));
+  lowest(canvas, D2D1::RectF(0.0F, geometry_.ground.bottom, video::layout::kCanvasWidth,
+                             video::layout::kCanvasHeight));
   visualiser(visualiser_area());
   find_ = true;
   const auto started = Clock::now();
@@ -1120,7 +1159,7 @@ void LayoutC::fill_around_ground(ID2D1DeviceContext& canvas, const D2D1_RECT_F& 
       std::max(whole.left, in_up(ground.left)), std::max(whole.top, in_up(ground.top)),
       std::min(whole.right, in_down(ground.right)), std::min(whole.bottom, in_down(ground.bottom)));
   if (inner.right <= inner.left || inner.bottom <= inner.top) {
-    fill(canvas, whole, kBackground);
+    lowest(canvas, whole);
     return;
   }
   // Above, below, then either side between.
@@ -1130,7 +1169,7 @@ void LayoutC::fill_around_ground(ID2D1DeviceContext& canvas, const D2D1_RECT_F& 
                                           D2D1::RectF(inner.right, inner.top, whole.right, inner.bottom)};
   for (const D2D1_RECT_F& area : around) {
     if (area.right > area.left && area.bottom > area.top) {
-      fill(canvas, area, kBackground);
+      lowest(canvas, area);
     }
   }
 }
@@ -1166,7 +1205,7 @@ void LayoutC::paint_part(ID2D1DeviceContext& canvas, float scale, Painter::Part 
   if (grounded) {
     fill_around_ground(canvas, whole);
   } else {
-    fill(canvas, whole, kBackground);
+    lowest(canvas, whole);
   }
   switch (part) {
     case Painter::Part::Visualiser:

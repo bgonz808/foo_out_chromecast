@@ -77,6 +77,18 @@ FOC_TEST(layout_scope_another_style_or_layout_is_made_again) {
   FOC_CHECK(!in_place(layout_parts(kept, style)));
 }
 
+// The visualizer as the whole picture is another kind of picture (a layer over it): made again. How
+// much of it the layout's backdrop hides is only drawn.
+FOC_TEST(layout_scope_the_visualizer_under_the_layout_is_made_again) {
+  const LayoutChoice kept{};
+  LayoutChoice whole = kept;
+  whole.visual_place = foc::video::layout::VisualPlace::Whole;
+  FOC_CHECK(!in_place(layout_parts(kept, whole)));
+  LayoutChoice thinner = whole;
+  thinner.ground = 0;
+  FOC_CHECK(layout_parts(whole, thinner) == part::kDrawn);
+}
+
 FOC_TEST(kept_side_serves_as_it_is_or_nearest) {
   FOC_CHECK(!kept_side(std::array<std::uint32_t, 0>{}, 256).has_value());
   FOC_CHECK(!kept_side(std::array<std::uint32_t, 3>{0, 0, 0}, 256).has_value());

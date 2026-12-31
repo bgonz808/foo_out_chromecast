@@ -3,6 +3,10 @@
 // the encoder's own device, and the visualizer's latest picture in its place - straight from the card when it
 // stayed there (zero copy), else uploaded once. The result is a BGRA texture of the
 // output's size, for the video processor to turn into the encoder's NV12.
+// Or the visualizer is the whole picture (Render > Layout, Visualizer: Whole picture) and the layout a
+// layer over it, see-through where it draws nothing: drawn only when it changes, as ever, and laid
+// over each of the visualizer's pictures by the conversion (GpuNv12::convert_under) - or here, into a
+// second texture, where the conversion cannot or the picture came from memory.
 #pragma once
 
 #include <SDK/foobar2000.h>
@@ -49,9 +53,9 @@ class CastComposer {
   [[nodiscard]] const std::string& problem() const noexcept FOC_LIFETIMEBOUND { return problem_; }
 
   // The visualizer's place at an output of this size, in pixels (it is hosted at that size,
-  // or smaller and scaled up into it: draw_scale.h).
+  // or smaller and scaled up into it: draw_scale.h): its own place in the layout, or all of the picture.
   [[nodiscard]] static SIZE visualiser_size(std::uint32_t width, std::uint32_t height,
-                                            const video::layout::BandShape& shape);
+                                            const layout::LayoutChoice& choice);
   // The seek bar's place at an output of this size, in pixels (a waveform is hosted at that size).
   [[nodiscard]] static SIZE bar_size(std::uint32_t width, std::uint32_t height,
                                      const video::layout::BandShape& shape);
@@ -131,6 +135,9 @@ class CastComposer {
   // Where it goes, in pixels: the top left of the visualizer's place, and its size.
   [[nodiscard]] POINT visualiser_origin() const noexcept;
   [[nodiscard]] SIZE visualiser_place() const noexcept { return place_; }
+  // After compose(), with a folded_visual(): it is the whole picture and what compose() gave the layer
+  // to lay over it (premultiplied), not a layout to set it into.
+  [[nodiscard]] bool visual_under() const noexcept { return under_; }
 
  private:
   struct Opened {
@@ -148,6 +155,10 @@ class CastComposer {
   [[nodiscard]] bool band_for(const ID2D1Bitmap1* visual, bool fold, bool new_visual);
   // The visualizer's picture into its place (`area`), unless the conversion sets it in; the overlay.
   void draw_visual(ID2D1Bitmap1* visual, bool fold, D2D1_RECT_F area);
+  // The layer laid over the visualizer's picture (none: the background) in a texture of its own, when
+  // either `changed`; null if it could not be.
+  [[nodiscard]] ID3D11Texture2D* flattened(ID2D1Bitmap1* visual, bool changed);
+  [[nodiscard]] bool ready_flat();
   // A new picture of the visualizer's, kept on this device for as long as it is the
   // latest: held where it is on the card (shared; false if its texture was not free
   // just then) or uploaded from memory.
@@ -180,6 +191,10 @@ class CastComposer {
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>
       output_view_;  // (the visualizer drawn on it lights the band)
   Microsoft::WRL::ComPtr<ID2D1Bitmap1> target_;
+  // The layer over the visualizer, as one picture (flattened()): made when first needed.
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> flat_;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flat_view_;
+  Microsoft::WRL::ComPtr<ID2D1Bitmap1> flat_target_;
   layout::Painter painter_;
   std::unique_ptr<layout::LayoutC> layout_c_;  // layout C; none: the classic layout (painter_)
   D2D1_RECT_F area_{};                         // the visualizer's place, in canvas units
@@ -202,6 +217,8 @@ class CastComposer {
   Overlay* overlay_ = nullptr;      // see set_overlay
   bool fold_ = false;               // see fold_visualiser
   bool folded_ = false;             // the last compose() left the visualizer out
+  bool under_ = false;              // the visualizer is the whole picture, the layout a layer over it
+  bool flat_drawn_ = false;         // flat_ holds a picture
   bool drew_ = false;               // see drew()
   std::uint64_t taken_number_ = 0;  // the picture it shows
   std::string problem_;

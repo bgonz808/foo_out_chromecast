@@ -64,6 +64,8 @@ constexpr const char* kOverlapKey = "foo_out_chromecast.layout.cover_overlap";
 constexpr const char* kScatterKey = "foo_out_chromecast.layout.cover_scatter";
 constexpr const char* kAskewKey = "foo_out_chromecast.layout.cover_askew";
 constexpr const char* kPerspectiveKey = "foo_out_chromecast.layout.cover_perspective";
+constexpr const char* kVisualPlaceKey = "foo_out_chromecast.layout.visual_place";
+constexpr const char* kGroundKey = "foo_out_chromecast.layout.ground";
 constexpr const char* kFontKey = "foo_out_chromecast.layout.font";
 constexpr const char* kUiFontKey = "foo_out_chromecast.layout.ui_font";
 // The families (strings): the one picked, and foobar2000's chosen one as last found (layout_font.h).
@@ -88,7 +90,7 @@ constexpr std::array<const char*, video::layout::kSpineParts> kSpineScriptKeys{
     "foo_out_chromecast.layout.spine_start", "foo_out_chromecast.layout.spine_middle",
     "foo_out_chromecast.layout.spine_end"};
 // Every key save_layout_choice writes (layout_keys).
-constexpr std::array<const char*, 51> kKeys{kFontKey,
+constexpr std::array<const char*, 53> kKeys{kFontKey,
                                             kUiFontKey,
                                             kPickedFamilyKey,
                                             kUiFamilyKey,
@@ -126,6 +128,8 @@ constexpr std::array<const char*, 51> kKeys{kFontKey,
                                             kScatterKey,
                                             kAskewKey,
                                             kPerspectiveKey,
+                                            kVisualPlaceKey,
+                                            kGroundKey,
                                             kBarLookKey,
                                             kBarGroundKey,
                                             kWaveHeightKey,
@@ -243,6 +247,8 @@ LayoutChoice layout_choice() {
   choice.askew = static_cast<std::uint8_t>(kept(kAskewKey, fallback.askew, 0, video::layout::kMostAskew));
   choice.perspective = static_cast<std::uint8_t>(
       kept(kPerspectiveKey, fallback.perspective, 0, video::layout::kMostPerspective));
+  choice.visual_place = kept_enum(kVisualPlaceKey, fallback.visual_place, video::layout::VisualPlace::Whole);
+  choice.ground = static_cast<std::uint8_t>(kept(kGroundKey, fallback.ground, 0, video::layout::kMostGround));
   choice.font = kept_enum(kFontKey, fallback.font, video::layout::FontSource::Custom);
   choice.ui_font = kept_enum(kUiFontKey, fallback.ui_font, video::layout::UiFont::Console);
   if (choice.font != video::layout::FontSource::Plugin) {
@@ -320,6 +326,8 @@ void save_layout_choice(const LayoutChoice& choice) {
   store->setConfigInt(kScatterKey, choice.scatter);
   store->setConfigInt(kAskewKey, choice.askew);
   store->setConfigInt(kPerspectiveKey, choice.perspective);
+  store->setConfigInt(kVisualPlaceKey, static_cast<std::int64_t>(choice.visual_place));
+  store->setConfigInt(kGroundKey, choice.ground);
   store->setConfigInt(kFontKey, static_cast<std::int64_t>(choice.font));
   store->setConfigInt(kUiFontKey, static_cast<std::int64_t>(choice.ui_font));
   // (The other family is kept: picking foobar2000's font, then one's own again, finds it.)

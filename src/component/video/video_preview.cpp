@@ -412,11 +412,12 @@ class Preview {
                                 .height = height_,
                                 .pictures_per_second = kPicturesPerSecond,
                                 .place = preview::Place::Empty};
-    if (chosen_ != pfc::guid_null && as_cast_) {
-      // Drawn as the cast will: at the size of its place in the picture.
+    if (chosen_ != pfc::guid_null && (as_cast_ || choice_.visual_whole())) {
+      // Drawn as the cast will: at the size of its place in the picture. (The whole picture under the
+      // layout can only be drawn so: a window of its own would lie over the layout.)
       const SIZE size = preview::picture_size(height_, client);
       const SIZE place = CastComposer::visualiser_size(static_cast<std::uint32_t>(size.cx),
-                                                       static_cast<std::uint32_t>(size.cy), choice_.shape());
+                                                       static_cast<std::uint32_t>(size.cy), choice_);
       offline_.start(chosen_, place.cx, place.cy);  // (told the track on the picture's thread)
       setup.place = preview::Place::Copy;
       setup.copy = &offline_;

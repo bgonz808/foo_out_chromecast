@@ -192,6 +192,9 @@ class LayoutC {
   [[nodiscard]] float row_height(std::size_t line, float fit) const noexcept;
   [[nodiscard]] BadgeSize badge_size(float fit) const noexcept;
   void fill(ID2D1DeviceContext& canvas, const D2D1_RECT_F& area, std::uint32_t colour, float alpha = 1.0F);
+  // What lies under everything in `area`: the background - or, laid over the visualizer, nothing
+  // (what was drawn there taken away: the visualizer shows).
+  void lowest(ID2D1DeviceContext& canvas, const D2D1_RECT_F& area);
   void backdrop(ID2D1DeviceContext& canvas);
   // The backdrop stretched smoothly to a share of the band's pixels (made once per cover and
   // picture size, on a drawing context of its own); null if it cannot be made.
@@ -290,7 +293,11 @@ class LayoutC {
   bool panel_ = false;                   // one panel behind the text (Frost::Panel)
   bool tight_bar_ = false;  // the seek bar against the picture's edge, its whole width: square ends
   bool drop_wave_ = false;  // the waveform's background left out
-  BandSteps band_steps_;    // the last band's
+  // Laid over the visualizer (LayoutChoice::visual_whole): the background left out, the band's ground
+  // covering it by a share.
+  bool over_visual_ = false;
+  float ground_share_ = 1.0F;
+  BandSteps band_steps_;  // the last band's
   // The band's share of a frame's time on the card (a quarter): over it, its shadows coarser.
   static constexpr std::uint32_t kBandShare = 4;
   BandClock clock_;

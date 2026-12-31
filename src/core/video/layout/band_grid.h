@@ -46,6 +46,12 @@ enum class BarFit : std::uint8_t { Tight, Padded };
 enum class BarLook : std::uint8_t { Bar, Waveform };
 // A waveform's own background: kept, or left out (its color keyed out: the band shows through).
 enum class BarGround : std::uint8_t { Keep, Drop };
+// The visualizer: in its own place beside the layout, or the whole picture with the layout laid over it -
+// the layout's grounds then cover it by a share (percent; 0: they are left out).
+enum class VisualPlace : std::uint8_t { Own, Whole };
+inline constexpr std::uint8_t kMostGround = 100;
+inline constexpr std::uint8_t kGroundStep = 10;
+inline constexpr std::uint8_t kUsualGround = 50;
 // A waveform's strip, percent of its usual height.
 inline constexpr std::uint16_t kLeastWave = 50;
 inline constexpr std::uint16_t kUsualWave = 100;

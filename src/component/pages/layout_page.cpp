@@ -76,6 +76,8 @@ enum class Topic : std::uint8_t {
   BarGround,
   WaveHeight,
   Accent,
+  VisualPlace,
+  Backdrop,
   // Text style
   Colour,
   Edge,
@@ -140,6 +142,8 @@ constexpr std::array<std::string_view, 2> kBarLookNotes{
     "The Waveform Minibar's picture of the track; the bar where it isn't installed"};
 constexpr std::array<std::string_view, 2> kBarGroundNotes{
     "The waveform on its own background", "The waveform alone: its background color left out"};
+constexpr std::array<std::string_view, 2> kVisualPlaceNotes{
+    "The visualizer in its own area of the picture", "The visualizer fills the picture, the layout over it"};
 constexpr std::array<std::string_view, 3> kBarPlaceNotes{"Under the band, at the screen's bottom",
                                                          "Between the visualizer and the band",
                                                          "Over the visualizer, at the screen's top"};
@@ -398,6 +402,10 @@ class LayoutContent final : public PageContent {
         return edited_.accent == AccentFrom::Art
                    ? "The seek bar and badges: the cover's main color, else foobar2000's"sv
                    : "The seek bar and badges: foobar2000's highlight color"sv;
+      case Topic::VisualPlace:
+        return kVisualPlaceNotes.at(static_cast<std::size_t>(edited_.visual_place));
+      case Topic::Backdrop:
+        return "With Whole picture: how much the backdrop covers the visualizer"sv;
       case Topic::Colour:
         return kColourNotes.at(static_cast<std::size_t>(edited_.colour));
       case Topic::Edge:
@@ -605,6 +613,8 @@ class LayoutContent final : public PageContent {
       case Topic::BarGround:
       case Topic::WaveHeight:
       case Topic::Accent:
+      case Topic::VisualPlace:
+      case Topic::Backdrop:
       case Topic::Colour:
       case Topic::Edge:
       case Topic::Frost:
@@ -628,6 +638,7 @@ class LayoutContent final : public PageContent {
     constexpr std::array<std::string_view, 2> kBarLooks{"Bar", "Waveform"};
     constexpr std::array<std::string_view, 2> kBarGrounds{"Keep", "Drop"};
     constexpr std::array<std::string_view, 2> kAccents{"Album art", "foobar2000"};
+    constexpr std::array<std::string_view, 2> kVisualPlaces{"Own area", "Whole picture"};
     constexpr std::array<std::string_view, 4> kPlaces{"Left", "Middle", "Right", "Fill"};
     constexpr std::array<std::string_view, 2> kTexts{"Beside", "Over"};
     constexpr std::array<std::string_view, video::layout::kLines> kLines{"Title", "Artist", "Album",
@@ -719,6 +730,20 @@ class LayoutContent final : public PageContent {
                  .pick = [](LayoutContent& page,
                             std::size_t index) { page.edited_.accent = static_cast<AccentFrom>(index); },
                  .enabled = timeline});
+    choice(canvas, "Visualizer",
+           Group{.topic = Topic::VisualPlace,
+                 .options = kVisualPlaces,
+                 .chosen = static_cast<std::uint32_t>(edited_.visual_place),
+                 .pick =
+                     [](LayoutContent& page, std::size_t index) {
+                       page.edited_.visual_place = static_cast<video::layout::VisualPlace>(index);
+                     },
+                 .enabled = true});
+    stepper(canvas, Topic::Backdrop, "Backdrop", say("{}%", edited_.ground), edited_.visual_whole(),
+            [](LayoutContent& page, int direction) {
+              page.edited_.ground = static_cast<std::uint8_t>(stepped(
+                  page.edited_.ground, direction, video::layout::kGroundStep, 0, video::layout::kMostGround));
+            });
     help(canvas, 0);
   }
 

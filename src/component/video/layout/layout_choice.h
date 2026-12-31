@@ -84,6 +84,10 @@ struct LayoutChoice {
   // The covers beside: turned in the picture's plane, and away toward the current cover (degrees).
   std::uint8_t askew = 0;
   std::uint8_t perspective = 0;
+  // The visualizer in its own place, or the whole picture under the layout - whose grounds then cover
+  // it by this share (percent).
+  video::layout::VisualPlace visual_place = video::layout::VisualPlace::Own;
+  std::uint8_t ground = video::layout::kUsualGround;
   // The text's font: whose, which of foobar2000's (text_look.h), and its family as found
   // (`family`: empty for the component's own, Segoe UI); each element's size.
   video::layout::FontSource font = video::layout::FontSource::Plugin;
@@ -91,7 +95,7 @@ struct LayoutChoice {
   video::layout::TextSizes text_sizes;
   // The side covers' size and the spaces between them, percent (band_grid.h); the lines shown, a
   // mask of video::layout::Line; how much each cover hides of the next, and how loosely they lie
-  // (percent). (Here, after the one-byte members; 124 bytes in all, none of them padding.)
+  // (percent). (Here, after the one-byte members and the 2 bytes that even them out.)
   std::uint16_t size = video::layout::kMostSize;
   std::uint16_t across = video::layout::kUsualAcross;
   std::uint16_t down = video::layout::kUsualDown;
@@ -155,6 +159,10 @@ struct LayoutChoice {
   }
 
   [[nodiscard]] bool layout_c() const noexcept { return timeline; }
+  // The visualizer is the whole picture, the layout laid over it.
+  [[nodiscard]] bool visual_whole() const noexcept {
+    return visual_place == video::layout::VisualPlace::Whole;
+  }
   // The geometry's arrangement (band_grid.h): Classic for Now playing; Beside or Over for the
   // Timeline, as its text is.
   [[nodiscard]] video::layout::Arrangement arrangement() const noexcept {
@@ -170,8 +178,9 @@ struct LayoutChoice {
   // The geometry's shape: the Cases' slots as tall as their cases are seen (band_grid.h's BandShape).
   [[nodiscard]] video::layout::BandShape shape() const noexcept;
 };
-// Its fields' and 2 bytes after CaseLook's six one-byte choices (x86's too).
-inline constexpr std::size_t kLayoutChoiceBytes = 1160;
+// Its fields', 2 bytes after CaseLook's six one-byte choices and 2 after its own one-byte members
+// (x86's too).
+inline constexpr std::size_t kLayoutChoiceBytes = 1164;
 static_assert(sizeof(LayoutChoice) == kLayoutChoiceBytes);
 
 [[nodiscard]] LayoutChoice layout_choice();  // as kept

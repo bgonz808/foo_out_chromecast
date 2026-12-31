@@ -339,6 +339,49 @@ ID3D11Texture2D* GpuNv12::convert(ID3D11Texture2D& layout, ID3D11Texture2D& visu
     (void)fail("The visualizer's picture cannot be set into the layout here.");
     return nullptr;
   }
+  // (A visual larger than its place is read as it is, its corner in the place: the
+  // shader scales up only.)
+  const auto source_width = static_cast<std::int32_t>(visual_description.Width);
+  const auto source_height = static_cast<std::int32_t>(visual_description.Height);
+  const bool smaller = source_width <= place.cx && source_height <= place.cy;
+  return draw_placed(layout, visual,
+                     Place{.left = origin.x,
+                           .top = origin.y,
+                           .width = smaller ? static_cast<std::int32_t>(place.cx) : source_width,
+                           .height = smaller ? static_cast<std::int32_t>(place.cy) : source_height,
+                           .source_width = source_width,
+                           .source_height = source_height,
+                           .under = 0,
+                           .unused = 0});
+}
+
+ID3D11Texture2D* GpuNv12::convert_under(ID3D11Texture2D& layer, ID3D11Texture2D& visual) {
+  D3D11_TEXTURE2D_DESC description{};
+  layer.GetDesc(&description);
+  D3D11_TEXTURE2D_DESC visual_description{};
+  visual.GetDesc(&visual_description);
+  if (description.Width != width_ || description.Height != height_) {
+    (void)fail("The picture is not the size wanted.");
+    return nullptr;
+  }
+  const bool readable = visual_description.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
+                        visual_description.Format == DXGI_FORMAT_R8G8B8A8_UNORM;
+  if (!shades(description.Format) || !readable) {
+    (void)fail("The layout cannot be laid over the visualizer's picture here.");
+    return nullptr;
+  }
+  return draw_placed(layer, visual,
+                     Place{.left = 0,
+                           .top = 0,
+                           .width = static_cast<std::int32_t>(width_),
+                           .height = static_cast<std::int32_t>(height_),
+                           .source_width = static_cast<std::int32_t>(visual_description.Width),
+                           .source_height = static_cast<std::int32_t>(visual_description.Height),
+                           .under = 1,
+                           .unused = 0});
+}
+
+ID3D11Texture2D* GpuNv12::draw_placed(ID3D11Texture2D& layout, ID3D11Texture2D& visual, const Place& wanted) {
   // The view kept for this texture, or the oldest one's place taken for it.
   Input* kept = nullptr;
   for (Input& known : visuals_) {
@@ -353,17 +396,7 @@ ID3D11Texture2D* GpuNv12::convert(ID3D11Texture2D& layout, ID3D11Texture2D& visu
   if (!keep(layout, local_) || !keep(visual, *kept)) {
     return nullptr;
   }
-  // (A visual larger than its place is read as it is, its corner in the place: the
-  // shader scales up only.)
-  const auto source_width = static_cast<std::int32_t>(visual_description.Width);
-  const auto source_height = static_cast<std::int32_t>(visual_description.Height);
-  const bool smaller = source_width <= place.cx && source_height <= place.cy;
-  this->place(Place{.left = origin.x,
-                    .top = origin.y,
-                    .width = smaller ? static_cast<std::int32_t>(place.cx) : source_width,
-                    .height = smaller ? static_cast<std::int32_t>(place.cy) : source_height,
-                    .source_width = source_width,
-                    .source_height = source_height});
+  place(wanted);
   return draw(local_, kept);
 }
 
@@ -492,10 +525,17 @@ bool GpuNv12::ready_shrink(UINT width, UINT height) {
   return true;
 }
 
-ID3D11Texture2D* GpuNv12::shrink(const RECT& area, UINT width, UINT height) {
+ID3D11Texture2D* GpuNv12::shrink(const RECT& area, UINT width, UINT height, bool visual_alone) {
   if (!shaded_ || drawn_ == nullptr || drawn_->resource == nullptr || width == 0 || height == 0 ||
       area.right <= area.left || area.bottom <= area.top || !ready_shrink(width, height)) {
     return nullptr;
+  }
+  if (visual_alone && drawn_visual_ != nullptr && placed_.under != 0) {
+    // (Read as a picture set into its place - all of the picture: the layer is not read. The next
+    // conversion places it as its own again.)
+    Place alone = placed_;
+    alone.under = 0;
+    place(alone);
   }
   constexpr UINT kTriangle = 3;
   const Shrink wanted{.from_x = static_cast<float>(area.left),
