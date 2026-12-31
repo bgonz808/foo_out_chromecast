@@ -233,9 +233,10 @@ class Preview {
   explicit Preview(HWND window FOC_LIFETIMEBOUND)
       : window_(window),
         pacer_(std::make_unique<DisplayPacer>(window, kPictureMessage, kStillLooksPerSecond)),
-        choice_(layout::layout_choice()) {
+        places_seen_(visualizers::places_saved()),
+        chosen_(visualizers::in_use()) {
+    choice_ = visualizers::layout_for(chosen_);  // (the visualizer's own place in it, if it has one)
     const auto store = fb2k::configStore::get();
-    chosen_ = visualizers::in_use();
     as_cast_ = store->getConfigBool(kAsCastKey, false);
     try {
       visualisation_manager::get()->create_stream(sound_, 0);
@@ -271,6 +272,7 @@ class Preview {
   void choose(const GUID& visualiser) {
     chosen_ = visualiser;
     fb2k::configStore::get()->setConfigGUID(kVisualiserKey, visualiser);
+    choice_ = visualizers::layout_for(chosen_);  // (its own place in the picture, if it has one)
     restart_hosted();
   }
 
@@ -288,7 +290,7 @@ class Preview {
   // is made again for it, with its visualizer. A waveform hosted for the bar, if its look or size
   // changed, is started again with the rest.
   void look_at_layout() {
-    const layout::LayoutChoice kept = layout::layout_choice();
+    const layout::LayoutChoice kept = visualizers::layout_for(chosen_);
     if (kept == choice_) {
       return;
     }
@@ -384,10 +386,14 @@ class Preview {
       const GUID kept = visualizers::in_use();
       if (kept != chosen_) {
         chosen_ = kept;
+        choice_ = visualizers::layout_for(chosen_);
         restart_hosted();
       }
     }
-    if (layout_told_.exchange(false)) {
+    // (A visualizer's own place saved, Render > Visualizers: the layout as it is for this one now.)
+    const std::uint64_t places = visualizers::places_saved();
+    if (layout_told_.exchange(false) || places != places_seen_) {
+      places_seen_ = places;
       look_at_layout();
     }
   }
@@ -604,6 +610,7 @@ class Preview {
   HWND window_;
   std::unique_ptr<DisplayPacer> pacer_;  // the looks' moments
   layout::LayoutChoice choice_;          // the layout the picture is made for
+  std::uint64_t places_seen_ = 0;        // visualizers::places_saved as last looked at
   visualisation_stream::ptr sound_;      // fed to the private copy
   int height_ = kFitWindow;
   GUID chosen_{};  // the visualiser to host (visualizers::in_use); null: none

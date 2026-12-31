@@ -1061,7 +1061,11 @@ class VisualizersContent final : public PageContent {
     ClearCrashes,
     OpenReport,
     ShowFolder,
-    Configure
+    Configure,
+    // Its place in the picture (visualizers::Place, in its order).
+    PlaceAsLayout,
+    PlaceOwn,
+    PlaceWhole
   };
   [[nodiscard]] static UINT item(MenuItem which) noexcept { return static_cast<UINT>(which); }
 
@@ -1120,6 +1124,17 @@ class VisualizersContent final : public PageContent {
     AppendMenuW(menu, MF_STRING | (visualizer.edited.disabled ? MF_CHECKED : 0U), item(MenuItem::Disable),
                 L"Disabled");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    // Its place in the picture: the layout's (Render > Layout, Visualizer), or its own.
+    const auto place = [&](MenuItem which, visualizers::Place is, const wchar_t* name) {
+      AppendMenuW(menu, MF_STRING | (visualizer.edited.place == is ? MF_CHECKED : 0U), item(which), name);
+    };
+    place(MenuItem::PlaceAsLayout, visualizers::Place::AsLayout, L"Place: as the layout");
+    place(MenuItem::PlaceOwn, visualizers::Place::Own, L"Place: own area");
+    place(MenuItem::PlaceWhole, visualizers::Place::Whole, L"Place: whole picture");
+    CheckMenuRadioItem(menu, item(MenuItem::PlaceAsLayout), item(MenuItem::PlaceWhole),
+                       item(MenuItem::PlaceAsLayout) + static_cast<UINT>(visualizer.edited.place),
+                       MF_BYCOMMAND);
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     const bool crashed = visualizer.marks.count != 0;
     AppendMenuW(menu, MF_STRING | (crashed ? 0U : MF_GRAYED) | (visualizer.clear_crashes ? MF_CHECKED : 0U),
                 item(MenuItem::ClearCrashes), L"Clear crashes");
@@ -1151,6 +1166,15 @@ class VisualizersContent final : public PageContent {
         break;
       case MenuItem::ClearCrashes:
         visualizer.clear_crashes = !visualizer.clear_crashes;
+        break;
+      case MenuItem::PlaceAsLayout:
+        visualizer.edited.place = visualizers::Place::AsLayout;
+        break;
+      case MenuItem::PlaceOwn:
+        visualizer.edited.place = visualizers::Place::Own;
+        break;
+      case MenuItem::PlaceWhole:
+        visualizer.edited.place = visualizers::Place::Whole;
         break;
       case MenuItem::OpenReport: {
         const std::wstring report = visualizer_guard::crashes_folder() + L"\\" +

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -72,6 +73,16 @@ std::string find_component(const GUID& element) {
   return {};
 }
 
+std::atomic<std::uint64_t> g_places_saved{0};  // see places_saved
+
+// A visualizer's own place into the layout.
+void lay(Place place, layout::LayoutChoice& choice) noexcept {
+  if (place != Place::AsLayout) {
+    choice.visual_place =
+        place == Place::Whole ? video::layout::VisualPlace::Whole : video::layout::VisualPlace::Own;
+  }
+}
+
 }  // namespace
 
 std::string component_of(const GUID& element) {
@@ -113,6 +124,8 @@ Choices choices_for(const GUID& element, std::string_view component) {
   if (video::valid_size(size)) {
     choices.size = static_cast<video::VisualizerSize>(size);
   }
+  choices.place = static_cast<Place>(std::clamp<std::int64_t>(
+      store->getConfigInt(key_of(element, "place").c_str(), 0), 0, static_cast<std::int64_t>(Place::Whole)));
   return choices;
 }
 
@@ -122,6 +135,20 @@ void save_choices(const GUID& element, const Choices& choices) {
   store->setConfigInt(key_of(element, "size").c_str(), static_cast<std::int64_t>(choices.size));
   store->setConfigInt(key_of(element, "fps").c_str(), static_cast<std::int64_t>(choices.fps_target));
   store->setConfigInt(key_of(element, "disabled").c_str(), choices.disabled ? 1 : 0);
+  store->setConfigInt(key_of(element, "place").c_str(), static_cast<std::int64_t>(choices.place));
+  g_places_saved.fetch_add(1);
+}
+
+std::uint64_t places_saved() noexcept {
+  return g_places_saved.load();
+}
+
+layout::LayoutChoice layout_for(const GUID& element) {
+  layout::LayoutChoice choice = layout::layout_choice();
+  if (element != pfc::guid_null) {
+    lay(choices_for(element, component_of(element)).place, choice);
+  }
+  return choice;
 }
 
 settings::PictureSpeed speed_of(video::VisualizerSpeed speed, settings::PictureSpeed codec) noexcept {
@@ -148,6 +175,7 @@ void apply_to(const GUID& element, settings::PictureFormat& format) {
   format.draw_fps = choices.fps_target;
   format.draw_smaller = choices.size == video::VisualizerSize::Auto;
   format.prefer_fps = prefer_fps();
+  lay(choices.place, format.layout_choice);
 }
 
 bool prefer_fps() {
