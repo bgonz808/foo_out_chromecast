@@ -62,6 +62,15 @@ FOC_TEST(scope_sound_the_least_a_change_needs) {
   changed.variable_blocks = true;
   FOC_CHECK(sound_scope(forced, changed) == Scope::Stream);
 
+  // Variable blocks kept: into and out of shedding within the stream.
+  SoundFormat variable = kept;
+  variable.variable_blocks = true;
+  changed = variable;
+  changed.rate_shed = RateShed::Force;
+  FOC_CHECK(sound_scope(variable, changed) == Scope::Retune);
+  FOC_CHECK(sound_scope(changed, variable) == Scope::Retune);
+  FOC_CHECK(sound_scope(kept, changed) == Scope::Stream);  // (fixed blocks before: a new stream)
+
   for (const auto& change : {+[](SoundFormat& format) { format.flac = false; },
                              +[](SoundFormat& format) { format.sixteen_bits = true; },
                              +[](SoundFormat& format) { format.sample_rate = 48000; }}) {

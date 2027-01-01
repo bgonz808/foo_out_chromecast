@@ -656,6 +656,7 @@ class OutputChromecast : public output_impl {
     trace::buffer_level(queued_ms, device_ms);
     const std::optional<std::uint32_t> delay = adapt_lead(*current);
     round_trips_ = current->stream->take_round_trips().value_or(PcmStream::RoundTrips{});
+    renew_before_the_limit(*current->stream);
     publish_status("playing", levels, delay);
     note_second(delay, queued_ms, device_ms);
   }
@@ -1229,8 +1230,9 @@ class OutputChromecast : public output_impl {
 
   // Opens a new HTTP stream and prepares the request that tells the device about it.
   // How the stream's sound is shed (audio rate shedding: settings::SoundFormat), told in the log
-  // and kept for the live figures (shed_note_). `continuous`: the stream goes on across tracks (a
-  // picture, or one stream for all), so its length is not known at its start.
+  // and kept for the live figures (shed_note_). With variable blocks (the setting, whether it sheds
+  // yet or not: turning the shed on later changes only its blocks) the frames are numbered by their
+  // samples, which FFmpeg reads under 2^31: a stream that gets near is renewed (renew_before_the_limit).
   //
   // Unlisted test switches: sound_keep_bits N keeps at most N bits a sample (BitShed, 512-frame
   // blocks); sound_shed_steps_s N steps the shed's level from 0 up to the deepest and back, a step
@@ -1238,21 +1240,23 @@ class OutputChromecast : public output_impl {
   // shed off and on in turns of N s; sound_first_sample_s N numbers the frames from N s short of 2^31
   // samples, where FFmpeg stops reading sample numbers (fixed blocks: from the frame that sample falls
   // in), to see what a device does there without playing for 12 hours.
-  // Why a stream that may shed keeps fixed blocks (empty: it may vary them): its frames must stay well
-  // under 2^31 (FFmpeg reads no more) - its length known, and under half that.
-  [[nodiscard]] std::string_view fixed_blocks_why(bool continuous) const {
-    constexpr auto kHalfOfLimit = static_cast<double>(std::uint64_t{1} << 31U) / 2.0;
-    const double frames = track_seconds_ * format_.sample_rate;
-    if (continuous) {
-      return "Fixed blocks: one stream across tracks";
+  // Variable blocks number their frames by samples, and FFmpeg (the devices' decoder) reads numbers
+  // under 2^31 only (13.5 h at 44.1 kHz, 3.1 h at 192 kHz; measured on a device: it stalls there). A
+  // stream that comes within two minutes of it is started again in place, once.
+  void renew_before_the_limit(const PcmStream& stream) {
+    constexpr std::uint64_t kNumberLimit = std::uint64_t{1} << 31U;
+    constexpr std::uint64_t kMarginSeconds = 120;
+    if (renewal_asked_ || !stream.shed().variable_blocks) {
+      return;
     }
-    if (frames <= 0.0) {
-      return "Fixed blocks: length unknown";
+    const std::uint64_t numbered = stream.shed().first_sample + stream.frames_written();
+    if (numbered + (kMarginSeconds * format_.sample_rate) < kNumberLimit) {
+      return;
     }
-    if (frames >= kHalfOfLimit) {
-      return "Fixed blocks: track too long";
-    }
-    return {};
+    renewal_asked_ = true;
+    log(LogLevel::Info, "output: the stream's samples near 2^31 (variable blocks): a new stream");
+    StatusBoard::instance().add_event("variable blocks: the stream renewed before 2^31 samples");
+    fb2k::inMainThread([] { restart_stream_in_place(); });
   }
 
   // The test switches that move the shed's level within the stream: stepped (`steps` s a step), or with
@@ -1269,7 +1273,7 @@ class OutputChromecast : public output_impl {
     }
   }
 
-  [[nodiscard]] sound::Shed sound_shed(const settings::SoundFormat& sound, bool continuous) {
+  [[nodiscard]] sound::Shed sound_shed(const settings::SoundFormat& sound) {
     shed_note_.clear();
     if (!flac_in_use_) {
       return {};
@@ -1297,15 +1301,13 @@ class OutputChromecast : public output_impl {
       shed_note_ = std::format("Numbered from {} s short of 2^31 (sound_first_sample_s)", first_short);
       log(LogLevel::Info, "output: the sound's frames numbered from {} s short of 2^31 samples", first_short);
     }
+    // (The test switch that keeps bits alone stays in fixed short blocks.)
+    shed.variable_blocks = sound.variable_blocks && (shed.level != 0 || shed.keep_bits == 0);
     if (!shed.on()) {
-      return shed;
-    }
-    if (sound.variable_blocks && shed.level != 0) {
-      const std::string_view fixed = first_short != 0 ? std::string_view{} : fixed_blocks_why(continuous);
-      shed.variable_blocks = fixed.empty();
-      if (!fixed.empty()) {
-        shed_note_ = fixed;
+      if (shed.variable_blocks) {
+        log(LogLevel::Info, "output: lossless in variable blocks (long while nothing is shed)");
       }
+      return shed;
     }
     move_level_for_tests(shed, seconds_of("foo_out_chromecast.sound_shed_steps_s"),
                          seconds_of("foo_out_chromecast.sound_shed_toggle_s"));
@@ -1377,7 +1379,8 @@ class OutputChromecast : public output_impl {
     flac_in_use_ = settings::stream_flac();
     sound_in_use_ = settings::sound_format();
     std::shared_ptr<video::VideoFrames> picture = begin_picture();
-    const sound::Shed shed = sound_shed(sound_in_use_, picture != nullptr || !per_track_);
+    const sound::Shed shed = sound_shed(sound_in_use_);
+    renewal_asked_ = false;
     Segment segment;
     segment.stream = std::make_shared<PcmStream>(
         format_,
@@ -1991,7 +1994,8 @@ class OutputChromecast : public output_impl {
   std::string artist_;
   std::string album_;
   double track_seconds_ = 0.0;
-  std::string shed_note_;  // why the sound's blocks are as they are, if not plain (sound_shed)
+  bool renewal_asked_ = false;  // (renew_before_the_limit: once a stream)
+  std::string shed_note_;       // why the sound's blocks are as they are, if not plain (sound_shed)
   // The live figures (sound_now: the once-a-second report's): of which stream, how many of its
   // closed seconds were taken, and the figures with their history.
   mutable const PcmStream* tally_stream_ = nullptr;
@@ -2037,18 +2041,23 @@ class OutputChromecast : public output_impl {
   bool follow_sound() {
     const settings::SoundFormat sound = settings::sound_format();
     const settings::Scope scope = settings::sound_scope(sound_in_use_, sound);
-    if (scope == settings::Scope::Stream && !segments_.empty()) {
+    // Into or out of shedding: within the streams only where they began with variable blocks.
+    const bool turned = settings::sheds(sound_in_use_) != settings::sheds(sound);
+    const bool fixed_blocks = std::ranges::any_of(
+        segments_, [](const Segment& segment) { return !segment.stream->shed().variable_blocks; });
+    if ((scope == settings::Scope::Stream || (turned && fixed_blocks)) && !segments_.empty()) {
       fb2k::inMainThread([] { restart_stream_in_place(); });
       return false;
     }
     if (scope == settings::Scope::Retune) {
       apply_volume();
       in_use_.attenuation_db = sound.attenuation_db;
-      if (settings::sheds(sound)) {
+      if (settings::sheds(sound) || turned) {
         const sound::ShedTuning tuning{
             .top_hz = sound.shed_top_hz, .shaped = sound.shed_shaped, .follows = sound.shed_follows};
+        const auto level = static_cast<std::uint8_t>(settings::sheds(sound) ? sound.shed_deepest : 0);
         for (const Segment& segment : segments_) {
-          segment.stream->retune_shed(static_cast<std::uint8_t>(sound.shed_deepest), tuning);
+          segment.stream->retune_shed(level, tuning);
         }
       }
       log(LogLevel::Info, "output: the sound's settings taken in place, the stream going on");

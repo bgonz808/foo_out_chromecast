@@ -323,7 +323,6 @@ class CodecContent final : public PageContent {
     }
     if (sound_edited_.variable_blocks) {
       controls::note(canvas, "Long blocks while lossless; may not play everywhere");
-      controls::note(canvas, "Only for sound alone, with a stream per track");
     }
     if (sound_now_.known && !sound_now_.note.empty()) {
       controls::note(canvas, sound_now_.note);  // (why the cast's blocks are as they are)

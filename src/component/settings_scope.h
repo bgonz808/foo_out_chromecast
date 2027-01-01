@@ -30,9 +30,9 @@ enum class Scope : std::uint8_t {
   Stream,  // what the stream is - its size, rate, codec, level, route: a new stream
 };
 
-// Whether a stream of this format sheds: in short blocks (512 frames) from its start, which a
-// running stream cannot change. Auto sheds nothing yet (its rate controller is to come): long
-// blocks, as Off.
+// Whether a stream of this format sheds: in short blocks (512 frames). With fixed blocks from its
+// start, which a running stream cannot change; with variable blocks a running stream turns to them
+// and back. Auto sheds nothing yet (its rate controller is to come): long blocks, as Off.
 [[nodiscard]] inline bool sheds(const SoundFormat& format) noexcept {
   return format.rate_shed == RateShed::Force;
 }
@@ -98,8 +98,13 @@ inline constexpr std::array<Entry<PictureFormat>, 23> kPicture{{
     {.scope = Scope::Composer, .changed = &differs<&PictureFormat::layout_choice>},
 }};
 
+// Into or out of shedding with variable blocks kept: the running stream's blocks turn short or long
+// (where it began with fixed ones the output starts a new one: follow_sound).
+[[nodiscard]] inline bool shed_turned_in_place(const SoundFormat& was, const SoundFormat& now) noexcept {
+  return sheds(was) != sheds(now) && was.variable_blocks && now.variable_blocks;
+}
 [[nodiscard]] inline bool shed_changed(const SoundFormat& was, const SoundFormat& now) noexcept {
-  return sheds(was) != sheds(now);
+  return sheds(was) != sheds(now) && !shed_turned_in_place(was, now);
 }
 // A shed's setting: only while the stream sheds (else nothing uses it; into or out of shedding, the
 // rate_shed line's new stream).
@@ -147,7 +152,8 @@ static_assert(meta::field_count<SoundFormat>() == scope_table::kSound.size(),
 }
 // The same for the sound: a new stream, or taken in place (Retune), or None.
 [[nodiscard]] inline Scope sound_scope(const SoundFormat& before, const SoundFormat& after) noexcept {
-  return scope_table::scope_by(scope_table::kSound, before, after);
+  return std::max(scope_table::scope_by(scope_table::kSound, before, after),
+                  scope_table::shed_turned_in_place(before, after) ? Scope::Retune : Scope::None);
 }
 
 }  // namespace foc::settings
