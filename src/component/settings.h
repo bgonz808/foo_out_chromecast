@@ -111,10 +111,10 @@ struct SoundFormat {
   // Its top follows the music: lower under a master's cut (to 12 kHz). Only with the first top.
   bool shed_follows = true;
   std::uint32_t shed_top_hz = kShedTops.front();  // the top of what it reads (kShedTops)
-  // FLAC's variable block size: 4096-frame blocks while lossless, 512 while shed (else 512 all
-  // through when it may shed). Only where the stream's length is known and well under the
-  // 2^31 samples FFmpeg reads (FlacEncoder::Format::variable_blocks).
-  bool variable_blocks = false;
+  // FLAC's variable block size: 4096-frame blocks while lossless, 512 while shed, turned within the
+  // stream (else fixed: 512 all through when it sheds). Its frames are numbered by their samples,
+  // which FFmpeg reads under 2^31: a stream near that is renewed (FlacEncoder::Format::variable_blocks).
+  bool variable_blocks = true;
   friend bool operator==(const SoundFormat&, const SoundFormat&) = default;
 };
 inline constexpr std::array<unsigned, 5> kSampleRateChoices{0, 44100, 48000, 88200, 96000};

@@ -34,7 +34,12 @@ FOC_TEST(scope_fields_are_counted_at_the_top_only) {
 }
 
 FOC_TEST(scope_sound_the_least_a_change_needs) {
-  const SoundFormat kept{};  // (Auto: lossless in long blocks, as Off, until its controller comes)
+  // (Auto: lossless in long blocks, as Off, until its controller comes. Fixed blocks first.)
+  const SoundFormat kept = [] {
+    SoundFormat format;
+    format.variable_blocks = false;
+    return format;
+  }();
   FOC_CHECK(sound_scope(kept, kept) == Scope::None);
   SoundFormat changed = kept;
   changed.shed_deepest = 6;  // nothing sheds: nothing uses it
