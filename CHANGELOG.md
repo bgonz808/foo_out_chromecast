@@ -2,6 +2,119 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.0.114
+
+Mostly robustness work, plus some picture features.
+
+- Slow networks and stalled devices cause less silence, and the plugin recovers by itself in more cases.
+- More settings apply without restarting the cast.
+- New: the visualizer as the whole picture, 10-bit HEVC, and a quality-based rate control with a bitrate
+  limit.
+- Experimental: FLAC rate shedding. Only *Force* does anything yet; *Auto* is not finished.
+
+**Starts and seeks**
+- With a visualizer, starts now wait for 2 MB on the Chromecast, down from 3 MB. Track changes play
+  about 0.13 s sooner (Chromecast Ultra).
+- If a Chromecast stops to buffer right after a start, the next starts on it wait for 1 MB more, up to
+  4 MB, for the next 30 minutes. The Console and the Video page say so.
+- If the Chromecast does not answer when told to play, the plugin now asks up to three times before
+  stopping with an error. Before, the cast ended within 12 s with a message about the firewall.
+- If the Chromecast loses a stream it had begun to read, the plugin now starts a new one from the
+  same place, up to twice a minute.
+
+**Slow networks**
+- When the network carries less than the stream needs, the picture now shows fewer new frames (1 in 2,
+  up to 1 in 30) so the sound keeps playing, and every frame comes back once there is room. On a test
+  receiver slowed to about 6.4 Mbit/s for 30 s of a 1080p60 cast at 8 Mbit/s, the sound stopped once,
+  for 2.0 s, down from 15 times (7.8 s).
+- The plugin now picks the number of new frames a slow link can carry in one step, instead of halving
+  them and waiting about 5 s to measure each step.
+- The picture's fragments are now half a second long, down from a second, so a slow link has more
+  time to deliver each one.
+- Short stops to buffer, ones that start and end between two of the Chromecast's reports, are now
+  shown in the Console and on the Chromecast and Video pages.
+- Fixed: after the encoder had fallen behind, the picture could stay at a few new frames a second
+  long after the encoder was fast again.
+
+**Buffer**
+- The Chromecast page shows where the stream is: on the Chromecast, on its way, and still in the
+  plugin, against the device buffer, with each second's lowest to highest on the Chromecast over the
+  last 10 minutes and the stops to buffer marked. It also says why the buffer in use differs from the
+  setting: growing after a start, deepened after a delay, or capped for the volume slider.
+- *Device buffer lead* is now called *Device buffer*. Its value is kept.
+
+**Picture**
+- HEVC is now sent at 10 bits, with a fifth of the banding in smooth shades, for 3-6% more CPU time and
+  about 44 MB more graphics memory at 1080p (125-165 MB at 2160p). The *10-bit* switch on the Codec
+  page turns it off, and the plugin uses 8 bits by itself where the encoder or the Chromecast cannot
+  play 10.
+- New rate control, *Quality VBR*: a quality kept under a bitrate limit. Both can be changed while
+  casting without restarting the stream. On a 2160p60 HEVC test picture at quality 50 under 20 Mbit/s
+  it sent 13.7 Mbit/s where *Constant* sent 19.7, at 45 dB PSNR against 49.
+- *Stats overlay* on the Codec page draws the sound's and the picture's figures over the picture on
+  the TV, as a panel or line by line.
+- While a picture is cast, the Codec page's *Picture* heading shows its codec, size, frame rate,
+  bitrate and quantizer, with the last 30 seconds as graphs.
+
+**Visualizers**
+- A visualizer can now be the whole picture, with the layout laid over it: *Visualizer: Whole picture*
+  on Render > Layout. *Backdrop* sets how much the layout's backdrop covers it, from 0 to 100%.
+- Each visualizer can have its own place: right-click its row on Render > Visualizers. MilkDrop 2 and
+  projectM are the whole picture unless you choose otherwise.
+- With the picture on and no visualizer chosen, the cast now shows foobar2000's own Spectrum. Before,
+  no picture was sent until one was chosen.
+- MilkDrop 2 (foo_vis_milk2) now keeps up with the cast. On a test receiver, a start takes 3.6 s,
+  down from 5.0 s; a seek 1.2-1.4 s, down from 3.8-4.6 s; a track change 0.8 s, down from 3.4-4.4 s.
+
+**Timeline covers (Render > Layout)**
+- Changing a Layout setting during a cast now adjusts the covers in a few milliseconds, where every
+  cover used to be read from its file again. Only switching the Timeline, or between Flat and Cases,
+  rebuilds it.
+- CD cases are now seen from one camera in front of the middle of the picture, so the rows and both
+  sides share one perspective, and the cases stand upright.
+- CD cases keep their size with more columns; the outer columns run off the edge of the picture.
+- With the seek bar tight along the bottom, the covers also use the row beside the times: at 1080p, one
+  row of covers is 376 px tall, up from 344.
+- *Overlap* goes one step past 90% to *Shelf*: the cases stand spine out, touching. *Face out* then
+  turns some of them to show their covers: Never, Now and then, Often or Always, and title formatting
+  can choose which.
+- *Band height* sets how tall the band is, from 10 to 100% of the picture; 34%, as before, unless
+  set.
+- The preview no longer shows "Nothing is playing" for a moment between tracks.
+- Fixed: the cursor of a waveform seek bar could step back by up to 19 ms many times a second, in the
+  cast and in the preview.
+- On the Layout page, values step more finely, the mouse wheel steps a value the pointer rests on, and
+  holding a step button repeats it.
+
+**Rate shedding (FLAC, Codec > Audio)**
+- Rate shedding rounds away the low bits of the sound that the music hides, so FLAC sends fewer bytes:
+  about 470 kbit/s at the default level, where lossless takes about 1,000 (median of 12 test clips).
+  *Auto*, the default, stays lossless for now; its rate control is still to come. *Force* sheds all
+  the time, to try it.
+- *Deepest* goes from level 1 (~720 kbit/s) to 11 (~180), each about 5 dB less noise margin than the
+  one before. Levels 8 to 11 are audible on purpose.
+- The analysis follows the music by default: under a master cut off below 16 kHz it stops at the cut,
+  and sheds more.
+- While shedding, changes to *Deepest*, *Analysis* and *Rounding* apply without restarting the cast,
+  and so do changes to *Attenuation* at any time.
+- *Blocks: Variable*, the default, uses long FLAC blocks while lossless and short ones while shedding,
+  so shedding turns on and off without restarting the cast. *Fixed* is for a device that does not play
+  variable-block FLAC. A variable-block stream is renewed before 2^31 samples (13.5 hours at 44.1 kHz),
+  with about 2 s of silence.
+- While a FLAC cast plays, the *Audio* heading shows the sound's level, bitrate, bits used and noise
+  margin, with the last 30 seconds as graphs.
+- The method is David Robinson's lossyFLAC (Hydrogenaudio, 2007) as developed in Nick Currie's
+  lossyWAV, with noise shaping after Sebastian Gesemann. The plugin's implementation is its own and
+  uses no lossyWAV code.
+
+**Restarting foobar2000**
+- After a restart of foobar2000 during a cast, the Console says how long the restart took and how long
+  the Chromecast was silent.
+- *Restart and keep casting* (main menu, shown with Shift held; also for keyboard shortcuts) first sends
+  the Chromecast enough sound to play on while foobar2000 restarts. On a Chromecast Ultra with a
+  2160p60 picture the TV was silent for about 1.4 s. Early: foobar2000's own restart prompts do not
+  use it yet.
+
 ## 0.0.113
 
 Faster starts and seeks when casting a visualizer, and better recovery from network and device hiccups.
