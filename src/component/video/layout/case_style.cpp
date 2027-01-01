@@ -1793,7 +1793,8 @@ bool CaseStyle::ready_shades(const Box& band) {
 }
 
 void CaseStyle::draw_shadows(std::span<const Drawn> drawn, const Box& band) {
-  if (drawn.empty() || band.empty() || !ready_shades(band)) {
+  // (No ground, no shadows on it: the visualizer is all that lies there.)
+  if (drawn.empty() || band.empty() || ground_share_ <= 0.0F || !ready_shades(band)) {
     return;
   }
   ID3D11DeviceContext1& context = *context_.Get();
@@ -1902,7 +1903,7 @@ void CaseStyle::draw_shadows(std::span<const Drawn> drawn, const Box& band) {
   PlaceConstants place;
   place.rect = {shaded.left, shaded.top, shaded.right, shaded.bottom};
   place.target = {output_width_, output_height_, 0.0F, 0.0F};
-  place.shade = {band.top, band.bottom, std::max(1.0F, band.height() * kShadowEdgeFade), 0.0F};
+  place.shade = {band.top, band.bottom, std::max(1.0F, band.height() * kShadowEdgeFade), ground_share_};
   place.grid = {scale, band.left, band.top, 0.0F};
   write(context, *place_constants_.Get(), place);
   context.PSSetShader(shades_pixel_.Get(), nullptr, 0);

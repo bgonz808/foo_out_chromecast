@@ -153,6 +153,7 @@ LayoutC::LayoutC(const LayoutChoice& choice, std::unique_ptr<CoverStyle> style)
                    : video::layout::ShadowScale::fixed_at(choice.cases_look.shadow_scale)) {
   style_->set_clock(&clock_);
   style_->set_shadow_scale(shadows_.scale());
+  style_->set_ground_share(ground_share_);
   shadow_state_.scale = shadows_.scale();
   shadow_state_.fixed = shadows_.fixed();
 }
@@ -178,6 +179,7 @@ bool LayoutC::retune(ID2D1DeviceContext& target, const LayoutChoice& choice, flo
   drop_wave_ = choice.bar_ground == video::layout::BarGround::Drop;
   over_visual_ = choice.visual_whole();
   ground_share_ = ground_share_of(choice);
+  style_->set_ground_share(ground_share_);
   // The shadows' scale: the setting's if it changed (a scale found as the band drew is kept).
   const std::uint32_t shadow = choice.cases_look.shadow_scale;
   if (shadow == 0 ? shadows_.fixed() : (!shadows_.fixed() || shadows_.scale() != shadow)) {

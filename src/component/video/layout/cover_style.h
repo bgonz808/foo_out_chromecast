@@ -109,6 +109,9 @@ class CoverStyle {
   // Its shadows drawn at one pixel to `scale` of the picture's each way (1, 2 or 4), if it draws them
   // so.
   virtual void set_shadow_scale(std::uint32_t scale) noexcept { static_cast<void>(scale); }
+  // How much of the ground its shadows fall on is there (0-1: the whole picture's visualizer shows through
+  // the rest - band_grid.h's VisualPlace): the shadows as strong, none on none.
+  virtual void set_ground_share(float share) noexcept { static_cast<void>(share); }
   // The finest such scale worth drawing its shadows at (shadow_scale.h's finest_for).
   [[nodiscard]] virtual std::uint32_t finest_shadow_scale() const noexcept { return 1; }
   // The light the band's backdrop sends from above and below (backdrop.h surround_of), if it lights

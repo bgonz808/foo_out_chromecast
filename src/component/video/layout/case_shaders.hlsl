@@ -599,7 +599,8 @@ float4 shadow_ps(float4 position : SV_Position) : SV_Target {
 
 // The shadows' buffer over the band (premultiplied black), stretched back to the picture's pixels;
 // fading out toward the band's top and bottom (shade.xy) over shade.z, so that a long one reaching
-// past them ends softly, not cut off by the band's edge.
+// past them ends softly, not cut off by the band's edge; as strong as the ground they fall on is there
+// (shade.w).
 float4 shades_ps(float4 position : SV_Position) : SV_Target {
   uint width;
   uint height;
@@ -607,7 +608,7 @@ float4 shades_ps(float4 position : SV_Position) : SV_Target {
   float2 texel = (position.xy - grid.yz) / grid.x;
   float alpha = shades.SampleLevel(even, texel / float2(width, height), 0.0);
   alpha *= saturate((position.y - shade.x) / shade.z) * saturate((shade.y - position.y) / shade.z);
-  return float4(0.0, 0.0, 0.0, alpha);
+  return float4(0.0, 0.0, 0.0, alpha * shade.w);
 }
 
 // ---------------------------------------------------------------- the visualizer's light

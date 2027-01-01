@@ -71,6 +71,12 @@ class CaseStyle final : public CoverStyle {
     kept_ready_ = kept_ready_ && scale == shadow_scale_;  // (drawn whole again at the new scale)
     shadow_scale_ = scale;
   }
+  void set_ground_share(float share) noexcept override {
+    kept_ready_ = kept_ready_ && !(share < ground_share_) &&
+                  !(share > ground_share_);  // (drawn whole again, its shadows as strong)
+    ground_share_ = share;
+    flat_.set_ground_share(share);
+  }
   void set_surround(const video::layout::Surround& surround) noexcept override {
     surround_ = surround;
     kept_ready_ = false;
@@ -361,6 +367,7 @@ class CaseStyle final : public CoverStyle {
   std::uint32_t shades_height_ = 0;
   std::uint32_t shades_scale_ = 0;  // the scale the buffer was made for
   std::uint32_t shadow_scale_ = 1;
+  float ground_share_ = 1.0F;  // the shadows' strength (set_ground_share)
   // The visualizer's light: where its picture is, and its colors across the band (one row) when
   // glowing_ (drawn this time; glow_above_: it lies above the band).
   VisualLight visual_light_;

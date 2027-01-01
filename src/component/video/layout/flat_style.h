@@ -39,6 +39,7 @@ class FlatStyle final : public CoverStyle {
             std::span<const std::uint64_t> history, std::span<const std::uint64_t> next,
             double seconds) override;
   void let_go_unused(Clock::time_point before) noexcept override;
+  void set_ground_share(float share) noexcept override { ground_share_ = share; }
   // The current cover alone, in `box`: beside the text, or filling the middle (the 3D style's
   // Fill draws it this way too).
   void draw_current(ID2D1DeviceContext& target, const video::layout::Box& cover, bool fill);
@@ -63,6 +64,7 @@ class FlatStyle final : public CoverStyle {
   // the color of a release with no cover. Made once per target.
   [[nodiscard]] bool plain_bitmaps(ID2D1DeviceContext& target);
   void shadow(ID2D1DeviceContext& target, const video::layout::Box& box, float reach, float corner);
+  float ground_share_ = 1.0F;  // the shadows' strength (set_ground_share)
   static void picture(ID2D1DeviceContext& target, const video::layout::Box& box, ID2D1Bitmap& bitmap);
 
   // The Fill cover: its edge's mask (and with Frost, the sharp art's deeper one), made once per size;

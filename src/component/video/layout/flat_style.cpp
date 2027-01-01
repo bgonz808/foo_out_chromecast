@@ -172,7 +172,7 @@ void FlatStyle::shadow(ID2D1DeviceContext& target, const Box& box, float reach, 
   constexpr float kLayers = 3.0F;
   float spread = 0.0F;
   for (const float alpha : kAlphas) {
-    brush_->SetColor(D2D1::ColorF(kBlack, alpha));
+    brush_->SetColor(D2D1::ColorF(kBlack, alpha * ground_share_));
     const D2D1_RECT_F place =
         D2D1::RectF(box.left + (reach * kAcross) - spread, box.top + reach - spread,
                     box.right + (reach * kAcross) + spread, box.bottom + reach + spread);
@@ -258,7 +258,8 @@ void FlatStyle::slot(ID2D1DeviceContext& target, const video::layout::BandGeomet
                       D2D1::Matrix3x2F::Translation(kSlotReach * kAcross, kSlotReach) * kept);
   const D2D1_RECT_F shade_place =
       D2D1::RectF(box.left - margin, box.top - margin, box.right + margin, box.bottom + margin);
-  target.DrawBitmap(soft_shadow_.Get(), &shade_place, 1.0F, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, seen);
+  target.DrawBitmap(soft_shadow_.Get(), &shade_place, ground_share_, D2D1_INTERPOLATION_MODE_LINEAR, nullptr,
+                    seen);
   // The cover (or a release with none), dimmed, its edge.
   target.SetTransform(turned);
   const D2D1_RECT_F place = rect(box);
