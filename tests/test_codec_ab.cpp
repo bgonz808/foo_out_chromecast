@@ -10,7 +10,9 @@
 //     FOC_CODEC_AB=1920x1080x60x8000:C:/scratch/ab foc_tests codec_ab
 //
 // writes C:/scratch/ab.h264 and C:/scratch/ab.hevc. Optional: FOC_CODEC_AB_RATE (cbr,
-// vbr, or q and a quality 0-100: q70), FOC_CODEC_AB_SPEED (0-100), FOC_CODEC_AB_REFS,
+// vbr, q and a quality 0-100: q70, or cq and a quality: that quality kept under the bitrate
+// by the rate guard, a quantiser a picture, as the pipeline's Quality VBR does),
+// FOC_CODEC_AB_SPEED (0-100), FOC_CODEC_AB_REFS,
 // FOC_CODEC_AB_KEYSEC (seconds between keyframes; 2), FOC_CODEC_AB_SCENE (1-3: what to do at a cut).
 #include <Windows.h>
 
@@ -23,6 +25,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -31,6 +34,7 @@
 #include "core/video/codec.h"
 #include "core/video/encode/encoder_catalog.h"
 #include "core/video/encode/nv12.h"
+#include "core/video/encode/rate_guard.h"
 #include "core/video/encode/video_encoder.h"
 #include "testing.h"
 
@@ -75,6 +79,9 @@ void options(Request& wanted) {
   const std::string rate = environment("FOC_CODEC_AB_RATE");
   if (rate == "vbr") {
     wanted.rate = foc::video::RateControl::VariableBitrate;
+  } else if (rate.starts_with("cq")) {
+    wanted.rate = foc::video::RateControl::CappedQuality;
+    wanted.quality = number_in(std::string_view(rate).substr(2), 0);
   } else if (!rate.empty() && rate.front() == 'q') {
     wanted.rate = foc::video::RateControl::Quality;
     wanted.quality = number_in(std::string_view(rate).substr(1), 0);
@@ -154,9 +161,13 @@ struct Side {
   std::uint64_t out_of_order = 0;  // frames that came out before an earlier picture's
   std::uint64_t encode_us = 0;     // time spent handing pictures over and taking frames
   std::uint64_t next_number = 0;
+  std::optional<foc::video::RateGuard> guard;  // (cq: the quantisers are its)
 
   void write() {
     for (const EncodedFrame& frame : out) {
+      if (guard) {
+        guard->came_out(frame.bytes.size(), frame.quantiser, frame.key);
+      }
       // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): a stream writes chars
       file.write(reinterpret_cast<const char*>(frame.bytes.data()),
                  static_cast<std::streamsize>(frame.bytes.size()));
@@ -217,6 +228,12 @@ FOC_TEST(codec_ab_measured) {
     setup.settings.low_latency = true;
     setup.codec = kCodecs.at(index);
     FOC_CHECK(sides.at(index).encoder.start(setup));
+    if (wanted.rate == foc::video::RateControl::CappedQuality) {
+      // (The stream's ceiling well over the bitrate kept to, as a cast's level's is.)
+      foc::video::RateGuard& guard =
+          sides.at(index).guard.emplace(2 * wanted.kbps, wanted.frames_per_second, wanted.keyframe_seconds);
+      guard.follow(wanted.kbps, foc::video::RateGuard::quantiser_of(wanted.quality));
+    }
     sides.at(index).file.open(wanted.out + (kCodecs.at(index) == Codec::Hevc ? ".hevc" : ".h264"),
                               std::ios::binary);  // written afresh
   }
@@ -227,6 +244,9 @@ FOC_TEST(codec_ab_measured) {
     for (Side& side : sides) {
       const auto handing = std::chrono::steady_clock::now();
       const bool key = pictures == 0 || std::ranges::find(wanted.keys_at, pictures) != wanted.keys_at.end();
+      if (side.guard) {
+        (void)side.encoder.set_frame_quantiser(side.guard->next_quantiser(key));
+      }
       FOC_CHECK(side.encoder.encode(picture, key, side.out));
       side.encode_us += static_cast<std::uint64_t>(
           std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - handing)
