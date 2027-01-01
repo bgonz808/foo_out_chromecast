@@ -88,6 +88,8 @@ struct LayoutChoice {
   // it by this share (percent).
   video::layout::VisualPlace visual_place = video::layout::VisualPlace::Own;
   std::uint8_t ground = video::layout::kUsualGround;
+  // The Timeline's band: its height, percent of the picture's (band_grid.h).
+  std::uint8_t band_height = video::layout::kUsualBand;
   // The text's font: whose, which of foobar2000's (text_look.h), and its family as found
   // (`family`: empty for the component's own, Segoe UI); each element's size.
   video::layout::FontSource font = video::layout::FontSource::Plugin;

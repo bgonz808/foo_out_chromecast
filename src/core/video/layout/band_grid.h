@@ -53,6 +53,11 @@ inline constexpr std::uint8_t kMostGround = 100;
 inline constexpr std::uint8_t kGroundStep = 10;
 inline constexpr std::uint8_t kUsualGround = 50;
 // A waveform's strip, percent of its usual height.
+// The band's height, percent of the picture's (the usual: 368 of 1080 lines); as tall as the seek bar
+// and the times leave it at most.
+inline constexpr std::uint8_t kLeastBand = 10;
+inline constexpr std::uint8_t kUsualBand = 34;
+inline constexpr std::uint8_t kMostBand = 100;
 inline constexpr std::uint16_t kLeastWave = 50;
 inline constexpr std::uint16_t kUsualWave = 100;
 inline constexpr std::uint16_t kMostWave = 200;
@@ -119,6 +124,7 @@ struct BandShape {
   std::uint32_t overlap = 0;            // 0 - kMostOverlap: of a column's pitch, taken away (or Shelf)
   float times = 1.0F;                   // the times' size, of their usual (text_look.h's TextSizes)
   float wave = 1.0F;                    // a waveform's strip, of its usual height
+  float band = 1.0F;                    // the band's height, of its usual
   // The side covers as jewel cases: their slots as tall as a case is seen (`seen`, of the slot's width:
   // turned and from the camera - case_view.h's seen_share), the band's room less the grid's inset
   // above and below; the cases stand on its floor. Flat covers: squares, centred in the room.
@@ -223,6 +229,10 @@ struct Rows {
   const auto across = [](float top, float bottom, float from_side) {
     return Box{.left = from_side, .top = top, .right = kCanvasWidth - from_side, .bottom = bottom};
   };
+  // The band as tall as asked, and as the bar and the times leave it (`above`: what lies over it).
+  const auto band_height = [&shape](float above) {
+    return std::clamp(kBandHeight * shape.band, 0.0F, std::max(kCanvasHeight - above, 0.0F));
+  };
   Rows rows;
   rows.times_on = tight ? TimesOn::Ground : TimesOn::Strip;
   switch (shape.bar_place) {
@@ -230,13 +240,16 @@ struct Rows {
       rows.times_on = TimesOn::Strip;
       rows.bar = across(inset, inset + bar_height, inset);
       rows.times = across(rows.bar.bottom, rows.bar.bottom + times, side);
-      rows.band = across(kCanvasHeight - kBandHeight, kCanvasHeight, 0.0F);
+      rows.band = across(kCanvasHeight - band_height(rows.times.bottom), kCanvasHeight, 0.0F);
       rows.ground = rows.band;
       rows.room = rows.band;
       rows.visualiser = across(rows.times.bottom, rows.band.top, 0.0F);
       return rows;
     case BarPlace::Middle:
-      rows.band = across(kCanvasHeight - kBandHeight, kCanvasHeight, 0.0F);
+      rows.band = across(kCanvasHeight - band_height(tight ? times + bar_height
+                                                           : kTimesBandGap + times + kBarTimesGap +
+                                                                 bar_height + kMiddleBarGap),
+                         kCanvasHeight, 0.0F);
       if (tight) {
         rows.times = across(rows.band.top - times, rows.band.top, side);
         rows.bar = across(rows.times.top - bar_height, rows.times.top, 0.0F);
@@ -256,7 +269,7 @@ struct Rows {
   }
   rows.bar = across(kCanvasHeight - inset - bar_height, kCanvasHeight - inset, inset);
   rows.times = across(rows.bar.top - times, rows.bar.top, side);
-  rows.band = across(rows.times.top - kBandHeight, rows.times.top, 0.0F);
+  rows.band = across(rows.times.top - band_height(kCanvasHeight - rows.times.top), rows.times.top, 0.0F);
   rows.ground = tight ? across(rows.band.top, kCanvasHeight, 0.0F) : rows.band;
   rows.room = tight ? across(rows.band.top, rows.bar.top, 0.0F) : rows.band;
   rows.visualiser = across(0.0F, rows.band.top, 0.0F);

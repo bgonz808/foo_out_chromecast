@@ -66,6 +66,7 @@ constexpr const char* kAskewKey = "foo_out_chromecast.layout.cover_askew";
 constexpr const char* kPerspectiveKey = "foo_out_chromecast.layout.cover_perspective";
 constexpr const char* kVisualPlaceKey = "foo_out_chromecast.layout.visual_place";
 constexpr const char* kGroundKey = "foo_out_chromecast.layout.ground";
+constexpr const char* kBandHeightKey = "foo_out_chromecast.layout.band_height";
 constexpr const char* kFontKey = "foo_out_chromecast.layout.font";
 constexpr const char* kUiFontKey = "foo_out_chromecast.layout.ui_font";
 // The families (strings): the one picked, and foobar2000's chosen one as last found (layout_font.h).
@@ -90,7 +91,7 @@ constexpr std::array<const char*, video::layout::kSpineParts> kSpineScriptKeys{
     "foo_out_chromecast.layout.spine_start", "foo_out_chromecast.layout.spine_middle",
     "foo_out_chromecast.layout.spine_end"};
 // Every key save_layout_choice writes (layout_keys).
-constexpr std::array<const char*, 53> kKeys{kFontKey,
+constexpr std::array<const char*, 54> kKeys{kFontKey,
                                             kUiFontKey,
                                             kPickedFamilyKey,
                                             kUiFamilyKey,
@@ -130,6 +131,7 @@ constexpr std::array<const char*, 53> kKeys{kFontKey,
                                             kPerspectiveKey,
                                             kVisualPlaceKey,
                                             kGroundKey,
+                                            kBandHeightKey,
                                             kBarLookKey,
                                             kBarGroundKey,
                                             kWaveHeightKey,
@@ -175,7 +177,8 @@ video::layout::BandShape LayoutChoice::shape() const noexcept {
       .down = down,
       .overlap = overlap,
       .times = text_sizes.share(video::layout::TextElement::Times),
-      .wave = static_cast<float>(wave_height) / static_cast<float>(video::layout::kUsualWave)};
+      .wave = static_cast<float>(wave_height) / static_cast<float>(video::layout::kUsualWave),
+      .band = static_cast<float>(band_height) / static_cast<float>(video::layout::kUsualBand)};
   if (timeline && cases) {
     // The cases at rest as the Cases style sets them (case_style.cpp's place): the thinnest, turned as
     // the tilt and the stack's overlap turn them, askew as far as they lean.
@@ -249,6 +252,8 @@ LayoutChoice layout_choice() {
       kept(kPerspectiveKey, fallback.perspective, 0, video::layout::kMostPerspective));
   choice.visual_place = kept_enum(kVisualPlaceKey, fallback.visual_place, video::layout::VisualPlace::Whole);
   choice.ground = static_cast<std::uint8_t>(kept(kGroundKey, fallback.ground, 0, video::layout::kMostGround));
+  choice.band_height = static_cast<std::uint8_t>(
+      kept(kBandHeightKey, fallback.band_height, video::layout::kLeastBand, video::layout::kMostBand));
   choice.font = kept_enum(kFontKey, fallback.font, video::layout::FontSource::Custom);
   choice.ui_font = kept_enum(kUiFontKey, fallback.ui_font, video::layout::UiFont::Console);
   if (choice.font != video::layout::FontSource::Plugin) {
@@ -328,6 +333,7 @@ void save_layout_choice(const LayoutChoice& choice) {
   store->setConfigInt(kPerspectiveKey, choice.perspective);
   store->setConfigInt(kVisualPlaceKey, static_cast<std::int64_t>(choice.visual_place));
   store->setConfigInt(kGroundKey, choice.ground);
+  store->setConfigInt(kBandHeightKey, choice.band_height);
   store->setConfigInt(kFontKey, static_cast<std::int64_t>(choice.font));
   store->setConfigInt(kUiFontKey, static_cast<std::int64_t>(choice.ui_font));
   // (The other family is kept: picking foobar2000's font, then one's own again, finds it.)

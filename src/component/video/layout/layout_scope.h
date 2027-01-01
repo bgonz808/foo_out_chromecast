@@ -81,7 +81,7 @@ inline constexpr std::array<Entry<CaseLook>, 10> kCase{{
 }};
 
 // One line a field, in LayoutChoice's order.
-inline constexpr std::array<Entry<LayoutChoice>, 34> kLayout{{
+inline constexpr std::array<Entry<LayoutChoice>, 35> kLayout{{
     {.parts = kNone, .changed = &layout_differs<&LayoutChoice::cases_look>},  // (its own, kCase)
     {.parts = kWhole, .changed = &layout_differs<&LayoutChoice::timeline>},
     {.parts = kShape | kPlaces | kDrawn, .changed = &layout_differs<&LayoutChoice::text_over>},
@@ -103,6 +103,7 @@ inline constexpr std::array<Entry<LayoutChoice>, 34> kLayout{{
     // (The picture's own kind - a layer over the visualizer, or all of it: another composer.)
     {.parts = kWhole, .changed = &layout_differs<&LayoutChoice::visual_place>},
     {.parts = kDrawn, .changed = &layout_differs<&LayoutChoice::ground>},
+    {.parts = kShape | kPlaces | kDrawn, .changed = &layout_differs<&LayoutChoice::band_height>},
     {.parts = kText | kDrawn, .changed = &layout_differs<&LayoutChoice::font>},
     {.parts = kText | kDrawn, .changed = &layout_differs<&LayoutChoice::ui_font>},
     {.parts = kShape | kText | kPlaces | kDrawn,

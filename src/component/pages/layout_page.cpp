@@ -78,6 +78,7 @@ enum class Topic : std::uint8_t {
   Accent,
   VisualPlace,
   Backdrop,
+  BandHeight,
   // Text style
   Colour,
   Edge,
@@ -406,6 +407,8 @@ class LayoutContent final : public PageContent {
         return kVisualPlaceNotes.at(static_cast<std::size_t>(edited_.visual_place));
       case Topic::Backdrop:
         return "With Whole picture: how much the backdrop covers the visualizer"sv;
+      case Topic::BandHeight:
+        return "Height of the band, percent of the picture"sv;
       case Topic::Colour:
         return kColourNotes.at(static_cast<std::size_t>(edited_.colour));
       case Topic::Edge:
@@ -615,6 +618,7 @@ class LayoutContent final : public PageContent {
       case Topic::Accent:
       case Topic::VisualPlace:
       case Topic::Backdrop:
+      case Topic::BandHeight:
       case Topic::Colour:
       case Topic::Edge:
       case Topic::Frost:
@@ -743,6 +747,12 @@ class LayoutContent final : public PageContent {
             [](LayoutContent& page, int direction) {
               page.edited_.ground = static_cast<std::uint8_t>(stepped(
                   page.edited_.ground, direction, video::layout::kGroundStep, 0, video::layout::kMostGround));
+            });
+    stepper(canvas, Topic::BandHeight, "Band height", say("{}%", edited_.band_height), edited_.timeline,
+            [](LayoutContent& page, int direction) {
+              page.edited_.band_height =
+                  static_cast<std::uint8_t>(stepped(page.edited_.band_height, direction, 1,
+                                                    video::layout::kLeastBand, video::layout::kMostBand));
             });
     help(canvas, 0);
   }
