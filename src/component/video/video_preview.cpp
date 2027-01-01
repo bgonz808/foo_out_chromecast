@@ -489,6 +489,7 @@ class Preview {
     playing.paused = playing.playing && playback->is_paused();
     if (playing.playing) {
       playing.position = playback->playback_get_position();
+      playing.read_at = std::chrono::steady_clock::now();
       playing.length = playback->playback_get_length();
     }
     const bool named = playback->get_now_playing(playing.track);

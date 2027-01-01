@@ -53,6 +53,7 @@ enum class Place : std::uint8_t {
 // What foobar2000's UI thread read of the playback (playback_control is the UI thread's only).
 struct Playing {
   double position = 0.0;
+  std::chrono::steady_clock::time_point read_at;  // when `position` was read
   double length = 0.0;
   metadb_handle_ptr track;
   bool playing = false;

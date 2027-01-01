@@ -194,10 +194,16 @@ class Story {
     clock_set_ = Clock::now();
   }
 
-  void set_position(double track_seconds) FOC_EXCLUDES(mutex_) {
+  // `runs_on`: the clock moves it on until it is told again (the preview, told now and then); else
+  // it stays as told (a cast's picture, told for each frame: its frames are not made at the clock's
+  // pace, and a position that ran on between them stepped back when told - 104 of 1250 reads).
+  // `at`: when it was there (a reading told late, or again, runs on from when it was read - told
+  // as of now it stepped back each time: 206 of 329 reads in the preview).
+  void set_position(double track_seconds, bool runs_on, Clock::time_point at) FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
     position_ = track_seconds;
-    position_set_ = Clock::now();
+    position_runs_on_ = runs_on;
+    position_set_ = at;
   }
 
   // The time in the stream, and in the track, as the copy is to believe them.
@@ -231,6 +237,9 @@ class Story {
   }
   [[nodiscard]] double position() const FOC_EXCLUDES(mutex_) {
     const MutexLock lock(mutex_);
+    if (!position_runs_on_) {
+      return position_;
+    }
     return position_ + std::chrono::duration<double>(Clock::now() - position_set_).count();
   }
 
@@ -398,6 +407,7 @@ class Story {
   Clock::time_point clock_set_ FOC_GUARDED_BY(mutex_) = Clock::now();
   double position_ FOC_GUARDED_BY(mutex_) = 0.0;
   Clock::time_point position_set_ FOC_GUARDED_BY(mutex_) = Clock::now();
+  bool position_runs_on_ FOC_GUARDED_BY(mutex_) = true;
   metadb_handle_ptr track_ FOC_GUARDED_BY(mutex_);
   std::vector<play_callback*> listeners_ FOC_GUARDED_BY(mutex_);
   std::vector<now_playing_album_art_notify*> cover_listeners_ FOC_GUARDED_BY(mutex_);
@@ -2379,9 +2389,10 @@ void VisualiserHost::restart_clock(double time) {
   }
 }
 
-void VisualiserHost::set_position(double track_seconds) {
+void VisualiserHost::set_position(double track_seconds, bool runs_on,
+                                  std::chrono::steady_clock::time_point at) {
   if (session_ != nullptr) {
-    session_->copy()->story().set_position(track_seconds);
+    session_->copy()->story().set_position(track_seconds, runs_on, at);
   }
 }
 

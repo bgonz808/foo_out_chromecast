@@ -147,8 +147,10 @@ class VisualiserHost {
   [[nodiscard]] ClockFigures clock_figures() const;
   // A new stream: the clock starts again at `time` (it may go back, once).
   void restart_clock(double time);
-  // Where in that track the sound just given is, in seconds; it runs on from there.
-  void set_position(double track_seconds);
+  // Where in that track the sound just given is, in seconds; it runs on from there with the clock
+  // (`runs_on`) since `at`, when it was there - or stays there until told again.
+  void set_position(double track_seconds, bool runs_on = true,
+                    std::chrono::steady_clock::time_point at = std::chrono::steady_clock::now());
 
   // Nothing is being cast (no sound for a while): the visualizer is held to a couple of
   // pictures a second and nothing is read from it, until this is called with false.

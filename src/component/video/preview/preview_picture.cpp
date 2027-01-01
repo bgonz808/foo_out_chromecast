@@ -949,7 +949,7 @@ void PreviewPicture::Work::feed_copy() {
   std::ranges::transform(samples, samples_.begin(),
                          [](audio_sample sample) { return static_cast<float>(sample); });
   setup_.copy->feed(samples_, chunk_.get_srate(), static_cast<std::uint32_t>(channels), fed_until_);
-  setup_.copy->set_position(given_.playing.position);
+  setup_.copy->set_position(given_.playing.position, true, given_.playing.read_at);
   fed_until_ += static_cast<double>(frames) / chunk_.get_srate();
 }
 
@@ -964,7 +964,7 @@ void PreviewPicture::Work::follow_wave(bool moving) {
     return;
   }
   if (given_.playing.playing) {
-    setup_.wave->set_position(given_.playing.position);
+    setup_.wave->set_position(given_.playing.position, true, given_.playing.read_at);
   }
   setup_.wave->set_idle(!moving && Clock::now() - last_moved_ >= kCopyIdleAfter);
   (void)setup_.wave->latest(wave_frame_.number, wave_frame_);

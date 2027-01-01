@@ -1242,7 +1242,6 @@ class VideoPipeline::Worker {
         }
         origin_frame_ = frame;
         origin_seconds_ = 0.0;
-        told_second_ = -1;
       } else if (mark.stream > active_.stream) {
         return;  // a stream this thread has not taken yet
       }
@@ -1260,17 +1259,13 @@ class VideoPipeline::Worker {
     return origin_seconds_ + timing().seconds_of(frames_made_ - origin_frame_);
   }
 
-  // The hosted visualizer's track position (a seekbar shows it): told each new second
-  // and when the track's time starts again; between, its own clock moves it on.
+  // The hosted visualizer's track position (a seekbar shows it): the frame's being made, told for
+  // each one and staying there between them.
   void tell_position() {
     const double at = track_seconds();
-    const auto second = static_cast<std::int64_t>(at);
-    if (second != told_second_) {
-      told_second_ = second;
-      host_.set_position(at);
-      if (wave_on_) {
-        wave_host_.set_position(at);
-      }
+    host_.set_position(at, false);
+    if (wave_on_) {
+      wave_host_.set_position(at, false);
     }
   }
 
@@ -1327,7 +1322,6 @@ class VideoPipeline::Worker {
       ahead_frame_ = kNoFrame;  // (a picture asked for ahead was for the stream before)
       origin_frame_ = 0;
       origin_seconds_ = piece.start_seconds;
-      told_second_ = -1;
       last_encoded_ = 0;
       keys_.stream_started();
       clock_.begin(seconds(Clock::now()), follows_song);
@@ -3115,7 +3109,7 @@ class VideoPipeline::Worker {
     if (learned_.is_valid()) {
       wave_host_.set_track(learned_);
     }
-    wave_host_.set_position(track_seconds());
+    wave_host_.set_position(track_seconds(), false);
     wave_host_.set_idle(idle_);
     pfc::string8 name;
     (void)ui_element::g_get_name(name, *element);
@@ -3977,7 +3971,6 @@ class VideoPipeline::Worker {
   // in its track, or 0 where a track begins inside it.
   std::uint64_t origin_frame_ = 0;
   double origin_seconds_ = 0.0;
-  std::int64_t told_second_ = -1;                    // the track position last told to the hosted visualizer
   std::uint64_t encoder_fed_ = 0;                    // pictures given to the encoder, ever
   std::uint64_t traced_key_ = 0;                     // the last keyframe told to the trace
   std::uint64_t last_encoded_ = 0;                   // the last frame of that stream that was encoded
