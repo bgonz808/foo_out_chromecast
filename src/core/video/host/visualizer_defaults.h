@@ -39,6 +39,14 @@ inline constexpr std::array<std::string_view, 2> kFasterByDefault{"foo_vis_proje
                                                                                   : VisualizerSpeed::AsCodec;
 }
 
+// The components whose visualizers are the whole picture unless chosen otherwise, the layout laid over
+// them: the ones made to fill a screen.
+inline constexpr std::array<std::string_view, 2> kWholeByDefault{"foo_vis_projectm", "foo_vis_milk2"};
+
+[[nodiscard]] constexpr bool whole_by_default(std::string_view component) noexcept {
+  return std::ranges::find(kWholeByDefault, component) != kWholeByDefault.end();
+}
+
 // The pixels (thousands) a size is drawn within; 0: whole.
 [[nodiscard]] constexpr std::uint32_t budget_kilopixels(VisualizerSize size) noexcept {
   switch (size) {

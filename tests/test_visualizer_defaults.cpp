@@ -17,6 +17,9 @@ FOC_TEST(milkdrop_presets_are_faster_by_default_the_rest_as_the_codec_page) {
   FOC_CHECK(default_speed("foo_vis_milk2") == VisualizerSpeed::Faster);
   FOC_CHECK(default_speed("foo_vis_spectrum_analyzer") == VisualizerSpeed::AsCodec);
   FOC_CHECK(default_speed("foo_ui_std") == VisualizerSpeed::AsCodec);
+  FOC_CHECK(foc::video::whole_by_default("foo_vis_projectm") &&
+            foc::video::whole_by_default("foo_vis_milk2"));
+  FOC_CHECK(!foc::video::whole_by_default("foo_vis_spectrum_analyzer") && !foc::video::whole_by_default(""));
   FOC_CHECK(default_speed("") == VisualizerSpeed::AsCodec);
   // (Names as the guard keeps them: lower case, no ".dll" - another spelling is another name.)
   FOC_CHECK(default_speed("foo_vis_projectM") == VisualizerSpeed::AsCodec);

@@ -106,7 +106,9 @@ std::string component_of(const GUID& element) {
 }
 
 Choices defaults_for(std::string_view component) noexcept {
-  return Choices{.speed = video::default_speed(component), .size = video::VisualizerSize::Auto};
+  Choices choices{.speed = video::default_speed(component), .size = video::VisualizerSize::Auto};
+  choices.place = video::whole_by_default(component) ? Place::Whole : Place::AsLayout;
+  return choices;
 }
 
 Choices choices_for(const GUID& element, std::string_view component) {
@@ -125,7 +127,8 @@ Choices choices_for(const GUID& element, std::string_view component) {
     choices.size = static_cast<video::VisualizerSize>(size);
   }
   choices.place = static_cast<Place>(std::clamp<std::int64_t>(
-      store->getConfigInt(key_of(element, "place").c_str(), 0), 0, static_cast<std::int64_t>(Place::Whole)));
+      store->getConfigInt(key_of(element, "place").c_str(), static_cast<std::int64_t>(choices.place)), 0,
+      static_cast<std::int64_t>(Place::Whole)));
   return choices;
 }
 
