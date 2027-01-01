@@ -354,6 +354,67 @@ FOC_TEST(rate_guard_follows_a_bitrate_from_either_side) {
   }
 }
 
+// A stream's first seconds with a picture far heavier than the bitrate (MilkDrop at 2160p60 against
+// 20 Mbit/s: ten times it at QP 26, a predicted frame nearly a keyframe's weight), as the encoder
+// gives it: frames come out two behind the one being given. What the first frames spend over the
+// bitrate is paid back - once, not twice over (0.0.114: 17.9 of 20 Mbit/s in the first four seconds,
+// the quantiser kept at its coarsest until all was paid and then let finer a step at a time).
+FOC_TEST(rate_guard_pays_a_heavy_start_back_once) {
+  constexpr std::uint32_t kTarget = 20000;
+  constexpr std::uint32_t kSeconds = 4;
+  constexpr std::size_t kBehind = 2;
+  constexpr double kTimes = 10.0;
+  constexpr double kKeyTimes = 1.1;
+  RateGuard guard(kCeilingKbps, kRate, 60);
+  guard.follow(kTarget, RateGuard::quantiser_of(70));
+  const double at_26 = kTimes * kTarget * 1000.0 / 8.0 / kRate;
+  struct Given {
+    double bytes;
+    std::uint32_t qp;
+    bool key;
+  };
+  std::array<Given, kBehind> waiting{};
+  std::array<double, kSeconds> seconds{};
+  for (std::uint32_t slot = 0; slot < kSeconds * kRate; ++slot) {
+    const bool key = slot == 0;
+    const std::uint32_t qp = guard.next_quantiser(key);
+    const double frame = at_26 * (key ? kKeyTimes : 1.0) * std::exp2(lighter(26) - lighter(qp));
+    seconds.at(slot / kRate) += frame * 8.0 / 1000.0;
+    const Given out = waiting.at(slot % kBehind);
+    waiting.at(slot % kBehind) = Given{.bytes = frame, .qp = qp, .key = key};
+    if (slot >= kBehind) {
+      guard.came_out(static_cast<std::uint64_t>(out.bytes), out.qp, out.key);
+    }
+  }
+  const double all = (seconds.at(0) + seconds.at(1) + seconds.at(2) + seconds.at(3)) / kSeconds;
+  std::cout << "  a heavy start: " << seconds.at(0) << ", " << seconds.at(1) << ", " << seconds.at(2) << ", "
+            << seconds.at(3) << " kbit/s in its first four seconds (" << all << " of " << kTarget << ")\n";
+  FOC_CHECK(all > kTarget * 0.95 && all < kTarget * 1.05);
+  FOC_CHECK(seconds.at(2) > kTarget * 0.9 && seconds.at(3) > kTarget * 0.9);
+}
+
+// A visualizer that draws fewer pictures than the stream has frames (every second slot, every third:
+// the others held, which cost nothing): the bitrate is still made, by the pictures that come.
+FOC_TEST(rate_guard_follows_a_bitrate_with_pictures_held) {
+  constexpr std::uint32_t kTarget = 8000;
+  for (const std::uint32_t stride : {2U, 3U}) {
+    RateGuard guard(kCeilingKbps, kRate, kKeyEvery / kRate);
+    guard.follow(kTarget);
+    const double at_26 = 8.0 * kTarget * 1000.0 / 8.0 / kRate * kKeyEvery / (kKeyEvery - 1 + kKeyWeight);
+    const Followed made = follow_for(guard, at_26, 20, 10, stride);
+    std::cout << "  a new picture every " << stride << " frames: " << made.kbps << " kbit/s of " << kTarget
+              << ", QP " << made.last_qp << "\n";
+    FOC_CHECK(made.kbps > kTarget * 0.92 && made.kbps < kTarget * 1.05);
+    // And when a picture comes in every slot again: its first second is not much over.
+    const Followed again = follow_for(guard, at_26, 1, 1);
+    const Followed settled = follow_for(guard, at_26, 6, 4);
+    std::cout << "    then one every frame: " << again.kbps << " kbit/s in the first second, " << settled.kbps
+              << " after\n";
+    FOC_CHECK(again.kbps < kTarget * 1.25);
+    FOC_CHECK(settled.kbps > kTarget * 0.92 && settled.kbps < kTarget * 1.05);
+  }
+}
+
 FOC_TEST(rate_guard_follows_a_bitrate_with_frames_that_differ) {
   // Frames up to 40% lighter or heavier than their mean, at 4 times the bitrate at QP 26: the
   // model, which believes the heavier ones first, predicts heavy; the bitrate is still made.

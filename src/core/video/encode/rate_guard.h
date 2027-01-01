@@ -106,6 +106,7 @@ class RateGuard {
     if (qp_ > base_ && qp_ != 0 && !following()) {
       ++figures_.frames_raised;
     }
+    come(true);
     fill(bits);
   }
 
@@ -135,7 +136,10 @@ class RateGuard {
   [[nodiscard]] bool following() const noexcept { return target_ > 0.0; }
 
   // A picture's slot passed without a frame (held: unchanged, or held for weight).
-  void held() noexcept { fill(0.0); }
+  void held() noexcept {
+    come(false);
+    fill(0.0);
+  }
 
   // The quantiser for the next picture given (a keyframe or not); 0: the encoder's own.
   [[nodiscard]] std::uint32_t next_quantiser(bool key = false) const noexcept { return key ? key_qp_ : qp_; }
@@ -241,9 +245,9 @@ class RateGuard {
     std::uint32_t other = kCoarsest;
     std::uint32_t key = kCoarsest;
   };
-  [[nodiscard]] Pair choose(std::uint32_t least, double budget) const noexcept {
+  [[nodiscard]] Pair choose(std::uint32_t least, double budget, double frames) const noexcept {
     constexpr double kKeyShare = 0.4;  // a keyframe takes at most this share of the bucket
-    const double others = static_cast<double>(frames_per_second_) - keys_per_second_;
+    const double others = std::max(frames - keys_per_second_, 0.0);
     for (std::uint32_t other = least; other <= kCoarsest; ++other) {
       std::uint32_t key = std::max(other > kKeyFiner ? other - kKeyFiner : 0U, least);
       while (key < kCoarsest && predict(kKey, key) > key_room() * kKeyShare) {
@@ -255,6 +259,18 @@ class RateGuard {
       }
     }
     return Pair{};
+  }
+
+  // Whether a slot had a frame: the share of them that do, over the last second. A visualizer that
+  // draws 30 pictures a second in a stream of 60 leaves every other slot without one.
+  // A few frames in slots one after another are believed at once - every slot has one again: else
+  // each would be given several slots' worth until the share had caught up.
+  void come(bool frame) noexcept {
+    constexpr std::uint32_t kInARow = 6;
+    run_ = frame ? run_ + 1 : 0;
+    coming_ = run_ >= kInARow
+                  ? 1.0
+                  : coming_ + (((frame ? 1.0 : 0.0) - coming_) / static_cast<double>(frames_per_second_));
   }
 
   // The second a keyframe's share is reckoned of: the ceiling's, or the bitrate followed.
@@ -309,16 +325,27 @@ class RateGuard {
     // What the next second may spend: the ceiling's share, less half of what the bucket
     // holds beyond a quarter (paid back over two seconds).
     const double under_ceiling = (capacity_ * kAim) - (std::max(level_ - (capacity_ / 4), 0.0) / 2);
-    const double budget = following() ? std::min(under_ceiling, followed_budget()) : under_ceiling;
-    const Pair wanted = choose(base_, budget);
+    // Under the ceiling a frame in every slot is reckoned with (the safe side); a bitrate is kept
+    // to by the frames that come.
+    const auto every_slot = static_cast<double>(frames_per_second_);
+    Pair wanted = choose(base_, under_ceiling, every_slot);
+    if (following()) {
+      constexpr double kLeastComing = 0.1;
+      const Pair followed = choose(base_, followed_budget(), every_slot * std::max(coming_, kLeastComing));
+      wanted =
+          Pair{.other = std::max(wanted.other, followed.other), .key = std::max(wanted.key, followed.key)};
+    }
     // (Following a bitrate, finer comes twice as fast: it is the way back up to it.)
     const std::uint32_t step_every = std::max<std::uint32_t>(frames_per_second_ / (following() ? 8 : 4), 1);
     if (wanted.other > qp_ || wanted.key > key_qp_) {
       qp_ = std::max(qp_, wanted.other);  // coarser at once
       key_qp_ = std::max(key_qp_, wanted.key);
-    } else if (level_ * 4 < capacity_ && (!following() || balance_ <= 0.0) && frame_ % step_every == 0) {
-      // Finer, a step at a time, the bucket low.
-      qp_ = std::max(qp_ - (wanted.other < qp_ ? 1U : 0U), base_);
+    } else if (level_ * 4 < capacity_ && frame_ % step_every == 0) {
+      // Finer, a step at a time, the bucket low - two where the model would go four or more
+      // (it took a heavy picture's first frames at their word, and they came out lighter).
+      constexpr std::uint32_t kFarOff = 4;
+      const std::uint32_t finer = wanted.other + kFarOff <= qp_ ? 2U : 1U;
+      qp_ = std::max(qp_ - (wanted.other < qp_ ? finer : 0U), base_);
       key_qp_ = std::max(key_qp_ - (wanted.key < key_qp_ ? 1U : 0U), std::min(base_, wanted.key));
     }
   }
@@ -343,6 +370,7 @@ class RateGuard {
   double target_ = 0.0;   // bits a second to follow; 0: only the ceiling is kept
   double balance_ = 0.0;  // bits spent over the bitrate kept to
   double weighed_ = 1.0;  // predicted frames' bits against their prediction, over the last second
+  double coming_ = 1.0;   // the share of slots with a frame, over the last second
   std::array<Model, 2> models_{};
   std::uint64_t frame_ = 0;
   Figures figures_;
@@ -354,6 +382,7 @@ class RateGuard {
   std::uint32_t key_qp_ = 0;  // the keyframes'
   std::uint32_t over_at_coarsest_ = 0;
   std::uint32_t empty_for_ = 0;
+  std::uint32_t run_ = 0;  // frames in slots one after another, up to now (come)
   bool helping_ = false;
   bool alternate_ = false;
 };
