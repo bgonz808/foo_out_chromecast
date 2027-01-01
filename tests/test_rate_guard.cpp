@@ -297,13 +297,14 @@ FOC_TEST(rate_guard_does_not_call_for_help_when_the_quantiser_is_enough) {
 // Following a bitrate (RateGuard::follow): a model encoder whose predicted frame weighs
 // `at_26` bytes at QP 26 and halves every 4 steps (doubling the other way), a keyframe
 // fifteen of them, every two seconds. One new picture in `stride` slots; the rest held.
+// `uneven`: the predicted frames differ by up to that share either way, frame by frame.
 struct Followed {
   double kbps = 0.0;        // made, over the seconds measured
   std::uint32_t turns = 0;  // changes of direction of the predicted frames' quantiser
   std::uint32_t last_qp = 0;
 };
 Followed follow_for(RateGuard& guard, double at_26, std::uint32_t seconds, std::uint32_t measured_last,
-                    std::uint32_t stride = 1) {
+                    std::uint32_t stride = 1, double uneven = 0.0) {
   constexpr double kHalves = 4.0;
   constexpr double kBase = 26.0;
   Followed out;
@@ -317,7 +318,9 @@ Followed follow_for(RateGuard& guard, double at_26, std::uint32_t seconds, std::
     }
     const bool key = slot % kKeyEvery == 0;
     const std::uint32_t qp = guard.next_quantiser(key);
-    const double frame = at_26 * (key ? kKeyWeight : 1.0) * std::exp2((kBase - qp) / kHalves);
+    constexpr std::array<double, 7> kWave{-1.0, 0.4, 1.0, -0.6, 0.0, 0.8, -0.6};  // (sums to none)
+    const double differs = key ? 1.0 : 1.0 + (uneven * kWave.at(slot % kWave.size()));
+    const double frame = at_26 * differs * (key ? kKeyWeight : 1.0) * std::exp2((kBase - qp) / kHalves);
     guard.came_out(static_cast<std::uint64_t>(frame), qp, key);
     if (slot >= (seconds - measured_last) * kRate) {
       bytes += frame;
@@ -349,6 +352,19 @@ FOC_TEST(rate_guard_follows_a_bitrate_from_either_side) {
     FOC_CHECK(made.kbps > kTarget * 0.85 && made.kbps < kTarget * 1.1);
     FOC_CHECK(guard.figures().held == 0 && guard.figures().help_episodes == 0);
   }
+}
+
+FOC_TEST(rate_guard_follows_a_bitrate_with_frames_that_differ) {
+  // Frames up to 40% lighter or heavier than their mean, at 4 times the bitrate at QP 26: the
+  // model, which believes the heavier ones first, predicts heavy; the bitrate is still made.
+  constexpr std::uint32_t kTarget = 8000;
+  RateGuard guard(kCeilingKbps, kRate, kKeyEvery / kRate);
+  guard.follow(kTarget);
+  const double at_26 = 4.0 * kTarget * 1000.0 / 8.0 / kRate * kKeyEvery / (kKeyEvery - 1 + kKeyWeight);
+  const Followed made = follow_for(guard, at_26, 20, 10, 1, 0.4);
+  std::cout << "  frames that differ by 40%: " << made.kbps << " kbit/s of " << kTarget << ", QP "
+            << made.last_qp << "\n";
+  FOC_CHECK(made.kbps > kTarget * 0.92 && made.kbps < kTarget * 1.05);
 }
 
 FOC_TEST(rate_guard_follows_a_bitrate_that_is_moved) {

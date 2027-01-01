@@ -98,6 +98,9 @@ class RateGuard {
       own_ = quantiser;  // the encoder's own, while it is left to itself
     }
     if (used != 0) {
+      if (!key) {
+        weigh(bits, used);
+      }
       learn(key ? kKey : kOther, bits, used);
     }
     if (qp_ > base_ && qp_ != 0 && !following()) {
@@ -212,6 +215,18 @@ class RateGuard {
     model.seen = true;
   }
 
+  // How the frames that come out weigh against the prediction made for them, over the last
+  // second: the model believes a heavier frame at once and a lighter one slowly, so on a
+  // picture whose frames differ it predicts heavy (an oscilloscope at 2160p60: 0.88).
+  void weigh(double bits, std::uint32_t quantiser) noexcept {
+    constexpr double kLeast = 0.5;
+    if (!models_.at(kOther).seen) {
+      return;
+    }
+    const double share = std::clamp(bits / predict(kOther, quantiser), kLeast, 1.0);
+    weighed_ += (share - weighed_) / static_cast<double>(frames_per_second_);
+  }
+
   [[nodiscard]] double predict(std::size_t kind, std::uint32_t quantiser) const noexcept {
     const Model& model = models_.at(kind);
     if (!model.seen && kind == kKey) {
@@ -248,10 +263,11 @@ class RateGuard {
   }
 
   // What the next second may spend, kept to a bitrate: it, less half of what was spent
-  // over it (paid back over two seconds), and never under a quarter of it.
+  // over it (paid back over two seconds), and never under a quarter of it - in predicted
+  // bits, which weigh more than the frames that come (weigh): the bitrate is what comes.
   [[nodiscard]] double followed_budget() const noexcept {
     constexpr double kLeastShare = 0.25;
-    return std::max(target_ - (balance_ / 2), target_ * kLeastShare);
+    return std::max(target_ - (balance_ / 2), target_ * kLeastShare) / weighed_;
   }
 
   void fill(double bits) noexcept {
@@ -326,6 +342,7 @@ class RateGuard {
   double recent_ = 0.0;   // bits a slot, over the last few
   double target_ = 0.0;   // bits a second to follow; 0: only the ceiling is kept
   double balance_ = 0.0;  // bits spent over the bitrate kept to
+  double weighed_ = 1.0;  // predicted frames' bits against their prediction, over the last second
   std::array<Model, 2> models_{};
   std::uint64_t frame_ = 0;
   Figures figures_;
