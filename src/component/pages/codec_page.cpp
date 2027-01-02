@@ -935,7 +935,8 @@ class CodecContent final : public PageContent {
       canvas.text("No picture yet", true);
       return;
     }
-    canvas.text(say("{}{}{}", status.encoder, status.hardware ? ", hardware" : ", software",
+    canvas.text(say("{}{}{}", status.encoder,
+                    status.hardware ? ", hardware" : ", software (Speed fixed: Faster)",
                     status.gpu ? ", pictures as textures" : ""));
     for (const video::SettingNote& note : status.settings_taken) {
       Line line("{}: {}", note.name, note.wanted);

@@ -506,8 +506,8 @@ class VideoEncoder::Impl {
       apply("keyframe interval (frames)", kAVEncMPVGOPSize,
             setup_.frames_per_second * std::max<std::uint32_t>(settings.keyframe_seconds, 1));
     }
-    if (settings.effort != now.effort) {
-      apply("quality vs speed", kAVEncCommonQualityVsSpeed, settings.effort);
+    if (effort_of(settings) != effort_of(now)) {
+      apply("quality vs speed", kAVEncCommonQualityVsSpeed, effort_of(settings));
     }
     now.rate_control = settings.rate_control;
     now.kbps = settings.kbps;
@@ -694,6 +694,11 @@ class VideoEncoder::Impl {
     gpu_ = false;
   }
 
+  // The effort the encoder is given: the software one its fastest, when so set up.
+  [[nodiscard]] std::uint32_t effort_of(const EncoderSettings& settings) const noexcept {
+    return !hardware_ && setup_.software_fastest ? 0U : settings.effort;
+  }
+
   // Tries the hardware encoders, or the software ones, in Windows' order of
   // preference, until one starts and takes our settings.
   [[nodiscard]] bool open(bool hardware) {
@@ -775,7 +780,7 @@ class VideoEncoder::Impl {
     apply_rate(bits);
     apply("keyframe interval (frames)", kAVEncMPVGOPSize,
           setup_.frames_per_second * std::max<std::uint32_t>(setup_.settings.keyframe_seconds, 1));
-    apply("quality vs speed", kAVEncCommonQualityVsSpeed, setup_.settings.effort);
+    apply("quality vs speed", kAVEncCommonQualityVsSpeed, effort_of(setup_.settings));
     apply("low latency", kAVLowLatencyMode, setup_.settings.low_latency ? 1U : 0U, true);
     if (setup_.settings.references > 0) {
       apply("reference frames", kAVEncVideoMaxNumRefFrame, setup_.settings.references);

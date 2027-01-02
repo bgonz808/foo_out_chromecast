@@ -948,6 +948,10 @@ class VideoPipeline::Worker {
     VideoBoard::instance().add_event(
         std::format("Picture: never more than {} kbit/s ({})", ceiling(),
                     setup_.ceiling_kbps != 0 ? "as set" : "its level's ceiling"));
+    if (!encoder.hardware() && setup_.effort != 0) {
+      VideoBoard::instance().add_event(
+          "Picture: software encoder, Speed fixed at Faster (slower: more CPU, little gain)");
+    }
     status_.encoder = encoder.name();
     status_.hevc = codec_.load() == video::Codec::Hevc;
     status_.ten_bit = depth_ == video::Depth::Ten;
@@ -984,6 +988,7 @@ class VideoPipeline::Worker {
     // The software encoder only - as on a PC with no hardware one.
     encoding.allow_hardware = store->getConfigInt("foo_out_chromecast.video.encoder_software", 0) == 0;
     hardware_allowed_ = encoding.allow_hardware;
+    encoding.software_fastest = true;
     // 0: keep_time off - every frame waits for the encoder (A/B tests).
     keep_time_on_ = store->getConfigInt("foo_out_chromecast.video.keep_time", 1) != 0;
     // 0: the link's stride off - the picture as before for a slow link (A/B tests).
@@ -1952,9 +1957,10 @@ class VideoPipeline::Worker {
       return;
     }
     std::string speed;
-    if (setup_.effort >= kBetter) {
+    const std::uint32_t effort = status_.hardware ? setup_.effort : 0;  // (software: Faster as it is)
+    if (effort >= kBetter) {
       speed = "Speed Balanced or Faster, ";
-    } else if (setup_.effort >= kBalanced) {
+    } else if (effort >= kBalanced) {
       speed = "Speed Faster, ";
     }
     status_.suggestion = std::format(

@@ -83,6 +83,10 @@ class VideoEncoder {
     // A hardware encoder takes its pictures as textures on its own graphics device
     // (see gpu()), so that pictures on the graphics card need not come back to memory.
     bool on_gpu = false;
+    // The software encoder at its fastest whatever effort is asked (a cast's: measured on
+    // Windows' H.264 one at 1080p60 and 2160p60, the middle level cost half as much time again
+    // for no better a picture, and the top level twice to four times for a little).
+    bool software_fastest = false;
     // HEVC from Windows' software encoder when no hardware one starts. For measuring: a cast
     // never asks (far slower than software H.264).
     bool software_hevc = false;
