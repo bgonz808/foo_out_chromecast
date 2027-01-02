@@ -83,6 +83,9 @@ class VideoEncoder {
     // A hardware encoder takes its pictures as textures on its own graphics device
     // (see gpu()), so that pictures on the graphics card need not come back to memory.
     bool on_gpu = false;
+    // HEVC from Windows' software encoder when no hardware one starts. For measuring: a cast
+    // never asks (far slower than software H.264).
+    bool software_hevc = false;
     // Of the hardware encoders, those of this vendor are tried first ("VEN_10DE": NVIDIA,
     // "VEN_8086": Intel, "VEN_1002": AMD); empty: in Windows' order of graphics cards.
     std::string prefer_vendor;
@@ -92,6 +95,8 @@ class VideoEncoder {
     // The encoder's graphics device's priority on its card among all work there (-7 to 7;
     // 0: as Windows gives it). For measuring.
     int gpu_priority = 0;
+    // The encoder's worker threads (0: as it chooses). For measuring.
+    std::uint32_t worker_threads = 0;
   };
 
   VideoEncoder();

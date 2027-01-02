@@ -93,6 +93,10 @@ constexpr GUID kAVEncCommonQualityVsSpeed = {.Data1 = 0x98332df8,
                                              .Data2 = 0x03cd,
                                              .Data3 = 0x476b,
                                              .Data4 = {0x89, 0xfa, 0x3f, 0x9e, 0x44, 0x2d, 0xec, 0x9f}};
+constexpr GUID kAVEncNumWorkerThreads = {.Data1 = 0xb0c8bf60,
+                                         .Data2 = 0x16f7,
+                                         .Data3 = 0x4951,
+                                         .Data4 = {0xa3, 0x0b, 0x1d, 0xb1, 0x60, 0x92, 0x93, 0xd6}};
 constexpr GUID kAVLowLatencyMode = {.Data1 = 0x9c27891a,
                                     .Data2 = 0xed7a,
                                     .Data3 = 0x40e1,
@@ -447,7 +451,8 @@ class VideoEncoder::Impl {
       return false;
     }
     // HEVC: hardware only (software HEVC is not offered: far slower, and unmeasured).
-    if ((setup.allow_hardware && open(true)) || (setup.codec == Codec::H264 && open(false))) {
+    if ((setup.allow_hardware && open(true)) ||
+        ((setup.codec == Codec::H264 || setup.software_hevc) && open(false))) {
       return true;
     }
     if (problem_.empty()) {
@@ -774,6 +779,9 @@ class VideoEncoder::Impl {
     apply("low latency", kAVLowLatencyMode, setup_.settings.low_latency ? 1U : 0U, true);
     if (setup_.settings.references > 0) {
       apply("reference frames", kAVEncVideoMaxNumRefFrame, setup_.settings.references);
+    }
+    if (setup_.worker_threads > 0) {
+      apply("worker threads", kAVEncNumWorkerThreads, setup_.worker_threads);
     }
     if (setup_.settings.scene_detection > 0) {
       apply("scene detection", kAVEncMPVSceneDetection, setup_.settings.scene_detection);
