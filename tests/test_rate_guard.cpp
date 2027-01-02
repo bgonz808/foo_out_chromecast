@@ -393,6 +393,52 @@ FOC_TEST(rate_guard_pays_a_heavy_start_back_once) {
   FOC_CHECK(seconds.at(2) > kTarget * 0.9 && seconds.at(3) > kTarget * 0.9);
 }
 
+// A cast's first frames, a bitrate followed: a few go in before the first comes out to say what
+// one weighs (here three). A heavy picture's are kept small until then - its first second stays
+// near the bitrate, not at several times it - and a light picture is at its quality's quantiser as
+// soon as the first has come out.
+FOC_TEST(rate_guard_starts_a_heavy_picture_small_and_a_light_one_at_its_quality) {
+  constexpr std::uint32_t kTarget = 20000;
+  constexpr std::size_t kBehind = 3;
+  const std::uint32_t at = RateGuard::quantiser_of(70);
+  struct Given {
+    double bytes;
+    std::uint32_t qp;
+    bool key;
+  };
+  // (At QP 26 a predicted frame a third of the bitrate's second, or a three-hundredth of it.)
+  for (const double share : {1.0 / 3.0, 1.0 / 300.0}) {
+    RateGuard guard(kCeilingKbps, kRate, 60);
+    guard.follow(kTarget, at);
+    const double at_26 = share * kTarget * 1000.0 / 8.0;
+    std::array<Given, kBehind> waiting{};
+    double first_second = 0.0;
+    std::uint32_t at_quality_from = kRate;
+    for (std::uint32_t slot = 0; slot < kRate; ++slot) {
+      const bool key = slot == 0;
+      const std::uint32_t qp = guard.next_quantiser(key);
+      if (!key && qp == at) {
+        at_quality_from = std::min(at_quality_from, slot);
+      }
+      const double frame = at_26 * (key ? 2.0 : 1.0) * std::exp2(lighter(26) - lighter(qp));
+      first_second += frame * 8.0 / 1000.0;
+      const Given out = waiting.at(slot % kBehind);
+      waiting.at(slot % kBehind) = Given{.bytes = frame, .qp = qp, .key = key};
+      if (slot >= kBehind) {
+        guard.came_out(static_cast<std::uint64_t>(out.bytes), out.qp, out.key);
+      }
+    }
+    std::cout << "  a first second, a frame at QP 26 weighing " << share * kTarget
+              << " kbit: " << first_second << " kbit/s of " << kTarget << ", at QP " << at << " from frame "
+              << at_quality_from << "\n";
+    if (share > 0.1) {
+      FOC_CHECK(first_second < kTarget * 1.5);
+    } else {
+      FOC_CHECK(at_quality_from <= kBehind + 2);
+    }
+  }
+}
+
 // A visualizer that draws fewer pictures than the stream has frames (every second slot, every third:
 // the others held, which cost nothing): the bitrate is still made, by the pictures that come.
 FOC_TEST(rate_guard_follows_a_bitrate_with_pictures_held) {

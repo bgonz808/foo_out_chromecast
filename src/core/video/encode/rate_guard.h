@@ -67,6 +67,7 @@ class RateGuard {
  public:
   static constexpr std::uint32_t kCoarsest = 51;        // H.264's and HEVC's largest quantiser
   static constexpr std::uint32_t kFallbackBase = 26;    // when the encoder does not say its QP
+  static constexpr std::uint32_t kBlind = 36;           // a bitrate's first frames, none yet come out
   static constexpr std::uint32_t kKeyFiner = 2;         // keyframes this many steps finer
   static constexpr std::uint32_t kFinestFollowed = 12;  // following a bitrate: never finer
 
@@ -119,8 +120,12 @@ class RateGuard {
     }
     base_ = std::clamp(finest, kFinestFollowed, kCoarsest);
     // (From the middle at first, a heavy first picture in mind; finer is come to step by step.)
-    const std::uint32_t from = qp_ != 0 ? qp_ : kFallbackBase;
-    qp_ = std::max(from, base_);
+    // Before any predicted frame has come out nothing says what one weighs, and a few go in
+    // before the first comes out: those coarse (a heavy picture's at the middle quantiser were a
+    // third of its first second's bits each), and from the first one's size, straight to its own.
+    blind_ = !models_.at(kOther).seen;
+    const std::uint32_t otherwise = qp_ != 0 ? qp_ : kFallbackBase;
+    qp_ = std::max(blind_ ? kBlind : otherwise, base_);
     key_qp_ = std::max(key_qp_ != 0 ? key_qp_ : kFallbackBase, base_);
   }
   // The quantiser a quality (1-100, the Codec page's) stands for: 16 at 100, three steps
@@ -337,7 +342,11 @@ class RateGuard {
     }
     // (Following a bitrate, finer comes twice as fast: it is the way back up to it.)
     const std::uint32_t step_every = std::max<std::uint32_t>(frames_per_second_ / (following() ? 8 : 4), 1);
-    if (wanted.other > qp_ || wanted.key > key_qp_) {
+    if (blind_ && models_.at(kOther).seen) {
+      blind_ = false;  // the first predicted frame has come out: to what it says, either way
+      qp_ = std::max(wanted.other, base_);
+      key_qp_ = std::max(key_qp_, wanted.key);
+    } else if (wanted.other > qp_ || wanted.key > key_qp_) {
       qp_ = std::max(qp_, wanted.other);  // coarser at once
       key_qp_ = std::max(key_qp_, wanted.key);
     } else if (level_ * 4 < capacity_ && frame_ % step_every == 0) {
@@ -385,6 +394,7 @@ class RateGuard {
   std::uint32_t run_ = 0;  // frames in slots one after another, up to now (come)
   bool helping_ = false;
   bool alternate_ = false;
+  bool blind_ = false;  // following a bitrate, and no predicted frame has come out yet
 };
 
 }  // namespace foc::video
